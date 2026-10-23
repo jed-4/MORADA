@@ -10,6 +10,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useGstBasis } from "./gstBasis";
 
 export type PnLPeriod = "month" | "quarter" | "ytd" | "year";
 export type GstMode = "ex" | "inc";
@@ -50,11 +51,6 @@ function readPeriod(widget: Widget): PnLPeriod {
   return "ytd";
 }
 
-function readGstMode(widget: Widget): GstMode {
-  const m = widget.config?.gstMode;
-  return m === "inc" ? "inc" : "ex";
-}
-
 function fmtCurrency(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   const sign = value < 0 ? "-" : "";
@@ -78,13 +74,6 @@ export function BusinessPnLHeaderExtra({
   onUpdate: (w: Widget) => void;
 }) {
   const period = readPeriod(widget);
-  const gst = readGstMode(widget);
-  const toggleGst = () => {
-    onUpdate({
-      ...widget,
-      config: { ...(widget.config || {}), gstMode: gst === "ex" ? "inc" : "ex" },
-    });
-  };
   return (
     <div className="flex items-center gap-1.5">
       <span
@@ -93,20 +82,6 @@ export function BusinessPnLHeaderExtra({
       >
         {PERIOD_BADGE[period]}
       </span>
-      <button
-        type="button"
-        onClick={toggleGst}
-        className={cn(
-          "text-[11px] font-medium px-2.5 py-0.5 rounded-full hover-elevate",
-          gst === "inc"
-            ? "bg-bp-teal/15 text-bp-teal"
-            : "bg-bp-subtle text-bp-muted",
-        )}
-        data-testid="pnl-gst-toggle"
-        title={gst === "ex" ? "Showing ex-GST. Click to add 10% GST." : "Showing inc-GST. Click to remove GST."}
-      >
-        {gst === "ex" ? "ex GST" : "inc GST"}
-      </button>
     </div>
   );
 }
@@ -195,7 +170,8 @@ function LedgerRow({ label, value, bold, emphasis, rightExtra, testId }: RowProp
 
 export default function BusinessPnLWidget({ widget }: WidgetProps) {
   const period = readPeriod(widget);
-  const gst = readGstMode(widget);
+  // Follows the dashboard's single GST switch (was a per-widget toggle).
+  const { basis: gst } = useGstBasis();
 
   const { data, isLoading, isError, error, refetch } = useQuery<PnLResponse>({
     queryKey: ["/api/business/pnl", period],

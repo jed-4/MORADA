@@ -64,6 +64,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import type { Widget } from "@/types/widgets";
 import type { UserRole, User } from "@shared/schema";
 import { dashboardConfigs, dashboardPersistence, getAvailableWidgets } from "./dashboard/DashboardWidgetRegistry";
+import { GstBasisProvider, GstBasisToggle } from "./business-widgets/gstBasis";
 import DashboardWidgetContainer from "./dashboard/DashboardWidgetContainer";
 
 // Per-dashboard config: widget registry + persisted-layout keys (unchanged)
@@ -795,6 +796,8 @@ export default function BusinessOverview() {
           })}
         </div>
 
+        <GstBasisToggle />
+
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -853,6 +856,7 @@ export default function BusinessOverview() {
   );
 
   return (
+    <GstBasisProvider>
     <div className="flex flex-col h-full px-4 pt-2" data-testid="business-overview">
       {toolbarSlot && createPortal(toolbar, toolbarSlot)}
 
@@ -1160,5 +1164,6 @@ export default function BusinessOverview() {
         </DialogContent>
       </Dialog>
     </div>
+    </GstBasisProvider>
   );
 }

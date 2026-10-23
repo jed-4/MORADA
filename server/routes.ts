@@ -337,6 +337,20 @@ import {
   notifyScheduleItemChange,
   notifyTaskAssignment,
 } from "./utils/domainNotifications";
+import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
+import {
+  sumRows,
+  sumByMonth,
+  sumByProject,
+  addPair,
+  subPair,
+  marginPercent,
+  exGstShareCents,
+  monthKey as moneyMonthKey,
+  ZERO_PAIR,
+  type MoneyPair,
+} from "@shared/businessMoney";
+import { ISSUED_INVOICE_STATUSES, invoiceBalanceCents } from "@shared/invoiceMetrics";
 
 async function fetchNonWorkingDaySet(companyId: string, scheduleId?: string): Promise<Set<string>> {
   const rows = scheduleId
@@ -13589,6 +13603,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return value === "year" || value === "quarter" ? value : "month";
   }
 
+  // A money KPI answers in both GST bases (dollars); the dashboard's inc/ex
+  // switch picks one. `value` stays ex GST for any older client.
+  function kpiMoney(pair: MoneyPair): { value: number; valueEx: number; valueInc: number } {
+    return { value: pair.exGstCents / 100, valueEx: pair.exGstCents / 100, valueInc: pair.incGstCents / 100 };
+  }
+
   async function loadCompanyProjectIdSet(companyId: string): Promise<Set<string>> {
     const rows = await db
       .select({ id: projectsTable.id })
@@ -13708,16 +13728,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
       if (companyProjectIds.size === 0) return res.json({ value: 0 });
       const rows = await db
-        .select({ status: invoicesTbl.status, balanceAmount: invoicesTbl.balanceAmount })
+        .select({
+          status: invoicesTbl.status,
+          totalAmount: invoicesTbl.totalAmount,
+          gstAmount: invoicesTbl.gstAmount,
+          paidAmount: invoicesTbl.paidAmount,
+          balanceAmount: invoicesTbl.balanceAmount,
+        })
         .from(invoicesTbl)
         .where(
           and(
             inArray(invoicesTbl.projectId, Array.from(companyProjectIds)),
-            inArray(invoicesTbl.status, ["sent", "partial", "overdue"]),
+            inArray(invoicesTbl.status, Array.from(ISSUED_INVOICE_STATUSES)),
           ),
         );
-      const totalCents = rows.reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      // Same rule as the Invoices page: unpaid balance on every ISSUED invoice
+      // ("approved" was missed before, so approved-but-unsent claims vanished).
+      let incCents = 0;
+      let exCents = 0;
+      for (const i of rows) {
+        const bal = invoiceBalanceCents(i);
+        if (bal <= 0) continue;
+        incCents += bal;
+        exCents += exGstShareCents(bal, i.totalAmount || 0, i.gstAmount || 0);
+      }
+      res.json(kpiMoney({ exGstCents: exCents, incGstCents: incCents }));
     } catch (err) {
       console.error("[/api/kpis/outstanding-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -13733,22 +13768,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
       const period = parseKpiPeriod(req.query.period);
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { clientInvoices: invoicesTbl } = await import("@shared/schema");
-      const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ paidAmount: invoicesTbl.paidAmount, invoiceDate: invoicesTbl.invoiceDate })
-        .from(invoicesTbl)
-        .where(
-          and(
-            inArray(invoicesTbl.projectId, Array.from(companyProjectIds)),
-            inArray(invoicesTbl.status, ["paid", "partial"]),
-            gte(invoicesTbl.invoiceDate, start),
-            lte(invoicesTbl.invoiceDate, end),
-          ),
-        );
-      const totalCents = rows.reduce((s: number, i: any) => s + (Number(i.paidAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      // Revenue = invoices issued in the period (see shared/businessMoney.ts).
+      // Was: money RECEIVED, but dated by invoice date — neither basis.
+      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end });
+      res.json(kpiMoney(sumRows(rows.invoiced)));
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -13766,7 +13789,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
       if (companyProjectIds.size === 0) return res.json({ value: 0 });
       const rows = await db
-        .select({ totalAmount: variationsTbl.totalAmount })
+        .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
         .from(variationsTbl)
         .where(
           and(
@@ -13776,8 +13799,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
             lte(variationsTbl.approvedDate, end),
           ),
         );
-      const totalCents = rows.reduce((s: number, v: any) => s + (Number(v.totalAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      res.json(kpiMoney({
+        exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
+        incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+      }));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -13912,65 +13937,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
       const period = parseKpiPeriod(req.query.period);
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-
       const projectRows = await db
-        .select()
+        .select({ id: projectsTable.id, status: projectsTable.status })
         .from(projectsTable)
         .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeProjectIds = new Set(
-        projectRows.filter((p: any) => p.status === "active").map((p: any) => p.id),
-      );
-      if (activeProjectIds.size === 0) return res.json({ value: null });
+      const activeIds = projectRows.filter((p) => p.status === "active").map((p) => p.id);
+      if (activeIds.length === 0) return res.json({ value: null });
 
-      const activeIdsArr = Array.from(activeProjectIds);
-      const [invoiceRows, billRows] = await Promise.all([
-        db
-          .select({ projectId: invoicesTbl.projectId, paidAmount: invoicesTbl.paidAmount })
-          .from(invoicesTbl)
-          .where(
-            and(
-              inArray(invoicesTbl.projectId, activeIdsArr),
-              inArray(invoicesTbl.status, ["paid", "partial"]),
-              gte(invoicesTbl.invoiceDate, start),
-              lte(invoicesTbl.invoiceDate, end),
-            ),
-          ),
-        db
-          .select({ projectId: billsTbl.projectId, paidAmount: billsTbl.paidAmount })
-          .from(billsTbl)
-          .where(
-            and(
-              inArray(billsTbl.projectId, activeIdsArr),
-              eq(billsTbl.status, "paid"),
-              gte(billsTbl.billDate, start),
-              lte(billsTbl.billDate, end),
-            ),
-          ),
-      ]);
-
-      const invByProject = new Map<string, number>();
-      for (const i of invoiceRows) {
-        invByProject.set(i.projectId, (invByProject.get(i.projectId) || 0) + (Number(i.paidAmount) || 0));
-      }
-      const billByProject = new Map<string, number>();
-      for (const b of billRows) {
-        billByProject.set(b.projectId, (billByProject.get(b.projectId) || 0) + (Number(b.paidAmount) || 0));
-      }
-
-      // Weighted aggregate margin across active projects with both invoices
-      // and bills in the period: (SUM(invoices) - SUM(bills)) / SUM(invoices).
-      let qualifyingInvCents = 0;
-      let qualifyingBillCents = 0;
-      for (const [pid, invCents] of invByProject) {
-        const billCents = billByProject.get(pid);
-        if (!billCents || invCents <= 0) continue;
-        qualifyingInvCents += invCents;
-        qualifyingBillCents += billCents;
-      }
-      if (qualifyingInvCents <= 0) return res.json({ value: null });
-      const margin = ((qualifyingInvCents - qualifyingBillCents) / qualifyingInvCents) * 100;
-      res.json({ value: margin });
+      // Margin = (revenue − cost) / revenue, ex GST, across active projects
+      // (shared/businessMoney.ts). Was: money RECEIVED vs PAID bills only, inc
+      // GST, and only projects that happened to have both in the period.
+      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end }, { projectIds: activeIds });
+      const revenue = sumRows(rows.invoiced).exGstCents;
+      const cost = sumRows(rows.bills).exGstCents + sumRows(rows.labour).exGstCents;
+      res.json({ value: marginPercent(revenue, cost) });
     } catch (err) {
       console.error("[/api/kpis/avg-margin] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -14038,7 +14018,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const fromDate = start.toISOString().slice(0, 10);
       const toDate = end.toISOString().slice(0, 10);
       const total = await xeroService.getRevenueTotal(connection.id, fromDate, toDate);
-      const payload = { value: total };
+      // Xero's P&L is ex GST; the inc figure is grossed up at 10%.
+      const payload = kpiMoney({ exGstCents: Math.round(total * 100), incGstCents: incGstFromEx(Math.round(total * 100)) });
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.revenue);
       res.json(payload);
     } catch (err: any) {
@@ -14064,7 +14045,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (cached !== null) return res.json(cached);
 
       const total = await xeroService.getOutstandingReceivablesTotal(connection.id);
-      const payload = { value: total };
+      // Receivables are invoice balances, so inc GST; ex is backed out at 10%.
+      const payload = kpiMoney({ exGstCents: exGstFromInc(Math.round(total * 100)), incGstCents: Math.round(total * 100) });
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.outstanding);
       res.json(payload);
     } catch (err: any) {
@@ -14163,41 +14145,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows] = await Promise.all([
-        db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-      ]);
-      const companyProjectIds = new Set(projectRows.map((p: any) => p.id));
+      // Invoiced by invoice date, collected by PAYMENT date (shared/businessMoney.ts).
+      // Was: "collected" was the invoice's paid amount dated by its invoice
+      // date, and cancelled invoices counted (the filter looked for "void").
+      const rangeStart = buckets[0]?.start ?? currentMonthStart;
+      const rangeEnd = new Date((buckets[buckets.length - 1]?.end ?? new Date()).getTime() - 1);
+      const rows = await loadCompanyMoneyRows(companyId, { from: rangeStart, to: rangeEnd });
+      const invoicedByMonth = sumByMonth(rows.invoiced);
+      const collectedByMonth = sumByMonth(rows.collected);
 
-      const rangeStart = buckets[0]?.start.getTime() ?? 0;
-      const rangeEnd = buckets[buckets.length - 1]?.end.getTime() ?? Date.now();
-
-      let totalInvoiced = 0;
-      let totalCollected = 0;
-
-      for (const inv of invoiceRows) {
-        if (!companyProjectIds.has(inv.projectId)) continue;
-        const d = new Date(inv.invoiceDate);
-        const t = d.getTime();
-        if (t < rangeStart || t >= rangeEnd) continue;
-        // Skip drafts / voids — they don't represent real invoiced revenue
-        if (inv.status === "draft" || inv.status === "void") continue;
-        const bucket = buckets.find((b) => t >= b.start.getTime() && t < b.end.getTime());
-        if (!bucket) continue;
-        const total = (Number(inv.totalAmount) || 0) / 100;
-        const paid = inv.status === "paid"
-          ? total
-          : (Number(inv.paidAmount) || 0) / 100;
-        bucket.invoiced += total;
-        bucket.collected += paid;
-        totalInvoiced += total;
-        totalCollected += paid;
-      }
-
+      const dollars = (p: MoneyPair) => ({ ex: p.exGstCents / 100, inc: p.incGstCents / 100 });
+      const data = buckets.map((b) => {
+        const inv = dollars(invoicedByMonth.get(b.key) ?? ZERO_PAIR);
+        const col = dollars(collectedByMonth.get(b.key) ?? ZERO_PAIR);
+        return {
+          month: b.label,
+          invoiced: inv.ex,
+          collected: col.ex,
+          invoicedEx: inv.ex,
+          invoicedInc: inv.inc,
+          collectedEx: col.ex,
+          collectedInc: col.inc,
+        };
+      });
+      const inv = dollars(sumRows(rows.invoiced));
+      const col = dollars(sumRows(rows.collected));
       res.json({
-        data: buckets.map((b) => ({ month: b.label, invoiced: b.invoiced, collected: b.collected })),
-        totals: { invoiced: totalInvoiced, collected: totalCollected },
+        data,
+        totals: {
+          invoiced: inv.ex,
+          collected: col.ex,
+          invoicedEx: inv.ex,
+          invoicedInc: inv.inc,
+          collectedEx: col.ex,
+          collectedInc: col.inc,
+        },
       });
     } catch (err) {
       console.error("[/api/business/revenue-trends] error:", err);
@@ -14247,64 +14229,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const canViewBills = await storage.checkUserPermission(user.id, "financial.bills", "view").catch(() => false);
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows, billRows] = await Promise.all([
-        db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-        canViewBills ? db.select().from(billsTbl) : Promise.resolve([] as any[]),
+      const { projects: projectsTbl, clientInvoices: invoicesTbl } = await import("@shared/schema");
+      const projectRows = await db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId));
+      const projectIds = projectRows.map((p) => p.id);
+      const [money, openInvoices] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: periodFrom, to: periodTo }, { projectIds }),
+        projectIds.length === 0
+          ? Promise.resolve([] as any[])
+          : db
+              .select({
+                status: invoicesTbl.status,
+                dueDate: invoicesTbl.dueDate,
+                totalAmount: invoicesTbl.totalAmount,
+                gstAmount: invoicesTbl.gstAmount,
+                paidAmount: invoicesTbl.paidAmount,
+                balanceAmount: invoicesTbl.balanceAmount,
+              })
+              .from(invoicesTbl)
+              .where(and(inArray(invoicesTbl.projectId, projectIds), inArray(invoicesTbl.status, Array.from(ISSUED_INVOICE_STATUSES)))),
       ]);
-      const companyProjectIds = new Set(projectRows.map((p: any) => p.id));
-      const companyInvoices = invoiceRows.filter((i: any) => companyProjectIds.has(i.projectId));
-      const companyBills = billRows.filter((b: any) => companyProjectIds.has(b.projectId));
 
-      const inPeriod = (d: any): boolean => {
-        if (!d) return false;
-        const t = new Date(d).getTime();
-        return t >= periodFrom.getTime() && t <= periodTo.getTime();
-      };
-
-      // Row 1 - Income
-      // Revenue: invoices in period that are sent/paid/partial/overdue (excludes draft + void)
-      const revenue = companyInvoices
-        .filter((i: any) =>
-          inPeriod(i.invoiceDate) &&
-          (i.status === "sent" || i.status === "paid" || i.status === "partial" || i.status === "overdue"),
-        )
-        .reduce((s: number, i: any) => s + (Number(i.totalAmount) || 0), 0) / 100;
-
-      // Collected: payments received (paid + partial) — uses paidAmount
-      const collected = companyInvoices
-        .filter((i: any) => inPeriod(i.invoiceDate) && (i.status === "paid" || i.status === "partial"))
-        .reduce((s: number, i: any) => s + (Number(i.paidAmount) || 0), 0) / 100;
+      // Definitions: shared/businessMoney.ts. Every money figure is a
+      // { exGstCents, incGstCents } pair; the widget's GST switch picks one.
+      const revenue = sumRows(money.invoiced);
+      const collected = sumRows(money.collected);
 
       // WIP: no reliable WIP source in current schema — return null so widget shows "Not configured"
       const wip: number | null = null;
 
-      // Row 2 - Costs
-      const billsPaid = canViewBills
-        ? companyBills
-            .filter((b: any) => inPeriod(b.billDate) && b.status === "paid")
-            .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0) / 100
-        : null;
+      // Cost = approved bills + approved labour. Was: PAID bills only, which
+      // made every margin look better until the bills were paid.
+      const billsCost = canViewBills ? sumRows(money.bills) : null;
+      const labourCost = canViewBills ? sumRows(money.labour) : null;
+      const costs = billsCost && labourCost ? addPair(billsCost, labourCost) : null;
 
-      // Outstanding (snapshot, period-agnostic): all invoices not paid/void/draft
-      const outstandingInvoices = companyInvoices.filter((i: any) =>
-        i.status !== "paid" && i.status !== "void" && i.status !== "draft",
-      );
-      const outstanding = outstandingInvoices
-        .reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0) / 100;
+      // Outstanding / overdue (snapshot, period-agnostic): unpaid balance on issued invoices
+      let outstanding = ZERO_PAIR;
+      let overdue = ZERO_PAIR;
+      for (const i of openInvoices) {
+        const inc = invoiceBalanceCents(i);
+        if (inc <= 0) continue;
+        const pair = { exGstCents: exGstShareCents(inc, i.totalAmount || 0, i.gstAmount || 0), incGstCents: inc };
+        outstanding = addPair(outstanding, pair);
+        if (i.dueDate && new Date(i.dueDate).getTime() < today.getTime()) overdue = addPair(overdue, pair);
+      }
 
-      // Overdue (snapshot): outstanding past due date
-      const overdue = outstandingInvoices
-        .filter((i: any) => i.dueDate && new Date(i.dueDate).getTime() < today.getTime())
-        .reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0) / 100;
-
-      // Row 3 - Summary
-      const netPosition = canViewBills && billsPaid !== null ? revenue - billsPaid : null;
-      const grossMargin =
-        canViewBills && billsPaid !== null && revenue > 0
-          ? ((revenue - billsPaid) / revenue) * 100
-          : null;
+      const netPosition = costs ? subPair(revenue, costs) : null;
+      // Margin is always ex GST.
+      const grossMargin = costs ? marginPercent(revenue.exGstCents, costs.exGstCents) : null;
 
       // Xero balance (best-effort, doesn't fail the whole response)
       let xeroBalance: number | null = null;
@@ -14334,7 +14306,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         revenue,
         collected,
         wip,
-        billsPaid,
+        costs,
+        billsCost,
+        labourCost,
         outstanding,
         overdue,
         netPosition,
@@ -14426,40 +14400,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows, billRows] = await Promise.all([
-        db.select({ id: projectsTbl.id, name: projectsTbl.name }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-        db.select().from(billsTbl),
-      ]);
+      const { projects: projectsTbl } = await import("@shared/schema");
+      const projectRows = await db
+        .select({ id: projectsTbl.id, name: projectsTbl.name })
+        .from(projectsTbl)
+        .where(eq(projectsTbl.companyId, companyId));
+      const projectsMap = new Map(projectRows.map((p) => [p.id, p.name as string]));
 
-      const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
+      // All-time per job, definitions in shared/businessMoney.ts. Was: paid
+      // bills only and no labour, so jobs looked healthier than they were.
+      const money = await loadCompanyMoneyRows(companyId, undefined, { projectIds: projectRows.map((p) => p.id) });
+      const revenueBy = sumByProject(money.invoiced);
+      const billsBy = sumByProject(money.bills);
+      const labourBy = sumByProject(money.labour);
+      const dollars = (c: number) => Math.round(c) / 100;
 
-      const totals = new Map<string, { revenue: number; costs: number }>();
-      for (const inv of invoiceRows) {
-        if (!projectsMap.has(inv.projectId)) continue;
-        if (inv.status !== "sent" && inv.status !== "paid" && inv.status !== "partial" && inv.status !== "overdue") continue;
-        const t = totals.get(inv.projectId) || { revenue: 0, costs: 0 };
-        t.revenue += (Number(inv.totalAmount) || 0) / 100;
-        totals.set(inv.projectId, t);
-      }
-      for (const bill of billRows) {
-        if (!projectsMap.has(bill.projectId)) continue;
-        if (bill.status !== "paid") continue;
-        const t = totals.get(bill.projectId) || { revenue: 0, costs: 0 };
-        t.costs += (Number(bill.total) || 0) / 100;
-        totals.set(bill.projectId, t);
-      }
-
-      const items = Array.from(totals.entries())
-        .filter(([, t]) => t.revenue > 0)
-        .map(([projectId, t]) => ({
-          id: projectId,
-          name: projectsMap.get(projectId) || "Unknown",
-          revenue: Math.round(t.revenue * 100) / 100,
-          costs: Math.round(t.costs * 100) / 100,
-          margin: Math.round(((t.revenue - t.costs) / t.revenue) * 1000) / 10,
-        }))
+      const items = Array.from(revenueBy.entries())
+        .filter(([, rev]) => rev.exGstCents > 0)
+        .map(([projectId, rev]) => {
+          const bill = billsBy.get(projectId) ?? ZERO_PAIR;
+          const labour = labourBy.get(projectId) ?? ZERO_PAIR;
+          const cost = addPair(bill, labour);
+          const margin = marginPercent(rev.exGstCents, cost.exGstCents) ?? 0;
+          return {
+            id: projectId,
+            name: projectsMap.get(projectId) || "Unknown",
+            revenue: dollars(rev.exGstCents),
+            costs: dollars(cost.exGstCents),
+            revenueEx: dollars(rev.exGstCents),
+            revenueInc: dollars(rev.incGstCents),
+            costsEx: dollars(cost.exGstCents),
+            costsInc: dollars(cost.incGstCents),
+            labourCost: dollars(labour.exGstCents),
+            margin: Math.round(margin * 10) / 10,
+          };
+        })
         .sort((a, b) => b.margin - a.margin)
         .slice(0, 8);
 
@@ -14467,6 +14442,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err) {
       console.error("[/api/business/project-profitability] error:", err);
       res.status(500).json({ error: "Failed to compute project profitability" });
+    }
+  });
+
+  // Cash in (client payments) vs cash out (bill payments) per month, each by
+  // its PAYMENT date. The widget used to fetch every bill and invoice and date
+  // bill payments by bill date and invoice payments by a `paidAt` column that
+  // doesn't exist (so, by invoice date). Wages aren't recorded as payments in
+  // Morada, so labour isn't in "out".
+  app.get("/api/business/cash-flow", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      // Client payments are invoice data — same gate the widget applied client-side.
+      const canViewInvoices = await storage.checkUserPermission(user.id, "projects.invoices", "view").catch(() => false);
+      if (!canViewInvoices) return res.status(403).json({ error: "Forbidden" });
+
+      const count = Math.min(Math.max(parseInt(String(req.query.months ?? "6"), 10) || 6, 1), 24);
+      const now = new Date();
+      const first = new Date(now.getFullYear(), now.getMonth() - (count - 1), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, -1);
+
+      const money = await loadCompanyMoneyRows(companyId, { from: first, to: end });
+      const inBy = sumByMonth(money.collected);
+      const outBy = sumByMonth(money.billPayments);
+
+      const months = [];
+      for (let i = 0; i < count; i++) {
+        const d = new Date(first.getFullYear(), first.getMonth() + i, 1);
+        const key = moneyMonthKey(d);
+        const cashIn = inBy.get(key) ?? ZERO_PAIR;
+        const cashOut = outBy.get(key) ?? ZERO_PAIR;
+        months.push({
+          key,
+          inExGstCents: cashIn.exGstCents,
+          inIncGstCents: cashIn.incGstCents,
+          outExGstCents: cashOut.exGstCents,
+          outIncGstCents: cashOut.incGstCents,
+        });
+      }
+      res.json({ months });
+    } catch (err) {
+      console.error("[/api/business/cash-flow] error:", err);
+      res.status(500).json({ error: "Failed to compute cash flow" });
     }
   });
 

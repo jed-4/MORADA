@@ -12,14 +12,24 @@ import {
 import type { WidgetProps } from "@/types/widgets";
 import { WidgetSkeleton, WidgetEmpty, WidgetError } from "@/components/ui/widget-states";
 import { useFinancialPermission } from "@/hooks/use-permission";
+import { useGstBasis, pickBasis } from "./gstBasis";
 
 interface ProjectMargin {
   id: string;
   name: string;
+  /** Dollars, ex GST. The Ex/Inc pairs feed the GST switch. */
   revenue: number;
   costs: number;
+  revenueEx?: number;
+  revenueInc?: number;
+  costsEx?: number;
+  costsInc?: number;
+  labourCost?: number;
+  /** Always ex GST: invoiced vs approved bills + labour, all time. */
   margin: number;
 }
+
+const money = (v: number) => `$${v.toLocaleString("en-AU", { maximumFractionDigits: 0 })}`;
 
 interface ProfitabilityResponse {
   projects: ProjectMargin[];
@@ -38,14 +48,18 @@ function CustomTooltip({ active, payload }: any) {
     <div className="bg-bp-card border border-bp-border rounded-md shadow-sm p-2 text-[11px]">
       <p className="font-semibold text-bp-card-foreground">{row.name}</p>
       <p className="text-bp-muted">Margin: <span className="font-semibold text-bp-card-foreground">{row.margin.toFixed(1)}%</span></p>
-      <p className="text-bp-muted">Revenue: <span className="text-bp-card-foreground">${row.revenue.toLocaleString()}</span></p>
-      <p className="text-bp-muted">Costs: <span className="text-bp-card-foreground">${row.costs.toLocaleString()}</span></p>
+      <p className="text-bp-muted">Invoiced: <span className="text-bp-card-foreground">{money(row.revenue)}</span></p>
+      <p className="text-bp-muted">Costs: <span className="text-bp-card-foreground">{money(row.costs)}</span></p>
+      {row.labourCost ? (
+        <p className="text-bp-muted pl-2">incl. labour {money(row.labourCost)}</p>
+      ) : null}
     </div>
   );
 }
 
 export default function BusinessProfitabilityWidget({}: WidgetProps) {
   const canViewFinancials = useFinancialPermission();
+  const { basis } = useGstBasis();
   const { data, isLoading, isError, refetch } = useQuery<ProfitabilityResponse>({
     queryKey: ["/api/business/project-profitability"],
     enabled: canViewFinancials,
@@ -57,7 +71,11 @@ export default function BusinessProfitabilityWidget({}: WidgetProps) {
   if (isLoading) return <WidgetSkeleton />;
   if (isError) return <WidgetError onRetry={() => refetch()} message="Couldn't load profitability." />;
 
-  const projects = data?.projects ?? [];
+  const projects = (data?.projects ?? []).map((p) => ({
+    ...p,
+    revenue: pickBasis(basis, p.revenueEx, p.revenueInc, p.revenue) ?? 0,
+    costs: pickBasis(basis, p.costsEx, p.costsInc, p.costs) ?? 0,
+  }));
   if (projects.length === 0) {
     return <WidgetEmpty message="No project profitability data yet — invoices and bills needed" />;
   }
