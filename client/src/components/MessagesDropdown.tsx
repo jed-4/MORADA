@@ -1,11 +1,15 @@
 import { useState, useRef, useEffect } from "react";
+import { renderTextWithLinks } from "@/lib/linkify";
+import { stripMentionMarkup } from "@/lib/messageText";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientPortal } from "@/hooks/use-client-portal";
 import { MessageSquare, ArrowLeft, ExternalLink, Send, Loader2, Hash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +24,7 @@ import type { Channel, Message, User } from "@shared/schema";
 interface ChannelWithMeta extends Channel {
   isPinned?: boolean;
   lastMessageAt?: Date | string | null;
+  lastMessageSender?: string | null;
   messageCount?: number;
 }
 
@@ -53,7 +58,7 @@ function renderDropdownMessageContent(content: string, currentUserId?: string): 
     let last = 0;
     let bm;
     while ((bm = broadcastRegex.exec(text)) !== null) {
-      if (bm.index > last) result.push(text.substring(last, bm.index));
+      if (bm.index > last) result.push(...renderTextWithLinks(text.substring(last, bm.index), `${keyPrefix}-${last}`));
       result.push(
         <span key={`${keyPrefix}-bc-${bm.index}`} className="inline-flex items-center px-1 py-0.5 rounded text-table font-medium bg-muted/60 text-foreground">
           @{bm[1]}
@@ -61,7 +66,7 @@ function renderDropdownMessageContent(content: string, currentUserId?: string): 
       );
       last = bm.index + bm[0].length;
     }
-    if (last < text.length) result.push(text.substring(last));
+    if (last < text.length) result.push(...renderTextWithLinks(text.substring(last), `${keyPrefix}-${last}`));
     return result;
   };
 
@@ -98,6 +103,7 @@ function renderDropdownMessageContent(content: string, currentUserId?: string): 
 export function MessagesDropdown() {
   const [, navigate] = useLocation();
   const { user } = useAuth();
+  const { isClient } = useClientPortal();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"list" | "chat">("list");
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
@@ -116,9 +122,28 @@ export function MessagesDropdown() {
     enabled: open,
   });
 
+  /**
+   * The most recent messages across every conversation.
+   *
+   * The panel used to list CHANNELS — a name and "4 minutes ago" — so a panel
+   * called Messages showed no messages, and finding out what anyone had said
+   * meant opening each conversation in turn. This is what it shows now.
+   */
+  const { data: recent = [] } = useQuery<any[]>({
+    queryKey: ["/api/messages/recent"],
+    queryFn: () =>
+      fetch("/api/messages/recent?perChannel=1", { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => []),
+    enabled: open,
+  });
+
+  // The team list needs admin.users:view, which a client never has, so for a
+  // client every name below falls back to what the message rows carry
+  // (lastMessageSender / the cached userFirstName on each message).
   const { data: allUsers = [] } = useQuery<User[]>({
     queryKey: ["/api/users"],
-    enabled: open,
+    enabled: open && !isClient,
   });
 
   const { data: messages = [], isLoading: messagesLoading } = useQuery<Message[]>({
@@ -256,38 +281,64 @@ export function MessagesDropdown() {
                 </div>
               ) : (
                 <div className="p-1">
-                  {sortedChannels.map(channel => {
+                  {/* One row per CONVERSATION, newest first — not one row per
+                      message. A flat feed of messages reads as an alert list:
+                      one busy chat fills the whole panel, the same name repeats
+                      six times, and there is no sense of who you are talking
+                      to. The conversation is the unit; the latest message is
+                      the preview under it, which is what the old list was
+                      missing. */}
+                  {sortedChannels.map((channel) => {
                     const isDm = channel.type === "dm";
-                    const displayName = isDm ? getDmDisplayName(channel) : channel.name;
-                    const initials = isDm ? getDmInitials(channel) : null;
+                    const displayName = isDm ? getDmDisplayName(channel) : `#${channel.name}`;
                     const unread = unreadCounts[channel.id] || 0;
+                    const latest = recent.find((m: any) => m.channelId === channel.id);
+                    const sender = latest ? allUsers.find((u) => u.id === latest.userId) : undefined;
+                    const senderName = latest?.isBot
+                      ? "Morada"
+                      : sender
+                        ? resolveDisplayName(sender)
+                        : channel.lastMessageSender ?? null;
+                    const when = latest?.createdAt ?? channel.lastMessageAt;
 
                     return (
                       <button
                         key={channel.id}
-                        className="w-full flex items-center gap-2.5 px-2 py-2 rounded-md hover-elevate text-left"
+                        className="w-full flex items-start gap-2.5 px-2 py-2 rounded-md hover-elevate text-left"
                         onClick={() => handleOpenChat(channel.id)}
                         data-testid={`channel-row-${channel.id}`}
                       >
-                        <Avatar className="h-7 w-7 shrink-0">
+                        <Avatar className="h-7 w-7 shrink-0 mt-0.5">
                           <AvatarFallback className="text-table">
-                            {isDm ? initials : <Hash className="h-3 w-3" />}
+                            {isDm ? getDmInitials(channel) : <Hash className="h-3 w-3" />}
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
-                          <span className={`text-sm truncate block ${unread > 0 ? "font-semibold" : "font-medium"}`}>
-                            {isDm ? displayName : `#${displayName}`}
-                          </span>
-                          {channel.lastMessageAt && (
-                            <span className="text-table text-muted-foreground">
-                              {formatDistanceToNow(new Date(channel.lastMessageAt), { addSuffix: true })}
+                          <div className="flex items-baseline gap-1.5 min-w-0">
+                            <span className={`text-sm truncate ${unread > 0 ? "font-semibold" : "font-medium"}`}>
+                              {displayName}
                             </span>
+                            {when && (
+                              <span className="text-table text-muted-foreground ml-auto shrink-0">
+                                {formatDistanceToNow(new Date(when), { addSuffix: true })}
+                              </span>
+                            )}
+                          </div>
+                          {latest ? (
+                            <p className="text-table text-muted-foreground truncate">
+                              {/* Who said it, only where it is not obvious: in a
+                                  DM the row is already their name. */}
+                              {!isDm && senderName ? `${senderName}: ` : ""}
+                              {stripMentionMarkup(latest.content || "")}
+                            </p>
+                          ) : (
+                            <p className="text-table text-muted-foreground/70 italic">No messages yet</p>
                           )}
                         </div>
                         {unread > 0 && (
                           <Badge
                             variant="destructive"
-                            className="shrink-0 text-data h-5 min-w-[1.25rem] flex items-center justify-center px-1"
+                            className="shrink-0 text-data h-5 min-w-[1.25rem] flex items-center justify-center px-1 mt-0.5"
                           >
                             {unread > 99 ? "99+" : unread}
                           </Badge>
@@ -342,7 +393,11 @@ export function MessagesDropdown() {
                   messages.slice(-20).map(msg => {
                     const isOwn = msg.userId === user?.id;
                     const sender = allUsers.find(u => u.id === msg.userId);
-                    const senderName = sender ? resolveDisplayName(sender) : "Unknown";
+                    const senderName = sender
+                      ? resolveDisplayName(sender)
+                      : [msg.userFirstName, msg.userLastName].filter(Boolean).join(" ") ||
+                        msg.userEmail ||
+                        "Unknown";
 
                     return (
                       <div
@@ -352,7 +407,11 @@ export function MessagesDropdown() {
                         {!isOwn && (
                           <Avatar className="h-6 w-6 shrink-0 mt-0.5">
                             <AvatarFallback className="text-data">
-                              {getInitials(sender?.firstName, sender?.lastName, sender?.email)}
+                              {getInitials(
+                                sender?.firstName ?? msg.userFirstName,
+                                sender?.lastName ?? msg.userLastName,
+                                sender?.email ?? msg.userEmail,
+                              )}
                             </AvatarFallback>
                           </Avatar>
                         )}
@@ -384,17 +443,35 @@ export function MessagesDropdown() {
             </ScrollArea>
 
             <div className="p-2 border-t">
-              <form onSubmit={handleSend} className="flex gap-1.5">
-                <Input
+              {/* A single-line <input> scrolled sideways as you typed, so a
+                  sentence you were still writing slid out of view to the left.
+                  The composer grows from one line to four and then scrolls,
+                  which is what the full Messages page already does — via the
+                  shared primitive rather than another scrollHeight handler.
+                  `items-end` keeps Send on the bottom line as the box grows. */}
+              <form onSubmit={handleSend} className="flex gap-1.5 items-end">
+                <AutoTextarea
                   value={messageText}
                   onChange={e => setMessageText(e.target.value)}
+                  onKeyDown={e => {
+                    // Enter sends, Shift+Enter starts a new line. Without this a
+                    // textarea swallows Enter as a newline and the form — whose
+                    // only submit path is this button — never fires.
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSend(e as unknown as React.FormEvent);
+                    }
+                  }}
+                  minRows={1}
+                  maxRows={4}
                   placeholder="Type a message..."
-                  className="h-8 text-sm flex-1"
+                  className="text-sm flex-1 min-w-0 py-1.5 leading-5"
                   data-testid="input-message"
                 />
                 <Button
                   type="submit"
                   size="icon"
+                  className="flex-shrink-0"
                   disabled={!messageText.trim() || sendMut.isPending}
                   data-testid="button-send"
                 >

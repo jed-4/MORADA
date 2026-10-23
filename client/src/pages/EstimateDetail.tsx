@@ -1,10 +1,34 @@
 import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState, useEffect, useMemo } from "react";
+import { useCallback, useState, useEffect, useMemo, useRef } from "react";
+import { defaultStatusKey } from "@/lib/statusChip";
+import { useCommitOnDismiss } from "@/hooks/useCommitOnDismiss";
+
+/**
+ * What the group dialog holds when it isn't editing anything.
+ *
+ * Every close resets to THIS, explicitly. `groupForm.reset()` with no argument
+ * restores react-hook-form's current defaults — and opening "Edit Group" calls
+ * reset(values), which replaces those defaults with the group being edited. So
+ * after editing Kitchen, "Add Group" and "Add Subgroup" opened pre-filled with
+ * "Kitchen". Harmless while clicking outside discarded; once it commits, typing
+ * only a description into Add Group and clicking away created a second Kitchen.
+ */
+const BLANK_GROUP_FORM = {
+  name: "",
+  description: "",
+  order: 0,
+  isCollapsed: false,
+  defaultCostCode: undefined,
+  defaultCostCategoryId: undefined,
+} as const;
 import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import {
+  formulaToDisplay, displayToFormula, evaluateQuantityFormula, isPlainNumber,
+} from "@shared/quantityFormula";
 import { ToastAction } from "@/components/ui/toast";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -65,7 +89,7 @@ import {
   ExternalLink,
   Archive
 } from "lucide-react";
-import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection } from "@shared/schema";
+import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory } from "@shared/schema";
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary } from "@shared/pricing";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -172,6 +196,14 @@ interface EstimateDetailParams {
 // already totals all of them and they were a third of the grid's width. Every
 // one is a tick away in the column picker, and saved layouts are untouched;
 // this only changes where a new company begins.
+/**
+ * What the estimate page says when you reach for something the contract has
+ * frozen. It names the rule and the way around it, because "cannot be
+ * modified" told an estimator neither.
+ */
+const LOCKED_EDIT_HINT =
+  "This estimate is a contract, so its scope and prices are fixed. Raise a variation to change the work.";
+
 const DEFAULT_COLUMNS: ColumnConfig[] = [
   // Item leads. The leftmost column is the most valuable space on the row and
   // it was holding a cost code that is often blank; the thing that identifies
@@ -434,6 +466,20 @@ export default function EstimateDetail() {
   // Inline editing state for table cells
   const [editingCell, setEditingCell] = useState<{ itemId: string; field: string } | null>(null);
   const [editingValue, setEditingValue] = useState<any>("");
+  /**
+   * How the open editor was entered, which is what decides where the caret
+   * goes once it mounts.
+   *
+   * "replace" — opened by click, Enter or F2. The cell still holds its old
+   * value, so select all of it and let the first keystroke replace it, the way
+   * a spreadsheet does.
+   *
+   * "append" — opened by typing. That first keystroke has already been seeded
+   * into the value, so selecting it would let the NEXT keystroke eat it. This
+   * is what made tabbing across a row and typing swallow the first digit and
+   * leave the old number highlighted.
+   */
+  const editorEntryRef = useRef<"replace" | "append">("replace");
   // Tracks a newly-created inline item that should auto-open name edit
   const pendingAutoFocusItemId = React.useRef<string | null>(null);
   // Set to true by handleInlineAddItem so the mutation-level onSuccess knows
@@ -477,6 +523,8 @@ export default function EstimateDetail() {
   
   // Group action handlers
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  /** The group whose description is open in the rich-text editor, and the draft. */
+  const [editingGroupDescription, setEditingGroupDescription] = useState<{ groupId: string; value: string } | null>(null);
   const [parentGroupForNewSubgroup, setParentGroupForNewSubgroup] = useState<string | null>(null);
   const [preselectedGroupId, setPreselectedGroupId] = useState<string | null>(null);
 
@@ -590,6 +638,57 @@ export default function EstimateDetail() {
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
+  /* Take-off measurements are project-wide, so any estimate or revision in the
+     project can build a quantity on them. Read-only here: the numbers are the
+     take-off's, and this page only references them. */
+  const { data: takeoffMeasurements = [] } = useQuery<TakeoffMeasurement[]>({
+    queryKey: ["/api/projects", projectId, "takeoff/measurements"],
+    enabled: !!projectId,
+  });
+  const { data: takeoffCategories = [] } = useQuery<TakeoffCategory[]>({
+    queryKey: ["/api/projects", projectId, "takeoff/categories"],
+    enabled: !!projectId,
+  });
+
+  /* A formula is stored by id and shown by name. These three indexes are the
+     translation both ways, plus what each measurement currently comes to. */
+  const takeoffNames = useMemo(
+    () => new Map(takeoffMeasurements.map((m) => [m.id, m.name] as const)),
+    [takeoffMeasurements],
+  );
+  const takeoffByName = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const m of takeoffMeasurements) {
+      if (!map.has(m.name)) map.set(m.name, []);
+      map.get(m.name)!.push(m.id);
+    }
+    return map;
+  }, [takeoffMeasurements]);
+  const takeoffQuantities = useMemo(
+    () => new Map(takeoffMeasurements.map((m) => [m.id, Number(m.quantity) || 0] as const)),
+    [takeoffMeasurements],
+  );
+  /* Which item a name was picked from, so two measurements sharing a name still
+     resolve to the one that was actually chosen from the list. */
+  const pickedTakeoffRef = useRef<Map<string, string>>(new Map());
+
+  const quantityPreview = useCallback(
+    (text: string): { text: string; error?: string } => {
+      const trimmed = (text ?? "").trim();
+      if (!trimmed || isPlainNumber(trimmed)) return { text: "" };
+      // Mid-reference — "{Wall ti" — is not an error, it is someone typing.
+      const lastOpen = trimmed.lastIndexOf("{");
+      if (lastOpen >= 0 && !trimmed.slice(lastOpen).includes("}")) return { text: "" };
+      const converted = displayToFormula(trimmed, takeoffByName, pickedTakeoffRef.current);
+      if (!converted.ok) return { text: "", error: converted.error };
+      const result = evaluateQuantityFormula(converted.formula, takeoffQuantities);
+      return result.ok
+        ? { text: String(result.value) }
+        : { text: "", error: result.error };
+    },
+    [takeoffByName, takeoffQuantities],
+  );
+
   const { data: project } = useQuery<Project>({
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
@@ -652,6 +751,10 @@ export default function EstimateDetail() {
   });
 
   const getRevLabel = (v: number) => "Rev " + String.fromCharCode(64 + v);
+  const latestRevisionNumber = estimateVersions.reduce(
+    (max, v) => Math.max(max, v.version ?? 1),
+    1,
+  );
 
   // Fetch PO links for estimate items (which items have linked purchase orders)
   interface POLink {
@@ -742,16 +845,38 @@ export default function EstimateDetail() {
           group: item.groupName || item.parentGroupName || "",
           description: item.description || "",
           unitType: item.unit || "ea",
-          quantity: item.quantity ?? 1,
+          // The quantity the template shows, not 1. A template line with no
+          // quantity displays as 0 in the template grid, and applying used to
+          // turn it into 1 — so a template of placeholder lines arrived with
+          // every line at 1 (#8). An estimate line can't hold a blank quantity
+          // (the column is NOT NULL), so blank lands as the 0 you saw.
+          quantity: item.quantity ?? 0,
           unitCostExTax: (item.unitPrice ?? 0) / 100, // template stores in cents
           markupPercent: item.markup ?? 0,
           allowance: item.allowance || "None",
           wastagePercent: item.wastagePercent ?? 0,
           type: item.type || "Material",
           costCode: item.costCodeTitle || "",
+          // Carried from the template (#18). A line written before templates
+          // stored these applies as it always did: visible, shown as a price.
+          proposalVisible: item.proposalVisible ?? true,
+          shownAs: item.shownAs || "price",
         }));
       if (lineItems.length === 0) throw new Error("This template has no line items to import.");
-      return await apiRequest(`/api/estimates/${effectiveEstimateId}/items/import`, "POST", { items: lineItems });
+      // The template's group rows carry what a line can't: the group's
+      // description and its default cost code. The import route only ever built
+      // groups from the names on lines, so neither reached the estimate.
+      const groupDetails = templateData
+        .filter((g: any) => g.isGroup && g.name)
+        .map((g: any) => ({
+          name: g.name,
+          description: g.description || null,
+          defaultCostCode: g.costCodeId || null,
+        }));
+      return await apiRequest(`/api/estimates/${effectiveEstimateId}/items/import`, "POST", {
+        items: lineItems,
+        groups: groupDetails,
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
@@ -1157,7 +1282,7 @@ export default function EstimateDetail() {
 
   // Mutation for updating individual group properties (including parentGroupId)
   const updateGroupMutation = useMutation({
-    mutationFn: async ({ groupId, updates }: { groupId: string; updates: { parentGroupId?: string | null; order?: number; status?: string; proposalVisible?: boolean } }) => {
+    mutationFn: async ({ groupId, updates }: { groupId: string; updates: { parentGroupId?: string | null; order?: number; status?: string; proposalVisible?: boolean; description?: string | null } }) => {
       return apiRequest(`/api/estimate-groups/${groupId}`, "PATCH", updates);
     },
     onMutate: async ({ groupId, updates }) => {
@@ -1239,7 +1364,7 @@ export default function EstimateDetail() {
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
       setIsAddGroupOpen(false);
       setEditingGroupId(null);
-      groupForm.reset();
+      groupForm.reset(BLANK_GROUP_FORM);
       toast({ title: "Group updated successfully." });
     },
     onError: (error: any) => {
@@ -2035,6 +2160,40 @@ export default function EstimateDetail() {
     },
   });
 
+  /**
+   * Cost codes have their own writer because they are the one field that stays
+   * editable on a CONTRACTED estimate — see the route for why. Going through
+   * updateItemMutation would hit the locked-estimate guard and 409.
+   */
+  const costCodeMutation = useMutation({
+    mutationFn: async ({ itemIds, costCode }: { itemIds: string[]; costCode: string | null }) => {
+      return await apiRequest(`/api/estimates/${effectiveEstimateId}/items/cost-code`, "PATCH", { itemIds, costCode });
+    },
+    onMutate: async ({ itemIds, costCode }) => {
+      await queryClient.cancelQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+      const previousItems = queryClient.getQueryData<EstimateItem[]>(["/api/estimates", effectiveEstimateId, "items"]);
+      const ids = new Set(itemIds);
+      queryClient.setQueryData<EstimateItem[]>(
+        ["/api/estimates", effectiveEstimateId, "items"],
+        (old) => old?.map((i) => (ids.has(i.id) ? { ...i, costCode: costCode ?? null } as EstimateItem : i)),
+      );
+      return { previousItems };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+    },
+    onError: (error: any, _vars, context: any) => {
+      if (context?.previousItems) {
+        queryClient.setQueryData(["/api/estimates", effectiveEstimateId, "items"], context.previousItems);
+      }
+      toast({
+        title: "Couldn't set the cost code",
+        description: error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const bulkMarkupMutation = useMutation({
     mutationFn: async ({ itemIds, markupPercent }: { itemIds: string[]; markupPercent: number }) => {
       return await apiRequest(`/api/estimates/${effectiveEstimateId}/items/bulk-markup`, "PATCH", { itemIds, markupPercent });
@@ -2135,7 +2294,7 @@ export default function EstimateDetail() {
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
       setIsAddGroupOpen(false);
-      groupForm.reset();
+      groupForm.reset(BLANK_GROUP_FORM);
       toast({
         title: "Success",
         description: "Estimate group added successfully.",
@@ -2459,6 +2618,13 @@ export default function EstimateDetail() {
       // po-links on every keystroke commit — pure churn.
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+      // Linking a line to a take-off item (or unlinking it) changes the
+      // "used by" note the take-off list shows against that measurement.
+      if (projectId) {
+        queryClient.invalidateQueries({
+          queryKey: ["/api/projects", projectId, "takeoff/measurement-usage"],
+        });
+      }
     },
     onError: (error: any, variables, context) => {
       // Rollback to previous value on error
@@ -2485,9 +2651,8 @@ export default function EstimateDetail() {
   const handleNameEdit = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Cannot Edit",
-        description: "This estimate is locked and cannot be modified.",
-        variant: "destructive",
+        title: "Locked by the contract",
+        description: LOCKED_EDIT_HINT,
       });
       return;
     }
@@ -2602,9 +2767,8 @@ export default function EstimateDetail() {
   const handleMarkupEdit = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Cannot Edit",
-        description: "This estimate is locked and cannot be modified.",
-        variant: "destructive",
+        title: "Locked by the contract",
+        description: LOCKED_EDIT_HINT,
       });
       return;
     }
@@ -2667,15 +2831,19 @@ export default function EstimateDetail() {
 
   // Handlers for inline cell editing
   const handleCellEdit = (item: EstimateItem, field: string) => {
+    // Callers that seed a keystroke flip this straight after.
+    editorEntryRef.current = "replace";
     // Wherever you click is where the keyboard now is, so arrows carry on from
     // there. Set before the lock check: a locked estimate is still navigable.
     setActiveCell({ itemId: item.id, field });
 
-    if (estimate?.isLocked) {
+    // The cost code is the exception: it says which bucket a line reports under,
+    // not what it costs, so it stays editable once the estimate is a contract.
+    // Everything that moves money stays locked. See the /items/cost-code route.
+    if (estimate?.isLocked && field !== "costCode") {
       toast({
-        title: "Cannot Edit",
-        description: "This estimate is locked and cannot be modified.",
-        variant: "destructive",
+        title: "Locked by the contract",
+        description: LOCKED_EDIT_HINT,
       });
       return;
     }
@@ -2684,13 +2852,26 @@ export default function EstimateDetail() {
     
     // Set initial value based on field type
     switch (field) {
-      case 'quantity':
+      case 'quantity': {
+        // A take-off-backed quantity opens as its formula, in words — editing
+        // the number it produced would only throw the link away.
+        const formula = (item as any).quantityFormula as string | null | undefined;
+        if (formula) {
+          setEditingValue(formulaToDisplay(formula, takeoffNames));
+          break;
+        }
         // Preserve up to 4 decimals so editing a small fractional qty (e.g.
         // 0.0065) doesn't pre-fill a rounded "0.01" and silently corrupt it.
         setEditingValue(parseFloat(item.quantity.toFixed(4)).toString());
         break;
+      }
       case 'unitCostExTax':
         setEditingValue(parseFloat(item.unitCostExTax.toFixed(2)).toString());
+        break;
+      case 'builderCost':
+        // Only ever reached on a flat line (see the cell): the amount IS the
+        // line, so it opens with the amount rather than a derived figure.
+        setEditingValue(parseFloat(calculatePricingValues(item).builderCost.toFixed(2)).toString());
         break;
       case 'unitCostIncTax':
         const unitCostIncTax = calculatePricingValues(item).unitCostIncTax;
@@ -2730,12 +2911,53 @@ export default function EstimateDetail() {
   const handleCellSave = (item: EstimateItem, field: string) => {
     if (!editingCell) return;
     
+    // A cell left blank is a cell nobody filled in — the normal case being a
+    // line just added, whose cells are all empty until you reach them. Close it
+    // quietly and keep the stored value: there is nothing to save, and nothing
+    // worth a destructive toast. Only fields that reject blank get this; a
+    // description or note is legitimately cleared to empty.
+    const rejectsBlank = field === 'quantity' || field === 'unitCostExTax'
+      || field === 'unitCostIncTax' || field === 'markupPercent' || field === 'markup'
+      || field === 'builderCost' || field === 'name';
+    if (rejectsBlank && String(editingValue ?? "").trim() === "") {
+      setEditingCell(null);
+      return;
+    }
+
+    // A quantity that isn't a plain number is an expression over the take-off.
+    // It is checked here for a straight answer, then sent as the formula — the
+    // server evaluates it again and stores both it and what it came to.
+    if (field === 'quantity' && !isPlainNumber(String(editingValue ?? ""))) {
+      const text = String(editingValue ?? "").trim();
+      const converted = displayToFormula(text, takeoffByName, pickedTakeoffRef.current);
+      if (!converted.ok) {
+        toast({ title: "Can't read that quantity", description: converted.error, variant: "destructive" });
+        return;
+      }
+      const preview = evaluateQuantityFormula(converted.formula, takeoffQuantities);
+      if (!preview.ok) {
+        toast({ title: "Can't work that quantity out", description: preview.error, variant: "destructive" });
+        return;
+      }
+      if (converted.formula === ((item as any).quantityFormula ?? null)) {
+        setEditingCell(null);
+        return;
+      }
+      updateItemMutation.mutate({
+        itemId: item.id,
+        data: { quantityFormula: converted.formula } as any,
+      });
+      setEditingCell(null);
+      return;
+    }
+
     // Validate based on field type
-    if (field === 'quantity' || field === 'unitCostExTax' || field === 'unitCostIncTax' || field === 'markupPercent' || field === 'markup') {
+    if (field === 'quantity' || field === 'unitCostExTax' || field === 'unitCostIncTax' || field === 'markupPercent' || field === 'markup' || field === 'builderCost') {
       const numValue = parseFloat(editingValue);
       // Quantity and unit costs may be NEGATIVE (deduction / credit lines) — they
       // net correctly against positive lines. Markup stays non-negative.
-      const allowNegative = field === 'quantity' || field === 'unitCostExTax' || field === 'unitCostIncTax';
+      const allowNegative = field === 'quantity' || field === 'unitCostExTax' || field === 'unitCostIncTax'
+        || field === 'builderCost';
       if (isNaN(numValue) || (!allowNegative && numValue < 0)) {
         toast({
           title: "Invalid Value",
@@ -2782,24 +3004,35 @@ export default function EstimateDetail() {
         return;
       }
     } else if (field === 'unitCostIncTax') {
-      // User entered inc-tax value, back-calculate to ex-tax
+      // Save the inc-GST price exactly as typed. This used to back-calculate
+      // ex-GST and round it to the cent, and no cent value of ex reproduces one
+      // inc price in eleven — typing $60 stored 54.55 and showed $60.01
+      // everywhere (#11). The server remembers the typed price, derives ex-GST
+      // from it, and prices the line from what was typed.
       const incTaxValue = parseFloat(editingValue);
-      const taxRate = estimate?.taxRate ?? 10;
-      
-      // Back-calculate: unitCostExTax = unitCostIncTax / (1 + taxRate/100), rounded to 2dp
-      // (matches shared/pricing.ts 2dp policy — see computeEstimateItemPrice)
-      const calculatedExTax = Math.round(incTaxValue / (1 + taxRate / 100) * 100) / 100;
-      
-      // Check if the calculated ex-tax value is different from current
+
       const currentIncTax = calculatePricingValues(item).unitCostIncTax;
       if (Math.abs(incTaxValue - currentIncTax) < 0.0005) {
         setEditingCell(null);
         return;
       }
-      
-      // Save the back-calculated ex-tax value (rounded to 2dp)
-      valueToSave = calculatedExTax;
-      fieldToUpdate = 'unitCostExTax'; // Update the ex-tax field instead
+
+      valueToSave = incTaxValue;
+      fieldToUpdate = 'unitCostIncTax';
+    } else if (field === 'builderCost') {
+      /* A flat line — a lump sum with no unit cost, which is how an imported
+         "Site Clean $454.55" arrives. Its amount lives in priceIncTax and was
+         unreachable from the grid: qty and unit cost are 0 on such a line, and
+         typing in either of them changed nothing at all. Typing here writes the
+         amount, and 0 zeroes the line. */
+      const exTax = parseFloat(editingValue);
+      const rate = estimate?.taxRate ?? 10;
+      valueToSave = round2(exTax * (1 + rate / 100));
+      fieldToUpdate = 'priceIncTax';
+      if (Math.abs(Number(valueToSave) - Number(item.priceIncTax ?? 0)) < 0.005) {
+        setEditingCell(null);
+        return;
+      }
     } else if (field === 'markupPercent' || field === 'markup') {
       // Save markup as number (supports decimals like 12.5%)
       const markup = parseFloat(editingValue);
@@ -2814,9 +3047,15 @@ export default function EstimateDetail() {
     } else if (field === 'quantity') {
       // Send actual value to backend (backend will multiply by 100)
       valueToSave = parseFloat(editingValue);
-      
-      // Check if value actually changed (compare actual to stored cents)
-      if (Math.abs(valueToSave - item.quantity) < 0.0001) {
+
+      // Check if value actually changed (compare actual to stored cents).
+      // A line that was on the take-off always saves, even at the same number:
+      // typing the figure by hand is how you take it OFF the take-off, and the
+      // server clears the formula on the way through.
+      if (
+        !(item as any).quantityFormula
+        && Math.abs(valueToSave - item.quantity) < 0.0001
+      ) {
         setEditingCell(null);
         return;
       }
@@ -2947,7 +3186,7 @@ export default function EstimateDetail() {
   const navigableColumns = (): string[] =>
     columns.filter(c => c.visible && INTERACTIVE_COLUMNS[c.id]).map(c => c.id);
 
-  const editableFields = ['name', 'quantity', 'unitType', 'unitCostExTax', 'markup', 'costCode', 'description'];
+  const editableFields = ['name', 'quantity', 'unitType', 'unitCostExTax', 'builderCost', 'markup', 'costCode', 'description'];
 
   /**
    * Every visible row, top to bottom, exactly as the grid draws it: ungrouped
@@ -3108,7 +3347,10 @@ export default function EstimateDetail() {
       attachmentUrl: "",
       requestForQuote: false,
       isSelection: false,
-      proposalVisible: true,
+      // A new line starts OFF the proposal: you choose what the client sees,
+      // rather than hunting down everything that shouldn't be there. The inline
+      // Add Line and the add-sub-item menu use the same default.
+      proposalVisible: false,
       shownAs: "price",
       order: 0,
       trackLabourHours: false,
@@ -3169,21 +3411,15 @@ export default function EstimateDetail() {
 
   const groupForm = useForm<z.infer<typeof addGroupFormSchema>>({
     resolver: zodResolver(addGroupFormSchema),
-    defaultValues: {
-      name: "",
-      description: "",
-      order: 0,
-      isCollapsed: false,
-    },
+    defaultValues: BLANK_GROUP_FORM,
   });
 
   // Handlers for adding items
   const handleAddItem = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Cannot Add Item",
-        description: "This estimate is locked and cannot be modified.",
-        variant: "destructive",
+        title: "Locked by the contract",
+        description: `New items can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`,
       });
       return;
     }
@@ -3214,9 +3450,8 @@ export default function EstimateDetail() {
   const handleAddGroup = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Cannot Add Group",
-        description: "This estimate is locked and cannot be modified.",
-        variant: "destructive",
+        title: "Locked by the contract",
+        description: `New sections can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`,
       });
       return;
     }
@@ -3446,8 +3681,79 @@ export default function EstimateDetail() {
     setIsAddGroupOpen(false);
     setParentGroupForNewSubgroup(null);
     setEditingGroupId(null);
-    groupForm.reset();
+    groupForm.reset(BLANK_GROUP_FORM);
   };
+
+  // ── Dismissing an edit dialog keeps the edit (#13) ─────────────────────────
+  // The group, item and description dialogs all wired Radix's onOpenChange(false)
+  // — which fires for a click outside and for the × as well as for Cancel — to
+  // their discard path, so clicking back onto the grid threw away what you had
+  // typed. See useCommitOnDismiss. formState.isDirty is read here, during render,
+  // because react-hook-form only computes the formState fields a render touched.
+  const groupFormDirty = groupForm.formState.isDirty;
+  const groupDialogDismiss = useCommitOnDismiss({
+    isDirty: () => groupFormDirty,
+    commit: () => groupForm.handleSubmit(handleSubmitGroup)(),
+    discard: handleCloseAddGroup,
+  });
+
+  const submitEditItem = (data: z.infer<typeof addItemFormSchema>) => {
+    if (!editingItemId) return;
+    updateItemMutation.mutate(
+      { itemId: editingItemId, data },
+      {
+        onSuccess: () => {
+          setIsEditDialogOpen(false);
+          setEditingItemId(null);
+        },
+      },
+    );
+  };
+  const editFormDirty = editForm.formState.isDirty;
+  const editItemDialogDismiss = useCommitOnDismiss({
+    isDirty: () => editFormDirty,
+    commit: () => editForm.handleSubmit(submitEditItem)(),
+    discard: () => {
+      setIsEditDialogOpen(false);
+      setEditingItemId(null);
+    },
+  });
+
+  const saveGroupDescription = () => {
+    if (!editingGroupDescription) return;
+    const { groupId, value } = editingGroupDescription;
+    const group = groups.find(g => g.id === groupId);
+    // Optimistic, so the dialog can close straight away.
+    if (group && (group.description ?? "") !== value) {
+      updateGroupMutation.mutate({ groupId, updates: { description: value } });
+    }
+    setEditingGroupDescription(null);
+  };
+  const groupDescriptionDialogDismiss = useCommitOnDismiss({
+    isDirty: () => {
+      if (!editingGroupDescription) return false;
+      const group = groups.find(g => g.id === editingGroupDescription.groupId);
+      return !!group && (group.description ?? "") !== editingGroupDescription.value;
+    },
+    commit: saveGroupDescription,
+    discard: () => setEditingGroupDescription(null),
+  });
+
+  const descriptionDialogDismiss = useCommitOnDismiss({
+    isDirty: () => {
+      if (editingCell?.field !== 'description') return false;
+      const item = items.find(i => i.id === editingCell.itemId);
+      return !!item && (editingValue ?? "") !== (item.description ?? "");
+    },
+    commit: () => {
+      const item = items.find(i => i.id === editingCell?.itemId);
+      if (item) handleCellSave(item, 'description');
+    },
+    discard: () => {
+      setEditingCell(null);
+      setEditingValue("");
+    },
+  });
 
   useEffect(() => {
     if (isAddGroupOpen && editingGroupId) {
@@ -3571,6 +3877,8 @@ export default function EstimateDetail() {
 
     const priced = computeEstimateItemPrice({
       unitCostExTax: item.unitCostExTax,
+      // A typed inc-GST price is authoritative — this is what the grid shows.
+      unitCostIncTax: (item as any).unitCostIncTax,
       quantity: item.quantity,
       markupPercent: item.markupPercent,
       projectMarkupPercent: estimate?.projectMarkupPercent, // ignored; kept for compat
@@ -3710,7 +4018,7 @@ export default function EstimateDetail() {
         attachmentUrl: "",
         requestForQuote: false,
         isSelection: false,
-        proposalVisible: true,
+        proposalVisible: false,
         trackLabourHours: false,
       });
     }
@@ -3728,6 +4036,7 @@ export default function EstimateDetail() {
           quantity: item.quantity,
           unitType: item.unitType || 'Unit',
           unitCostExTax: item.unitCostExTax,
+          unitCostIncTax: (item as any).unitCostIncTax ?? null,
           markupPercent: item.markupPercent || undefined,
           groupId: item.groupId || undefined,
           costCode: item.costCode || '',
@@ -3962,14 +4271,16 @@ export default function EstimateDetail() {
       type: 'Material',
       quantity: 0,
       unitType: 'Unit',
-      status: 'incomplete',
+      // The configured Field Settings default, not the column's "incomplete" —
+      // that was never a status, and rendered as a hardcoded "Todo" (#21).
+      status: defaultStatusKey(estimateItemStatusCategory?.options) ?? 'incomplete',
       unitCostExTax: 0,
       taxAmount: 0,
       priceIncTax: 0,
       allowance: 'None',
       allowanceStatus: 'pending',
       wastagePercent: 0,
-      proposalVisible: true,
+      proposalVisible: false,
       requestForQuote: false,
       isSelection: false,
       trackLabourHours: false,
@@ -4308,12 +4619,38 @@ export default function EstimateDetail() {
   }, [editingCell, activeCell]);
 
   /**
+   * Every cell editor focuses through here, so click-entry and type-entry end
+   * in the same predictable place instead of each input deciding for itself.
+   */
+  const handleEditorFocus = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    // Seeded by a keystroke: leave the caret where the browser put it, after
+    // the character we just wrote. Selecting here is what ate it.
+    if (editorEntryRef.current === "append") return;
+    e.target.select();
+  };
+
+  /**
    * Keys handled while a cell is selected but NOT being edited. Once an editor
    * is open it owns the keyboard and handleCellKeyDown takes over.
    */
   const handleGridKeyDown = (e: React.KeyboardEvent) => {
-    if (!activeCell || editingCell) return;
+    if (!activeCell) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (editingCell) {
+      // An editor is open but the browser has not moved focus into its input
+      // yet. On a grid this size the render that mounts it can outlast a fast
+      // typist's next keystroke, and those characters landed here and were
+      // dropped — the "first letter or two go missing" after clicking a cell.
+      // e.target is the grid container only while focus is still outside the
+      // editor; once the input has it, the event is the input's and merely
+      // bubbles through here, so this cannot double up.
+      if (e.target === e.currentTarget && e.key.length === 1) {
+        e.preventDefault();
+        setEditingValue((prev: any) => `${prev ?? ""}${e.key}`);
+      }
+      return;
+    }
 
     const arrows: Record<string, 'up' | 'down' | 'left' | 'right'> = {
       ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
@@ -4359,6 +4696,7 @@ export default function EstimateDetail() {
           e.preventDefault();
           handleCellEdit(item, activeCell.field);
           setEditingValue(e.key);
+          editorEntryRef.current = "append";
         }
       }
     }
@@ -4371,15 +4709,23 @@ export default function EstimateDetail() {
   // close over when they lived in this file.
   const gridCtx: EstimateGridCtx = {
     editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell,
-    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handlePriceListSelect,
+    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect,
     estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     calculatePricingValues, formatCurrency, getSubItems,
     selectedItems, handleToggleSelection, collapsedItems, handleToggleItemCollapse,
     dropTarget, activeId,
-    updateItemMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
+    updateItemMutation, costCodeMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
     form, setEditingItemId, setIsEditDialogOpen, setIsAddItemOpen,
     setItemToDelete, setIsDeleteDialogOpen, setLocation, toast,
+    takeoff: {
+      measurements: takeoffMeasurements,
+      categories: takeoffCategories,
+      names: takeoffNames,
+      preview: quantityPreview,
+      onPick: (name, id) => pickedTakeoffRef.current.set(name, id),
+      onAddInTakeoff: () => setEstimateTab('takeoff'),
+    },
   };
 
   const renderItemWithSubItems = (
@@ -4584,6 +4930,27 @@ export default function EstimateDetail() {
             <ArrowLeft className="w-3 h-3" />
           </Button>
           {estimate && <span className="flex-shrink-0">{getStatusBadge(estimate)}</span>}
+          {/* Which revision this is. Only shown once more than one exists —
+              on a single-revision estimate "Rev A" is noise. The case that
+              matters is being sat on an old revision without noticing, so the
+              superseded ones are marked rather than just the newest. */}
+          {estimate && estimateVersions.length > 1 && (
+            <Badge
+              variant="outline"
+              className="h-[18px] px-1.5 text-label flex-shrink-0 font-medium"
+              title={
+                estimate.version === latestRevisionNumber
+                  ? "Latest revision"
+                  : `Superseded — Rev ${String.fromCharCode(64 + latestRevisionNumber)} is the latest`
+              }
+              data-testid="badge-revision"
+            >
+              {getRevLabel(estimate.version)}
+              {estimate.version !== latestRevisionNumber && (
+                <span className="ml-1 text-muted-foreground">· superseded</span>
+              )}
+            </Badge>
+          )}
         </div>
 
         {/* Right: Notes + Collapse summary + Options popover */}
@@ -5482,6 +5849,10 @@ export default function EstimateDetail() {
                                     setIsDeleteGroupDialogOpen(true);
                                   }}
                                   onEditGroup={handleEditGroup}
+                                  onEditGroupDescription={(groupId) => {
+                                    const group = groups.find(g => g.id === groupId);
+                                    setEditingGroupDescription({ groupId, value: group?.description ?? "" });
+                                  }}
                                   onDuplicateGroup={handleDuplicateGroup}
                                   onCopyGroup={handleCopyGroup}
                                   onAddSubgroup={handleAddSubgroup}
@@ -5821,7 +6192,15 @@ export default function EstimateDetail() {
                             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
                             <FormattedNumberInput
                               value={field.value ?? 0}
-                              onChange={field.onChange}
+                              onChange={(v) => {
+                                // An ex-GST cost typed here is authoritative, so a remembered
+                                // inc-GST price no longer describes the line. Only on a real change:
+                                // this input can report its own value back without an edit.
+                                if (Math.abs((Number(v) || 0) - (Number(field.value) || 0)) > 0.0001) {
+                                  form.setValue("unitCostIncTax" as any, null, { shouldDirty: true });
+                                }
+                                field.onChange(v);
+                              }}
                               isMonetary
                               placeholder="0.00"
                               className="pl-6"
@@ -5852,14 +6231,24 @@ export default function EstimateDetail() {
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm z-10">$</span>
                       <FormattedNumberInput
                         value={(() => {
+                          // The typed inc-GST price when there is one; otherwise ex × (1 + GST).
+                          const typed = form.watch("unitCostIncTax" as any) as number | null | undefined;
+                          if (typed != null && typed !== 0) return typed;
                           const unitCost = form.watch("unitCostExTax") || 0;
                           const taxRate = estimate?.taxRate ?? 10;
                           return Math.round(unitCost * (1 + taxRate / 100) * 100) / 100;
                         })()}
                         onChange={(incTax) => {
+                          // Remember the price as typed. Converting it to ex-GST and rounding to
+                          // the cent — what this did — can't represent one inc price in eleven,
+                          // so $60 became $60.01 (#11). The server derives ex-GST from it.
                           const taxRate = estimate?.taxRate ?? 10;
-                          const exTax = Math.round(incTax / (1 + taxRate / 100) * 100) / 100;
-                          form.setValue("unitCostExTax", exTax);
+                          const typed = Number(incTax) || 0;
+                          const current = (form.getValues("unitCostIncTax" as any) as number | null | undefined)
+                            ?? Math.round((Number(form.getValues("unitCostExTax")) || 0) * (1 + taxRate / 100) * 100) / 100;
+                          if (Math.abs(typed - current) < 0.005) return;
+                          form.setValue("unitCostIncTax" as any, typed || null, { shouldDirty: true });
+                          form.setValue("unitCostExTax", typed / (1 + taxRate / 100), { shouldDirty: true });
                         }}
                         isMonetary
                         placeholder="0.00"
@@ -6065,7 +6454,7 @@ export default function EstimateDetail() {
                 const unitCost = form.watch("unitCostExTax") || 0;
                 const markup = form.watch("markupPercent") || 0;
                 const taxRate = estimate?.taxRate ?? 10;
-                const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
+                const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: form.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                 const round2 = (n: number) => Math.round(n * 100) / 100;
                 const fmt = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
                 return (
@@ -6110,28 +6499,13 @@ export default function EstimateDetail() {
         if (!editingItem) return null;
         
         return (
-          <Dialog open={isEditDialogOpen} onOpenChange={(open) => {
-            setIsEditDialogOpen(open);
-            if (!open) {
-              setEditingItemId(null);
-            }
-          }}>
-            <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col rounded-xl p-0">
+          <Dialog open={isEditDialogOpen} onOpenChange={editItemDialogDismiss.onOpenChange}>
+            <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col rounded-xl p-0" {...editItemDialogDismiss.contentProps}>
               <DialogHeader className="px-6 pt-6 pb-4 border-b shrink-0">
                 <DialogTitle>Edit Estimate Item</DialogTitle>
               </DialogHeader>
               <Form {...editForm}>
-                <form onSubmit={editForm.handleSubmit((data) => {
-                  updateItemMutation.mutate(
-                    { itemId: editingItem.id, data },
-                    {
-                      onSuccess: () => {
-                        setIsEditDialogOpen(false);
-                        setEditingItemId(null);
-                      }
-                    }
-                  );
-                })} className="flex flex-col flex-1 overflow-hidden">
+                <form onSubmit={editForm.handleSubmit(submitEditItem)} className="flex flex-col flex-1 overflow-hidden">
                   <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
                   <FormField
                     control={editForm.control}
@@ -6411,7 +6785,15 @@ export default function EstimateDetail() {
                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
                                 <FormattedNumberInput
                                   value={field.value ?? 0}
-                                  onChange={field.onChange}
+                                  onChange={(v) => {
+                                    // An ex-GST cost typed here is authoritative, so a remembered
+                                    // inc-GST price no longer describes the line. Only on a real change:
+                                    // this input can report its own value back without an edit.
+                                    if (Math.abs((Number(v) || 0) - (Number(field.value) || 0)) > 0.0001) {
+                                      editForm.setValue("unitCostIncTax" as any, null, { shouldDirty: true });
+                                    }
+                                    field.onChange(v);
+                                  }}
                                   isMonetary
                                   placeholder="0.00"
                                   className="pl-6"
@@ -6430,7 +6812,11 @@ export default function EstimateDetail() {
                           ${(() => {
                             const unitCost = editForm.watch("unitCostExTax") || 0;
                             const taxRate = estimate?.taxRate ?? 10;
-                            const tax = Math.round(unitCost * taxRate / 100 * 100) / 100;
+                            // With a typed inc-GST price, GST is inc − ex so the two add up.
+                            const typed = editForm.watch("unitCostIncTax" as any) as number | null | undefined;
+                            const tax = typed
+                              ? Math.round((typed - Math.round(typed / (1 + taxRate / 100) * 100) / 100) * 100) / 100
+                              : Math.round(unitCost * taxRate / 100 * 100) / 100;
                             return tax.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                           })()}
                         </div>
@@ -6442,14 +6828,24 @@ export default function EstimateDetail() {
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm z-10">$</span>
                           <FormattedNumberInput
                             value={(() => {
+                              // The typed inc-GST price when there is one; otherwise ex × (1 + GST).
+                              const typed = editForm.watch("unitCostIncTax" as any) as number | null | undefined;
+                              if (typed != null && typed !== 0) return typed;
                               const unitCost = editForm.watch("unitCostExTax") || 0;
                               const taxRate = estimate?.taxRate ?? 10;
                               return Math.round(unitCost * (1 + taxRate / 100) * 100) / 100;
                             })()}
                             onChange={(incTax) => {
+                              // Remember the price as typed. Converting it to ex-GST and rounding to
+                              // the cent — what this did — can't represent one inc price in eleven,
+                              // so $60 became $60.01 (#11). The server derives ex-GST from it.
                               const taxRate = estimate?.taxRate ?? 10;
-                              const exTax = Math.round(incTax / (1 + taxRate / 100) * 100) / 100;
-                              editForm.setValue("unitCostExTax", exTax);
+                              const typed = Number(incTax) || 0;
+                              const current = (editForm.getValues("unitCostIncTax" as any) as number | null | undefined)
+                                ?? Math.round((Number(editForm.getValues("unitCostExTax")) || 0) * (1 + taxRate / 100) * 100) / 100;
+                              if (Math.abs(typed - current) < 0.005) return;
+                              editForm.setValue("unitCostIncTax" as any, typed || null, { shouldDirty: true });
+                              editForm.setValue("unitCostExTax", typed / (1 + taxRate / 100), { shouldDirty: true });
                             }}
                             isMonetary
                             placeholder="0.00"
@@ -6657,7 +7053,7 @@ export default function EstimateDetail() {
                     const markupRaw = editForm.watch("markupPercent");
                     const markup = markupRaw != null ? markupRaw : (editingItem?.markupPercent ?? estimate?.projectMarkupPercent ?? 0);
                     const taxRate = estimate?.taxRate ?? 10;
-                    const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
+                    const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                     const round2 = (n: number) => Math.round(n * 100) / 100;
                     const fmt = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
                     return (
@@ -6707,8 +7103,8 @@ export default function EstimateDetail() {
       })()}
 
       {/* Add Group Dialog */}
-      <Dialog open={isAddGroupOpen} onOpenChange={(open) => { if (!open) handleCloseAddGroup(); }}>
-        <DialogContent className="max-w-md rounded-xl">
+      <Dialog open={isAddGroupOpen} onOpenChange={groupDialogDismiss.onOpenChange}>
+        <DialogContent className="max-w-md rounded-xl" {...groupDialogDismiss.contentProps}>
           <DialogHeader>
             <DialogTitle>{editingGroupId ? 'Edit Group' : parentGroupForNewSubgroup ? 'Add Subgroup' : 'Add Estimate Group'}</DialogTitle>
           </DialogHeader>
@@ -6744,7 +7140,14 @@ export default function EstimateDetail() {
                   <FormItem>
                     <FormLabel>Description (Optional)</FormLabel>
                     <FormControl>
-                      <Textarea placeholder="Additional details about this group..." {...field} value={field.value || ""} data-testid="input-group-description" />
+                      {/* Rich text, matching the in-grid editor — both write the
+                          group's description, and the proposal prints it. */}
+                      <RichTextEditor
+                        content={field.value || ""}
+                        onChange={field.onChange}
+                        placeholder="Describe this stage of the work — this appears on the proposal..."
+                        data-testid="input-group-description"
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -6807,17 +7210,52 @@ export default function EstimateDetail() {
         </DialogContent>
       </Dialog>
 
+      {/* Group Description Editor Dialog — the text the proposal prints under
+          the group, so it is edited as rich text like line descriptions. */}
+      <Dialog
+        open={!!editingGroupDescription}
+        onOpenChange={groupDescriptionDialogDismiss.onOpenChange}
+      >
+        <DialogContent className="max-w-2xl rounded-xl" {...groupDescriptionDialogDismiss.contentProps}>
+          <DialogHeader>
+            <DialogTitle>
+              {(() => {
+                const group = groups.find(g => g.id === editingGroupDescription?.groupId);
+                return group ? `${group.name} — Description` : "Group Description";
+              })()}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="py-4">
+            <RichTextEditor
+              content={editingGroupDescription?.value ?? ""}
+              onChange={(html) =>
+                setEditingGroupDescription(prev => (prev ? { ...prev, value: html } : prev))
+              }
+              placeholder="Describe this stage of the work — this appears on the proposal..."
+              data-testid="richtext-edit-group-description"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setEditingGroupDescription(null)}
+              data-testid="button-cancel-group-description"
+            >
+              Cancel
+            </Button>
+            <Button onClick={saveGroupDescription} data-testid="button-save-group-description">
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Description Editor Dialog */}
       <Dialog 
         open={editingCell?.field === 'description'} 
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingCell(null);
-            setEditingValue("");
-          }
-        }}
+        onOpenChange={descriptionDialogDismiss.onOpenChange}
       >
-        <DialogContent className="max-w-2xl rounded-xl">
+        <DialogContent className="max-w-2xl rounded-xl" {...descriptionDialogDismiss.contentProps}>
           <DialogHeader>
             <DialogTitle>Edit Description</DialogTitle>
           </DialogHeader>
@@ -6874,7 +7312,16 @@ export default function EstimateDetail() {
       )}
 
       {/* Load from Template Dialog */}
-      <Dialog open={isTemplatePickerOpen} onOpenChange={(open) => { if (!open) { setIsTemplatePickerOpen(false); setTemplateSearch(""); } }}>
+      <Dialog
+        open={isTemplatePickerOpen}
+        onOpenChange={(open) => {
+          // Not while a template is going in: closing would hide the only sign
+          // that anything is happening, and the lines would appear later from
+          // nowhere.
+          if (!open && applyTemplateMutation.isPending) return;
+          if (!open) { setIsTemplatePickerOpen(false); setTemplateSearch(""); }
+        }}
+      >
         <DialogContent className="rounded-xl max-w-lg">
           <DialogHeader>
             <DialogTitle>Load from Template</DialogTitle>
@@ -6903,12 +7350,21 @@ export default function EstimateDetail() {
                 .map(template => {
                   const itemCount = ((template.templateData as any[]) || []).filter((i: any) => !i.isGroup).length;
                   const groupCount = ((template.templateData as any[]) || []).filter((i: any) => i.isGroup).length;
+                  // Applying is a long round trip for a big template, and the
+                  // picker used to show nothing while it ran — the screen looked
+                  // frozen (#17). The template being applied says so; the rest
+                  // dim, and every button stays disabled so it can't double-apply.
+                  const isApplyingThis = applyTemplateMutation.isPending && applyTemplateMutation.variables === template.id;
                   return (
                     <button
                       key={template.id}
-                      className="w-full text-left px-3 py-2.5 rounded-md hover-elevate border border-transparent hover:border-border transition-colors"
+                      className={`w-full text-left px-3 py-2.5 rounded-md hover-elevate border border-transparent hover:border-border transition-colors ${
+                        applyTemplateMutation.isPending && !isApplyingThis ? "opacity-50" : ""
+                      } ${isApplyingThis ? "border-border bg-muted/40" : ""}`}
                       onClick={() => applyTemplateMutation.mutate(template.id)}
                       disabled={applyTemplateMutation.isPending}
+                      aria-busy={isApplyingThis}
+                      data-testid={`button-apply-template-${template.id}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -6923,9 +7379,16 @@ export default function EstimateDetail() {
                               {template.category}
                             </span>
                           )}
-                          <span className="text-xs text-muted-foreground whitespace-nowrap">
-                            {groupCount > 0 && `${groupCount}g `}{itemCount} items
-                          </span>
+                          {isApplyingThis ? (
+                            <span className="flex items-center gap-1.5 text-xs font-medium whitespace-nowrap" data-testid="text-applying-template">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              Applying {itemCount} items…
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground whitespace-nowrap">
+                              {groupCount > 0 && `${groupCount}g `}{itemCount} items
+                            </span>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -7337,7 +7800,9 @@ export default function EstimateDetail() {
               unitOptions={(estimateItemUnitCategory?.options as any) || []}
               statusOptions={(estimateItemStatusCategory?.options as any) || []}
               taxRate={Number(estimate?.taxRate ?? 10)}
-              disabled={estimate?.isLocked}
+              // Not disabled on a contract any more: it drops to cost code
+              // only, which is the one field a locked estimate accepts.
+              lockedToCostCode={!!estimate?.isLocked}
               onComplete={() => setSelectedItems(new Set())}
             />
           )}

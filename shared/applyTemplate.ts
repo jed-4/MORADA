@@ -63,6 +63,9 @@ function imageUrlsOf(opt: any): string[] {
 
 function buildAttachments(opt: any, optionId: string, attachments: any[]): void {
   imageUrlsOf(opt).forEach((filePath: string, idx: number) => {
+    // The template's thumbnail crop for this image, when it has one. Absent
+    // keys keep an un-cropped image's row identical to before.
+    const crop = opt.imageCrops?.[filePath];
     attachments.push({
       optionId,
       fileName: filePath.split("/").pop() || "image.jpg",
@@ -72,6 +75,7 @@ function buildAttachments(opt: any, optionId: string, attachments: any[]): void 
       // actually is. A .png lands labelled image/jpeg.
       mimeType: "image/jpeg",
       sortOrder: idx,
+      ...(crop ? { thumbnailX: crop.x, thumbnailY: crop.y, thumbnailZoom: crop.zoom } : {}),
     });
   });
 }
@@ -90,6 +94,8 @@ function buildOption(opt: any, selectionId: string, optionId: string, sortOrder:
     quantity: opt.quantity ?? null,
     unitType: opt.unitType || null,
     markupPercent: opt.markupPercent ?? null,
+    // Only present when the library priced it; absent keeps older rows identical.
+    ...(opt.unitCharge != null ? { unitCharge: opt.unitCharge } : {}),
     totalCost: opt.totalCost ?? null,
     url: opt.url || null,
     visibleToClient: opt.visibleToClient ?? true,
@@ -199,6 +205,11 @@ export interface ProductSpec {
   category: string | null;
   subcategory: string | null;
   defaultUnitCost: number | null;
+  /** Whether defaultUnitCost includes GST. Absent/false on template-minted rows. */
+  gstInclusive?: boolean | null;
+  /** The library's own markup (% on cost) and charge per unit (cents inc GST). */
+  defaultMarkupPercent?: number | null;
+  defaultUnitCharge?: number | null;
   unitType: string | null;
   url: string | null;
   specifications: Record<string, any> | null;
@@ -209,6 +220,8 @@ export interface TemplateOptionUse {
   quantity: number | null;
   unitCostOverride: number | null;
   markupPercent: number | null;
+  /** The template's own client charge per unit (cents inc GST), if it set one. */
+  unitCharge?: number | null;
   totalCost: number | null;
   visibleToClient: boolean | null;
   gstInclusive: boolean | null;
@@ -230,8 +243,18 @@ export function optionFromRows(
   product: ProductSpec,
   use: TemplateOptionUse,
   imageUrls: string[],
+  imageCrops?: Record<string, { x: number; y: number; zoom: number }> | null,
 ): any {
   const orUndefined = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
+  // A template that neither overrides the cost nor sets its own markup is
+  // using the product as the library prices it — so the library's markup and
+  // charge come too, exactly as when the product is picked straight into a
+  // selection. Any template-level cost or markup wins and the charge is left
+  // to be derived from those.
+  const pricedByLibrary = use.unitCostOverride == null && use.markupPercent == null && use.unitCharge == null;
+  // The template's own charge wins; failing that, the library's when the
+  // template prices nothing itself.
+  const libraryCharge = use.unitCharge ?? (pricedByLibrary ? product.defaultUnitCharge ?? null : null);
   return {
     name: product.name,
     brand: orUndefined(product.brand),
@@ -250,11 +273,21 @@ export function optionFromRows(
     // product. Absent override = use the product's own default.
     unitCost: orUndefined(use.unitCostOverride ?? product.defaultUnitCost),
     quantity: orUndefined(use.quantity),
-    markupPercent: orUndefined(use.markupPercent),
-    totalCost: orUndefined(use.totalCost),
+    markupPercent: orUndefined(use.markupPercent ?? (pricedByLibrary ? product.defaultMarkupPercent ?? null : null)),
+    ...(libraryCharge != null ? { unitCharge: libraryCharge } : {}),
+    totalCost: libraryCharge != null
+      ? Math.round(libraryCharge * (use.quantity ?? 1))
+      : orUndefined(use.totalCost),
     visibleToClient: orUndefined(use.visibleToClient),
-    gstInclusive: orUndefined(use.gstInclusive),
+    // The GST basis belongs to whichever cost was used. A library product
+    // priced including GST, used at its own cost, must stay inc GST — reading
+    // it with the template row's (ex GST) flag would add GST twice.
+    gstInclusive:
+      use.unitCostOverride == null && product.defaultUnitCost != null && product.gstInclusive === true
+        ? true
+        : orUndefined(use.gstInclusive),
     sortOrder: orUndefined(use.sortOrder),
     imageUrls,
+    ...(imageCrops && Object.keys(imageCrops).length ? { imageCrops } : {}),
   };
 }

@@ -1,6 +1,23 @@
 import type { Request, Response, NextFunction } from "express";
 import { storage } from "../storage";
 import type { User } from "@shared/schema";
+import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
+import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
+import { isPublicProposalShareRoute } from "./publicProposalRoutes";
+import {
+  clientAllowanceEstimateIds,
+  isSiteDiaryClientVisible,
+  projectClientScheduleItem,
+  projectClientSiteDiaryEntry,
+  isInvoiceClientVisible,
+  isVariationClientVisible,
+  projectClientAllowance,
+  projectClientInvoice,
+  projectClientInvoiceItem,
+  projectClientInvoicePayments,
+  projectClientVariation,
+  projectClientVariationItems,
+} from "../clientProjections";
 
 /**
  * Client-session gate.
@@ -15,9 +32,10 @@ import type { User } from "@shared/schema";
  *      else 403s. Most project sub-resource routes have no permission check of
  *      their own, so this allow-list — not the routes — is what contains a
  *      client.
- *   2. Permission. Each rule names a permission key + action, checked against
- *      the role's persisted permissions, so a tick in Roles & Permissions is
- *      the single source of truth for what a client can see.
+ *   2. Permission. Each rule names a client portal key (portal.*, see
+ *      shared/clientPortalPermissions.ts) + action, checked against the
+ *      role's persisted permissions, so a tick in Roles & Permissions is the
+ *      single source of truth for what a client can see.
  *   3. Project scope. Project-scoped rules resolve the target project and
  *      reject anything outside the client's userProjectAccess grants. Without
  *      this a client could read any project in the builder's company, since
@@ -40,6 +58,27 @@ type PermissionAction =
 
 type ProjectResolver = (req: Request) => Promise<string | null>;
 
+/** Returned by a shaper to answer 404 instead of the route's body. */
+export const HIDE_FROM_CLIENT = Symbol("hideFromClient");
+
+/**
+ * Rewrites a successful JSON body into what the client may see. Runs AFTER the
+ * route handler, so the route stays client-agnostic and this file remains the
+ * one place that decides what a client session receives.
+ */
+type ResponseShaper = (
+  body: any,
+  req: Request,
+  user: User,
+  /**
+   * The gate-relative path ("/variations/:id/items"), captured when the gate
+   * ran. Shapers run inside the route's res.json, and by then Express has
+   * restored req.url to the full "/api/..." path — so req.path must NOT be
+   * read inside a shaper.
+   */
+  path: string,
+) => Promise<any | typeof HIDE_FROM_CLIENT>;
+
 interface AllowRule {
   methods: string[];
   pattern: RegExp;
@@ -47,6 +86,15 @@ interface AllowRule {
   permission?: [string, PermissionAction];
   /** Resolves the project this request targets; omit for non-project routes. */
   project?: ProjectResolver;
+  /** Extra resource-level check (e.g. channel membership). false → 403. */
+  check?: (req: Request, user: User) => Promise<boolean>;
+  /** Projects the response body for a client. Omitted = sent as-is. */
+  shape?: ResponseShaper;
+  /**
+   * Narrows the match beyond method + path (e.g. on the query string). A rule
+   * whose `when` is false is skipped and matching moves on to the next rule.
+   */
+  when?: (req: Request) => boolean;
 }
 
 // Paths are matched WITHOUT the /api prefix — this middleware is mounted with
@@ -123,6 +171,213 @@ const projectViaSiteDiaryEntry: ProjectResolver = async (req) => {
   return (entry as any)?.projectId ?? null;
 };
 
+// ── Resource checks ─────────────────────────────────────────────────────────
+
+/**
+ * /channels/:id/... — the client must be a MEMBER of the channel. The routes
+ * only check the channel is in the caller's company, so without this a client
+ * holding any channel id could post into an internal team channel.
+ */
+const isChannelMember = async (req: Request, user: User): Promise<boolean> => {
+  const m = req.path.match(/^\/channels\/([^/]+)/);
+  if (!m || !user.companyId) return false;
+  const channel = await storage.getChannel(m[1], user.companyId);
+  if (!channel) return false;
+  const members = await storage.getChannelMembers(m[1]);
+  return members.some((member) => member.userId === user.id);
+};
+
+/** /messages/:id/... — the message's channel, then the same membership test. */
+const isMessageChannelMember = async (req: Request, user: User): Promise<boolean> => {
+  const m = req.path.match(/^\/messages\/([^/]+)/);
+  if (!m || !user.companyId) return false;
+  const message = await storage.getMessage(m[1]);
+  if (!message) return false;
+  const channel = await storage.getChannel(message.channelId, user.companyId);
+  if (!channel) return false;
+  const members = await storage.getChannelMembers(message.channelId);
+  return members.some((member) => member.userId === user.id);
+};
+
+// ── Response shapers ────────────────────────────────────────────────────────
+
+const variationIdFromPath = (path: string) => path.match(/^\/variations\/([^/]+)/)?.[1] ?? null;
+const invoiceIdFromPath = (path: string) => path.match(/^\/client-invoices\/([^/]+)/)?.[1] ?? null;
+
+const shapeVariationList: ResponseShaper = async (body) =>
+  Array.isArray(body)
+    ? body
+        .filter(isVariationClientVisible)
+        .map((v: any) => ({ ...projectClientVariation(v), projectId: v.projectId }))
+    : HIDE_FROM_CLIENT;
+
+const shapeVariation: ResponseShaper = async (body) =>
+  isVariationClientVisible(body)
+    ? { ...projectClientVariation(body), projectId: body.projectId }
+    : HIDE_FROM_CLIENT;
+
+const shapeVariationItems: ResponseShaper = async (body, _req, user, path) => {
+  const id = variationIdFromPath(path);
+  const variation = id ? await storage.getVariation(id) : undefined;
+  if (!isVariationClientVisible(variation) || !Array.isArray(body)) return HIDE_FROM_CLIENT;
+  const settings = user.companyId
+    ? await storage.getCompanySettings(user.companyId).catch(() => undefined)
+    : undefined;
+  // Same column resolution as the emailed portal: a column the builder turned
+  // off on this document never leaves the server.
+  const columns = resolveVariationDocumentColumns(
+    (variation as any).pdfColumns,
+    (settings as any)?.variationPdfColumns,
+  );
+  const costCodeLabels: Record<string, string> = {};
+  if (columns.costCode && user.companyId) {
+    const codes = await storage.getCostCodes(user.companyId).catch(() => []);
+    for (const c of codes as any[]) costCodeLabels[c.id] = `${c.code} - ${c.title}`;
+  }
+  return projectClientVariationItems(body, columns, costCodeLabels);
+};
+
+const shapeInvoiceList: ResponseShaper = async (body) =>
+  Array.isArray(body) ? body.filter(isInvoiceClientVisible).map(projectClientInvoice) : HIDE_FROM_CLIENT;
+
+const shapeInvoice: ResponseShaper = async (body) =>
+  isInvoiceClientVisible(body) ? projectClientInvoice(body) : HIDE_FROM_CLIENT;
+
+const shapeInvoiceChild: ResponseShaper = async (body, _req, _user, path) => {
+  const id = invoiceIdFromPath(path);
+  const invoice = id ? await storage.getClientInvoice(id) : undefined;
+  if (!isInvoiceClientVisible(invoice) || !Array.isArray(body)) return HIDE_FROM_CLIENT;
+  return path.endsWith("/payments")
+    ? projectClientInvoicePayments(body)
+    : body.map(projectClientInvoiceItem);
+};
+
+const shapeAllowances: ResponseShaper = async (body, _req, _user, path) => {
+  const projectId = path.match(/^\/projects\/([^/]+)/)?.[1];
+  if (!projectId || !Array.isArray(body)) return HIDE_FROM_CLIENT;
+  const [project, estimates] = await Promise.all([
+    storage.getProject(projectId),
+    storage.getEstimates(projectId),
+  ]);
+  const visibleEstimates = clientAllowanceEstimateIds(project as any, estimates as any);
+  return body
+    .filter((row: any) => visibleEstimates.has(row?.item?.estimateId))
+    .map(projectClientAllowance);
+};
+
+/**
+ * Schedule items: without "every item", a client sees the top-level phases
+ * only (items with no parent). Rolled-up dates and progress already live on
+ * the parent rows, so nothing is lost from the phase view.
+ */
+const shapeScheduleItems: ResponseShaper = async (body, _req, user) => {
+  if (!Array.isArray(body)) return HIDE_FROM_CLIENT;
+  const allItems = await storage.checkUserPermission(user.id, PORTAL_KEYS.scheduleAllItems, "view");
+  const items = allItems ? body : body.filter((item: any) => !item?.parentItemId);
+  return items.map(projectClientScheduleItem);
+};
+
+/** Site diary: only entries ticked "share with client", trimmed. */
+const shapeSiteDiaryList: ResponseShaper = async (body) => {
+  if (!Array.isArray(body)) return HIDE_FROM_CLIENT;
+  return body.filter(isSiteDiaryClientVisible).map(projectClientSiteDiaryEntry);
+};
+
+const shapeSiteDiaryEntry: ResponseShaper = async (body) =>
+  isSiteDiaryClientVisible(body) ? projectClientSiteDiaryEntry(body) : HIDE_FROM_CLIENT;
+
+/**
+ * Review detail: drop the bearer portal token, internal ids and the audit
+ * trail's IP/user-agent. Comments are already filtered to non-internal by the
+ * route's query.
+ */
+const shapeReview: ResponseShaper = async (body) => {
+  if (!body || typeof body !== "object") return body;
+  const { portalToken, reviewerContactId, createdById, approvals, ...rest } = body;
+  return {
+    ...rest,
+    approvals: Array.isArray(approvals)
+      ? approvals.map(({ decidedIp, decidedUserAgent, ...a }: any) => a)
+      : approvals,
+  };
+};
+
+/**
+ * Attach a shaper to res.json for this request. Error responses pass through
+ * untouched; a shaper failure answers 500 rather than falling back to the
+ * unshaped body.
+ */
+function installShaper(req: Request, res: Response, user: User, shape: ResponseShaper) {
+  const originalJson = res.json.bind(res);
+  const path = req.path; // gate-relative; see ResponseShaper
+  res.json = ((body: any) => {
+    if (res.statusCode >= 400) return originalJson(body);
+    shape(body, req, user, path)
+      .then((shaped) => {
+        if (shaped === HIDE_FROM_CLIENT) {
+          res.status(404);
+          return originalJson({ error: "Not found" });
+        }
+        return originalJson(shaped);
+      })
+      .catch((error) => {
+        console.error("[clientAccess] response shaping failed:", error);
+        res.status(500);
+        originalJson({ error: "Failed to load" });
+      });
+    return res;
+  }) as Response["json"];
+}
+
+/**
+ * The client user resolved by the gate, or null for any non-client session.
+ * Routes should prefer this to req.user.userCategory, which the development
+ * auth injection does not populate.
+ */
+export function getClientUser(req: Request): User | null {
+  return ((req as any).__clientUser as User | undefined) ?? null;
+}
+
+const shapeSystemConfigForClient: ResponseShaper = async (body) => {
+  if (!body || typeof body !== "object") return body;
+  const { language, measurementSystem, currency, currencySymbol, timezone, temperatureFormat, dateFormat, timeFormat } = body;
+  return { language, measurementSystem, currency, currencySymbol, timezone, temperatureFormat, dateFormat, timeFormat };
+};
+
+/** The builder as a client may see them: what is on their letterhead. */
+const shapeCompanyForClient: ResponseShaper = async (body) => {
+  if (!body || typeof body !== "object") return body;
+  const { id, name, nickname, logo, abn, phone, email, website, address } = body;
+  return { id, name, nickname, logo, abn, phone, email, website, address };
+};
+
+/**
+ * The Messages page loads /users/assignable for @mentions, DM names and member
+ * names. For the team it is every user in the company with phone, email, role
+ * and Xero contact. A client gets only the people they share a conversation
+ * with, and only what a name or avatar needs.
+ */
+const shapeAssignableUsersForClient: ResponseShaper = async (body, _req, user) => {
+  if (!Array.isArray(body) || !user.companyId) return [];
+  const channels = await storage.getChannels(user.companyId, user.id);
+  const coMembers = new Set<string>();
+  for (const channel of channels) {
+    for (const member of await storage.getChannelMembers(channel.id)) {
+      coMembers.add(member.userId);
+    }
+  }
+  return body
+    .filter((u: any) => coMembers.has(u.id))
+    .map((u: any) => ({
+      id: u.id,
+      firstName: u.firstName,
+      lastName: u.lastName,
+      displayName: u.displayName,
+      profileImageUrl: u.profileImageUrl,
+      userCategory: u.userCategory,
+    }));
+};
+
 const ALLOW_RULES: AllowRule[] = [
   // --- App shell essentials (no project, no permission) ---
   { methods: ["GET"], pattern: /^\/auth\/user$/ },
@@ -130,16 +385,43 @@ const ALLOW_RULES: AllowRule[] = [
   { methods: ["GET"], pattern: /^\/billing\/status$/ },
   { methods: ["GET"], pattern: /^\/company-settings$/ },
   { methods: ["GET"], pattern: /^\/notifications(\/.*)?$/ },
-  { methods: ["POST"], pattern: /^\/notifications\/[^/]+\/read$/ },
-  // Self only — the route resolves the user from the session.
-  { methods: ["GET"], pattern: /^\/users\/me$/ },
+  // The bell's own writes. Each route scopes to req.user.id, so a client can
+  // only ever touch their own rows. (This used to allow POST …/:id/read — a
+  // route that does not exist; the real one is PATCH — so a client could see
+  // notifications but never clear one: "All read" and click-to-read both 403'd.)
+  { methods: ["PATCH"], pattern: /^\/notifications\/[^/]+\/read$/ },
+  { methods: ["POST"], pattern: /^\/notifications\/(mark-all-read|read-all)$/ },
+  { methods: ["POST"], pattern: /^\/notifications\/[^/]+\/dismiss$/ },
+  { methods: ["DELETE"], pattern: /^\/notifications\/[^/]+$/ },
+  // The builder's name for the header. The route already refuses any id but
+  // the session's own company; the shaper cuts the row to letterhead fields.
+  {
+    methods: ["GET"],
+    pattern: /^\/companies\/[^/]+$/,
+    shape: shapeCompanyForClient,
+  },
+  // Locale only: useTimezone reads the builder's timezone from here, so a
+  // client's dates were falling back to Sydney time. The row also holds
+  // document numbering; the shaper drops it.
+  {
+    methods: ["GET"],
+    pattern: /^\/system-configuration$/,
+    shape: shapeSystemConfigForClient,
+  },
+  // Self only — each route takes the user from the session, never the body.
+  // /profile writes firstName, lastName and phone and nothing else.
+  { methods: ["PATCH"], pattern: /^\/profile$/ },
+  // Notification settings (the bell's gear) store per-user view preferences.
+  { methods: ["GET"], pattern: /^\/user-view-preferences\/[^/]+$/ },
+  { methods: ["POST"], pattern: /^\/user-view-preferences$/ },
 
   // --- Projects (the list route scopes itself to userProjectAccess) ---
-  { methods: ["GET"], pattern: /^\/projects$/, permission: ["projects.view", "view"] },
+  // No permission key: being granted the project (userProjectAccess) is what
+  // lets a client see it; the sections inside are each gated below.
+  { methods: ["GET"], pattern: /^\/projects$/ },
   {
     methods: ["GET"],
     pattern: /^\/projects\/[^/]+$/,
-    permission: ["projects.view", "view"],
     project: projectParam,
   },
 
@@ -147,25 +429,27 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/projects\/[^/]+\/schedules?$/,
-    permission: ["projects.schedule", "view"],
+    permission: [PORTAL_KEYS.schedule, "view"],
     project: projectParam,
   },
   {
     methods: ["GET"],
     pattern: /^\/schedules\/[^/]+\/items$/,
-    permission: ["projects.schedule", "view"],
+    permission: [PORTAL_KEYS.schedule, "view"],
     project: projectViaSchedule,
+    shape: shapeScheduleItems,
   },
   {
     methods: ["GET"],
     pattern: /^\/projects\/[^/]+\/schedule-items$/,
-    permission: ["projects.schedule", "view"],
+    permission: [PORTAL_KEYS.schedule, "view"],
     project: projectParam,
+    shape: shapeScheduleItems,
   },
   {
     methods: ["GET"],
     pattern: /^\/schedules\/[^/]+$/,
-    permission: ["projects.schedule", "view"],
+    permission: [PORTAL_KEYS.schedule, "view"],
     project: projectViaSchedule,
   },
 
@@ -173,45 +457,63 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/selections(\/with-options)?$/,
-    permission: ["projects.selections", "view"],
+    permission: [PORTAL_KEYS.selections, "view"],
     project: projectFromQuery,
   },
   {
     methods: ["GET"],
     pattern: /^\/selections\/[^/]+$/,
-    permission: ["projects.selections", "view"],
+    permission: [PORTAL_KEYS.selections, "view"],
     project: projectViaSelection,
   },
   {
     methods: ["GET"],
     pattern: /^\/selections\/[^/]+\/options$/,
-    permission: ["projects.selections", "view"],
+    permission: [PORTAL_KEYS.selections, "view"],
     project: projectViaSelection,
   },
   {
     methods: ["GET"],
     pattern: /^\/selection-options\/[^/]+\/attachments$/,
-    permission: ["projects.selections", "view"],
+    permission: [PORTAL_KEYS.selections, "view"],
     project: projectViaSelectionOption,
   },
-  // The client approving a selection runs the same route staff use.
+  // The client CHOOSES an option; the builder confirms it (Jed, 2026-09-17),
+  // so there is deliberately no client route to APPROVE one.
   {
     methods: ["PATCH"],
-    pattern: /^\/selection-options\/[^/]+\/approve$/,
-    permission: ["projects.selections", "approve"],
-    project: projectViaSelectionOption,
+    pattern: /^\/selections\/[^/]+\/options\/[^/]+\/client-select$/,
+    permission: [PORTAL_KEYS.selections, "edit"],
+    project: projectViaSelection,
   },
+  // Suggest an option — only on selections where the builder allows it
+  // (clientCanAddOption); the route checks that, and that it isn't locked.
+  {
+    methods: ["POST"],
+    pattern: /^\/selections\/[^/]+\/client-options$/,
+    permission: [PORTAL_KEYS.selections, "edit"],
+    project: projectViaSelection,
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/selections\/[^/]+\/client-comments$/,
+    permission: [PORTAL_KEYS.selections, "view"],
+    project: projectViaSelection,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/selections\/[^/]+\/client-comments$/,
+    permission: [PORTAL_KEYS.selections, "add"],
+    project: projectViaSelection,
+  },
+  // The allowance list only. The /detail route is deliberately NOT here: it
+  // is the builder's cost ledger (bills, suppliers, staff cost rates, markup).
   {
     methods: ["GET"],
     pattern: /^\/projects\/[^/]+\/allowances$/,
-    permission: ["projects.selections", "view"],
+    permission: [PORTAL_KEYS.allowances, "view"],
     project: projectParam,
-  },
-  {
-    methods: ["GET"],
-    pattern: /^\/projects\/[^/]+\/allowances\/[^/]+\/detail$/,
-    permission: ["projects.selections", "view"],
-    project: projectParam,
+    shape: shapeAllowances,
   },
 
   // --- Client Reviews ---
@@ -221,25 +523,26 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/reviews$/,
-    permission: ["projects.reviews", "view"],
+    permission: [PORTAL_KEYS.reviews, "view"],
     project: projectFromQuery,
   },
   {
     methods: ["GET"],
     pattern: /^\/reviews\/[^/]+$/,
-    permission: ["projects.reviews", "view"],
+    permission: [PORTAL_KEYS.reviews, "view"],
     project: projectViaReviewItem,
+    shape: shapeReview,
   },
   {
     methods: ["POST"],
     pattern: /^\/reviews\/[^/]+\/comments$/,
-    permission: ["projects.reviews", "add"],
+    permission: [PORTAL_KEYS.reviews, "add"],
     project: projectViaReviewItem,
   },
   {
     methods: ["POST"],
     pattern: /^\/reviews\/[^/]+\/decision$/,
-    permission: ["projects.reviews", "approve"],
+    permission: [PORTAL_KEYS.reviews, "approve"],
     project: projectViaReviewItem,
   },
 
@@ -247,19 +550,50 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/variations$/,
-    permission: ["projects.variations", "view"],
+    permission: [PORTAL_KEYS.variations, "view"],
     project: projectFromQuery,
+    shape: shapeVariationList,
   },
   {
     methods: ["GET"],
     pattern: /^\/variations\/[^/]+$/,
-    permission: ["projects.variations", "view"],
+    permission: [PORTAL_KEYS.variations, "view"],
     project: projectViaVariation,
+    shape: shapeVariation,
   },
   {
     methods: ["GET"],
     pattern: /^\/variations\/[^/]+\/items$/,
-    permission: ["projects.variations", "view"],
+    permission: [PORTAL_KEYS.variations, "view"],
+    project: projectViaVariation,
+    shape: shapeVariationItems,
+  },
+  // The document itself: the same payload the emailed link renders, its
+  // attachments, and the archived PDF that was sent (and signed).
+  {
+    methods: ["GET"],
+    pattern: /^\/variations\/[^/]+\/client-view$/,
+    permission: [PORTAL_KEYS.variations, "view"],
+    project: projectViaVariation,
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/variations\/[^/]+\/client-attachments\/\d+$/,
+    permission: [PORTAL_KEYS.variations, "view"],
+    project: projectViaVariation,
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/variations\/[^/]+\/client-document$/,
+    permission: [PORTAL_KEYS.variations, "view"],
+    project: projectViaVariation,
+  },
+  // Signing in the portal. Same handler as the emailed link, so the role's
+  // "Sign to approve or reject" tick is what decides whether it is offered.
+  {
+    methods: ["POST"],
+    pattern: /^\/variations\/[^/]+\/client-sign$/,
+    permission: [PORTAL_KEYS.variations, "approve"],
     project: projectViaVariation,
   },
 
@@ -267,19 +601,30 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/client-invoices$/,
-    permission: ["projects.invoices", "view"],
+    permission: [PORTAL_KEYS.invoices, "view"],
     project: projectFromQuery,
+    shape: shapeInvoiceList,
   },
   {
     methods: ["GET"],
     pattern: /^\/client-invoices\/[^/]+$/,
-    permission: ["projects.invoices", "view"],
+    permission: [PORTAL_KEYS.invoices, "view"],
     project: projectViaClientInvoice,
+    shape: shapeInvoice,
   },
   {
     methods: ["GET"],
     pattern: /^\/client-invoices\/[^/]+\/(items|payments)$/,
-    permission: ["projects.invoices", "view"],
+    permission: [PORTAL_KEYS.invoices, "view"],
+    project: projectViaClientInvoice,
+    shape: shapeInvoiceChild,
+  },
+  // The claim as a document (letterhead, addressee, lines, payments). The
+  // route projects its own payload, so no shaper here.
+  {
+    methods: ["GET"],
+    pattern: /^\/client-invoices\/[^/]+\/client-view$/,
+    permission: [PORTAL_KEYS.invoices, "view"],
     project: projectViaClientInvoice,
   },
 
@@ -287,42 +632,92 @@ const ALLOW_RULES: AllowRule[] = [
   {
     methods: ["GET"],
     pattern: /^\/projects\/[^/]+\/site-diary-entries$/,
-    permission: ["projects.site_diary", "view"],
+    permission: [PORTAL_KEYS.siteDiary, "view"],
     project: projectParam,
+    shape: shapeSiteDiaryList,
   },
   {
     methods: ["GET"],
     pattern: /^\/site-diary-entries\/[^/]+$/,
-    permission: ["projects.site_diary", "view"],
+    permission: [PORTAL_KEYS.siteDiary, "view"],
     project: projectViaSiteDiaryEntry,
+    shape: shapeSiteDiaryEntry,
   },
 
   // --- Messages ---
   {
     methods: ["GET"],
     pattern: /^\/channels$/,
-    permission: ["projects.messages", "view"],
+    when: (req) => !!req.query.projectId,
+    permission: [PORTAL_KEYS.messages, "view"],
     project: projectFromQuery,
+  },
+  // No projectId: the header's messages dropdown and new-message notifier
+  // list every conversation the client is in. Both routes scope to channels
+  // the session user is a MEMBER of (getChannels with userId /
+  // getLatestMessagePerChannel join channel_members), which is the same test
+  // isChannelMember applies to reading a channel's messages below.
+  {
+    methods: ["GET"],
+    pattern: /^\/channels$/,
+    when: (req) => !req.query.projectId,
+    permission: [PORTAL_KEYS.messages, "view"],
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/messages\/recent$/,
+    permission: [PORTAL_KEYS.messages, "view"],
   },
   {
     methods: ["GET"],
     pattern: /^\/channels\/unread\/counts$/,
-    permission: ["projects.messages", "view"],
+    permission: [PORTAL_KEYS.messages, "view"],
   },
   {
     methods: ["GET"],
-    pattern: /^\/channels\/[^/]+\/(messages|members)$/,
-    permission: ["projects.messages", "view"],
+    pattern: /^\/channels\/[^/]+\/(messages|members|reactions|pinned|scheduled)$/,
+    permission: [PORTAL_KEYS.messages, "view"],
+    check: isChannelMember,
+  },
+  // Thread replies and reactions on one message. Each route also checks
+  // membership itself (requireMessageChannelAccess).
+  {
+    methods: ["GET"],
+    pattern: /^\/messages\/[^/]+\/(replies|reactions)$/,
+    permission: [PORTAL_KEYS.messages, "view"],
+    check: isMessageChannelMember,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/messages\/[^/]+\/reactions$/,
+    permission: [PORTAL_KEYS.messages, "send"],
+    check: isMessageChannelMember,
+  },
+  // Attaching a file to a message. The upload lands in the builder's company
+  // storage (the client's companyId IS the builder's); the message that
+  // references it still goes through the channel-membership check above.
+  {
+    methods: ["POST"],
+    pattern: /^\/uploads\/file$/,
+    permission: [PORTAL_KEYS.messages, "send"],
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/users\/assignable$/,
+    permission: [PORTAL_KEYS.messages, "view"],
+    shape: shapeAssignableUsersForClient,
   },
   {
     methods: ["POST"],
     pattern: /^\/channels\/[^/]+\/messages$/,
-    permission: ["projects.messages", "send"],
+    permission: [PORTAL_KEYS.messages, "send"],
+    check: isChannelMember,
   },
   {
     methods: ["POST"],
     pattern: /^\/channels\/[^/]+\/read$/,
-    permission: ["projects.messages", "view"],
+    permission: [PORTAL_KEYS.messages, "view"],
+    check: isChannelMember,
   },
 ];
 
@@ -347,9 +742,12 @@ async function resolveActingUser(req: Request): Promise<User | null> {
   return null;
 }
 
-function matchRule(method: string, path: string): AllowRule | undefined {
+function matchRule(method: string, path: string, req: Request): AllowRule | undefined {
   return ALLOW_RULES.find(
-    (rule) => rule.methods.includes(method) && rule.pattern.test(path),
+    (rule) =>
+      rule.methods.includes(method) &&
+      rule.pattern.test(path) &&
+      (!rule.when || rule.when(req)),
   );
 }
 
@@ -377,6 +775,7 @@ export async function clientAccessGate(
     next();
     return;
   }
+  (req as any).__clientUser = user;
 
   const path = req.path;
 
@@ -387,12 +786,13 @@ export async function clientAccessGate(
   // exemption a client who follows an emailed link while signed in is refused
   // the very document that was addressed to them. Each portal route does its
   // own token lookup and projection.
-  if (path.startsWith("/portal/")) {
+  // The proposal share link is the same kind of endpoint under another prefix.
+  if (path.startsWith("/portal/") || isPublicProposalShareRoute(req.method, path)) {
     next();
     return;
   }
   const method = req.method.toUpperCase();
-  const rule = matchRule(method, path);
+  const rule = matchRule(method, path, req);
 
   if (!rule) {
     deny(res, "route not on client allow-list", { method, path, userId: user.id });
@@ -430,6 +830,13 @@ export async function clientAccessGate(
         return;
       }
     }
+
+    if (rule.check && !(await rule.check(req, user))) {
+      deny(res, "resource check failed", { method, path, userId: user.id });
+      return;
+    }
+
+    if (rule.shape) installShaper(req, res, user, rule.shape);
 
     next();
   } catch (error) {

@@ -1,8 +1,10 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, json, jsonb, integer, boolean, pgEnum, numeric, index, uniqueIndex, date, doublePrecision, serial } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, json, jsonb, integer, boolean, pgEnum, numeric, index, uniqueIndex, primaryKey, date, doublePrecision, serial } from "drizzle-orm/pg-core";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { JOB_MODES } from "./cashflow/types";
+import { FREQUENCIES } from "./cashflow/recurrence";
 
 // Session storage table for Replit Auth
 // IMPORTANT: This table is mandatory for Replit Auth, don't drop it
@@ -617,7 +619,10 @@ export const insertNoteSchema = createInsertSchema(notes).omit({
   assigneeName: z.string().optional(), // Legacy cached name
   assigneeIds: z.array(z.string()).optional(), // Multiple assignee user IDs
   assigneeNames: z.array(z.string()).optional(), // Cached names for performance
-  dueDate: z.coerce.date().optional(), // Coerce strings to dates for JSON compatibility
+  // Nullable for the same reason startTime/endTime are: the column is nullable
+  // and a due date has to be removable. Note the `.nullable()` has to wrap the
+  // coercion — z.coerce.date() alone turns null into new Date(null), the epoch.
+  dueDate: z.coerce.date().optional().nullable(), // Coerce strings to dates for JSON compatibility
   // Nullable so a timeboxed task can be returned to the unscheduled tray. Both
   // columns are nullable in the DB; without null here the value cannot be cleared.
   startTime: z.string().nullable().optional(), // HH:MM format
@@ -1015,10 +1020,20 @@ export const estimateItems = pgTable("estimate_items", {
   allowanceStatus: text("allowance_status").notNull().default("pending"), // "pending" | "in_progress" | "finalized"
   pcMarkupPercent: integer("pc_markup_percent"), // Markup % for PC items (separate from estimate markup)
   quantity: doublePrecision("quantity").notNull().default(1),
+  // What the estimator wrote in the quantity cell, when it is more than a
+  // number: an expression over take-off measurements, e.g. "{takeoff:9f3…}*1.1"
+  // (migration 0088). `quantity` above stays the evaluated result and is what
+  // pricing and the client ever see. Null = a plain typed quantity.
+  // Evaluated ONLY by shared/quantityFormula.ts — never with eval().
+  quantityFormula: text("quantity_formula"),
   wastagePercent: integer("wastage_percent").notNull().default(0), // Wastage percentage (0, 10, 15, 20, etc.)
   unitType: text("unit_type").notNull().default("each"), // "each" | "m" | "m2" | etc (configurable)
   status: text("status").notNull().default("incomplete"), // "incomplete" | "not relevant" | "done" (configurable)
   unitCostExTax: doublePrecision("unit_cost_ex_tax").notNull().default(0), // Unit price ex tax in dollars
+  // The inc-GST unit price exactly as typed (migration 0085). When set it is
+  // AUTHORITATIVE for the line and unitCostExTax is derived from it — see
+  // typedUnitCostIncTax in shared/pricing.ts. Null means the line is priced ex-GST.
+  unitCostIncTax: doublePrecision("unit_cost_inc_tax"),
   markupPercent: doublePrecision("markup_percent"), // Optional item-specific markup % (e.g. 10, 7.5). Falls back to project markup if null
   // Provenance: the catalogue item this line's unit cost was taken from.
   // INVARIANT: this is set only while unitCostExTax still equals the catalogue price.
@@ -1642,7 +1657,11 @@ export const selectionOptions = pgTable("selection_options", {
   unitCost: integer("unit_cost"), // Cost in cents
   unitTax: integer("unit_tax"), // Tax in cents
   gstInclusive: boolean("gst_inclusive").notNull().default(false), // Whether unit cost includes GST
-  markupPercent: doublePrecision("markup_percent"), // Markup percentage (e.g. 7.5)
+  markupPercent: doublePrecision("markup_percent"), // Markup on COST, percent (e.g. 7.5). Never margin.
+  // What the client pays per unit, cents INC GST. Authoritative when set; null
+  // on options priced before it existed (see shared/selectionPricing.ts).
+  // 🚨 unitCost and markupPercent must never reach a client.
+  unitCharge: integer("unit_charge"),
   totalCost: integer("total_cost"), // Final cost in cents
   quantity: integer("quantity").notNull().default(1),
   unitType: text("unit_type").notNull().default("ea"), // "m2", "linear_m", "ea", etc.
@@ -1657,6 +1676,9 @@ export const selectionOptions = pgTable("selection_options", {
   productId: integer("product_id"), // Link to product library entry (set via save-to-library or add-from-library)
   specifications: json("specifications").$type<Record<string, any>>(), // Structured product specs (dimensions, finish, material, etc.)
   notes: text("notes"), // Internal notes for trades team
+  // Suggested by the client (selections.clientCanAddOption), and who by.
+  clientSuggested: boolean("client_suggested").notNull().default(false),
+  suggestedBy: text("suggested_by"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -1683,6 +1705,9 @@ export const optionAttachments = pgTable("option_attachments", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   thumbnailX: integer("thumbnail_x").notNull().default(50),
   thumbnailY: integer("thumbnail_y").notNull().default(50),
+  // Percent of "cover": 100 fills the square with the image's short side,
+  // below 100 fits more of the image in, above 100 crops tighter.
+  thumbnailZoom: integer("thumbnail_zoom").notNull().default(100),
 });
 
 export const insertOptionAttachmentSchema = createInsertSchema(optionAttachments).omit({
@@ -2100,6 +2125,12 @@ export const bills = pgTable("bills", {
   sendToXero: boolean("send_to_xero").notNull().default(false), // Checkbox for Xero sync
   xeroInvoiceId: text("xero_invoice_id"), // Xero bill ID
   xeroPaidStatus: text("xero_paid_status"), // Synced from Xero
+  // Held for the duration of a push to Xero so two concurrent pushes of the
+  // same bill cannot both reach the create and make two Xero bills
+  // (migration 0102). Claimed and released by storage.claimXeroPush /
+  // releaseXeroPush; a claim older than the stale timeout is reclaimable so a
+  // crash mid-push cannot wedge the bill forever.
+  xeroPushInFlightAt: timestamp("xero_push_in_flight_at"),
   xeroLastSyncAt: timestamp("xero_last_sync_at"), // Last successful push or pull timestamp
   xeroLastSyncStatus: text("xero_last_sync_status"), // 'success' | 'failed'
   xeroLastSyncError: text("xero_last_sync_error"), // Last error message if any
@@ -2709,6 +2740,13 @@ export const clientInvoices = pgTable("client_invoices", {
   clientId: varchar("client_id").references(() => users.id),
   invoiceDate: timestamp("invoice_date").notNull(),
   dueDate: timestamp("due_date"),
+  // The schedule item whose finish triggers this claim (migration 0096). A
+  // linked draft is forecast at the item's finish + pay days, so it moves
+  // with the schedule. Null = not linked.
+  scheduleItemId: varchar("schedule_item_id").references((): AnyPgColumn => scheduleItems.id, { onDelete: "set null" }),
+  // The invoice date was set by hand, so it no longer follows the schedule
+  // item (migration 0098). Drafts only — approval locks the dates anyway.
+  datePinned: boolean("date_pinned").notNull().default(false),
   invoicingMethod: text("invoicing_method").notNull().default("progress_payments"),
   markupPercent: doublePrecision("markup_percent"), // Markup percentage (e.g. 7.5)
   introductionText: text("introduction_text"),
@@ -3950,7 +3988,13 @@ export type TimesheetCostCode = typeof timesheetCostCodes.$inferSelect;
 // Schedules (project-level schedule with offline/online/locked states)
 export const schedules = pgTable("schedules", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  // A schedule belongs to EITHER a project OR a schedule template — never both,
+  // never neither (CHECK schedules_owner_check, migration 0095). A template's
+  // items are ordinary schedule_items, so the template page runs on the same
+  // routes, cascade and UI as a project schedule. Every query that walks
+  // schedules to projects must tolerate projectId being null.
+  projectId: varchar("project_id").references(() => projects.id, { onDelete: "cascade" }),
+  templateId: varchar("template_id").references((): any => scheduleTemplates.id, { onDelete: "cascade" }),
   scheduleCategory: text("schedule_category").notNull().default("construction"), // "construction" | "preconstruction"
   name: text("name").notNull().default("Project Schedule"),
   status: text("status").notNull().default("offline"), // "offline" | "online" | "locked"
@@ -3979,6 +4023,9 @@ export const schedules = pgTable("schedules", {
 
 export const insertScheduleSchema = createInsertSchema(schedules).omit({
   id: true,
+  // A template's schedule is created by the server alone
+  // (server/services/scheduleTemplates.ts); no request may attach one.
+  templateId: true,
   createdAt: true,
   updatedAt: true,
 }).extend({
@@ -4042,7 +4089,7 @@ export const scheduleItems = pgTable("schedule_items", {
   
   name: text("name").notNull(),
   description: text("description"),
-  type: text("type").notNull().default("task"), // "task" | "milestone" | "inspection" | "delivery" | "meeting"
+  type: text("type").notNull().default("task"), // "task" | "milestone" | "inspection" | "delivery" | "meeting" | "invoice"
   status: text("status").notNull().default("not_started"), // "not_started" | "in_progress" | "completed" | "on_hold" | "cancelled"
   priority: text("priority").default("low"), // "low" | "medium" | "high" | "urgent"
   
@@ -4110,7 +4157,8 @@ export const insertScheduleItemSchema = createInsertSchema(scheduleItems).omit({
   createdAt: true,
   updatedAt: true,
 }).extend({
-  type: z.enum(["task", "milestone", "inspection", "delivery", "meeting"]).default("task"),
+  // "invoice": a claim point — link the claim to it and its date follows this item.
+  type: z.enum(["task", "milestone", "inspection", "delivery", "meeting", "invoice"]).default("task"),
   status: z.string().default("not_started"),
   priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
   startDate: z.coerce.date(),
@@ -4268,7 +4316,11 @@ export const scheduleTemplates = pgTable("schedule_templates", {
   description: text("description"),
   category: text("category"), // Legacy text category: "Residential" | "Commercial" | "Renovation" | etc
   categoryId: varchar("category_id").references(() => templateCategories.id, { onDelete: "set null" }),
-  templateData: json("template_data").notNull(), // Array of template schedule items (structure similar to scheduleItems)
+  // LEGACY. Items now live in schedule_items under the schedules row whose
+  // template_id points here. A template with no such row still has only this
+  // blob; it is converted on first open or apply (convertLegacyTemplate) and
+  // then left untouched as a backup.
+  templateData: json("template_data").notNull(),
   isPublic: boolean("is_public").notNull().default(false), // Can other users use this template
   createdBy: varchar("created_by").references(() => users.id),
   createdByName: text("created_by_name"),
@@ -4317,6 +4369,16 @@ export const insertEstimateTemplateSchema = createInsertSchema(estimateTemplates
 
 export type InsertEstimateTemplate = z.infer<typeof insertEstimateTemplateSchema>;
 export type EstimateTemplate = typeof estimateTemplates.$inferSelect;
+
+// The company-wide order of groups in the Details and Labour template libraries
+// (migration 0084). Group NAMES in order — a group has no id of its own, it is
+// its name on the template rows. See shared/templateGroupOrder.ts.
+export const templateGroupOrders = pgTable("template_group_orders", {
+  companyId: varchar("company_id").primaryKey().references(() => companies.id, { onDelete: "cascade" }),
+  groupNames: jsonb("group_names").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type TemplateGroupOrder = typeof templateGroupOrders.$inferSelect;
 
 // Selection Template Groups (user-defined groups for organizing templates e.g. Bathroom, Kitchen)
 export const selectionTemplateGroups = pgTable("selection_template_groups", {
@@ -4937,10 +4999,18 @@ export const taskTemplates = pgTable("task_templates", {
   defaultRoleId: varchar("default_role_id").references(() => userRoles.id), // Default role to assign
   defaultRoleName: text("default_role_name"), // Cached for performance
   
-  // Assignee - can be either role or specific user
+  // Assignee - either a role, or one or more specific users
   assigneeType: text("assignee_type").default("role"), // "role" | "user"
-  assigneeUserId: varchar("assignee_user_id").references(() => users.id), // Specific user assignment
-  assigneeUserName: text("assignee_user_name"), // Cached user name for performance
+  // Named users this template is assigned to. The generator already fans a
+  // role out to every user who holds it, one task each; this gives the "user"
+  // branch the same reach instead of a single name.
+  //
+  // assigneeUserId/Name below are the legacy single-user pair, still read as a
+  // one-element fallback when this array is empty — no backfill needed, and a
+  // template saved by an older client keeps working.
+  assigneeUserIds: text("assignee_user_ids").array().default([]),
+  assigneeUserId: varchar("assignee_user_id").references(() => users.id), // Legacy single-user assignment
+  assigneeUserName: text("assignee_user_name"), // Legacy cached name
   
   // Scheduling
   frequency: text("frequency"), // "daily" | "weekly" | "monthly" | "yearly" | "once"
@@ -5006,6 +5076,7 @@ export const insertTaskTemplateSchema = createInsertSchema(taskTemplates).omit({
   scope: z.enum(["business", "project"]).optional(),
   projectId: z.string().nullable().optional(),
   assigneeType: z.enum(["role", "user"]).optional(),
+  assigneeUserIds: z.array(z.string()).optional(),
   assigneeUserId: z.string().nullable().optional(),
   goal: z.string().optional(),
   frequency: z.enum(["daily", "weekly", "monthly", "yearly", "once"]).optional(),
@@ -5293,7 +5364,10 @@ export const messages = pgTable("messages", {
   // Message content
   content: text("content").notNull(),
   
-  // Threading support (for future feature)
+  // Threading. In use: a reply carries threadParentId, createMessage bumps the
+  // parent's threadCount, and the channel view hides replies from the main
+  // list and shows them under their parent. The comment here used to say
+  // "for future feature", which reads as dead schema it is safe to drop.
   threadParentId: varchar("thread_parent_id").references(() => messages.id, { onDelete: "cascade" }),
   threadCount: integer("thread_count").notNull().default(0),
   
@@ -6677,8 +6751,12 @@ export const reminders = pgTable("reminders", {
   sendEmail: boolean("send_email").notNull().default(false),
   sendPush: boolean("send_push").notNull().default(true),
   
-  // Status
-  status: text("status").notNull().default("active"), // "active" | "snoozed" | "completed" | "cancelled"
+  // "low" | "normal" | "high" — collected by both reminder forms and used to
+  // colour the row in User Workspace (migration 0101).
+  priority: text("priority").notNull().default("normal"),
+
+  // Status. The processor also uses "processing" while a tick is mid-flight.
+  status: text("status").notNull().default("active"), // "active" | "processing" | "snoozed" | "completed" | "cancelled"
   snoozedUntil: timestamp("snoozed_until"),
   completedAt: timestamp("completed_at"),
   
@@ -7395,6 +7473,8 @@ export const estimateEnotes = pgTable("estimate_enotes", {
   sortOrder: integer("sort_order").notNull().default(0),
   required: boolean("required"), // null = not reviewed, true = required, false = not required
   brainstormNotes: text("brainstorm_notes"),
+  /** Values for this company's own Details columns, keyed by detail_field_defs.id. */
+  customFields: jsonb("custom_fields").notNull().default({}),
   rfiRequired: boolean("rfi_required").notNull().default(false),
   rfqRequired: boolean("rfq_required").notNull().default(false),
   rfqDate: text("rfq_date"), // stored as ISO string
@@ -7616,11 +7696,45 @@ export const enoteTemplates = pgTable("enote_templates", {
   isRequired: boolean("is_required").notNull().default(true),
   sortOrder: integer("sort_order").notNull().default(0),
   templateSetId: varchar("template_set_id"),
+  /** Values for this company's own Details columns, keyed by detail_field_defs.id. */
+  customFields: jsonb("custom_fields").notNull().default({}),
 });
 
 export const insertEnoteTemplateSchema = createInsertSchema(enoteTemplates).omit({ id: true });
 export type InsertEnoteTemplate = z.infer<typeof insertEnoteTemplateSchema>;
 export type EnoteTemplate = typeof enoteTemplates.$inferSelect;
+
+/**
+ * A company's own columns on the Details list.
+ *
+ * Applies to both an estimate's Details rows and the template rows they are
+ * built from, so a column added once is there wherever Details appears. Values
+ * live in each row's `customFields`, keyed by the definition id.
+ *
+ * Deliberately NOT the existing custom_field_defs table: that one has no
+ * company_id and a globally unique `key`, so every company would share one set.
+ */
+export const detailFieldDefs = pgTable("detail_field_defs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  /** "text" | "checkbox" | "date" | "select" — anything else renders as text. */
+  type: text("type").notNull().default("text"),
+  /** Choices for `select` only. */
+  options: jsonb("options").notNull().default([]),
+  displayOrder: integer("display_order").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("detail_field_defs_company_idx").on(table.companyId, table.displayOrder),
+}));
+
+export const insertDetailFieldDefSchema = createInsertSchema(detailFieldDefs).omit({
+  id: true, createdAt: true, updatedAt: true,
+});
+export type InsertDetailFieldDef = z.infer<typeof insertDetailFieldDefSchema>;
+export type DetailFieldDef = typeof detailFieldDefs.$inferSelect;
 
 export const enoteTemplateSets = pgTable("enote_template_sets", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -7828,6 +7942,349 @@ export const overheadForecastOverrides = pgTable("overhead_forecast_overrides", 
 export const insertOverheadForecastOverrideSchema = createInsertSchema(overheadForecastOverrides).omit({ id: true, updatedAt: true });
 export type InsertOverheadForecastOverride = z.infer<typeof insertOverheadForecastOverrideSchema>;
 export type OverheadForecastOverride = typeof overheadForecastOverrides.$inferSelect;
+
+// ── Cashflow forecast ─────────────────────────────────────────────────────────
+// Whole-business forecast of cash in and out (engine: shared/cashflow). Money
+// is integer cents inc GST; dates are 'YYYY-MM-DD' text, like the calendar-day
+// columns on projects, so no time zone can move them.
+//
+// Settings live in their own table rather than on company_settings: that
+// table is read with select * on a hot path, and a column missing on a
+// lagging database takes every page down with it.
+
+
+export const cashflowSettings = pgTable("cashflow_settings", {
+  companyId: varchar("company_id").primaryKey().references(() => companies.id, { onDelete: "cascade" }),
+  bufferCents: integer("buffer_cents").notNull().default(5_000_000),
+  clientPayDays: integer("client_pay_days").notNull().default(14),
+  supplierPayDays: integer("supplier_pay_days").notNull().default(30),
+  // Estimates a job's remaining cost when it has no budget: cost = sell × (1 − margin).
+  defaultMarginPercent: integer("default_margin_percent").notNull().default(20),
+  defaultPeriod: text("default_period").notNull().default("month"), // "month" | "fortnight"
+  fortnightAnchor: text("fortnight_anchor"), // 'YYYY-MM-DD' pay-cycle start; null = counted from 2024-01-01
+  // Xero bank account ids that make up the opening balance; null = every bank account.
+  bankAccountIds: text("bank_account_ids").array(),
+  // Used when Xero isn't connected. Ignored while Xero supplies a balance.
+  manualOpeningBalanceCents: integer("manual_opening_balance_cents"),
+  gstBasis: text("gst_basis").notNull().default("cash"), // only "cash" is modelled in v1
+  basFrequency: text("bas_frequency").notNull().default("quarterly"), // "quarterly" | "monthly"
+  basViaAgent: boolean("bas_via_agent").notNull().default(false),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const updateCashflowSettingsSchema = z.object({
+  bufferCents: z.number().int().min(0),
+  clientPayDays: z.number().int().min(0).max(365),
+  supplierPayDays: z.number().int().min(0).max(365),
+  defaultMarginPercent: z.number().int().min(0).max(99),
+  defaultPeriod: z.enum(["month", "fortnight"]),
+  fortnightAnchor: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  bankAccountIds: z.array(z.string()).nullable(),
+  manualOpeningBalanceCents: z.number().int().nullable(),
+  basFrequency: z.enum(["quarterly", "monthly"]),
+  basViaAgent: z.boolean(),
+}).partial();
+export type CashflowSettings = typeof cashflowSettings.$inferSelect;
+
+// One row per job, created the first time someone changes how it shows.
+// No row = the defaults for its phase (Pre-construction/Construction included
+// at 100%, leads left out).
+export const projectCashflowSettings = pgTable("project_cashflow_settings", {
+  projectId: varchar("project_id").primaryKey().references(() => projects.id, { onDelete: "cascade" }),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  included: boolean("included"), // null = default for the job's phase
+  mode: text("mode").notNull().default("even"), // JOB_MODES in shared/cashflow/types
+  winPercent: integer("win_percent"), // null = 100 for signed work, 50 for leads
+  clientPayDays: integer("client_pay_days"), // null = cashflow_settings.client_pay_days
+  // The builder's own figures for a job that isn't set up yet (migration 0094).
+  // Value is used only while the job has no contract; dates win over the
+  // schedule and the project's proposed dates.
+  forecastValueCents: integer("forecast_value_cents"),
+  forecastStart: text("forecast_start"), // 'YYYY-MM-DD'
+  forecastEnd: text("forecast_end"), // 'YYYY-MM-DD'
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("project_cashflow_settings_company_idx").on(table.companyId),
+}));
+
+export const updateProjectCashflowSettingsSchema = z.object({
+  included: z.boolean().nullable(),
+  mode: z.enum(JOB_MODES),
+  winPercent: z.number().int().min(0).max(100).nullable(),
+  clientPayDays: z.number().int().min(0).max(365).nullable(),
+  forecastValueCents: z.number().int().min(0).nullable(),
+  forecastStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  forecastEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+}).partial().refine(
+  (v) => !v.forecastStart || !v.forecastEnd || v.forecastStart <= v.forecastEnd,
+  { message: "Finish must be on or after start", path: ["forecastEnd"] },
+);
+export type ProjectCashflowSettings = typeof projectCashflowSettings.$inferSelect;
+
+// Manual-mode claims: what the builder expects to be paid per month.
+export const projectCashflowManual = pgTable("project_cashflow_manual", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  month: text("month").notNull(), // 'YYYY-MM-01'
+  amountCents: integer("amount_cents").notNull().default(0),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  uniqueProjectMonth: uniqueIndex("project_cashflow_manual_project_month_unique").on(table.projectId, table.month),
+}));
+
+export const putProjectCashflowManualSchema = z.object({
+  amounts: z.array(z.object({
+    month: z.string().regex(/^\d{4}-\d{2}-01$/),
+    amountCents: z.number().int(),
+  })).max(120),
+});
+export type ProjectCashflowManual = typeof projectCashflowManual.$inferSelect;
+
+// The business expenses register: everything the business pays that isn't a
+// job cost, with WHEN it's paid. Separate from overhead_items on purpose —
+// that register is accrual budgeting mirrored from the Xero chart of
+// accounts; this one is cash, with dates. overheadItemId optionally links the two.
+export const businessExpenses = pgTable("business_expenses", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  category: text("category"),
+  amountCents: integer("amount_cents").notNull().default(0), // each payment, inc GST
+  hasGst: boolean("has_gst").notNull().default(true),
+  frequency: text("frequency").notNull().default("monthly"), // FREQUENCIES in shared/cashflow/recurrence
+  nextDate: text("next_date").notNull(), // 'YYYY-MM-DD' of the next payment
+  endDate: text("end_date"), // 'YYYY-MM-DD' of the last payment; null = ongoing
+  source: text("source").notNull().default("manual"), // "manual" | "suggestion" | "pnl" | "pnl_remainder"
+  xeroContactId: text("xero_contact_id"),
+  // The Xero P&L account an imported line came from (migration 0097) — how the
+  // register shows what share of each overhead account it accounts for.
+  xeroAccountCode: text("xero_account_code"),
+  overheadItemId: varchar("overhead_item_id").references(() => overheadItems.id, { onDelete: "set null" }),
+  isActive: boolean("is_active").notNull().default(true),
+  notes: text("notes"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("business_expenses_company_idx").on(table.companyId),
+}));
+
+const dateKeySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+// companyId stays on the insert schema (routes .omit() it at the call site
+// and take it from the session, per scripts/check-route-tenancy.mjs).
+export const insertBusinessExpenseSchema = createInsertSchema(businessExpenses).omit({
+  id: true,
+  source: true,
+  xeroContactId: true,
+  // Set only by the P&L import, which checks it against Xero.
+  xeroAccountCode: true,
+  // A parent id must never come from the client; linking to an overhead item
+  // needs an ownership check and arrives with the UI that sets it.
+  overheadItemId: true,
+  createdAt: true,
+  updatedAt: true,
+}).extend({
+  name: z.string().trim().min(1),
+  amountCents: z.number().int().min(0),
+  frequency: z.enum(FREQUENCIES),
+  nextDate: dateKeySchema,
+  endDate: dateKeySchema.nullable().optional(),
+});
+export const updateBusinessExpenseSchema = insertBusinessExpenseSchema.omit({ companyId: true }).partial();
+export type InsertBusinessExpense = z.infer<typeof insertBusinessExpenseSchema>;
+export type BusinessExpense = typeof businessExpenses.$inferSelect;
+
+// What-ifs: decisions tried on the forecast (engine: shared/cashflow/whatifs).
+// A template plus its inputs in `params`; the template's payments are worked
+// out when the forecast runs, never stored. Only lines the user adds by hand
+// live in what_if_lines.
+export const whatIfs = pgTable("what_ifs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  template: text("template").notNull(), // WHAT_IF_TEMPLATES in shared/cashflow/whatifs
+  isEnabled: boolean("is_enabled").notNull().default(true),
+  params: jsonb("params").notNull().default({}),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("what_ifs_company_idx").on(table.companyId),
+}));
+export type WhatIf = typeof whatIfs.$inferSelect;
+
+export const whatIfLines = pgTable("what_if_lines", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  whatIfId: varchar("what_if_id").notNull().references(() => whatIfs.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  direction: text("direction").notNull().default("out"), // "in" | "out"
+  amountCents: integer("amount_cents").notNull().default(0), // each payment, inc GST
+  hasGst: boolean("has_gst").notNull().default(true),
+  frequency: text("frequency").notNull().default("monthly"),
+  startDate: text("start_date").notNull(),
+  endDate: text("end_date"),
+  sortOrder: integer("sort_order").notNull().default(0),
+}, (table) => ({
+  whatIfIdx: index("what_if_lines_what_if_idx").on(table.whatIfId),
+}));
+export type WhatIfLineRow = typeof whatIfLines.$inferSelect;
+
+const cents = z.number().int().min(0);
+const pct = z.number().min(0).max(100);
+export const whatIfParamSchemas = {
+  employee: z.object({
+    role: z.string(),
+    payType: z.enum(["salary", "hourly"]),
+    annualSalaryCents: cents,
+    hourlyRateCents: cents,
+    hoursPerWeek: z.number().min(0).max(100),
+    payCycle: z.enum(["weekly", "fortnightly", "monthly"]),
+    startDate: dateKeySchema,
+    endDate: dateKeySchema.nullable(),
+    superPercent: pct,
+    workcoverPercent: pct,
+    payrollTaxPercent: pct,
+  }),
+  vehicle: z.object({
+    priceCents: cents,
+    purchaseDate: dateKeySchema,
+    payWith: z.enum(["cash", "finance"]),
+    depositCents: cents,
+    termMonths: z.number().int().min(1).max(120),
+    ratePercent: z.number().min(0).max(50),
+    balloonCents: cents,
+    regoInsuranceYearlyCents: cents,
+    runningMonthlyCents: cents,
+    savingsMonthlyCents: cents,
+  }),
+  win_job: z.object({
+    valueCents: cents,
+    startDate: dateKeySchema,
+    months: z.number().int().min(1).max(60),
+    winPercent: pct,
+    marginPercent: z.number().min(0).max(99),
+  }),
+  one_off: z.object({
+    amountCents: cents,
+    date: dateKeySchema,
+    hasGst: z.boolean(),
+    direction: z.enum(["in", "out"]),
+  }),
+  custom: z.object({}),
+} as const;
+
+export const whatIfLineInputSchema = z.object({
+  name: z.string().trim().min(1),
+  direction: z.enum(["in", "out"]),
+  amountCents: cents,
+  hasGst: z.boolean(),
+  frequency: z.enum(FREQUENCIES),
+  startDate: dateKeySchema,
+  endDate: dateKeySchema.nullable(),
+});
+
+const whatIfBase = z.object({
+  name: z.string().trim().min(1).max(120),
+  isEnabled: z.boolean(),
+  lines: z.array(whatIfLineInputSchema).max(50),
+});
+// One schema per template, so params are checked against the right shape.
+export const saveWhatIfSchema = z.discriminatedUnion("template", [
+  whatIfBase.extend({ template: z.literal("employee"), params: whatIfParamSchemas.employee }),
+  whatIfBase.extend({ template: z.literal("vehicle"), params: whatIfParamSchemas.vehicle }),
+  whatIfBase.extend({ template: z.literal("win_job"), params: whatIfParamSchemas.win_job }),
+  whatIfBase.extend({ template: z.literal("one_off"), params: whatIfParamSchemas.one_off }),
+  whatIfBase.extend({ template: z.literal("custom"), params: whatIfParamSchemas.custom }),
+]);
+export type SaveWhatIf = z.infer<typeof saveWhatIfSchema>;
+
+// A job's claim schedule for the forecast. Seeded from the accepted proposal's
+// payment milestones, then edited on the job. A stage is claimed by invoices
+// (the cashflow loader consumes stages in order by the claim % invoiced), so
+// nothing here needs updating when an invoice goes out.
+export const projectClaimStages = pgTable("project_claim_stages", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  // One of these two: a % of the original contract, or a fixed amount (cents inc GST).
+  percent: doublePrecision("percent"),
+  amountCents: integer("amount_cents"),
+  // Lands when this schedule item finishes; plannedDate is the fallback.
+  scheduleItemId: varchar("schedule_item_id").references((): AnyPgColumn => scheduleItems.id, { onDelete: "set null" }),
+  plannedDate: text("planned_date"), // 'YYYY-MM-DD'
+  sourceMilestoneId: varchar("source_milestone_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  projectIdx: index("project_claim_stages_project_idx").on(table.projectId),
+}));
+export type ProjectClaimStage = typeof projectClaimStages.$inferSelect;
+
+// Business expenses Morada found in Xero, waiting for the builder to check.
+// One row per supplier (contact_key). A decision — added, it's a job cost,
+// ignore — sticks across re-scans; only pending rows are refreshed.
+export const expenseSuggestions = pgTable("expense_suggestions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  contactKey: text("contact_key").notNull(), // Xero ContactID, or name:<lowercased name>
+  xeroContactId: text("xero_contact_id"),
+  contactName: text("contact_name").notNull(),
+  name: text("name").notNull(), // suggested display name, e.g. "Yard rent"
+  category: text("category"),
+  aiKind: text("ai_kind"), // "business" | "job_cost" | "not_expense" | null when AI didn't run
+  amountCents: integer("amount_cents").notNull(),
+  hasGst: boolean("has_gst").notNull().default(true),
+  frequency: text("frequency").notNull(),
+  nextDate: text("next_date").notNull(),
+  confidence: text("confidence").notNull(), // "high" | "medium" | "low"
+  lapsed: boolean("lapsed").notNull().default(false),
+  reason: text("reason").notNull(),
+  evidence: jsonb("evidence"), // { count, firstDate, lastDate, amounts, accounts, jobShare }
+  status: text("status").notNull().default("pending"), // "pending" | "accepted" | "job_cost" | "ignored"
+  businessExpenseId: varchar("business_expense_id").references(() => businessExpenses.id, { onDelete: "set null" }),
+  scannedAt: timestamp("scanned_at").notNull().defaultNow(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyContactUnique: uniqueIndex("expense_suggestions_company_contact_unique").on(table.companyId, table.contactKey),
+}));
+export type ExpenseSuggestion = typeof expenseSuggestions.$inferSelect;
+
+export const acceptExpenseSuggestionSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  category: z.string().trim().max(60).nullable(),
+  amountCents: z.number().int().min(0),
+  hasGst: z.boolean(),
+  frequency: z.enum(FREQUENCIES),
+  nextDate: dateKeySchema,
+}).partial();
+
+export const decideExpenseSuggestionSchema = z.object({
+  status: z.enum(["job_cost", "ignored", "pending"]),
+});
+
+export const putClaimStagesSchema = z.object({
+  stages: z
+    .array(
+      z
+        .object({
+          name: z.string().trim().min(1).max(120),
+          percent: z.number().min(0).max(100).nullable(),
+          amountCents: z.number().int().min(0).nullable(),
+          scheduleItemId: z.string().nullable(),
+          plannedDate: dateKeySchema.nullable(),
+        })
+        .refine((st) => (st.percent == null) !== (st.amountCents == null), {
+          message: "Give each claim a % or an amount, not both",
+        }),
+    )
+    .max(60),
+});
 
 // ── Focus Blocks (Motion-style time-blocking) ─────────────────────────────────
 
@@ -8083,6 +8540,10 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
   geometry: json("geometry").notNull().default([]),
   quantity: doublePrecision("quantity").notNull().default(0),
   unit: text("unit").notNull().default("m²"),
+  // Wall height in MILLIMETRES for a linear item measured as a run (wall
+  // linings, tiles): length x height = m². Null means no height, so the item
+  // stays in lm. See migration 0087.
+  heightMm: doublePrecision("height_mm"),
   multiplier: doublePrecision("multiplier").notNull().default(1),
   wastePercent: doublePrecision("waste_percent").notNull().default(0),
   fillPattern: text("fill_pattern").notNull().default("solid"),
@@ -8096,6 +8557,23 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
 export const insertTakeoffMeasurementSchema = createInsertSchema(takeoffMeasurements).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertTakeoffMeasurement = z.infer<typeof insertTakeoffMeasurementSchema>;
 export type TakeoffMeasurement = typeof takeoffMeasurements.$inferSelect;
+
+/**
+ * Which estimate lines depend on which take-off measurement.
+ *
+ * Derived from estimate_items.quantity_formula and rewritten whenever a line is
+ * saved. It exists so re-measuring on the plan finds the lines to re-price in
+ * one indexed query, and so the take-off list can warn "used by 3 estimate
+ * lines" before an item is deleted. See migration 0088.
+ */
+export const estimateItemTakeoffRefs = pgTable("estimate_item_takeoff_refs", {
+  estimateItemId: varchar("estimate_item_id").notNull().references(() => estimateItems.id, { onDelete: "cascade" }),
+  measurementId: varchar("measurement_id").notNull().references(() => takeoffMeasurements.id, { onDelete: "cascade" }),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.estimateItemId, table.measurementId] }),
+  measurementIdx: index("estimate_item_takeoff_refs_measurement_idx").on(table.measurementId),
+}));
+export type EstimateItemTakeoffRef = typeof estimateItemTakeoffRefs.$inferSelect;
 
 export const takeoffMarkups = pgTable("takeoff_markups", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -8155,7 +8633,13 @@ export const products = pgTable("products", {
   // emptied the Product Library.
   source:            text("source").notNull().default("library"),
   supplierContactId: varchar("supplier_contact_id").references(() => contacts.id),
-  defaultUnitCost:   integer("default_unit_cost"),   // cents
+  defaultUnitCost:   integer("default_unit_cost"),   // cents; inc GST when gstInclusive, else ex GST (legacy rows)
+  gstInclusive:      boolean("gst_inclusive").notNull().default(false),
+  // Markup on cost (percent) and what the client pays per unit (cents INC GST).
+  // Copied onto a selection option when the product is picked; the option can
+  // then be re-priced for that job without touching the library.
+  defaultMarkupPercent: doublePrecision("default_markup_percent"),
+  defaultUnitCharge: integer("default_unit_charge"),
   unitType:          text("unit_type"),
   url:               text("url"),
   notes:             text("notes"),
@@ -8188,6 +8672,11 @@ export const productImages = pgTable("product_images", {
   fileSize:  integer("file_size"),
   sortOrder: integer("sort_order").default(0),
   createdAt: timestamp("created_at").defaultNow(),
+  // Thumbnail crop, same meaning as on option_attachments. Copied both ways
+  // when a product is picked into a selection or saved back to the library.
+  thumbnailX: integer("thumbnail_x").notNull().default(50),
+  thumbnailY: integer("thumbnail_y").notNull().default(50),
+  thumbnailZoom: integer("thumbnail_zoom").notNull().default(100),
 });
 
 export const insertProductImageSchema = createInsertSchema(productImages).omit({ id: true, createdAt: true });
@@ -8304,6 +8793,9 @@ export const selectionTemplateOptions = pgTable("selection_template_options", {
   quantity:        integer("quantity"),
   unitCostOverride: integer("unit_cost_override"),  // cents; null = use the product's defaultUnitCost
   markupPercent:   doublePrecision("markup_percent"),
+  // Client charge per unit, cents INC GST. Authoritative when set, exactly as
+  // on selection_options.unit_charge.
+  unitCharge:      integer("unit_charge"),
   totalCost:       integer("total_cost"),           // cents
   visibleToClient: boolean("visible_to_client"),
   gstInclusive:    boolean("gst_inclusive"),
@@ -8550,7 +9042,12 @@ export const reviewRevisions = pgTable("review_revisions", {
   notes: text("notes"),
 
   issuedById: varchar("issued_by_id").references(() => users.id, { onDelete: "set null" }),
-  issuedAt: timestamp("issued_at").notNull().defaultNow(),
+  // Null until the builder issues it. A revision is created unissued with the
+  // review item so drawings can be attached while it is still a draft —
+  // documents hang off a revision, so without one there was nothing to attach
+  // to and the builder had to issue to the client before adding the files.
+  // 🚨 Anything client-facing must filter these out: see the portal route.
+  issuedAt: timestamp("issued_at"),
   supersededAt: timestamp("superseded_at"), // set when the next revision is issued
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (table) => ({

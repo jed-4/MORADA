@@ -125,6 +125,7 @@ import { db } from "./db";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, isNull, isNotNull, gt, lt, not, ne, arrayContains } from "drizzle-orm";
 import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import * as schema from "@shared/schema";
+import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
 import { deriveRfqStatus } from "@shared/rfqStatus";
@@ -134,6 +135,14 @@ import { timesheetTotalExGstCents } from "@shared/money";
 import { computeProposalTotals, type ProposalTotals } from "@shared/proposalTotals";
 import { findWorsenedOverClaims, ClaimOverBillingError, isFullyClaimedPercent, type ClaimChange } from "@shared/invoiceClaims";
 import { defaultRevisionLabel } from "@shared/reviewCostImpact";
+import {
+  CLIENT_PORTAL_ACCESS_KEY,
+  CLIENT_PORTAL_CATEGORY,
+  CLIENT_PORTAL_PERMISSIONS,
+  DEFAULT_CLIENT_PORTAL_GRANTS,
+  isPortalPermissionKey,
+  translateLegacyClientGrants,
+} from "@shared/clientPortalPermissions";
 import type { CircuitContext } from "@shared/schema";
 import type { AiConversation, InsertAiConversation, AiMessage, InsertAiMessage, AiBlockedItem, InsertAiBlockedItem } from "@shared/schema";
 
@@ -181,6 +190,7 @@ import type { Notification as InAppNotification, InsertNotification } from "@sha
 import type { PushToken, InsertPushToken } from "@shared/schema";
 import type { Suggestion, InsertSuggestion, SuggestionWithMeta } from "@shared/schema";
 import type { PaymentTermsOption, InsertPaymentTermsOption } from "@shared/schema";
+import { syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 
 // modify the interface with any CRUD methods
 // you might need
@@ -243,7 +253,8 @@ export interface IStorage {
   linkGoogleAccount(userId: string, googleId: string): Promise<User | undefined>;
   updateUserLastLogin(userId: string): Promise<void>;
   getUsers(category?: UserCategory): Promise<UserWithRole[]>;
-  getUsersByCompanyWithRoles(companyId: string, category?: UserCategory): Promise<UserWithRole[]>;
+  // status: 'active' (default) hides archived team members; 'archived' / 'all' are for the Team page and name lookups.
+  getUsersByCompanyWithRoles(companyId: string, category?: UserCategory, status?: 'active' | 'archived' | 'all'): Promise<UserWithRole[]>;
 
   // User column preferences
   getUserColumnPreferences(userId: string, pageKey: string): Promise<UserColumnPreferences | undefined>;
@@ -983,6 +994,11 @@ export interface IStorage {
 
   getReviewRevisions(reviewItemId: string): Promise<ReviewRevision[]>;
   getReviewRevision(id: string): Promise<ReviewRevision | undefined>;
+  /**
+   * Rev A, unissued, created with the item so documents have somewhere to go
+   * while the review is still a draft. Issuing stamps this row.
+   */
+  createDraftReviewRevision(reviewItemId: string): Promise<ReviewRevision>;
   /** Issues the next revision, supersedes the previous, repoints the item. */
   issueReviewRevision(
     reviewItemId: string,
@@ -1730,7 +1746,10 @@ function getDefaultActionsForRole(
 
   // --- ADMIN / OWNER ---
   if (n.includes('admin') || n.includes('owner') || n.includes('general manager')) {
-    for (const p of allPermissions) result[p.id] = p.actions as PermissionAction[];
+    for (const p of allPermissions) {
+      if (isPortalPermissionKey(p.key)) continue; // client-only keys
+      result[p.id] = p.actions as PermissionAction[];
+    }
     return result;
   }
 
@@ -1746,7 +1765,7 @@ function getDefaultActionsForRole(
       'financial.estimate', 'financial.purchase_orders', 'financial.bills',
       'financial.quotes', 'financial.budget_labour', 'financial.budget_actuals',
       'financial.proposal', 'financial.reports',
-      'sales.client', 'sales.proposals', 'sales.leads',
+      'sales.client', CLIENT_PORTAL_ACCESS_KEY, 'sales.proposals', 'sales.leads',
       'files.manage', 'timesheets.manage', 'timesheets.rates', 'calendar.manage', 'messages.team', 'leave.manage',
       'dashboard.overview', 'dashboard.financial', 'dashboard.project_health', 'dashboard.team_performance',
       'business.dashboard', 'business.schedule', 'business.files', 'business.calendar',
@@ -1803,16 +1822,12 @@ function getDefaultActionsForRole(
   // the company's Google Drive (browsable by folder id), not project-scoped
   // storage, so it can't be safely confined to one project yet.
   if (n.includes('client')) {
-    grant('projects.view', ['view']);
-    grant('projects.schedule', ['view']);
-    grant('projects.invoices', ['view']);
-    grant('projects.selections', ['view']);
-    grant('projects.variations', ['view']);
-    grant('projects.site_diary', ['view']);
-    grant('projects.messages', ['view', 'add', 'send']);
+    // Client roles hold only portal.* keys (shared/clientPortalPermissions.ts).
     // Reviews are addressed TO the client, so 'approve' is the whole point of
-    // the section — without it they can read an item but never respond.
-    grant('projects.reviews', ['view', 'add', 'approve']);
+    // that section — without it they can read an item but never respond.
+    for (const [key, actions] of Object.entries(DEFAULT_CLIENT_PORTAL_GRANTS)) {
+      grant(key, actions as PermissionAction[]);
+    }
     return result;
   }
 
@@ -1947,6 +1962,7 @@ export class MemStorage implements IStorage {
       { key: "projects.team_calendars", name: "View Team Calendars", description: "View other team members' calendars", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.messages", name: "Project Messages", description: "Access project messaging", category: "projects", actions: ["view", "add", "edit", "delete", "send"], isBuiltIn: true },
       { key: "projects.notes", name: "Project Notes", description: "Access project notes and memos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "projects.minutes", name: "Meeting Minutes", description: "Read and write meeting minutes", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.contract", name: "Contracts & Proposals", description: "Manage project contracts and proposals", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send", "convert"], isBuiltIn: true },
       { key: "schedules.view_offline", name: "View Offline Schedules", description: "Can see offline (draft) schedules not yet published", category: "projects", actions: ["view"], isBuiltIn: true },
 
@@ -1967,6 +1983,7 @@ export class MemStorage implements IStorage {
 
       // Sales category
       { key: "sales.client", name: "Client", description: "Manage clients", category: "sales", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: CLIENT_PORTAL_ACCESS_KEY, name: "Client portal access", description: "Invite clients to the client portal, and resend or revoke their access", category: "sales", actions: ["view", "add", "edit"], isBuiltIn: true },
       { key: "sales.leads", name: "Leads & Prospects", description: "Manage sales leads and prospects", category: "sales", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "sales.proposals", name: "Proposals", description: "Manage sales proposals", category: "sales", actions: ["view", "add", "edit", "delete", "approve", "send", "convert"], isBuiltIn: true },
 
@@ -1984,10 +2001,12 @@ export class MemStorage implements IStorage {
       { key: "dashboard.project_health", name: "Project Health", description: "View project health and status dashboard", category: "dashboard", actions: ["view"], isBuiltIn: true },
       { key: "dashboard.team_performance", name: "Team Performance", description: "View team performance and productivity metrics", category: "dashboard", actions: ["view"], isBuiltIn: true },
 
-      // Business category (13 keys)
+      // Business category (14 keys)
       { key: "business.dashboard", name: "Business Dashboard", description: "Access business-level dashboard and KPIs", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.schedule", name: "Business Schedule", description: "Manage company-wide schedule", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.overheads", name: "Overheads", description: "Manage business overhead costs", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Owners and admins only by default: not in any non-admin role's default list.
+      { key: "business.cashflow", name: "Cashflow Forecast", description: "See the cashflow forecast and manage business expenses and what-ifs", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.timesheets", name: "Business Timesheets", description: "View company-wide timesheets (with view-scope control)", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.calendar", name: "Business Calendar", description: "Manage business-level calendar (with view-scope control)", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.files", name: "Business Files", description: "Access company-level file library", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
@@ -1998,6 +2017,10 @@ export class MemStorage implements IStorage {
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
+
+      // Client portal category — held only by client roles. See
+      // shared/clientPortalPermissions.ts.
+      ...CLIENT_PORTAL_PERMISSIONS.map((p) => ({ ...p, category: CLIENT_PORTAL_CATEGORY, isBuiltIn: true })),
     ];
 
     // Create permissions
@@ -2712,6 +2735,7 @@ export class MemStorage implements IStorage {
         groupId: null,
         parentItemId: null,
         costCode: null,
+        quantityFormula: null,
         allowance: "None",
         markupPercent: null,
         notes: null,
@@ -2851,11 +2875,12 @@ export class MemStorage implements IStorage {
     }));
   }
 
-  async getUsersByCompanyWithRoles(companyId: string, category?: UserCategory): Promise<UserWithRole[]> {
+  async getUsersByCompanyWithRoles(companyId: string, category?: UserCategory, status: 'active' | 'archived' | 'all' = 'active'): Promise<UserWithRole[]> {
     const allUsers = Array.from(this.users.values());
     const filteredUsers = allUsers.filter(user => {
       if (user.companyId !== companyId) return false;
-      if (!user.isActive) return false;
+      if (status === 'active' && !user.isActive) return false;
+      if (status === 'archived' && user.isActive) return false;
       if (category && user.userCategory !== category) return false;
       return true;
     });
@@ -4643,6 +4668,7 @@ export class MemStorage implements IStorage {
     // allowance line's typed priceIncTax instead of recomputing it to $0.
     const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
       unitCostExTax: insertItem.unitCostExTax,
+      unitCostIncTax: (insertItem as any).unitCostIncTax,
       quantity: insertItem.quantity,
       markupPercent: insertItem.markupPercent,
       projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -4711,6 +4737,7 @@ export class MemStorage implements IStorage {
     const preparedItems = insertItems.map(insertItem => {
       const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
         unitCostExTax: insertItem.unitCostExTax,
+        unitCostIncTax: (insertItem as any).unitCostIncTax,
         quantity: insertItem.quantity,
         markupPercent: insertItem.markupPercent,
         projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -4789,6 +4816,7 @@ export class MemStorage implements IStorage {
     // wiping it to $0 on a non-price patch (e.g. allowance/status toggle).
     const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
       unitCostExTax: updatedItem.unitCostExTax,
+      unitCostIncTax: (updatedItem as any).unitCostIncTax,
       quantity: updatedItem.quantity,
       markupPercent: updatedItem.markupPercent,
       projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -4863,6 +4891,7 @@ export class MemStorage implements IStorage {
       // Match the DB implementation's shape (cents, recomputed price, ex/inc splits).
       const resolved = resolveEstimateStoredPrice({
         unitCostExTax: item.unitCostExTax,
+        unitCostIncTax: (item as any).unitCostIncTax,
         quantity: item.quantity,
         markupPercent: item.markupPercent,
         projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -5062,6 +5091,7 @@ export class MemStorage implements IStorage {
     for (const item of items) {
       const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
         unitCostExTax: item.unitCostExTax,
+        unitCostIncTax: (item as any).unitCostIncTax,
         quantity: item.quantity,
         markupPercent: item.markupPercent,
         projectMarkupPercent: targetEstimate.projectMarkupPercent,
@@ -5140,6 +5170,7 @@ export class MemStorage implements IStorage {
 
     const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
       unitCostExTax: item.unitCostExTax,
+      unitCostIncTax: (item as any).unitCostIncTax,
       quantity: item.quantity,
       markupPercent: item.markupPercent,
       projectMarkupPercent: targetEstimate.projectMarkupPercent,
@@ -5380,33 +5411,51 @@ export class MemStorage implements IStorage {
       updatedAt: now,
     };
 
-    // Clone all items and groups for the new version
+    // Clone all items and groups for the new version.
+    //
+    // Kept in step with DbStorage.createEstimateVersion, which is the one that
+    // actually runs — `storage` is bound to DbStorage unconditionally and this
+    // class is only built in tests. Divergence between the two is still worth
+    // avoiding: the next person to read them will assume they agree.
+    //
+    // There is no e-notes clone here because this class has no e-notes store at
+    // all — the Details tab exists only in DbStorage. That is an absence, not an
+    // omission to fix.
     const currentItems = await this.getEstimateItems(estimateId);
     const currentGroups = await this.getEstimateGroups(estimateId);
 
-    // Create group mapping for new version
+    // Build the FULL old→new id maps before writing anything, so a parent that
+    // happens to be listed after its child still remaps. Without that, a cloned
+    // subgroup or sub-item points back at the PREVIOUS revision's row.
     const groupMapping: Map<string, string> = new Map();
+    for (const group of currentGroups) groupMapping.set(group.id, randomUUID());
+    const itemMapping: Map<string, string> = new Map();
+    for (const item of currentItems) itemMapping.set(item.id, randomUUID());
+
     for (const group of currentGroups) {
-      const newGroupId = randomUUID();
-      groupMapping.set(group.id, newGroupId);
+      const newGroupId = groupMapping.get(group.id)!;
       const newGroup: EstimateGroup = {
         ...group,
         id: newGroupId,
         estimateId: newId,
+        parentGroupId: group.parentGroupId ? (groupMapping.get(group.parentGroupId) ?? null) : null,
         createdAt: now,
         updatedAt: now,
       };
       this.estimateGroups.set(newGroupId, newGroup);
     }
 
-    // Clone items with updated group references
     for (const item of currentItems) {
-      const newItemId = randomUUID();
+      const newItemId = itemMapping.get(item.id)!;
       const newItem: EstimateItem = {
         ...item,
         id: newItemId,
         estimateId: newId,
-        groupId: item.groupId ? groupMapping.get(item.groupId) || null : null,
+        groupId: item.groupId ? (groupMapping.get(item.groupId) ?? null) : null,
+        parentItemId: item.parentItemId ? (itemMapping.get(item.parentItemId) ?? null) : null,
+        // A copy keeps the NUMBER but not the link to the take-off, same as
+        // DbStorage: the new revision is its own document.
+        quantityFormula: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -7144,6 +7193,7 @@ export class DbStorage implements IStorage {
       { key: "projects.team_calendars", name: "View Team Calendars", description: "View other team members' calendars", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.messages", name: "Project Messages", description: "Access project messaging", category: "projects", actions: ["view", "add", "edit", "delete", "send"], isBuiltIn: true },
       { key: "projects.notes", name: "Project Notes", description: "Access project notes and memos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "projects.minutes", name: "Meeting Minutes", description: "Read and write meeting minutes", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.contract", name: "Contracts & Proposals", description: "Manage project contracts and proposals", category: "projects", actions: ["view", "add", "edit", "delete", "approve", "send", "convert"], isBuiltIn: true },
       { key: "schedules.view_offline", name: "View Offline Schedules", description: "Can see offline (draft) schedules not yet published", category: "projects", actions: ["view"], isBuiltIn: true },
 
@@ -7164,6 +7214,7 @@ export class DbStorage implements IStorage {
 
       // Sales category
       { key: "sales.client", name: "Client", description: "Manage clients", category: "sales", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: CLIENT_PORTAL_ACCESS_KEY, name: "Client portal access", description: "Invite clients to the client portal, and resend or revoke their access", category: "sales", actions: ["view", "add", "edit"], isBuiltIn: true },
       { key: "sales.leads", name: "Leads & Prospects", description: "Manage sales leads and prospects", category: "sales", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "sales.proposals", name: "Proposals", description: "Manage sales proposals", category: "sales", actions: ["view", "add", "edit", "delete", "approve", "send", "convert"], isBuiltIn: true },
 
@@ -7181,10 +7232,12 @@ export class DbStorage implements IStorage {
       { key: "dashboard.project_health", name: "Project Health", description: "View project health and status dashboard", category: "dashboard", actions: ["view"], isBuiltIn: true },
       { key: "dashboard.team_performance", name: "Team Performance", description: "View team performance and productivity metrics", category: "dashboard", actions: ["view"], isBuiltIn: true },
 
-      // Business category (13 keys)
+      // Business category (14 keys)
       { key: "business.dashboard", name: "Business Dashboard", description: "Access business-level dashboard and KPIs", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.schedule", name: "Business Schedule", description: "Manage company-wide schedule", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.overheads", name: "Overheads", description: "Manage business overhead costs", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Owners and admins only by default: not in any non-admin role's default list.
+      { key: "business.cashflow", name: "Cashflow Forecast", description: "See the cashflow forecast and manage business expenses and what-ifs", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.timesheets", name: "Business Timesheets", description: "View company-wide timesheets (with view-scope control)", category: "business", actions: ["view"], isBuiltIn: true },
       { key: "business.calendar", name: "Business Calendar", description: "Manage business-level calendar (with view-scope control)", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.files", name: "Business Files", description: "Access company-level file library", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
@@ -7195,6 +7248,10 @@ export class DbStorage implements IStorage {
       { key: "business.contacts", name: "Business Contacts", description: "Manage company-wide contact directory", category: "business", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "business.purchase_orders", name: "Business Purchase Orders", description: "View company-wide purchase order summary", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
       { key: "business.reports", name: "Business Reports", description: "Access company-level reports and analytics", category: "business", actions: ["view", "summary_only"], isBuiltIn: true },
+
+      // Client portal category — held only by client roles. See
+      // shared/clientPortalPermissions.ts.
+      ...CLIENT_PORTAL_PERMISSIONS.map((p) => ({ ...p, category: CLIENT_PORTAL_CATEGORY, isBuiltIn: true })),
     ];
 
     const createdKeys = new Set<string>();
@@ -7214,10 +7271,167 @@ export class DbStorage implements IStorage {
           createdAt: now,
         });
         createdKeys.add(permData.key);
+        continue;
+      }
+
+      // Reconcile a permission that already exists.
+      //
+      // This used to be insert-only, so a permission seeded before an action
+      // was added to it never gained that action. `projects.selections` picked
+      // up "approve" long after it was first seeded: every database created
+      // before that kept four actions, the role editor renders one checkbox per
+      // stored action, and so there was no Approve box to tick — the permission
+      // existed in code and was ungrantable in the product. Found when a Design
+      // Manager could not be given selection approval no matter what was set.
+      //
+      // Only the catalogue is touched. What a role is GRANTED lives in
+      // role_permissions.allowedActions and is not read or written here, so
+      // widening the catalogue cannot hand anybody a new right — it only makes
+      // the right offerable.
+      const row = existing[0];
+      const storedActions = Array.isArray(row.actions) ? [...row.actions].sort() : [];
+      const wantedActions = [...permData.actions].sort();
+      const actionsDiffer = storedActions.join(",") !== wantedActions.join(",");
+      const metaDiffers =
+        row.name !== permData.name ||
+        row.description !== permData.description ||
+        row.category !== permData.category;
+
+      if (actionsDiffer || metaDiffers) {
+        await db.update(schema.permissions)
+          .set({
+            name: permData.name,
+            description: permData.description,
+            category: permData.category,
+            actions: permData.actions as PermissionAction[],
+          })
+          .where(eq(schema.permissions.id, row.id));
+        if (actionsDiffer) {
+          console.log(
+            `[permissions] ${permData.key}: actions ${JSON.stringify(storedActions)} -> ${JSON.stringify(wantedActions)}`,
+          );
+        }
       }
     }
 
     await this.backfillSelectionVisibilityGrants(createdKeys);
+    await this.backfillClientPortalGrants(createdKeys);
+    await this.backfillMinutesGrants(createdKeys);
+    await this.backfillClientPortalAccessGrants(createdKeys);
+  }
+
+  /**
+   * Give the new client-portal-access permission to every team role that
+   * could already give portal access — i.e. held admin.users, which the
+   * routes used to check — so nobody loses the ability on deploy. Runs only on
+   * the boot that creates the key, so a later untick is never re-granted.
+   * Admin-like roles bypass permission checks and need nothing.
+   */
+  private async backfillClientPortalAccessGrants(createdKeys: Set<string>): Promise<void> {
+    if (!createdKeys.has(CLIENT_PORTAL_ACCESS_KEY)) return;
+
+    try {
+      const allPermissions = await db.select().from(schema.permissions);
+      const accessId = allPermissions.find((p) => p.key === CLIENT_PORTAL_ACCESS_KEY)?.id;
+      const usersId = allPermissions.find((p) => p.key === "admin.users")?.id;
+      if (!accessId || !usersId) return;
+
+      const usersGrants = await db.select().from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, usersId));
+      if (usersGrants.length === 0) return;
+
+      const roles = await db.select().from(schema.userRoles)
+        .where(inArray(schema.userRoles.id, usersGrants.map((g) => g.roleId)));
+      const categoryByRole = new Map(roles.map((r) => [r.id, r.userCategory]));
+
+      // role_permissions has no unique (role_id, permission_id) constraint, so
+      // an insert cannot be relied on to refuse a duplicate — check first.
+      const existing = await db.select({ roleId: schema.rolePermissions.roleId })
+        .from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, accessId));
+      const alreadyHeld = new Set(existing.map((e) => e.roleId));
+
+      let granted = 0;
+      for (const grant of usersGrants) {
+        if (categoryByRole.get(grant.roleId) === "client") continue;
+        if (alreadyHeld.has(grant.roleId)) continue;
+        const held = Array.isArray(grant.allowedActions) ? (grant.allowedActions as string[]) : [];
+        // admin.users view/add/edit gated exactly these routes; delete did not.
+        const actions = ["view", "add", "edit"].filter((a) => held.includes(a));
+        if (actions.length === 0) continue;
+        await db.insert(schema.rolePermissions).values({
+          roleId: grant.roleId,
+          permissionId: accessId,
+          allowedActions: actions as any,
+        });
+        alreadyHeld.add(grant.roleId);
+        granted++;
+      }
+      if (granted > 0) {
+        console.log(`[permissions] ${CLIENT_PORTAL_ACCESS_KEY} granted to ${granted} role(s), mirroring admin.users`);
+      }
+    } catch (error) {
+      console.error("Database error in backfillClientPortalAccessGrants:", error);
+    }
+  }
+
+  /**
+   * One-time move of every client role onto the portal.* keys, run only on the
+   * boot that first creates them (same reasoning as the selections backfill:
+   * an admin who later unticks something is never silently re-granted).
+   *
+   * Each client role's existing projects.* grants are translated, so a client
+   * keeps seeing what they saw. The old rows are left in place — the gate and
+   * nav no longer read them, and the next save of the role from Roles &
+   * Permissions clears them (POST /api/user-roles/:id/permissions keeps only
+   * keys that match the role's category).
+   */
+  private async backfillClientPortalGrants(createdKeys: Set<string>): Promise<void> {
+    if (!Array.from(createdKeys).some(isPortalPermissionKey)) return;
+
+    try {
+      const allPermissions = await db.select().from(schema.permissions);
+      const idByKey = new Map(allPermissions.map((p) => [p.key, p.id]));
+      const keyById = new Map(allPermissions.map((p) => [p.id, p.key]));
+
+      const clientRoles = await db.select().from(schema.userRoles)
+        .where(eq(schema.userRoles.userCategory, "client"));
+      if (clientRoles.length === 0) return;
+
+      const existing = await db.select().from(schema.rolePermissions)
+        .where(inArray(schema.rolePermissions.roleId, clientRoles.map((r) => r.id)));
+
+      let granted = 0;
+      for (const role of clientRoles) {
+        const legacy: Record<string, string[]> = {};
+        const held = new Set<string>();
+        for (const rp of existing) {
+          if (rp.roleId !== role.id) continue;
+          const key = keyById.get(rp.permissionId);
+          if (!key) continue;
+          held.add(key);
+          legacy[key] = Array.isArray(rp.allowedActions) ? (rp.allowedActions as string[]) : [];
+        }
+
+        for (const [key, actions] of Object.entries(translateLegacyClientGrants(legacy))) {
+          const permissionId = idByKey.get(key);
+          if (!permissionId || held.has(key) || actions.length === 0) continue;
+          await db.insert(schema.rolePermissions).values({
+            id: `rp-${role.id}-${permissionId}`,
+            roleId: role.id,
+            permissionId,
+            allowedActions: actions as PermissionAction[],
+            viewScope: 'all',
+            viewableRoleIds: [],
+            createdAt: new Date(),
+          });
+          granted++;
+        }
+      }
+      console.log(`[client portal] seeded portal.* keys — ${granted} grant(s) translated onto ${clientRoles.length} client role(s)`);
+    } catch (error) {
+      console.error('[client portal] backfill failed:', error);
+    }
   }
 
   /**
@@ -7231,6 +7445,69 @@ export class DbStorage implements IStorage {
    * point of the change. Admin/Owner/GM roles bypass permission checks entirely
    * and so need no row.
    */
+  /**
+   * Give `projects.minutes` to the roles that already read project notes.
+   *
+   * Minutes had no permission of their own, so everyone with a login could read
+   * every minute in the company — including whatever commercial discussion was
+   * recorded in them. Adding a key fixes that, but a brand new key starts
+   * granted to nobody, and a deploy that silently takes minutes away from the
+   * people who use them is its own kind of broken.
+   *
+   * `projects.notes` ("project notes and memos") is the same audience reading
+   * the same kind of internal record, and every company has already decided who
+   * holds it. Mirroring that decision preserves whatever office/trade split is
+   * actually in place, rather than guessing from role names — which cannot work
+   * anyway, because companies rename and invent their own roles.
+   *
+   * Client roles are excluded outright. Minutes are internal, and that is not a
+   * default anyone should be able to arrive at by ticking one box.
+   *
+   * Runs only on the boot that first creates the key, like the other backfills,
+   * so an admin who later unticks it is never silently re-granted.
+   */
+  private async backfillMinutesGrants(createdKeys: Set<string>): Promise<void> {
+    if (!createdKeys.has("projects.minutes")) return;
+
+    try {
+      const allPermissions = await db.select().from(schema.permissions);
+      const minutesId = allPermissions.find((p) => p.key === "projects.minutes")?.id;
+      const notesId = allPermissions.find((p) => p.key === "projects.notes")?.id;
+      if (!minutesId || !notesId) return;
+
+      const notesGrants = await db.select().from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, notesId));
+      if (notesGrants.length === 0) return;
+
+      const roles = await db.select().from(schema.userRoles)
+        .where(inArray(schema.userRoles.id, notesGrants.map((g) => g.roleId)));
+      const categoryByRole = new Map(roles.map((r) => [r.id, r.userCategory]));
+
+      let granted = 0;
+      for (const grant of notesGrants) {
+        if (categoryByRole.get(grant.roleId) === "client") continue;
+        const actions = Array.isArray(grant.allowedActions) ? (grant.allowedActions as string[]) : [];
+        if (actions.length === 0) continue;
+        try {
+          await db.insert(schema.rolePermissions).values({
+            roleId: grant.roleId,
+            permissionId: minutesId,
+            allowedActions: actions as any,
+          });
+          granted++;
+        } catch (e: any) {
+          // 23505: the role already holds it — nothing to do.
+          if (e?.code !== "23505") throw e;
+        }
+      }
+      if (granted > 0) {
+        console.log(`[permissions] projects.minutes granted to ${granted} role(s), mirroring projects.notes`);
+      }
+    } catch (error) {
+      console.error("Database error in backfillMinutesGrants:", error);
+    }
+  }
+
   private async backfillSelectionVisibilityGrants(createdKeys: Set<string>): Promise<void> {
     const newKeys = ['projects.selections.pending', 'projects.selections.pricing']
       .filter((k) => createdKeys.has(k));
@@ -8558,11 +8835,13 @@ export class DbStorage implements IStorage {
     }));
   }
 
-  async getUsersByCompanyWithRoles(companyId: string, category?: UserCategory): Promise<UserWithRole[]> {
+  async getUsersByCompanyWithRoles(companyId: string, category?: UserCategory, status: 'active' | 'archived' | 'all' = 'active'): Promise<UserWithRole[]> {
     const baseConditions = [
       eq(schema.users.companyId, companyId),
-      eq(schema.users.isActive, true)
     ];
+    if (status !== 'all') {
+      baseConditions.push(eq(schema.users.isActive, status === 'active'));
+    }
     
     if (category) {
       baseConditions.push(eq(schema.users.userCategory, category));
@@ -10986,6 +11265,7 @@ export class DbStorage implements IStorage {
       
       const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
         unitCostExTax: insertItem.unitCostExTax,
+        unitCostIncTax: (insertItem as any).unitCostIncTax,
         quantity: insertItem.quantity,
         markupPercent: insertItem.markupPercent,
         projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -11041,6 +11321,7 @@ export class DbStorage implements IStorage {
       const preparedItems = insertItems.map(insertItem => {
         const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
           unitCostExTax: insertItem.unitCostExTax,
+          unitCostIncTax: (insertItem as any).unitCostIncTax,
           quantity: insertItem.quantity,
           markupPercent: insertItem.markupPercent,
           projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -11251,6 +11532,7 @@ export class DbStorage implements IStorage {
           // qty × unitCost × markup; fixed-price lines keep their typed amount.
           const resolved = resolveEstimateStoredPrice({
             unitCostExTax: item.unitCostExTax,
+            unitCostIncTax: (item as any).unitCostIncTax,
             quantity: item.quantity,
             markupPercent: item.markupPercent,
             projectMarkupPercent: estimate?.projectMarkupPercent,
@@ -11538,6 +11820,7 @@ export class DbStorage implements IStorage {
         // rate so cloned items don't carry stale cached cache values.
         const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
           unitCostExTax: item.unitCostExTax,
+          unitCostIncTax: (item as any).unitCostIncTax,
           quantity: item.quantity,
           markupPercent: item.markupPercent,
           projectMarkupPercent: targetEstimate.projectMarkupPercent,
@@ -12386,9 +12669,15 @@ export class DbStorage implements IStorage {
         grouped.set(r.categoryName, list);
       }
 
+      // Categories are created in the company's dragged order (migration 0084).
+      // The rows were read ordered by categoryName, so with no saved order this
+      // is the alphabetical order it has always been.
+      const categoryOrder = orderGroups(Array.from(grouped.keys()), await this.getTemplateGroupOrder(companyId));
+
       let createdCats = 0;
       const tasks: any[] = [];
-      for (const [name, list] of Array.from(grouped.entries())) {
+      for (const name of categoryOrder) {
+        const list = grouped.get(name)!;
         let cat = byName.get(name);
         if (!cat) {
           // Merging into a job that already has this category appends to it
@@ -12612,6 +12901,7 @@ export class DbStorage implements IStorage {
           groupName: e.groupName,
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
+          customFields: e.customFields ?? {},
           isRequired: e.required ?? false,
           sortOrder: i,
           templateSetId: templateSet.id,
@@ -12625,12 +12915,43 @@ export class DbStorage implements IStorage {
     }
   }
 
+  /**
+   * The company's saved template group order (migration 0084), or [] when none
+   * is saved. Also [] if the table isn't there yet: applying a template must not
+   * fail over a list order, and an empty order is the behaviour from before.
+   */
+  async getTemplateGroupOrder(companyId: string): Promise<string[]> {
+    try {
+      const [row] = await db.select().from(schema.templateGroupOrders)
+        .where(eq(schema.templateGroupOrders.companyId, companyId))
+        .limit(1);
+      return Array.isArray(row?.groupNames) ? row.groupNames : [];
+    } catch (error) {
+      console.error("[template-group-order] read failed, using the default order:", error);
+      return [];
+    }
+  }
+
   async applyEnoteTemplateSetToEstimate(templateSetId: string, estimateId: string, companyId: string, replaceExisting: boolean): Promise<any[]> {
     try {
-      const templateRows = await db.select().from(schema.enoteTemplates)
+      const orderedRows = await db.select().from(schema.enoteTemplates)
         .where(eq(schema.enoteTemplates.templateSetId, templateSetId))
         .orderBy(schema.enoteTemplates.sortOrder);
-      if (templateRows.length === 0) return [];
+      if (orderedRows.length === 0) return [];
+      // Groups land on the job in the company's dragged order (migration 0084).
+      // With no saved order the rows keep the order they had, as before.
+      const savedGroupOrder = await this.getTemplateGroupOrder(companyId);
+      const templateRows = savedGroupOrder.length === 0 ? orderedRows : (() => {
+        const rank = new Map(
+          orderGroups(Array.from(new Set(orderedRows.map((r: any) => r.groupName))), savedGroupOrder)
+            .map((name, i) => [name, i] as const),
+        );
+        // Stable: rows inside a group keep their sortOrder.
+        return orderedRows
+          .map((r: any, i: number) => ({ r, i }))
+          .sort((a, b) => (rank.get(a.r.groupName)! - rank.get(b.r.groupName)!) || a.i - b.i)
+          .map(({ r }) => r);
+      })();
       if (replaceExisting) {
         await db.delete(schema.estimateEnotes).where(eq(schema.estimateEnotes.estimateId, estimateId));
       }
@@ -12639,6 +12960,9 @@ export class DbStorage implements IStorage {
         groupName: t.groupName,
         categoryName: t.categoryName,
         brainstormNotes: t.brainstormNotes ?? null,
+        // The company's own Details columns carry across, so a job starts with
+        // whatever the template set on each row (migration 0100).
+        customFields: t.customFields ?? {},
         required: t.isRequired,
         sortOrder: i,
         completed: false,
@@ -12707,6 +13031,8 @@ export class DbStorage implements IStorage {
         ...item[0],
         id: undefined,
         name: `${item[0].name} (Copy)`,
+        // Same rule as a new revision: the copy keeps the number, not the link.
+        quantityFormula: null,
         createdAt: undefined,
         updatedAt: undefined,
       };
@@ -12748,6 +13074,7 @@ export class DbStorage implements IStorage {
       // rate so cloned items don't carry stale cached values.
       const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
         unitCostExTax: item[0].unitCostExTax,
+        unitCostIncTax: (item[0] as any).unitCostIncTax,
         quantity: item[0].quantity,
         markupPercent: item[0].markupPercent,
         projectMarkupPercent: targetEstimate.projectMarkupPercent,
@@ -13415,9 +13742,51 @@ export class DbStorage implements IStorage {
         estimateId: newId,
         groupId: item.groupId ? (groupMapping.get(item.groupId) ?? null) : null,
         parentItemId: item.parentItemId ? (itemMapping.get(item.parentItemId) ?? null) : null,
+        // A copy keeps the NUMBER but not the link to the take-off: the new
+        // revision is its own document, and a quantity that moved under it later
+        // — because someone re-measured a plan — would be a change nobody made
+        // to it. Re-link from the cell if that is what you want.
+        quantityFormula: null,
         createdAt: now,
         updatedAt: now,
       });
+    }
+
+    // Clone the Details page (e-notes) and the files pinned to it.
+    //
+    // These were not copied, and the omission hid itself: a revision with no
+    // e-notes seeds the default category list the first time the page opens,
+    // so Rev B looked like a normal, populated Details page while every
+    // estimator note, custom column value, RFI/RFQ flag and status from Rev A
+    // was gone — along with any custom rows that were added by hand, which the
+    // seed does not recreate at all. A revision is meant to start as a copy of
+    // the one before it, the way the items and groups already do.
+    const enotes = await db.select().from(schema.estimateEnotes)
+      .where(eq(schema.estimateEnotes.estimateId, estimateId));
+    if (enotes.length > 0) {
+      const enoteMapping = new Map<string, string>();
+      for (const enote of enotes) enoteMapping.set(enote.id, randomUUID());
+      await db.insert(schema.estimateEnotes).values(
+        enotes.map((enote) => ({
+          ...enote,
+          id: enoteMapping.get(enote.id)!,
+          estimateId: newId,
+        })),
+      );
+
+      // Attachment rows are copied, not the stored files: both revisions point
+      // at the same upload. Deleting one revision takes only its own rows.
+      const attachments = await db.select().from(schema.enoteAttachments)
+        .where(inArray(schema.enoteAttachments.enoteId, Array.from(enoteMapping.keys())));
+      if (attachments.length > 0) {
+        await db.insert(schema.enoteAttachments).values(
+          attachments.map((a) => ({
+            ...a,
+            id: randomUUID(),
+            enoteId: enoteMapping.get(a.enoteId)!,
+          })),
+        );
+      }
     }
 
     return newVersion;
@@ -17657,6 +18026,43 @@ export class DbStorage implements IStorage {
   // Recompute a bill's header (subtotal/tax/total) from its line items, which
   // are the source of truth. Skips bills with no line items so freight- or
   // header-only bills are never clobbered. Returns true when a change was made.
+  /**
+   * Claim a bill for a Xero push. Returns false when another push holds it.
+   *
+   * One conditional UPDATE is the whole mutex: only one caller can move the row
+   * from "free" to "claimed", because the WHERE clause is evaluated against the
+   * row the statement locks. A claim older than STALE_MS is treated as free so
+   * a process that died mid-push cannot wedge the bill out of sync forever.
+   */
+  async claimXeroPush(billId: string, staleMs: number = 5 * 60 * 1000): Promise<boolean> {
+    const staleBefore = new Date(Date.now() - staleMs);
+    const claimed = await db.update(schema.bills)
+      .set({ xeroPushInFlightAt: new Date() })
+      .where(
+        and(
+          eq(schema.bills.id, billId),
+          or(
+            isNull(schema.bills.xeroPushInFlightAt),
+            lt(schema.bills.xeroPushInFlightAt, staleBefore),
+          ),
+        )
+      )
+      .returning({ id: schema.bills.id });
+    return claimed.length > 0;
+  }
+
+  async releaseXeroPush(billId: string): Promise<void> {
+    try {
+      await db.update(schema.bills)
+        .set({ xeroPushInFlightAt: null })
+        .where(eq(schema.bills.id, billId));
+    } catch (error) {
+      // Never let releasing the claim mask the push's own outcome; the stale
+      // timeout will free it anyway.
+      console.error("[releaseXeroPush] failed:", error);
+    }
+  }
+
   async recomputeBillTotals(billId: string): Promise<boolean> {
     try {
       const billRows = await db.select().from(schema.bills)
@@ -18597,6 +19003,38 @@ export class DbStorage implements IStorage {
    * two concurrent issues race, and the loser gets a constraint violation
    * rather than a duplicate label.
    */
+  async createDraftReviewRevision(reviewItemId: string): Promise<ReviewRevision> {
+    try {
+      return await db.transaction(async (tx) => {
+        const existing = await tx.select({ revisionNumber: schema.reviewRevisions.revisionNumber })
+          .from(schema.reviewRevisions)
+          .where(eq(schema.reviewRevisions.reviewItemId, reviewItemId))
+          .orderBy(desc(schema.reviewRevisions.revisionNumber))
+          .limit(1);
+        const nextNumber = (existing[0]?.revisionNumber ?? 0) + 1;
+
+        const [revision] = await tx.insert(schema.reviewRevisions).values({
+          reviewItemId,
+          revisionNumber: nextNumber,
+          revisionLabel: defaultRevisionLabel(nextNumber),
+          issuedAt: null,
+          issuedById: null,
+        } as any).returning();
+
+        // Point the item at it so the documents route has a target. The item's
+        // own status stays `draft` — this changes nothing the client can see.
+        await tx.update(schema.reviewItems)
+          .set({ currentRevisionId: revision.id })
+          .where(eq(schema.reviewItems.id, reviewItemId));
+
+        return revision;
+      });
+    } catch (error) {
+      console.error("Database error in createDraftReviewRevision:", error);
+      throw error;
+    }
+  }
+
   async issueReviewRevision(
     reviewItemId: string,
     input: { notes?: string | null; issuedById?: string | null; revisionLabel?: string | null },
@@ -18611,6 +19049,47 @@ export class DbStorage implements IStorage {
 
         const nextNumber = (existing[0]?.revisionNumber ?? 0) + 1;
         const now = new Date();
+
+        // Rev A is created unissued with the item so documents have something
+        // to hang off while it is still a draft. Issuing then STAMPS that
+        // revision rather than inserting a second one beside it — otherwise
+        // the drawings the builder already attached would be left behind on an
+        // orphan revision the client never sees.
+        const [pending] = await tx.select()
+          .from(schema.reviewRevisions)
+          .where(and(
+            eq(schema.reviewRevisions.reviewItemId, reviewItemId),
+            isNull(schema.reviewRevisions.issuedAt),
+          ))
+          .orderBy(desc(schema.reviewRevisions.revisionNumber))
+          .limit(1);
+
+        if (pending) {
+          const [stamped] = await tx.update(schema.reviewRevisions)
+            .set({
+              issuedAt: now,
+              issuedById: input.issuedById ?? null,
+              ...(input.notes != null ? { notes: input.notes } : {}),
+              ...((input.revisionLabel || "").trim() ? { revisionLabel: input.revisionLabel!.trim() } : {}),
+            } as any)
+            .where(eq(schema.reviewRevisions.id, pending.id))
+            .returning();
+
+          // Supersede every ISSUED predecessor — not the row just stamped.
+          await tx.update(schema.reviewRevisions)
+            .set({ supersededAt: now })
+            .where(and(
+              eq(schema.reviewRevisions.reviewItemId, reviewItemId),
+              isNull(schema.reviewRevisions.supersededAt),
+              ne(schema.reviewRevisions.id, pending.id),
+            ));
+
+          await tx.update(schema.reviewItems)
+            .set({ currentRevisionId: stamped.id, status: "awaiting_review", updatedAt: now })
+            .where(eq(schema.reviewItems.id, reviewItemId));
+
+          return stamped;
+        }
 
         if (existing.length > 0) {
           await tx.update(schema.reviewRevisions)
@@ -19991,7 +20470,8 @@ export class DbStorage implements IStorage {
    * again, which is why percentage-based payment milestones printed $0.00 on
    * the client's document. Money runs through computeProposalTotals — i.e.
    * computeEstimateSummary — rather than a sum of the pre-margin priceIncTax
-   * cache, and it drops lines the user hid from the proposal.
+   * cache, over EVERY line: the estimate is the source of truth for money, and
+   * hiding a line from the proposal hides the row, never its cost.
    *
    * Returns the recomputed totals, or null when nothing was linked to compute
    * from (the proposal keeps whatever it had rather than being zeroed).
@@ -20009,9 +20489,8 @@ export class DbStorage implements IStorage {
     if (!estimate) return null;
     const [items, groups] = await Promise.all([
       this.getEstimateItems(estimateId),
-      // Groups are needed for the price, not just the layout: a section hidden
-      // from the proposal takes its lines out of the total as well as off the
-      // page, and nested groups inherit that.
+      // Groups only feed the shown/hidden line counts. They never change the
+      // price — a hidden section's cost stays in the total.
       this.getEstimateGroups(estimateId),
     ]);
 
@@ -22963,6 +23442,12 @@ export class DbStorage implements IStorage {
         .set({ ...item, updatedAt: new Date() })
         .where(eq(schema.scheduleItems.id, id))
         .returning();
+      // Draft invoices linked to this item follow its dates. Every edit, drag,
+      // bulk update and dependency cascade comes through here. Not awaited: a
+      // sync problem must never fail or slow the schedule change.
+      if (result[0] && ("startDate" in item || "endDate" in item || "actualStartDate" in item || "actualEndDate" in item)) {
+        syncInvoicesForItemsQuietly([id]);
+      }
       return result[0];
     } catch (error) {
       console.error("Database error in updateScheduleItem:", error);
@@ -24693,10 +25178,18 @@ export class DbStorage implements IStorage {
         let assignees: typeof allUsers = [];
         const templateData = template as any;
         
-        if (templateData.assigneeType === 'user' && templateData.assigneeUserId) {
-          // Direct user assignment - find the specific user
-          const singleUser = allUsers.find(user => user.id === templateData.assigneeUserId);
-          if (singleUser) assignees = [singleUser];
+        if (templateData.assigneeType === 'user') {
+          // Named users. assigneeUserIds is the current field; assigneeUserId
+          // is the legacy single-user one, read as a one-element fallback so a
+          // template saved before the column existed still generates.
+          const named = Array.isArray(templateData.assigneeUserIds) && templateData.assigneeUserIds.length
+            ? templateData.assigneeUserIds
+            : (templateData.assigneeUserId ? [templateData.assigneeUserId] : []);
+          // Resolved through allUsers, which is already company-scoped, so an
+          // id that no longer belongs to this company simply drops out.
+          assignees = named
+            .map((id: string) => allUsers.find(user => user.id === id))
+            .filter(Boolean) as typeof allUsers;
         } else if (templateData.assigneeType === 'role' && template.defaultRoleId) {
           // Role-based assignment: find all users with this role
           assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
@@ -24856,10 +25349,15 @@ export class DbStorage implements IStorage {
       let assignees: typeof allUsers = [];
       const templateData = template as any;
       
-      if (templateData.assigneeType === 'user' && templateData.assigneeUserId) {
-        // Direct user assignment - find the specific user
-        const singleUser = allUsers.find(user => user.id === templateData.assigneeUserId);
-        if (singleUser) assignees = [singleUser];
+      if (templateData.assigneeType === 'user') {
+        // Named users, with the legacy single id as a one-element fallback.
+        // Same resolution as the other generator above — keep them in step.
+        const named = Array.isArray(templateData.assigneeUserIds) && templateData.assigneeUserIds.length
+          ? templateData.assigneeUserIds
+          : (templateData.assigneeUserId ? [templateData.assigneeUserId] : []);
+        assignees = named
+          .map((id: string) => allUsers.find(user => user.id === id))
+          .filter(Boolean) as typeof allUsers;
       } else if (templateData.assigneeType === 'role' && template.defaultRoleId) {
         // Role-based assignment: find all users with this role
         assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
@@ -25003,9 +25501,13 @@ export class DbStorage implements IStorage {
       let newAssigneeId: string | null = null;
       let newAssigneeName: string | null = null;
       
-      if (template.assigneeType === 'user' && template.assigneeUserId) {
-        newAssigneeId = template.assigneeUserId;
-        const user = allUsers.find(u => u.id === template.assigneeUserId);
+      const namedIds: string[] = Array.isArray((template as any).assigneeUserIds) && (template as any).assigneeUserIds.length
+        ? (template as any).assigneeUserIds
+        : (template.assigneeUserId ? [template.assigneeUserId] : []);
+
+      if (template.assigneeType === 'user' && namedIds.length === 1) {
+        newAssigneeId = namedIds[0];
+        const user = allUsers.find(u => u.id === namedIds[0]);
         if (user) {
           newAssigneeName = `${user.firstName} ${user.lastName}`;
         }
@@ -25019,9 +25521,13 @@ export class DbStorage implements IStorage {
         updatedAt: new Date(),
       };
 
-      // Only update assignee if template uses direct user assignment (not role-based)
-      // Role-based assignments should preserve the per-user task assignment
-      if (template.assigneeType === 'user') {
+      // Only move the assignee when the template names exactly ONE person.
+      //
+      // A role, or several named users, generates one task PER user — so
+      // stamping a single assignee across all of them would hand everyone's
+      // task to the same person and wipe the fan-out. The existing comment
+      // said this about roles; several named users are the same case.
+      if (template.assigneeType === 'user' && namedIds.length === 1) {
         updateData.assigneeId = newAssigneeId;
         updateData.assigneeName = newAssigneeName;
       }
@@ -25682,6 +26188,89 @@ export class DbStorage implements IStorage {
     }
   }
 
+  /**
+   * The latest messages across every channel this person is in.
+   *
+   * The header's Messages panel listed CHANNELS — names and "4 minutes ago" —
+   * so a panel called Messages never showed a message, and finding out what
+   * anyone had actually said meant clicking into each conversation in turn.
+   * This is the one query behind showing them instead.
+   *
+   * Thread replies are left out: the feed is for the shape of the
+   * conversation, and a reply out of its thread reads as a non-sequitur.
+   */
+  async getRecentMessagesForUser(userId: string, companyId: string, limit: number): Promise<any[]> {
+    try {
+      return await db
+        .select({
+          id: schema.messages.id,
+          channelId: schema.messages.channelId,
+          userId: schema.messages.userId,
+          content: schema.messages.content,
+          createdAt: schema.messages.createdAt,
+          isBot: schema.messages.isBot,
+          channelName: schema.channels.name,
+          channelType: schema.channels.type,
+          dmParticipants: schema.channels.dmParticipants,
+        })
+        .from(schema.messages)
+        .innerJoin(schema.channels, eq(schema.channels.id, schema.messages.channelId))
+        .innerJoin(
+          schema.channelMembers,
+          and(
+            eq(schema.channelMembers.channelId, schema.messages.channelId),
+            eq(schema.channelMembers.userId, userId),
+          ),
+        )
+        .where(
+          and(
+            eq(schema.channels.companyId, companyId),
+            eq(schema.messages.isDeleted, false),
+            isNull(schema.messages.threadParentId),
+          ),
+        )
+        .orderBy(desc(schema.messages.createdAt))
+        .limit(limit);
+    } catch (error) {
+      console.error("Database error in getRecentMessagesForUser:", error);
+      return [];
+    }
+  }
+
+  /**
+   * The newest message in each channel this person is in — one row per
+   * conversation.
+   *
+   * The header panel lists conversations and shows the latest message under
+   * each. Taking "the most recent N messages" and grouping them client-side
+   * does not give that: one busy chat fills the whole window and every other
+   * conversation comes back with no preview at all. DISTINCT ON asks the
+   * database for exactly one row per channel, so every conversation gets its
+   * line whatever the traffic looks like.
+   */
+  async getLatestMessagePerChannel(userId: string, companyId: string): Promise<any[]> {
+    try {
+      const result = await db.execute(sql`
+        SELECT DISTINCT ON (m.channel_id)
+          m.id, m.channel_id AS "channelId", m.user_id AS "userId",
+          m.content, m.created_at AS "createdAt", m.is_bot AS "isBot",
+          c.name AS "channelName", c.type AS "channelType",
+          c.dm_participants AS "dmParticipants"
+        FROM messages m
+        JOIN channels c ON c.id = m.channel_id
+        JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = ${userId}
+        WHERE c.company_id = ${companyId}
+          AND m.is_deleted = false
+          AND m.thread_parent_id IS NULL
+        ORDER BY m.channel_id, m.created_at DESC
+      `);
+      return ((result as any).rows ?? result) as any[];
+    } catch (error) {
+      console.error("Database error in getLatestMessagePerChannel:", error);
+      return [];
+    }
+  }
+
   async getUnreadCounts(userId: string, companyId: string): Promise<Record<string, number>> {
     try {
       // Get all channels for the company where user is a member
@@ -25699,27 +26288,47 @@ export class DbStorage implements IStorage {
           )
         );
 
-      // For each channel, count messages newer than lastReadAt
+      // Count every channel's unread in ONE query.
+      //
+      // This used to run a count per channel in a loop. Each one is a round
+      // trip to a database on the other side of the Pacific, so a person in
+      // twenty channels paid twenty of them every time the counts refreshed —
+      // which is on every new message, anywhere.
+      //
+      // It also counted YOUR OWN messages as unread to you: there was no
+      // filter on the sender, so sending a message to a channel you were not
+      // looking at gave yourself a badge for it.
       const unreadCounts: Record<string, number> = {};
-      
-      for (const { channelId, lastReadAt } of channelsWithMembers) {
-        // Build the where conditions
-        const conditions = [
-          eq(schema.messages.channelId, channelId),
-          eq(schema.messages.isDeleted, false)
-        ];
+      for (const { channelId } of channelsWithMembers) unreadCounts[channelId] = 0;
 
-        // If there's a lastReadAt, only count messages after that time
-        if (lastReadAt) {
-          conditions.push(gt(schema.messages.createdAt, lastReadAt));
-        }
-
-        const result = await db
-          .select({ count: sql<number>`count(*)` })
+      if (channelsWithMembers.length > 0) {
+        const rows = await db
+          .select({
+            channelId: schema.messages.channelId,
+            count: sql<number>`count(*)`,
+          })
           .from(schema.messages)
-          .where(and(...conditions));
+          .innerJoin(
+            schema.channelMembers,
+            and(
+              eq(schema.channelMembers.channelId, schema.messages.channelId),
+              eq(schema.channelMembers.userId, userId),
+            ),
+          )
+          .where(
+            and(
+              inArray(schema.messages.channelId, channelsWithMembers.map((c) => c.channelId)),
+              eq(schema.messages.isDeleted, false),
+              ne(schema.messages.userId, userId),
+              or(
+                isNull(schema.channelMembers.lastReadAt),
+                gt(schema.messages.createdAt, schema.channelMembers.lastReadAt),
+              ),
+            ),
+          )
+          .groupBy(schema.messages.channelId);
 
-        unreadCounts[channelId] = Number(result[0]?.count || 0);
+        for (const row of rows) unreadCounts[row.channelId] = Number(row.count || 0);
       }
 
       return unreadCounts;
@@ -27016,6 +27625,47 @@ export class DbStorage implements IStorage {
       return result;
     } catch (error) {
       console.error("Database error in getDueReminders:", error);
+      throw error;
+    }
+  }
+
+  /**
+   * Every active business reminder for a company. Which of them are due is a
+   * decision about the company's wall clock, so it is made in
+   * shared/reminderSchedule.ts rather than in SQL against the server's clock.
+   */
+  async getActiveBusinessReminders(): Promise<schema.BusinessReminder[]> {
+    try {
+      return await db.select().from(schema.businessReminders)
+        .where(eq(schema.businessReminders.isActive, true));
+    } catch (error) {
+      console.error("Database error in getActiveBusinessReminders:", error);
+      throw error;
+    }
+  }
+
+  /**
+   * Has this business reminder already produced a notification since `since`?
+   *
+   * This is what stops a reminder firing twice in a day. It used to be done
+   * with a `lastTriggeredAt` column that does not exist, so it never stopped
+   * anything; the notification rows are the durable record and survive a
+   * restart, which an in-memory flag would not.
+   */
+  async hasBusinessReminderFiredSince(businessReminderId: string, since: Date): Promise<boolean> {
+    try {
+      const rows = await db.select({ id: schema.reminderNotifications.id })
+        .from(schema.reminderNotifications)
+        .where(
+          and(
+            eq(schema.reminderNotifications.businessReminderId, businessReminderId),
+            gte(schema.reminderNotifications.scheduledFor, since),
+          )
+        )
+        .limit(1);
+      return rows.length > 0;
+    } catch (error) {
+      console.error("Database error in hasBusinessReminderFiredSince:", error);
       throw error;
     }
   }
@@ -29352,6 +30002,24 @@ export class DbStorage implements IStorage {
     }
   }
 
+  // Migration 0104. A missing column fails every selections / products read,
+  // so the columns are also ensured at boot (additive, idempotent).
+  async ensureSelectionPricingColumns(): Promise<void> {
+    try {
+      await db.execute(sql`ALTER TABLE selection_options ADD COLUMN IF NOT EXISTS unit_charge integer`);
+      await db.execute(sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS default_unit_charge integer`);
+      await db.execute(sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS default_markup_percent double precision`);
+      await db.execute(sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS gst_inclusive boolean NOT NULL DEFAULT false`);
+      // Migration 0106.
+      await db.execute(sql`ALTER TABLE selection_template_options ADD COLUMN IF NOT EXISTS unit_charge integer`);
+      // Migration 0107.
+      await db.execute(sql`ALTER TABLE selection_options ADD COLUMN IF NOT EXISTS client_suggested boolean NOT NULL DEFAULT false`);
+      await db.execute(sql`ALTER TABLE selection_options ADD COLUMN IF NOT EXISTS suggested_by text`);
+    } catch (error) {
+      console.error("Failed to ensure selection pricing columns:", error);
+    }
+  }
+
   async ensureFocalPointColumns(): Promise<void> {
     try {
       const tables = [
@@ -29365,6 +30033,12 @@ export class DbStorage implements IStorage {
         await db.execute(sql`ALTER TABLE ${sql.raw(table)} ADD COLUMN IF NOT EXISTS thumbnail_x integer NOT NULL DEFAULT 50`);
         await db.execute(sql`ALTER TABLE ${sql.raw(table)} ADD COLUMN IF NOT EXISTS thumbnail_y integer NOT NULL DEFAULT 50`);
       }
+      // Selection images also store a zoom (migration 0103).
+      await db.execute(sql`ALTER TABLE option_attachments ADD COLUMN IF NOT EXISTS thumbnail_zoom integer NOT NULL DEFAULT 100`);
+      // Product Library images carry the full crop (migration 0105).
+      await db.execute(sql`ALTER TABLE product_images ADD COLUMN IF NOT EXISTS thumbnail_x integer NOT NULL DEFAULT 50`);
+      await db.execute(sql`ALTER TABLE product_images ADD COLUMN IF NOT EXISTS thumbnail_y integer NOT NULL DEFAULT 50`);
+      await db.execute(sql`ALTER TABLE product_images ADD COLUMN IF NOT EXISTS thumbnail_zoom integer NOT NULL DEFAULT 100`);
     } catch (error) {
       console.error("Failed to ensure focal point columns:", error);
     }

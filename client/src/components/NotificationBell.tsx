@@ -33,6 +33,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useNotificationEvents } from "@/lib/socket";
 import type { Reminder, Notification } from "@shared/schema";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientPortal } from "@/hooks/use-client-portal";
 
 const REMINDER_TYPE_ICONS: Record<string, any> = {
   task: CheckSquare,
@@ -64,6 +65,9 @@ export function NotificationBell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [taskModalTaskId, setTaskModalTaskId] = useState<string | null>(null);
   const { user } = useAuth();
+  // Reminders are a team tool (the route and /users/:id/reminders are both
+  // refused for a client), so a client's bell is notifications only.
+  const { isClient } = useClientPortal();
   const { effectiveTimezone } = useTimezone();
 
   const handleOpenTask = useCallback((taskId: string) => {
@@ -111,7 +115,7 @@ export function NotificationBell() {
 
   const { data: reminders = [] } = useQuery<Reminder[]>({
     queryKey: ["/api/reminders/upcoming"],
-    enabled: isOpen && !!user,
+    enabled: isOpen && !!user && !isClient,
   });
 
   const handleNewNotification = useCallback(() => {
@@ -190,8 +194,10 @@ export function NotificationBell() {
   });
 
   const getReminderTimeStatus = (reminder: Reminder) => {
-    if (!reminder.triggerAt) return { label: "No date", isOverdue: false };
-    const triggerDate = new Date(reminder.triggerAt);
+    // dueAt, not triggerAt: the column is `due_at` and nothing ever returns a
+    // `triggerAt`, so every reminder in the bell read "No date".
+    if (!reminder.dueAt) return { label: "No date", isOverdue: false };
+    const triggerDate = new Date(reminder.dueAt);
     
     if (reminder.status === "snoozed" && reminder.snoozedUntil) {
       return { 
@@ -269,9 +275,11 @@ export function NotificationBell() {
               <TabsTrigger value="notifications" className="h-6 text-xs px-2">
                 Notifications {unreadCount.count > 0 && `(${unreadCount.count})`}
               </TabsTrigger>
+              {!isClient && (
               <TabsTrigger value="reminders" className="h-6 text-xs px-2">
                 Reminders {activeReminders.length > 0 && `(${activeReminders.length})`}
               </TabsTrigger>
+              )}
             </TabsList>
             <div className="flex items-center gap-1">
               {activeTab === "notifications" && unreadNotifications.length > 0 && (
@@ -445,7 +453,7 @@ export function NotificationBell() {
                       </div>
                       <p className={`text-xs ${timeStatus.isOverdue ? "text-destructive" : "text-muted-foreground"}`}>
                         <Clock className="h-3 w-3 inline mr-1" />
-                        {reminder.triggerAt && formatInTimezone(new Date(reminder.triggerAt), effectiveTimezone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })}
+                        {reminder.dueAt && formatInTimezone(new Date(reminder.dueAt), effectiveTimezone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })}
                         <span className="ml-1">({timeStatus.label})</span>
                       </p>
                     </div>

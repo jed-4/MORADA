@@ -36,6 +36,7 @@ import {
   Settings,
   Link2,
   Search,
+  Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { rankedCommandFilter } from "@/components/ui/searchable-select";
@@ -110,7 +111,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { matchSupplier, type SupplierMatch } from "@shared/supplierMatcher";
-import { clampRoundingCents, MAX_ROUNDING_CENTS, detectBillTaxMode } from "@shared/billTotals";
+import { clampRoundingCents, MAX_ROUNDING_CENTS, detectBillTaxMode, computeBillTotalsCents } from "@shared/billTotals";
 import { computeDueDate, describePaymentTerms, PAYMENT_TERMS_OPTIONS } from "@shared/paymentTerms";
 import { DatePicker } from "@/components/DatePicker";
 import {
@@ -125,15 +126,50 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { UnitSelect } from "@/components/UnitSelect";
 import { BulkActionBar } from "@/components/BulkActionBar";
+import { cn } from "@/lib/utils";
 import type { Bill, Supplier, Project, CostCode, BillLineItem, BillApproval, BillPayment, BillLineItemAllowance, EstimateItem, PurchaseOrder } from "@shared/schema";
 
 const DocumentPreview = lazy(() => import("@/components/DocumentPreview"));
+
+/**
+ * One row per supplier NAME for the picker, without hiding the one this bill
+ * actually points at.
+ *
+ * The same business routinely exists more than once — as a `supplier` and a
+ * `trade` record, or twice as a supplier after a Xero import — and a dropdown
+ * listing "Jones Concrete" three times is no use. But collapsing by name was
+ * being done to the lookup list itself, so if a bill referenced one of the
+ * copies that lost, nothing matched its supplierId and the field simply went
+ * BLANK: no name, no Defaults button, and the picker looking unset on a bill
+ * that is perfectly well set. The budget screen showed the supplier for the
+ * same bill, because the server resolves that one by id against all contacts.
+ *
+ * So: collapse for display, then put the selected record back if it was one of
+ * the losers. Prefer the `supplier` record when choosing which copy survives.
+ */
+function dedupeSupplierOptions(all: any[], selectedId: string | undefined): any[] {
+  const byName = new Map<string, any>();
+  for (const c of all) {
+    const key = (c.name ?? "").trim().toLowerCase();
+    const existing = byName.get(key);
+    if (!existing || existing.contactType !== "supplier") byName.set(key, c);
+  }
+  // If the bill points at one of the copies that lost, SWAP it in rather than
+  // appending — otherwise the same name appears twice, which is the mess the
+  // collapse exists to avoid. One row per name, and it is the row this bill
+  // actually uses.
+  if (selectedId && !Array.from(byName.values()).some((c) => c.id === selectedId)) {
+    const selected = all.find((c) => c.id === selectedId);
+    if (selected) byName.set((selected.name ?? "").trim().toLowerCase(), selected);
+  }
+  return Array.from(byName.values()).sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
+}
 
 const billFormSchema = z.object({
   billNumber: z.string().min(1, "Bill number is required"),
   projectId: z.string().min(1, "Project is required"),
   supplierId: z.string().min(1, "Supplier is required"),
-  billType: z.enum(["bill", "credit"]).default("bill"),
+  billType: z.enum(["bill", "credit", "receipt"]).default("bill"),
   status: z.enum(["draft", "needs_review", "awaiting_approval", "awaiting_payment", "paid"]).default("draft"),
   billDate: z.string().min(1, "Bill date is required"),
   dueDate: z.string().optional(),
@@ -309,6 +345,11 @@ export default function BillDetail() {
   const [taxMode, setTaxMode] = useState<"inclusive" | "exclusive">("inclusive");
   // Manual rounding adjustment in cents (±MAX_ROUNDING_CENTS), applied to the
   // total so it can be nudged to match the supplier invoice — like Xero.
+  // True while a save's Xero push is still in flight. The save mutation has
+  // already settled by then, so without this the Save button re-enables while
+  // the bill is mid-push — and a second click starts a second push, which is
+  // how one bill became two in Xero.
+  const [isSyncingToXero, setIsSyncingToXero] = useState(false);
   const [roundingCents, setRoundingCents] = useState(0);
   // The total printed on the supplier's invoice (cents inc GST) — the ANCHOR.
   // While set, roundingCents is re-derived from it on every lines/taxMode
@@ -328,7 +369,15 @@ export default function BillDetail() {
   const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string | null>(null);
   const [sheetPreviewFilename, setSheetPreviewFilename] = useState<string>("");
   const [modalPreviewFile, setModalPreviewFile] = useState<PreviewFile | null>(null);
-  const [duplicateWarning, setDuplicateWarning] = useState<{ existingBillNumber: string; reference: string } | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    existingBillNumber: string;
+    reference: string;
+    supplierName?: string | null;
+    status?: string | null;
+    // "supplier+reference" is a near-certain duplicate; "reference" alone is
+    // weaker, because two suppliers can use the same invoice number.
+    matchedOn?: "supplier+reference" | "reference";
+  } | null>(null);
   const pendingSubmitDataRef = useRef<BillFormData | null>(null);
   const [unmatchedSupplierDialogOpen, setUnmatchedSupplierDialogOpen] = useState(false);
   const [ocrSupplierData, setOcrSupplierData] = useState<{ name: string; email?: string; phone?: string } | null>(null);
@@ -433,19 +482,12 @@ export default function BillDetail() {
       if (!suppliersRes.ok || !tradesRes.ok) throw new Error("Failed to fetch contacts");
       const [supplierList, tradeList] = await Promise.all([suppliersRes.json(), tradesRes.json()]);
       const combined = [...supplierList, ...tradeList];
-      // Deduplicate by ID first, then by normalised name — contacts can exist as
-      // both "supplier" and "trade" type records, prefer the supplier record.
+      // Deduplicate by ID only. This list is what every "who is this bill paid
+      // to?" lookup resolves against, so it has to contain EVERY contact a bill
+      // can point at. It used to be collapsed by name here — see
+      // dedupeSupplierOptions for why that belongs to the dropdown instead.
       const byId = Array.from(new Map(combined.map((c: any) => [c.id, c])).values());
-      const byName = new Map<string, any>();
-      for (const c of byId) {
-        const key = (c.name ?? "").trim().toLowerCase();
-        const existing = byName.get(key);
-        if (!existing || existing.contactType !== "supplier") {
-          byName.set(key, c);
-        }
-      }
-      const deduped = Array.from(byName.values());
-      return deduped.sort((a: any, b: any) => a.name.localeCompare(b.name));
+      return byId.sort((a: any, b: any) => (a.name ?? "").localeCompare(b.name ?? ""));
     },
   });
 
@@ -651,7 +693,7 @@ export default function BillDetail() {
         // string; coerce to "" so the page still renders (unsaved bills
         // already use "" as their default).
         supplierId: bill.supplierId || "",
-        billType: bill.billType as "bill" | "credit",
+        billType: bill.billType as "bill" | "credit" | "receipt",
         status: bill.status as "draft" | "needs_review" | "awaiting_approval" | "awaiting_payment" | "paid",
         billDate: bill.billDate ? format(new Date(bill.billDate), "yyyy-MM-dd") : "",
         dueDate: bill.dueDate ? format(new Date(bill.dueDate), "yyyy-MM-dd") : "",
@@ -1192,30 +1234,25 @@ export default function BillDetail() {
     setLineItems(lineItems.filter((_, i) => i !== index));
   };
 
-  const calculateSubtotal = () => {
-    if (taxMode === "inclusive") {
-      return lineItems.reduce((sum, item) => {
-        if (item.tax === "GST on expenses") {
-          return sum + (item.total - item.total / 11);
-        }
-        return sum + item.total;
-      }, 0);
-    }
-    return lineItems.reduce((sum, item) => sum + item.total, 0);
-  };
+  // Totals come from the shared helper, in cents, and are shown as dollars.
+  //
+  // This screen used to carry its own copy of the arithmetic — a third scheme
+  // alongside the server's and Xero's, which never rounded and hardcoded 10%
+  // (`item.total / 11`) in one branch while reading the company's rate in the
+  // other. Anything that rounds GST differently from Xero shows the user a
+  // total their accounting package disagrees with, so there is one
+  // implementation now and this calls it.
+  const headerTotalsCents = () =>
+    computeBillTotalsCents(
+      lineItems.map(item => ({ total: Math.round(item.total * 100), tax: item.tax })),
+      taxMode === "inclusive" ? "inclusive" : "exclusive",
+      Number(companySettings?.taxRate ?? 10),
+      0,
+    );
 
-  const calculateTax = () => {
-    const taxableItems = lineItems.filter((item) => item.tax === "GST on expenses");
-    
-    const gstRate = Number(companySettings?.taxRate ?? 10) / 100;
-    if (taxMode === "inclusive") {
-      const taxableTotal = taxableItems.reduce((sum, item) => sum + item.total, 0);
-      return taxableTotal * gstRate / (1 + gstRate);
-    }
-    
-    const taxableAmount = taxableItems.reduce((sum, item) => sum + item.total, 0);
-    return taxableAmount * gstRate;
-  };
+  const calculateSubtotal = () => headerTotalsCents().subtotal / 100;
+
+  const calculateTax = () => headerTotalsCents().tax / 100;
 
   // Total before the manual rounding adjustment (dollars).
   const calculateTotalBeforeRounding = () => {
@@ -1378,6 +1415,7 @@ export default function BillDetail() {
       }
 
       if (form.getValues("sendToXero") && newBill?.id) {
+        setIsSyncingToXero(true);
         try {
           const pushRes = await fetch("/api/xero/push-bill", {
             method: "POST",
@@ -1402,6 +1440,16 @@ export default function BillDetail() {
               toast({ title: "Credit created", description: errData.message || CREDIT_NOT_SUPPORTED_COPY });
               return;
             }
+            if (errData.error === "PUSH_IN_FLIGHT") {
+              // Another push for this bill is mid-flight and a follow-up is
+              // queued, so the save still reaches Xero. Calling that a failure
+              // would invite the retry that caused the duplicate.
+              toast({
+                title: "Bill created",
+                description: errData.message || "Already sending to Xero — your changes will follow automatically.",
+              });
+              return;
+            }
             const err: XeroPushError = Object.assign(
               new Error(errData.message || errData.error || "Xero sync failed"),
               { validationErrors: errData.validationErrors as XeroValidationIssue[] | undefined },
@@ -1422,6 +1470,8 @@ export default function BillDetail() {
             variant: "destructive",
           });
           return; // stay on page so user can see the error
+        } finally {
+          setIsSyncingToXero(false);
         }
       } else {
         toast({ title: "Success", description: "Bill created successfully" });
@@ -1532,6 +1582,7 @@ export default function BillDetail() {
       queryClient.invalidateQueries({ queryKey: ["/api/projects", form.getValues("projectId"), "allowances"] });
 
       if (form.getValues("sendToXero") && id) {
+        setIsSyncingToXero(true);
         try {
           const pushRes = await fetch("/api/xero/push-bill", {
             method: "POST",
@@ -1548,6 +1599,18 @@ export default function BillDetail() {
               setUnmappedContactDialogOpen(true);
               toast({ title: "Bill saved", description: "Supplier not linked to Xero — select the matching contact below to complete the sync." });
               return; // stay on page so user can complete the mapping
+            }
+            if (errData.error === "PUSH_IN_FLIGHT") {
+              // Not a failure: another push for this bill is mid-flight and a
+              // follow-up is queued, so the save still reaches Xero. Saying
+              // "sync failed" here would be untrue and would invite a retry
+              // that is exactly what caused the duplicate in the first place.
+              toast({
+                title: "Bill saved",
+                description: errData.message || "Already sending to Xero — your changes will follow automatically.",
+              });
+              if (!stayOnPage) setLocation(projectId ? `/projects/${projectId}/bills` : "/bills");
+              return;
             }
             if (errData.error === "INVOICE_LOCKED") {
               // Paid invoices are locked in Xero — the local edit is saved, it
@@ -1587,6 +1650,8 @@ export default function BillDetail() {
             variant: "destructive",
           });
           return; // don't navigate away so they can see the error
+        } finally {
+          setIsSyncingToXero(false);
         }
       } else {
         toast({ title: "Success", description: "Bill updated successfully" });
@@ -1836,7 +1901,7 @@ export default function BillDetail() {
       queryClient.invalidateQueries({ queryKey: ["/api/bills", id] });
       queryClient.invalidateQueries({ queryKey: ["/api/bills", id, "approvals"] });
       toast({
-        title: "Converted to a vendor credit",
+        title: "Converted to a credit note",
         description: "The amount now reduces what's owed. Record the credit note in Xero directly.",
       });
     },
@@ -2186,13 +2251,21 @@ export default function BillDetail() {
   const onSubmit = async (data: BillFormData) => {
     if (data.billReference) {
       try {
-        const checkRes = await fetch(`/api/bills/check-reference?reference=${encodeURIComponent(data.billReference)}${isEditMode ? `&excludeBillId=${id}` : ''}`, { credentials: "include" });
+        // Send the supplier too: same supplier AND same invoice number is a
+        // near-certain duplicate, where the number alone is a weak signal.
+        const params = new URLSearchParams({ reference: data.billReference });
+        if (isEditMode && id) params.set("excludeBillId", id);
+        if (data.supplierId) params.set("supplierId", String(data.supplierId));
+        const checkRes = await fetch(`/api/bills/check-reference?${params}`, { credentials: "include" });
         const checkData = await checkRes.json();
         if (checkData.exists) {
           pendingSubmitDataRef.current = data;
           setDuplicateWarning({
             existingBillNumber: checkData.existingBillNumber || "",
             reference: data.billReference,
+            supplierName: checkData.match?.supplierName ?? null,
+            status: checkData.match?.status ?? null,
+            matchedOn: checkData.match?.matchedOn,
           });
           return;
         }
@@ -2529,8 +2602,8 @@ export default function BillDetail() {
             <div className="w-[3px] h-5 rounded-full flex-shrink-0" style={{ background: "hsl(var(--amber))" }} aria-hidden="true" />
             <h1 className="text-lg font-semibold" data-testid="text-page-title">
               {isEditMode
-                ? (form.watch("billType") === "credit" ? "Edit Vendor Credit" : "Edit Bill")
-                : (form.watch("billType") === "credit" ? "Create Vendor Credit" : "Create Bill")}
+                ? (form.watch("billType") === "credit" ? "Edit Credit Note" : "Edit Bill")
+                : (form.watch("billType") === "credit" ? "Create Credit Note" : "Create Bill")}
             </h1>
           </div>
           <div className="flex items-center gap-4 flex-wrap">
@@ -2771,18 +2844,48 @@ export default function BillDetail() {
                             On a bill being created there is nothing to check,
                             so the picker stays live there. */}
                         <Select
-                          onValueChange={field.onChange}
+                          // Radix mirrors the value through a hidden native
+                          // <select> for form autofill, and dispatches a change
+                          // event whenever it moves. While the dropdown has
+                          // never been opened that native select has no <option>
+                          // registered for the incoming value, so the browser
+                          // lands on "" and Radix reports "" straight back —
+                          // wiping the field moments after hydration set it.
+                          // It only bites when the stored type differs from the
+                          // form default, which is why it went unnoticed until
+                          // the first vendor credit: the value went blank, the
+                          // header read "Edit Bill", and saving failed zod with
+                          // "Expected 'bill' | 'credit', received ''". No item
+                          // may have an empty value (Radix throws on one), so an
+                          // empty emission is never a real choice — drop it.
+                          onValueChange={(value) => {
+                            if (value) field.onChange(value);
+                          }}
                           value={field.value}
                           disabled={isEditMode}
                         >
                           <FormControl>
-                            <SelectTrigger className="h-9 border border-border bg-muted/30 text-sm font-normal" data-testid="select-bill-type">
+                            <SelectTrigger
+                              className={cn(
+                                "h-9 border border-border bg-muted/30 text-sm font-normal",
+                                // disabled:opacity-100 because the picker is
+                                // locked on an existing bill — the state where
+                                // this most needs to be read, and where the
+                                // base disabled:opacity-50 washed it out.
+                                field.value === "credit" &&
+                                  "border-status-danger/50 bg-status-danger-bg text-status-danger font-semibold disabled:opacity-100",
+                              )}
+                              data-testid="select-bill-type"
+                            >
                               <SelectValue placeholder="Select type..." />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
                             <SelectItem value="bill">Bill</SelectItem>
-                            <SelectItem value="credit">Vendor Credit</SelectItem>
+                            <SelectItem value="credit">Credit Note</SelectItem>
+                            {field.value === "receipt" && (
+                              <SelectItem value="receipt">Receipt</SelectItem>
+                            )}
                           </SelectContent>
                         </Select>
                         <FormMessage />
@@ -2863,6 +2966,13 @@ export default function BillDetail() {
                     name="supplierId"
                     render={({ field }) => {
                       const selected = suppliers.find((s: any) => s.id === field.value);
+                      // The server resolves the payee by id and sends the name
+                      // with the bill, so the label survives even when the
+                      // contacts list cannot answer — a contact of some other
+                      // type, or simply a list that has not loaded yet. Same
+                      // pattern as the PO rows below.
+                      const selectedName =
+                        selected?.name ?? (field.value ? (bill as any)?.supplierName ?? null : null);
                       return (
                       <FormItem className="space-y-1 relative">
                         <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Pay to *</FormLabel>
@@ -2900,8 +3010,8 @@ export default function BillDetail() {
                                 className="w-full h-9 justify-between border border-border bg-muted/30 text-sm font-normal overflow-hidden"
                                 data-testid="select-supplier"
                               >
-                                <span className={`truncate flex-1 min-w-0 text-left ${selected ? "" : "text-muted-foreground"}`}>
-                                  {selected?.name || "Select supplier..."}
+                                <span className={`truncate flex-1 min-w-0 text-left ${selectedName ? "" : "text-muted-foreground"}`}>
+                                  {selectedName || "Select supplier..."}
                                 </span>
                                 <ChevronsUpDown className="h-3.5 w-3.5 opacity-50 shrink-0 ml-1" />
                               </Button>
@@ -2922,7 +3032,7 @@ export default function BillDetail() {
                               <CommandList className="max-h-[280px]">
                                 <CommandEmpty>No suppliers found.</CommandEmpty>
                                 <CommandGroup>
-                                  {suppliers.map((supplier: any) => (
+                                  {dedupeSupplierOptions(suppliers, field.value).map((supplier: any) => (
                                     <CommandItem
                                       key={supplier.id}
                                       value={supplier.name}
@@ -3921,13 +4031,19 @@ export default function BillDetail() {
                           data-testid="input-invoice-total"
                         />
                       ) : (
+                        // Visibly editable at rest, not only on hover: the
+                        // dotted underline and pencil are the only cue that the
+                        // total can be matched to the supplier invoice, and
+                        // without them nobody found it.
                         <button
                           type="button"
                           onClick={() => { setInvoiceTotalInput(total.toFixed(2)); setEditingInvoiceTotal(true); }}
-                          className="text-sm font-bold hover:underline decoration-dotted underline-offset-2"
-                          title="Click to match the supplier invoice total"
+                          className="group flex items-center gap-1.5 text-sm font-bold underline decoration-dotted decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+                          title="Adjust rounding — set the total printed on the supplier's invoice"
+                          aria-label="Adjust rounding to match the supplier invoice total"
                           data-testid="text-total"
                         >
+                          <Pencil className="h-3 w-3 text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
                           {formatCurrency(total)}
                         </button>
                       )}
@@ -4258,12 +4374,15 @@ export default function BillDetail() {
                       disabled={
                         createMutation.isPending ||
                         updateMutation.isPending ||
+                        isSyncingToXero ||
                         ocrMutation.isPending ||
                         isUploadingAttachment
                       }
                       data-testid="button-save"
                     >
-                      {createMutation.isPending || updateMutation.isPending
+                      {isSyncingToXero
+                        ? "Sending to Xero..."
+                        : createMutation.isPending || updateMutation.isPending
                         ? "Saving..."
                         : ocrMutation.isPending
                         ? "Processing invoice..."
@@ -4460,7 +4579,7 @@ export default function BillDetail() {
           <AlertDialogHeader>
             <AlertDialogTitle>Convert {bill?.billNumber || "this bill"} to a credit note?</AlertDialogTitle>
             <AlertDialogDescription>
-              It becomes a vendor credit in place — same attachment, line items and history — and its
+              It becomes a credit note in place — same attachment, line items and history — and its
               amount starts reducing what you owe this supplier instead of adding to it. Vendor
               it syncs to Xero as a supplier credit note.
             </AlertDialogDescription>
@@ -4974,12 +5093,19 @@ export default function BillDetail() {
           <AlertDialogHeader>
             <AlertDialogTitle>Possible duplicate bill</AlertDialogTitle>
             <AlertDialogDescription>
-              A bill with reference{" "}
+              Invoice number{" "}
               <span className="font-medium">"{duplicateWarning?.reference}"</span>
-              {duplicateWarning?.existingBillNumber
-                ? <> already exists ({duplicateWarning.existingBillNumber}).</>
-                : <> already exists.</>}
-              {" "}This is likely a duplicate. Do you still want to save it?
+              {" "}is already on{" "}
+              <span className="font-medium">{duplicateWarning?.existingBillNumber || "another bill"}</span>
+              {duplicateWarning?.supplierName ? <> ({duplicateWarning.supplierName}</> : null}
+              {duplicateWarning?.supplierName && duplicateWarning?.status
+                ? <>, {String(duplicateWarning.status).replace(/_/g, " ")}</>
+                : null}
+              {duplicateWarning?.supplierName ? <>)</> : null}.
+              {duplicateWarning?.matchedOn === "reference"
+                ? " That bill is for a different supplier, so this may be fine — two suppliers can use the same invoice number."
+                : " Saving this will put the same supplier invoice in twice."}
+              {" "}Save it anyway?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

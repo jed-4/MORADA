@@ -10,6 +10,8 @@
  * could not hold an image, which is thin for the record a client selection
  * points at.
  */
+import { costIncGstCents } from "@shared/selectionPricing";
+import { CroppedImage } from "@/components/CroppedImage";
 import { useState, useMemo } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -52,6 +54,8 @@ interface Product {
   subcategory: string | null;
   description: string | null;
   defaultUnitCost: number | null;
+  defaultMarkupPercent?: number | null;
+  defaultUnitCharge?: number | null;
   unitType: string | null;
   url: string | null;
   groupId: string | null;
@@ -71,6 +75,8 @@ const GRID_COLUMNS = [
   { key: "tags",        label: "Tags",     defaultWidth: 160 },
   { key: "unit",        label: "Unit",     defaultWidth: 70 },
   { key: "cost",        label: "Cost",     defaultWidth: 110, align: "right" as const },
+  { key: "markup",      label: "Markup",   defaultWidth: 80,  align: "right" as const },
+  { key: "charge",      label: "Charge",   defaultWidth: 110, align: "right" as const },
 ];
 
 const UNGROUPED = "__ungrouped__";
@@ -226,7 +232,7 @@ export default function ProductLibrary() {
           <div className="flex items-center gap-2 min-w-0">
             <div className="h-6 w-6 rounded border border-border bg-muted/40 overflow-hidden flex-shrink-0 flex items-center justify-center">
               {p.images?.[0] ? (
-                <img src={p.images[0].filePath} alt="" className="h-full w-full object-cover" />
+                <CroppedImage src={p.images[0].filePath} x={(p.images[0] as any).thumbnailX} y={(p.images[0] as any).thumbnailY} zoom={(p.images[0] as any).thumbnailZoom} loading="lazy" />
               ) : (
                 <Package className="h-3 w-3 text-muted-foreground/50" />
               )}
@@ -280,7 +286,21 @@ export default function ProductLibrary() {
       case "cost":
         return (
           <span className="text-xs text-right tabular-nums block">
-            {p.defaultUnitCost != null ? formatCents(p.defaultUnitCost) : "—"}
+            {p.defaultUnitCost != null ? formatCents(costIncGstCents(p.defaultUnitCost, (p as any).gstInclusive === true)!) : "—"}
+          </span>
+        );
+      // Cost, markup and charge are per unit, inc GST, and only sent to roles
+      // with selections pricing access — everyone else sees a dash.
+      case "markup":
+        return (
+          <span className="text-xs text-right tabular-nums block text-muted-foreground">
+            {p.defaultMarkupPercent != null ? `${Math.round(p.defaultMarkupPercent * 100) / 100}%` : "—"}
+          </span>
+        );
+      case "charge":
+        return (
+          <span className="text-xs text-right tabular-nums block font-medium">
+            {p.defaultUnitCharge != null ? formatCents(p.defaultUnitCharge) : "—"}
           </span>
         );
       default:

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense, type ReactNode } from "react";
+import { usePermission } from "@/hooks/use-permission";
 import { useToolbarVisible } from "@/hooks/useToolbarVisible";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,18 @@ const SiteDiaryEntries = lazy(() => import("@/pages/SiteDiaryEntries"));
 const ProjectTeam = lazy(() => import("@/pages/ProjectTeam"));
 const ProjectChecklists = lazy(() => import("@/pages/ProjectChecklists"));
 const Minutes = lazy(() => import("@/pages/Minutes"));
+
+// Client portal sections. A client gets purpose-built read-only pages, not the
+// builder's working screens with the buttons hidden — see client/src/pages/client.
+const ClientSchedule = lazy(() => import("@/pages/client/ClientSchedule"));
+const ClientAllowances = lazy(() => import("@/pages/client/ClientAllowances"));
+const ClientSiteDiary = lazy(() => import("@/pages/client/ClientSiteDiary"));
+const ClientSelections = lazy(() => import("@/pages/client/ClientSelections"));
+const ClientSelectionDetail = lazy(() => import("@/pages/client/ClientSelectionDetail"));
+const ClientVariations = lazy(() => import("@/pages/client/ClientVariations"));
+const ClientInvoicesPage = lazy(() => import("@/pages/client/ClientInvoices"));
+const ClientVariationDetail = lazy(() => import("@/pages/client/ClientVariationDetail"));
+const ClientInvoiceDetailPage = lazy(() => import("@/pages/client/ClientInvoiceDetail"));
 import {
   Dialog,
   DialogContent,
@@ -202,11 +215,17 @@ const visibilityOptions: { value: VisibilityOption; label: string; description: 
 export default function CustomizableProjectOverview() {
   const { currentProject } = useProject();
   const { isClient, canSeeTab } = useClientPortal();
-  // Team members see every tab; clients see only what their role permits.
-  // Must sit above this component's early returns to keep hook order stable.
+  // Client invoices follow "Progress Claims" for the team too; admins always pass.
+  const canViewInvoices = usePermission("projects.invoices", "view");
+  // Team members see every tab they're permitted; clients see only what their
+  // role permits. Must sit above this component's early returns to keep hook
+  // order stable.
   const visibleProjectTabs = useMemo(
-    () => (isClient ? PROJECT_TABS.filter((tab) => canSeeTab(tab.id)) : PROJECT_TABS),
-    [isClient, canSeeTab],
+    () =>
+      isClient
+        ? PROJECT_TABS.filter((tab) => canSeeTab(tab.id))
+        : PROJECT_TABS.filter((tab) => (tab as { id: string }).id !== "client-invoices" || canViewInvoices),
+    [isClient, canSeeTab, canViewInvoices],
   );
   const { data: contractMetrics } = useQuery<import("@shared/projectMetrics").ContractMetrics>({
     queryKey: ["/api/projects", currentProject?.id, "contract-metrics"],
@@ -214,14 +233,17 @@ export default function CustomizableProjectOverview() {
       if (!r.ok) throw new Error(`Failed to fetch contract metrics (${r.status})`);
       return r.json();
     }),
-    enabled: !!currentProject?.id && !!currentProject?.selectedEstimateId,
+    // Contract money is the builder's; refused for a client session. Each
+    // `!isClient` below is the same: a request clientAccessGate refuses, fired
+    // on every project page a client opened.
+    enabled: !!currentProject?.id && !!currentProject?.selectedEstimateId && !isClient,
   });
 
   // Resolve the project's client contact so the header chip can open the
   // existing contact details dialog. Only fetch when a client is assigned.
   const { data: contacts = [] } = useQuery<Contact[]>({
     queryKey: ["/api/contacts"],
-    enabled: !!currentProject?.clientId,
+    enabled: !!currentProject?.clientId && !isClient,
   });
   const clientContact = currentProject?.clientId
     ? contacts.find((c) => c.id === currentProject.clientId) ?? null
@@ -300,26 +322,27 @@ export default function CustomizableProjectOverview() {
   // Fetch roles for visibility selection
   const { data: roles = [], isLoading: isLoadingRoles } = useQuery<UserRole[]>({
     queryKey: ["/api/user-roles"],
-    enabled: !!user?.companyId,
+    enabled: !!user?.companyId && !isClient,
     retry: 1,
   });
 
   // Fetch users for visibility selection
   const { data: companyUsers = [], isLoading: isLoadingUsers } = useQuery<any[]>({
     queryKey: ["/api/users"],
-    enabled: !!user?.companyId,
+    enabled: !!user?.companyId && !isClient,
     retry: 1,
   });
 
   // Fetch field categories for phase colors
   const { data: fieldCategories = [] } = useQuery<FieldCategoryWithOptions[]>({
     queryKey: ["/api/field-categories"],
+    enabled: !isClient,
   });
 
   // Fetch project dashboard theme
   const { data: theme } = useQuery<DashboardTheme | null>({
     queryKey: ["/api/dashboard-themes/project", currentProject?.id],
-    enabled: !!currentProject?.id,
+    enabled: !!currentProject?.id && !isClient,
   });
 
   // Create view mutation
@@ -945,6 +968,12 @@ export default function CustomizableProjectOverview() {
     }
   };
 
+  /** The id in /projects/<id>/<section>/<detailId>, if there is one. */
+  const detailIdFor = (section: string) => {
+    const tail = currentLocation.split(`/projects/${currentProject?.id}/${section}`)[1] || "";
+    return tail.split("/").filter(Boolean)[0];
+  };
+
   // Render content for non-overview tabs
   const renderTabContent = () => {
     // Clients only get the sections their role has view permission for. Gating
@@ -972,7 +1001,7 @@ export default function CustomizableProjectOverview() {
       case "scope":
         return <ProjectScope />;
       case "schedule":
-        return <Schedule />;
+        return isClient ? <ClientSchedule /> : <Schedule />;
       case "tasks":
         return <Tasks embedded />;
       case "timesheets":
@@ -1008,6 +1037,7 @@ export default function CustomizableProjectOverview() {
         // keeps the project header + section tabs like every other section
         const selectionsPath = currentLocation.split(`/projects/${currentProject.id}/selections`)[1] || "";
         const detailId = selectionsPath.split("/").filter(Boolean)[0];
+        if (isClient) return detailId ? <ClientSelectionDetail /> : <ClientSelections />;
         return detailId ? <SelectionDetail /> : <Selections />;
       }
       case "rfqs":
@@ -1015,19 +1045,37 @@ export default function CustomizableProjectOverview() {
       case "rfis":
         return <RFIs embedded />;
       case "allowances":
-        return <Allowances />;
+        return isClient ? <ClientAllowances /> : <Allowances />;
       case "defects":
         return <Defects embedded />;
       case "purchase-orders":
         return <PurchaseOrders embedded />;
-      case "variations":
-        return <Variations embedded />;
+      case "variations": {
+        if (!isClient) return <Variations embedded />;
+        // /variations/<id> renders the client's read-only document inside the
+        // shell, so they keep the project header and section tabs.
+        return detailIdFor("variations") ? <ClientVariationDetail /> : <ClientVariations />;
+      }
       case "client-invoices":
-        return <ClientInvoices embedded />;
-      case "invoices":
-        return <ClientInvoices embedded />;
+      case "invoices": {
+        if (!isClient && !canViewInvoices) {
+          return (
+            <EmptyState
+              icon={AlertCircle}
+              title="No access to client invoices"
+              description="Your role doesn't include Progress Claims. Ask an admin if you need it."
+              variant="inline"
+              className="h-full"
+              data-testid="invoices-section-denied"
+            />
+          );
+        }
+        if (!isClient) return <ClientInvoices embedded />;
+        const invoicesTab = activeTab === "invoices" ? "invoices" : "client-invoices";
+        return detailIdFor(invoicesTab) ? <ClientInvoiceDetailPage /> : <ClientInvoicesPage />;
+      }
       case "site-diary":
-        return <SiteDiaryEntries embedded />;
+        return isClient ? <ClientSiteDiary /> : <SiteDiaryEntries embedded />;
       case "team":
         return <ProjectTeam />;
       case "checklists":
@@ -1199,7 +1247,7 @@ export default function CustomizableProjectOverview() {
             <User className="h-3 w-3 shrink-0" />
             <span className="truncate">{currentProject.clientName}</span>
           </Badge>
-        ) : (
+        ) : isClient ? null : (
           <Badge
             variant="outline"
             className="text-xs gap-1 cursor-pointer text-muted-foreground"
@@ -1211,6 +1259,8 @@ export default function CustomizableProjectOverview() {
           </Badge>
         )}
       </div>
+      {/* Project settings is not a client page (ClientRouteGuard denies it). */}
+      {!isClient && (
       <div className="flex items-center pl-1 pr-1 self-stretch">
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1228,6 +1278,7 @@ export default function CustomizableProjectOverview() {
           <TooltipContent side="bottom">Project settings</TooltipContent>
         </Tooltip>
       </div>
+      )}
     </div>
   );
 

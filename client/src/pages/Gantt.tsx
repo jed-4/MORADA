@@ -1,7 +1,9 @@
 import { useParams } from "wouter";
+import { ScheduleItemInvoiceBadges } from "@/components/schedule/ScheduleInvoiceBadge";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { computeMoveCascade } from "@/lib/scheduleCascade";
+import { MAX_NEST_DEPTH, resolveDisplayParents, buildNormalizedOrder } from "@/lib/scheduleNesting";
 import * as workingDaysLib from "@/lib/workingDays";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -14,7 +16,8 @@ import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, us
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useScheduleView } from "@/contexts/ScheduleViewContext";
-import { format, differenceInDays, addDays, startOfWeek, eachWeekOfInterval, eachDayOfInterval, getISOWeek, endOfWeek, getDay } from "date-fns";
+import { format, differenceInDays, addDays, startOfWeek, eachWeekOfInterval, eachDayOfInterval, getISOWeek, endOfWeek, getDay, parseISO } from "date-fns";
+import { TEMPLATE_ANCHOR_DAY, isWorkingDay as isTemplateWorkingDay, templateDayNumber } from "@shared/scheduleTemplateDates";
 import { useState, useRef, useMemo, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -65,55 +68,6 @@ import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 
 type ZoomLevel = 'day' | 'week' | 'month';
 const ROW_HEIGHT = 32;
-
-// Given a flat sequence of visible item ids plus a parent lookup, produce a
-// normalized order where every group (parent + its children) is contiguous:
-// each top-level item appears in `flatOrder` sequence, immediately followed by
-// its children (also in `flatOrder` sequence). This guarantees a stray item can
-// never sit between a parent and its children — regardless of drag state — so
-// the mid-drag view always matches what persists after a refresh.
-// Groups are one level deep; any accidental grandchild is flattened to
-// top-level so no visible row is ever dropped.
-function buildNormalizedOrder(
-  flatOrder: string[],
-  parentIdOf: Map<string, string | null | undefined>,
-  collapsedItems: Set<string>,
-): string[] {
-  const visible = new Set(flatOrder);
-  const effParent = (id: string): string | null => {
-    const p = parentIdOf.get(id);
-    if (!p || !visible.has(p)) return null;
-    const pp = parentIdOf.get(p);
-    if (pp && visible.has(pp)) return null; // parent is itself a child → flatten
-    return p;
-  };
-
-  const topLevel: string[] = [];
-  const kidsByParent = new Map<string, string[]>();
-  for (const id of flatOrder) {
-    const p = effParent(id);
-    if (p) {
-      let arr = kidsByParent.get(p);
-      if (!arr) {
-        arr = [];
-        kidsByParent.set(p, arr);
-      }
-      arr.push(id);
-    } else {
-      topLevel.push(id);
-    }
-  }
-
-  const result: string[] = [];
-  for (const pid of topLevel) {
-    result.push(pid);
-    if (!collapsedItems.has(pid)) {
-      const kids = kidsByParent.get(pid);
-      if (kids) for (const k of kids) result.push(k);
-    }
-  }
-  return result;
-}
 
 interface GanttProps {
   onEditItem?: (item: ScheduleItem) => void;
@@ -749,15 +703,48 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     }
   }, [sortResetKey]);
 
+  // Drag-to-nest is allowed as long as the result still fits inside
+  // MAX_NEST_DEPTH — the dragged item's own subtree included — and does not
+  // make an item a descendant of itself.
   const canNestItem = (activeId: string, targetId: string): boolean => {
+    if (activeId === targetId) return false;
     const activeItem = allItems.find(i => i.id === activeId);
     const targetItem = allItems.find(i => i.id === targetId);
     if (!activeItem || !targetItem) return false;
-    if (targetItem.parentItemId) return false;
-    if (activeItem.parentItemId) return false;
-    const activeHasChildren = allItems.some(i => i.parentItemId === activeId);
-    if (activeHasChildren) return false;
-    return true;
+
+    const parentOf = new Map<string, string | null>();
+    allItems.forEach(i => parentOf.set(i.id, i.parentItemId ?? null));
+
+    // Depth of the drop target, and a cycle check in the same walk.
+    let targetDepth = 0;
+    let cursor = parentOf.get(targetId) ?? null;
+    const seen = new Set<string>([targetId]);
+    while (cursor && !seen.has(cursor)) {
+      if (cursor === activeId) return false; // target sits inside the dragged subtree
+      seen.add(cursor);
+      targetDepth++;
+      cursor = parentOf.get(cursor) ?? null;
+    }
+
+    // How many levels the dragged item brings with it.
+    const childrenOf = new Map<string, string[]>();
+    allItems.forEach(i => {
+      const pid = i.parentItemId ?? null;
+      if (!pid) return;
+      const arr = childrenOf.get(pid);
+      if (arr) arr.push(i.id);
+      else childrenOf.set(pid, [i.id]);
+    });
+    const subtreeHeight = (id: string, guard: Set<string>): number => {
+      if (guard.has(id)) return 0;
+      guard.add(id);
+      const kids = childrenOf.get(id) || [];
+      let tallest = 0;
+      for (const k of kids) tallest = Math.max(tallest, 1 + subtreeHeight(k, guard));
+      return tallest;
+    };
+
+    return targetDepth + 1 + subtreeHeight(activeId, new Set()) <= MAX_NEST_DEPTH;
   };
   
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
@@ -773,11 +760,20 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const [isDeleting, setIsDeleting] = useState(false);
   
   // Column width state for resizable columns
+  // Bumped when the default proportions change in a way saved widths would
+  // otherwise swallow — see the preference loader below.
+  const LAYOUT_VERSION = 2;
+
+  // The name is the only thing that identifies a row, and it was getting the
+  // least room: 140px, minus the drag grip, the indent, the chevron slot and
+  // padding, left about 72px of actual text — nine characters. Two different
+  // stages both read "External …". Meanwhile Completion % held 90px to show
+  // "0%". Re-proportioned; the panel is no wider than it was.
   const [columnWidths, setColumnWidths] = useState({
-    taskName: 140,
+    taskName: 240,
     status: 70,
     notes: 32,
-    completion: 90,
+    completion: 56,
     assignee: 32,
     menu: 32,
   });
@@ -814,6 +810,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   // Fetch project data
   const { data: project } = useQuery({
     queryKey: [`/api/projects/${projectId}`],
+    enabled: !!projectId, // a schedule template has no project
   });
 
   // Load user view preferences for Gantt
@@ -825,7 +822,14 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   useEffect(() => {
     if (viewPreferences && (viewPreferences as any).preferences) {
       const prefs = (viewPreferences as any).preferences;
-      if (prefs.columnWidths) setColumnWidths(prefs.columnWidths);
+      // Saved widths are a blanket replace, so a re-proportioned default would
+      // never reach anyone who has opened this page before — the exact trap
+      // that has defeated restyles elsewhere in the app. A layout version lets
+      // one deliberate change through, once. Everything else the user set
+      // (which columns, zoom, order, panel width) is kept.
+      if (prefs.columnWidths && (prefs.layoutVersion ?? 1) >= LAYOUT_VERSION) {
+        setColumnWidths(prefs.columnWidths);
+      }
       if (prefs.visibleColumns) setVisibleColumns(prefs.visibleColumns);
       if (prefs.zoomLevel) setZoomLevel(prefs.zoomLevel);
       if (prefs.leftPanelWidth !== undefined) setLeftPanelWidth(prefs.leftPanelWidth);
@@ -852,6 +856,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     if (preferencesLoaded) {
       const timer = setTimeout(() => {
         saveViewPreferencesMutation.mutate({
+          layoutVersion: LAYOUT_VERSION,
           columnWidths,
           visibleColumns,
           zoomLevel,
@@ -921,8 +926,11 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     enabled: allItems.length > 0,
   });
 
-  // Separate items into parent items and child items, with search and filter applied
-  const { parentItems, childItemsByParent } = useMemo(() => {
+  // Separate items into top-level items and their descendants, with search and
+  // filter applied. `children` is keyed by DISPLAY parent, so it holds every
+  // level of the tree — not just the first — and a row that nests deeper than
+  // MAX_NEST_DEPTH is clamped rather than dropped.
+  const { parentItems, childItemsByParent, itemDepth } = useMemo(() => {
     const parents: ScheduleItem[] = [];
     const children: Record<string, ScheduleItem[]> = {};
 
@@ -990,16 +998,24 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       });
     }
 
-    const validItemIds = new Set(filteredItems.map(i => i.id));
+    const parentIdOfFiltered = new Map<string, string | null | undefined>();
+    filteredItems.forEach(i => parentIdOfFiltered.set(i.id, i.parentItemId ?? null));
+    const { displayParentOf, depthOf } = resolveDisplayParents(
+      filteredItems.map(i => i.id),
+      parentIdOfFiltered,
+    );
 
     filteredItems.forEach(item => {
-      if (item.parentItemId && validItemIds.has(item.parentItemId)) {
-        if (!children[item.parentItemId]) {
-          children[item.parentItemId] = [];
+      const displayParent = displayParentOf.get(item.id) ?? null;
+      if (displayParent) {
+        if (!children[displayParent]) {
+          children[displayParent] = [];
         }
-        children[item.parentItemId].push(item);
+        children[displayParent].push(item);
       } else {
-        parents.push({ ...item, parentItemId: item.parentItemId && !validItemIds.has(item.parentItemId) ? null : item.parentItemId });
+        // A parent that the filters removed leaves its child at top level; blank
+        // the stale link so downstream depth checks agree with what is drawn.
+        parents.push({ ...item, parentItemId: null });
       }
     });
 
@@ -1028,19 +1044,21 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       });
     });
 
-    return { parentItems: parents, childItemsByParent: children };
+    return { parentItems: parents, childItemsByParent: children, itemDepth: depthOf };
   }, [allItems, searchQuery, filters]);
 
   // Create flattened list of item IDs for SortableContext (sorted by date initially)
   const defaultItemIds = useMemo(() => {
     const ids: string[] = [];
-    parentItems.forEach(parent => {
-      ids.push(parent.id);
-      if (!collapsedItems.has(parent.id)) {
-        const children = childItemsByParent[parent.id] || [];
-        children.forEach(child => ids.push(child.id));
-      }
-    });
+    const seen = new Set<string>();
+    const walk = (item: ScheduleItem) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      ids.push(item.id);
+      if (collapsedItems.has(item.id)) return;
+      (childItemsByParent[item.id] || []).forEach(walk);
+    };
+    parentItems.forEach(walk);
     return ids;
   }, [parentItems, childItemsByParent, collapsedItems]);
 
@@ -1158,6 +1176,26 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     mutationFn: async ({ id, startDate, endDate }: { id: string; startDate: Date; endDate: Date }) => {
       return apiRequest(`/api/schedule-items/${id}`, "PATCH", { startDate, endDate });
     },
+    // The server cascades dependencies itself and hands back every row it
+    // moved. Applying that is the whole point: this component used to PATCH the
+    // successors too — two writers for one row, racing, with a refetch that
+    // could read either — and a successor would follow the drag and then jump
+    // back on drop.
+    onSuccess: (response: any) => {
+      const cascaded: any[] = Array.isArray(response?.cascadedItems) ? response.cascadedItems : [];
+      if (cascaded.length === 0) return;
+      const key = scheduleIdRef.current
+        ? `/api/schedules/${scheduleIdRef.current}/items`
+        : `/api/projects/${projectIdRef.current}/schedule-items`;
+      queryClient.setQueryData<ScheduleItem[]>([key], prev =>
+        prev
+          ? prev.map(it => {
+              const moved = cascaded.find(c => String(c.id) === String(it.id));
+              return moved ? { ...it, startDate: moved.startDate, endDate: moved.endDate } : it;
+            })
+          : prev,
+      );
+    },
     // Cancel only the key that updateCacheOptimistically writes to so a stale
     // GET for the OTHER key can't overwrite the optimistic state mid-drag.
     onMutate: async () => {
@@ -1169,6 +1207,38 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     // Only refetch once the ENTIRE cascade batch has settled.  We use a
     // ref-based counter (incremented before each mutate.mutate() call and
     // decremented in settleBatchWrite) rather than the racey isMutating check.
+    onSettled: () => settleBatchWriteRef.current(),
+  });
+
+  /**
+   * Dragging a STAGE bar moves the whole phase — every descendant by the same
+   * amount — and that has to land as ONE write.
+   *
+   * A stage bar is derived: getEffectiveDates ignores a parent's own dates and
+   * spans its children instead, and the server rolls a parent up from its
+   * children on every child write. So the single-item path, which PATCHes only
+   * the dragged row, wrote a value nothing reads — the bar sprang straight back.
+   *
+   * This goes through /schedule-items/bulk rather than N PATCHes because that
+   * endpoint writes without running the per-item dependency cascade. The
+   * descendants keep their spacing (one shared shift), so no cascade is wanted
+   * between them, and a link that leaves the phase is resolved once on the
+   * client and sent in the same payload. N PATCHes would instead have the
+   * server re-cascade each child onto the children already being moved — the
+   * double-write that has bitten this drag twice before.
+   */
+  const phaseMoveMutation = useMutation({
+    mutationFn: async ({ items }: { items: Array<{ id: string; updates: { startDate: string; endDate: string } }> }) => {
+      return apiRequest(`/api/schedule-items/bulk`, "POST", { items });
+    },
+    onMutate: async () => {
+      const key = scheduleIdRef.current
+        ? `/api/schedules/${scheduleIdRef.current}/items`
+        : `/api/projects/${projectIdRef.current}/schedule-items`;
+      await queryClient.cancelQueries({ queryKey: [key] });
+    },
+    // Counted into the drag batch like every other write, so the refetch waits
+    // for it instead of racing it.
     onSettled: () => settleBatchWriteRef.current(),
   });
 
@@ -1250,7 +1320,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   // Calculate timeline bounds with dynamic buffer for infinite scroll
   const { timelineStart, timelineEnd, totalDays, dataStart, dataEnd } = useMemo(() => {
     if (allItems.length === 0) {
-      const dataStartDate = startOfWeek(new Date());
+      // An empty template opens on its Day 1, not on today.
+      const dataStartDate = isTemplate ? parseISO(TEMPLATE_ANCHOR_DAY) : startOfWeek(new Date());
       const dataEndDate = addDays(dataStartDate, 60);
       const start = addDays(dataStartDate, -timelineBuffer.before);
       const end = addDays(dataEndDate, timelineBuffer.after);
@@ -1277,24 +1348,40 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     const days = differenceInDays(end, start) + 1;
 
     return { timelineStart: start, timelineEnd: end, totalDays: days, dataStart: dataStartDate, dataEnd: dataEndDate };
-  }, [allItems, timelineBuffer]);
+  }, [allItems, timelineBuffer, isTemplate]);
 
-  // Earliest item start date — used for relative week numbering and D0/D1 axis in template mode
+  // Earliest item start date — used for relative week numbering. A schedule
+  // template counts from its fixed anchor instead, so "Week 1" and "Day 1"
+  // mean the same thing here as in the item dialog and when it is applied.
   const projectStartDate = useMemo(() => {
+    if (isTemplate) return startOfWeek(parseISO(TEMPLATE_ANCHOR_DAY), { weekStartsOn: weekStartDay });
     if (allItems.length === 0) return timelineStart;
     const allStartDates = allItems.map(item => new Date(item.startDate).getTime());
     return startOfWeek(new Date(Math.min(...allStartDates)), { weekStartsOn: weekStartDay });
-  }, [allItems, timelineStart, weekStartDay]);
+  }, [allItems, timelineStart, weekStartDay, isTemplate]);
+
+  // Working-day number on a template ("Mo 1", "Tu 2", … a weekend shows only
+  // its weekday), counted from the anchor on the schedule's own week.
+  const templateDayLabel = useCallback((day: Date) => {
+    const weekday = format(day, 'EEE').slice(0, 2);
+    const cal = { includeSaturday: schedule?.includeSaturday, includeSunday: schedule?.includeSunday };
+    const key = format(day, 'yyyy-MM-dd');
+    if (key < TEMPLATE_ANCHOR_DAY || !isTemplateWorkingDay(key, cal)) return { weekday, day: '' };
+    return { weekday, day: String(templateDayNumber(key, cal)) };
+  }, [schedule?.includeSaturday, schedule?.includeSunday]);
+  const templateWeekLabel = (weekStart: Date) => {
+    const n = Math.floor(differenceInDays(weekStart, projectStartDate) / 7) + 1;
+    return n >= 1 ? `Week ${n}` : '';
+  };
 
   // Generate timeline headers based on zoom level
   const timelineHeaders = useMemo(() => {
     if (zoomLevel === 'day') {
       return eachDayOfInterval({ start: timelineStart, end: timelineEnd }).map(day => {
-        const dOffset = differenceInDays(day, projectStartDate);
         return {
           date: day,
-          dateLabel: isTemplate ? `D${dOffset}` : format(day, 'd'),
-          dayLabel: isTemplate ? '' : format(day, 'EEE').slice(0, 2),
+          dateLabel: isTemplate ? templateDayLabel(day).day : format(day, 'd'),
+          dayLabel: format(day, 'EEE').slice(0, 2),
           width: 40,
         };
       });
@@ -1304,10 +1391,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         const nextWeek = weeks[idx + 1];
         const segmentEnd = nextWeek ? addDays(nextWeek, -1) : timelineEnd;
         const daysInSegment = differenceInDays(segmentEnd, week) + 1;
-        const dOffset = differenceInDays(week, projectStartDate);
         return {
           date: week,
-          dateLabel: isTemplate ? `D${dOffset}` : format(week, 'MMM d'),
+          dateLabel: isTemplate ? templateWeekLabel(week) : format(week, 'MMM d'),
           dayLabel: isTemplate ? '' : format(week, 'EEE').slice(0, 2),
           width: daysInSegment * 20,
         };
@@ -1318,16 +1404,15 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         const nextWeek = weeks[idx + 1];
         const segmentEnd = nextWeek ? addDays(nextWeek, -1) : timelineEnd;
         const daysInSegment = differenceInDays(segmentEnd, week) + 1;
-        const dOffset = differenceInDays(week, projectStartDate);
         return {
           date: week,
-          dateLabel: isTemplate ? `D${dOffset}` : format(week, 'MMM d'),
+          dateLabel: isTemplate ? templateWeekLabel(week).replace('Week ', 'W') : format(week, 'MMM d'),
           dayLabel: '',
           width: daysInSegment * 10,
         };
       });
     }
-  }, [timelineStart, timelineEnd, zoomLevel, isTemplate, projectStartDate]);
+  }, [timelineStart, timelineEnd, zoomLevel, isTemplate, projectStartDate, templateDayLabel]);
 
   // Create week-grouped headers for double-row display (ClickUp style)
   const groupedTimelineHeaders = useMemo(() => {
@@ -1366,7 +1451,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         const weekNumber = getProjectWeekNumber(currentWeekStart);
         const monthLabel = format(currentWeekStart, 'MMM');
         weeks.push({
-          weekLabel: isTemplate ? `Wk ${weekNumber}` : `${monthLabel} - Wk ${weekNumber}`,
+          weekLabel: isTemplate ? (weekNumber >= 1 ? `Week ${weekNumber}` : '') : `${monthLabel} - Wk ${weekNumber}`,
           widthPx: currentWeekDays.length * 40,
           days: currentWeekDays,
         });
@@ -1374,10 +1459,10 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         currentWeekStart = weekStart;
       }
       
-      const dOffset = differenceInDays(day, projectStartDate);
+      const tpl = isTemplate ? templateDayLabel(day) : null;
       currentWeekDays.push({
         date: day,
-        label: isTemplate ? `D${dOffset}` : `${format(day, 'EEE').slice(0, 2)} ${format(day, 'd')}`,
+        label: tpl ? `${tpl.weekday} ${tpl.day}`.trim() : `${format(day, 'EEE').slice(0, 2)} ${format(day, 'd')}`,
         widthPx: 40,
         isWeekend,
       });
@@ -1388,14 +1473,14 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       const weekNumber = getProjectWeekNumber(currentWeekStart);
       const monthLabel = format(currentWeekStart, 'MMM');
       weeks.push({
-        weekLabel: isTemplate ? `Wk ${weekNumber}` : `${monthLabel} - Wk ${weekNumber}`,
+        weekLabel: isTemplate ? (weekNumber >= 1 ? `Week ${weekNumber}` : '') : `${monthLabel} - Wk ${weekNumber}`,
         widthPx: currentWeekDays.length * 40,
         days: currentWeekDays,
       });
     }
     
     return weeks;
-  }, [timelineStart, timelineEnd, zoomLevel, projectStartDate, schedule, nonWorkingDays, isTemplate]);
+  }, [timelineStart, timelineEnd, zoomLevel, projectStartDate, schedule, nonWorkingDays, isTemplate, templateDayLabel]);
 
   // Calculate pixels per day based on zoom level
   const pixelsPerDay = useMemo(() => {
@@ -1431,20 +1516,38 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     return new Date(s.substring(0, 10) + 'T00:00:00');
   };
 
+  // A group bar spans everything underneath it. With three levels that has to
+  // reach grandchildren too: a phase whose items each hold sub-items would
+  // otherwise draw a bar that stops short of its own work.
+  const descendantsOf = (item: ScheduleItem): ScheduleItem[] => {
+    const out: ScheduleItem[] = [];
+    const seen = new Set<string>([item.id]);
+    const walk = (id: string) => {
+      for (const child of childItemsByParent[id] || []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        out.push(child);
+        walk(child.id);
+      }
+    };
+    walk(item.id);
+    return out;
+  };
+
   const getEffectiveDates = (parentItem: ScheduleItem) => {
-    const children = childItemsByParent[parentItem.id] || [];
-    
-    if (children.length === 0) {
+    const descendants = descendantsOf(parentItem);
+
+    if (descendants.length === 0) {
       // No children, use parent's own dates
       return {
         startDate: parseLocalMidnight(parentItem.startDate as any),
         endDate: parseLocalMidnight(parentItem.endDate as any),
       };
     }
-    
-    // Get earliest start and latest end from children
+
+    // Get earliest start and latest end from every descendant.
     // Parse as local midnight to avoid UTC timezone shifts causing off-by-one
-    const childDates = children.flatMap(child => [
+    const childDates = descendants.flatMap(child => [
       parseLocalMidnight(child.startDate as any),
       parseLocalMidnight(child.endDate as any)
     ]);
@@ -1542,6 +1645,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   addWorkingDaysRef.current = addWorkingDays;
   const updateItemMutationRef = useRef(updateItemMutation);
   updateItemMutationRef.current = updateItemMutation;
+  const phaseMoveMutationRef = useRef(phaseMoveMutation);
+  phaseMoveMutationRef.current = phaseMoveMutation;
   const createDependencyMutationRef = useRef(createDependencyMutation);
   createDependencyMutationRef.current = createDependencyMutation;
 
@@ -1827,19 +1932,16 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
           isNonWorking: isNonWorkingDayRef.current,
         });
 
-        const promises: Promise<any>[] = [];
+        // Preview only. The server rolls the parent's dates up from its children
+        // on the child's own PATCH and cascades the parent's successors from
+        // there, returning every row it moved — so writing them from here would
+        // just be the second writer again.
         for (const u of parentCascade) {
           const parsedStart = parseLocalMidnight(u.startDate);
           const parsedEnd = parseLocalMidnight(u.endDate);
           updateCacheOptimistically(u.id, parsedStart, parsedEnd);
-          pendingMutationCountRef.current++;
-          promises.push(mutate.mutateAsync({
-            id: u.id,
-            startDate: u.startDate as any,
-            endDate: u.endDate as any,
-          }));
         }
-        return promises;
+        return [] as Promise<any>[];
       };
 
       // Collect promises for every bar-date mutation in this drag batch so that
@@ -1850,6 +1952,101 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       try {
       if (drag.type === 'move') {
         if (deltaDays !== 0) {
+          // Everything under the dragged bar, taken from the live snapshot —
+          // the component-scope helper is captured at mount and would be stale.
+          const phaseChildren: ScheduleItem[] = (() => {
+            const out: ScheduleItem[] = [];
+            const seen = new Set<string>([String(drag.id)]);
+            const walk = (parentId: string) => {
+              for (const c of currentItems) {
+                if (String(c.parentItemId ?? '') !== parentId) continue;
+                if (seen.has(String(c.id))) continue;
+                seen.add(String(c.id));
+                out.push(c);
+                walk(String(c.id));
+              }
+            };
+            walk(String(drag.id));
+            return out;
+          })();
+
+          if (phaseChildren.length > 0) {
+            // ── Phase move ──────────────────────────────────────────────────
+            // drag.originalStart/End are already the DERIVED span (set at
+            // mousedown via getEffectiveDates), so the delta is measured
+            // against the bar the user actually grabbed.
+            let phaseStart = addDays(drag.originalStart, deltaDays);
+            phaseStart = snap(phaseStart, deltaDays > 0 ? 'forward' : 'backward');
+            const shift = differenceInDays(phaseStart, drag.originalStart);
+
+            if (shift !== 0) {
+              const dir = shift > 0 ? 'forward' : 'backward';
+              const writes: Array<{ id: string; updates: { startDate: string; endDate: string } }> = [];
+
+              // One shared shift keeps the phase's internal shape, so links
+              // BETWEEN these items stay satisfied and need no cascade. Each
+              // start still snaps off a weekend, and each keeps its own
+              // working-day length rather than a raw calendar span.
+              let minStart: Date | null = null;
+              let maxEnd: Date | null = null;
+              for (const child of phaseChildren) {
+                const oldStart = parseLocalMidnight(child.startDate as any);
+                const oldEnd = parseLocalMidnight(child.endDate as any);
+                const childWD = countWD(oldStart, oldEnd);
+                const childStart = snap(addDays(oldStart, shift), dir);
+                const childEnd = addWD(childStart, childWD);
+
+                updateCacheOptimistically(child.id, childStart, childEnd);
+                writes.push({
+                  id: String(child.id),
+                  updates: {
+                    startDate: format(childStart, 'yyyy-MM-dd'),
+                    endDate: format(childEnd, 'yyyy-MM-dd'),
+                  },
+                });
+                if (!minStart || childStart < minStart) minStart = childStart;
+                if (!maxEnd || childEnd > maxEnd) maxEnd = childEnd;
+              }
+
+              // The stage's own row is stored as well as derived. The bulk
+              // endpoint does not roll parents up (that lives in the
+              // single-item PATCH), so write the span here or the row drifts
+              // away from the bar — which is the original defect.
+              const stageStart = minStart ?? phaseStart;
+              const stageEnd = maxEnd ?? phaseStart;
+              updateCacheOptimistically(drag.id, stageStart, stageEnd);
+              writes.unshift({
+                id: String(drag.id),
+                updates: {
+                  startDate: format(stageStart, 'yyyy-MM-dd'),
+                  endDate: format(stageEnd, 'yyyy-MM-dd'),
+                },
+              });
+
+              // Links that LEAVE the phase still have to pull. Resolved once
+              // from the stage's old span to its new one; anything the cascade
+              // reports that is already in the payload is dropped, so no row is
+              // written twice with two different answers.
+              const inPhase = new Set<string>(writes.map(w => w.id));
+              const outward = computeMoveCascade({
+                movedItemId: drag.id,
+                originalStart: drag.originalStart,
+                originalEnd: drag.originalEnd,
+                newStart: stageStart,
+                newEnd: stageEnd,
+                allItems: currentItems,
+                isNonWorking: isNonWorkingDayRef.current,
+              }).filter(u => !inPhase.has(String(u.id)));
+
+              for (const u of outward) {
+                updateCacheOptimistically(u.id, parseLocalMidnight(u.startDate), parseLocalMidnight(u.endDate));
+                writes.push({ id: String(u.id), updates: { startDate: u.startDate, endDate: u.endDate } });
+              }
+
+              pendingMutationCountRef.current++;
+              batchPromises.push(phaseMoveMutationRef.current.mutateAsync({ items: writes }));
+            }
+          } else {
           const workingDuration = countWD(drag.originalStart, drag.originalEnd);
 
           let newStart = addDays(drag.originalStart, deltaDays);
@@ -1875,6 +2072,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
             updateCacheOptimistically(u.id, parsedStart, parsedEnd);
           }
 
+          // One write. The cascade above is the optimistic preview; the server
+          // does the real one and returns it (see updateItemMutation.onSuccess).
           pendingMutationCountRef.current++;
           batchPromises.push(mutate.mutateAsync({
             id: drag.id,
@@ -1882,17 +2081,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
             endDate: format(newEnd, 'yyyy-MM-dd') as any,
           }));
 
-          for (const u of cascadeUpdates) {
-            pendingMutationCountRef.current++;
-            batchPromises.push(mutate.mutateAsync({
-              id: u.id,
-              startDate: u.startDate as any,
-              endDate: u.endDate as any,
-            }));
-          }
-
           batchPromises.push(...recalcLagForItem(drag.id, newStart, currentItems));
           batchPromises.push(...cascadeParentSuccessors(drag.id, newEnd));
+          }
         }
       } else if (drag.type === 'resize-left') {
         if (deltaDays !== 0) {
@@ -1927,13 +2118,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 let newSuccStart = addDays(succStart, snapStartDelta);
                 newSuccStart = snap(newSuccStart, snapDirSS as 'forward' | 'backward');
                 const newSuccEnd = addWD(newSuccStart, succWorkDuration);
+                // Preview only: the server moves SS successors itself.
                 updateCacheOptimistically(succ.id, newSuccStart, newSuccEnd);
-                pendingMutationCountRef.current++;
-                batchPromises.push(mutate.mutateAsync({
-                  id: succ.id,
-                  startDate: format(newSuccStart, 'yyyy-MM-dd') as any,
-                  endDate: format(newSuccEnd, 'yyyy-MM-dd') as any,
-                }));
               }
             }
           } else {
@@ -1973,21 +2159,13 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
               updateCacheOptimistically(u.id, parsedStart, parsedEnd);
             }
 
+            // One write — the server cascades and returns what it moved.
             pendingMutationCountRef.current++;
             batchPromises.push(mutate.mutateAsync({
               id: drag.id,
               startDate: format(drag.originalStart, 'yyyy-MM-dd') as any,
               endDate: format(newEnd, 'yyyy-MM-dd') as any,
             }));
-
-            for (const u of cascadeUpdates) {
-              pendingMutationCountRef.current++;
-              batchPromises.push(mutate.mutateAsync({
-                id: u.id,
-                startDate: u.startDate as any,
-                endDate: u.endDate as any,
-              }));
-            }
 
             batchPromises.push(...cascadeParentSuccessors(drag.id, newEnd));
           }
@@ -2793,7 +2971,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                       const labels: Record<string, string> = {
                         status: 'Status',
                         notes: 'Notes',
-                        completion: 'Completion %',
+                        completion: 'Done',
                         assignee: 'Assignee',
                       };
                       return (
@@ -2825,7 +3003,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 completion: columnWidths.completion, assignee: columnWidths.assignee,
               };
               const colLabelMap: Record<string, string> = {
-                status: 'Status', notes: '', completion: 'Completion %', assignee: 'Assignee',
+                status: 'Status', notes: '', completion: 'Done', assignee: 'Assignee',
               };
               const orderedVisible = columnOrder.filter(id => visibleColumns[id as keyof typeof visibleColumns]);
               let co = columnWidths.taskName + 8;
@@ -2867,9 +3045,13 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
           {/* Task rows */}
           <div ref={leftPanelRef} onScroll={handleLeftPanelScroll} className="flex-1 overflow-y-auto pb-20">
             {orderedItems.map((item, idx) => {
-              const isParent = !item.parentItemId;
+              // `depth` — not "does it have a parent" — decides how a row is
+              // drawn, so the second and third levels both get a chevron and an
+              // indent of their own instead of every non-root row looking alike.
+              const depth = itemDepth.get(item.id) ?? (item.parentItemId ? 1 : 0);
+              const isParent = depth === 0;
               const childItems = childItemsByParent[item.id] || [];
-              const hasChildren = isParent && childItems.length > 0;
+              const hasChildren = childItems.length > 0;
               const isCollapsed = collapsedItems.has(item.id);
 
               return (
@@ -2892,8 +3074,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         <GripVertical className="w-3.5 h-3.5 text-muted-foreground" />
                       </div>
                       )}
-                      {!isParent && <div className="w-6 flex-shrink-0" />}
-                      {isParent && childItems.length > 0 && (
+                      {depth > 0 && <div style={{ width: depth * 12 }} className="flex-shrink-0" />}
+                      {!hasChildren && <div className="w-6 flex-shrink-0" />}
+                      {hasChildren && (
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleCollapse(item.id); }}
                           className="p-1 hover:bg-accent rounded flex-shrink-0"
@@ -2923,7 +3106,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         />
                       ) : (
                         <span
-                          className={`text-sm truncate ${isParent ? 'font-medium' : 'text-muted-foreground ml-1'}`}
+                          // A stage is bold because it is a heading; a task is
+                          // normal ink because it is the work. Tasks used to be
+                          // muted grey, which read as disabled and left a
+                          // nested schedule looking like a list of greyed-out
+                          // rows under a heading.
+                          className={`text-sm truncate ${hasChildren ? 'font-semibold' : ''} ${depth > 0 ? 'ml-1' : ''}`}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             if (schedule?.status === 'locked') return;
@@ -2934,6 +3122,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           {item.name}
                         </span>
                       )}
+                      {!isTemplate && <ScheduleItemInvoiceBadges itemId={item.id} className="ml-1" compact />}
                     </div>
 
                     {/* Reorderable columns driven by columnOrder */}
@@ -2999,16 +3188,17 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         <div key="notes" style={{ width: columnWidths.notes }} className="flex items-center justify-center flex-shrink-0 px-1 rounded hover:ring-1 hover:ring-border/50 hover:bg-accent/5 transition-all">
                           <ActivityNotesPopover 
                             scheduleItemId={item.id} 
-                            externalNoteCount={noteCounts[item.id] || 0}
+                            noteCount={noteCounts[item.id] || 0}
                           />
                         </div>
                       );
 
                       if (colId === 'completion') {
-                        const percent = isParent && childItems.length > 0
-                          ? Math.round(childItems.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / childItems.length)
+                        const rollupSource = hasChildren ? descendantsOf(item) : [];
+                        const percent = rollupSource.length > 0
+                          ? Math.round(rollupSource.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / rollupSource.length)
                           : (item.progressPercent || 0);
-                        const isReadOnly = isParent && childItems.length > 0;
+                        const isReadOnly = hasChildren;
                         return (
                           <div
                             key="completion"
@@ -3374,9 +3564,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 )}
               </div>
 
-              {/* Today line - lilac color */}
+              {/* Today line - lilac color (a template has no today) */}
               <div
-                className="absolute top-0 w-0.5 bg-primary pointer-events-none z-20"
+                className={`absolute top-0 w-0.5 bg-primary pointer-events-none z-20 ${isTemplate ? 'hidden' : ''}`}
                 style={{ 
                   left: `${todayPosition}px`,
                   height: `${orderedItems.length * ROW_HEIGHT}px`,
@@ -3411,7 +3601,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 const dragItem = allItems.find(item => item.id === dragging.id);
                 if (!dragItem) return null;
                 
-                const isParentWithChildren = !dragItem.parentItemId && (childItemsByParent[dragItem.id]?.length > 0);
+                const isParentWithChildren = (childItemsByParent[dragItem.id]?.length ?? 0) > 0;
                 const effectiveDates = isParentWithChildren ? getEffectiveDates(dragItem) : { startDate: parseLocalMidnight(dragItem.startDate as any), endDate: parseLocalMidnight(dragItem.endDate as any) };
                 const originalStart = getPosition(effectiveDates.startDate);
                 const originalDuration = differenceInDays(effectiveDates.endDate, effectiveDates.startDate) + 1;
@@ -3452,10 +3642,13 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
               })()}
               
               {orderedItems.map((item) => {
-                const isParent = !item.parentItemId;
+                const depth = itemDepth.get(item.id) ?? (item.parentItemId ? 1 : 0);
+                const isParent = depth === 0;
                 const childItems = childItemsByParent[item.id] || [];
-                const hasChildren = isParent && childItems.length > 0;
-                const isChild = !!item.parentItemId;
+                // A mid-level item with sub-items is a group bar too, so it gets
+                // the thin rolled-up bar rather than a solid task bar.
+                const hasChildren = childItems.length > 0;
+                const isChild = depth > 0;
 
                 const dates = hasChildren ? getEffectiveDates(item) : { startDate: parseLocalMidnight(item.startDate as any), endDate: parseLocalMidnight(item.endDate as any) };
                 const barStart = getPosition(dates.startDate);
@@ -3469,7 +3662,10 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 const displayProgress = progressDrag?.itemId === item.id 
                   ? progressDrag.currentProgress 
                   : hasChildren 
-                    ? Math.round(childItems.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / (childItems.length || 1))
+                    ? (() => {
+                        const d = descendantsOf(item);
+                        return Math.round(d.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / (d.length || 1));
+                      })()
                     : (item.progressPercent ?? 0);
 
                 return (
@@ -3949,9 +4145,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 })()}
               </svg>
 
-              {/* Today line */}
+              {/* Today line (a template has no today) */}
               <div
-                className="absolute top-0 w-0.5 bg-primary pointer-events-none z-20"
+                className={`absolute top-0 w-0.5 bg-primary pointer-events-none z-20 ${isTemplate ? 'hidden' : ''}`}
                 style={{ left: `${todayPosition}px`, height: `${orderedItems.length * ROW_HEIGHT}px` }}
               />
 
@@ -4044,15 +4240,15 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
             
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Start Date</h3>
+                <h3 className="text-sm font-medium text-muted-foreground mb-1">{isTemplate ? 'Start Day' : 'Start Date'}</h3>
                 <p className="text-sm font-medium">
-                  {selectedTask && format(new Date(selectedTask.startDate), 'MMM d, yyyy')}
+                  {selectedTask && (isTemplate ? `Day ${templateDayNumber(selectedTask.startDate as any, { includeSaturday: schedule?.includeSaturday, includeSunday: schedule?.includeSunday })}` : format(new Date(selectedTask.startDate), 'MMM d, yyyy'))}
                 </p>
               </div>
               <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">End Date</h3>
+                <h3 className="text-sm font-medium text-muted-foreground mb-1">{isTemplate ? 'End Day' : 'End Date'}</h3>
                 <p className="text-sm font-medium">
-                  {selectedTask && format(new Date(selectedTask.endDate), 'MMM d, yyyy')}
+                  {selectedTask && (isTemplate ? `Day ${templateDayNumber(selectedTask.endDate as any, { includeSaturday: schedule?.includeSaturday, includeSunday: schedule?.includeSunday })}` : format(new Date(selectedTask.endDate), 'MMM d, yyyy'))}
                 </p>
               </div>
             </div>

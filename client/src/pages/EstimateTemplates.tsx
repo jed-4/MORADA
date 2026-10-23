@@ -1,4 +1,6 @@
-import { useState, useRef, useMemo, type ReactNode } from "react";
+import { useState, useRef, useMemo, useEffect, type ReactNode } from "react";
+import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
+import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
 import { useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
@@ -13,6 +15,7 @@ import {
 } from "@/components/ui/popover";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { Checkbox } from "@/components/ui/checkbox";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { type EstimateTemplate, type CostCode } from "@shared/schema";
 import {
@@ -23,6 +26,10 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -57,12 +64,44 @@ import {
   ArrowLeft,
   Clock,
   Columns3,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useTemplateCrud } from "@/components/templates/useTemplateCrud";
 import { format } from "date-fns";
 import * as XLSX from "xlsx";
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { moveGroup, orderGroups } from "@shared/templateGroupOrder";
+
+/**
+ * A draggable row in a Details or Labour groups panel. The whole row is the
+ * handle; the sensor's 6px activation distance keeps a plain click selecting
+ * the group rather than starting a drag.
+ */
+function SortableGroupRow({ id, children }: { id: string; children: ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.6 : 1,
+        position: "relative",
+        zIndex: isDragging ? 10 : undefined,
+      }}
+      {...attributes}
+      {...listeners}
+      data-testid={`sortable-group-${id}`}
+    >
+      {children}
+    </div>
+  );
+}
 
 interface TemplateItem {
   groupName?: string;
@@ -178,6 +217,13 @@ export default function EstimateTemplates() {
     enabled: activeTab === 'labour' || activeTab === 'enotes',
   });
 
+  /* Which labour template is open, reachable from the mutations above. The
+     state itself lives further down with the rest of the labour tab, and a ref
+     keeps these callbacks from having to be re-created on every change. */
+  const openLabourSetRef = useRef<string | null>(null);
+  /** The open template's rows, for the group-wide rename/delete above. */
+  const labourRowsRef = useRef<any[]>([]);
+
   const addLabourTemplateMutation = useMutation({
     mutationFn: (data: { description: string; categoryName: string; subHeading?: string; numMen?: number; hoursPerMan?: number }) =>
       apiRequest("/api/labour-task-templates", "POST", {
@@ -192,32 +238,60 @@ export default function EstimateTemplates() {
     onError: () => toast({ title: "Failed to add template item", variant: "destructive" }),
   });
 
+  /**
+   * The rows on screen come from the OPEN TEMPLATE's own query
+   * (["/api/labour-template-sets", id, "rows"]), not from the company-wide
+   * ["/api/labour-task-templates"] list. Editing and deleting only ever touched
+   * the company list, so a delete left the row sitting there and an edit
+   * reverted on the next refetch — the row WAS deleted, you just could not tell.
+   * Both caches are written here, and both are invalidated.
+   */
+  const patchLabourCaches = (mutator: (rows: any[]) => any[]) => {
+    const companyKey = ["/api/labour-task-templates"];
+    const prevCompany = queryClient.getQueryData<LabourTemplate[]>(companyKey);
+    queryClient.setQueryData<LabourTemplate[]>(companyKey, old => (old ? mutator(old) : old) as any);
+
+    const setKey = ["/api/labour-template-sets", openLabourSetRef.current, "rows"];
+    const prevSet = openLabourSetRef.current
+      ? queryClient.getQueryData<LabourTemplate[]>(setKey)
+      : undefined;
+    if (openLabourSetRef.current) {
+      queryClient.setQueryData<LabourTemplate[]>(setKey, old => (old ? mutator(old) : old) as any);
+    }
+    return { prevCompany, prevSet, companyKey, setKey };
+  };
+
+  const restoreLabourCaches = (ctx: any) => {
+    if (!ctx) return;
+    queryClient.setQueryData(ctx.companyKey, ctx.prevCompany);
+    if (ctx.prevSet !== undefined) queryClient.setQueryData(ctx.setKey, ctx.prevSet);
+  };
+
+  const invalidateLabourCaches = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates"] });
+    // Prefix-matched, so it covers the open template's rows query as well.
+    queryClient.invalidateQueries({ queryKey: ["/api/labour-template-sets"] });
+  };
+
   const updateLabourTemplateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<LabourTemplate> }) =>
       apiRequest(`/api/labour-task-templates/${id}`, "PATCH", data),
     onMutate: async ({ id, data }) => {
       await queryClient.cancelQueries({ queryKey: ["/api/labour-task-templates"] });
-      const prev = queryClient.getQueryData<LabourTemplate[]>(["/api/labour-task-templates"]);
-      queryClient.setQueryData<LabourTemplate[]>(["/api/labour-task-templates"], old =>
-        old?.map(t => t.id === id ? { ...t, ...data } : t) ?? []
-      );
-      return { prev };
+      return patchLabourCaches(rows => rows.map(t => (t.id === id ? { ...t, ...data } : t)));
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/labour-task-templates"], ctx?.prev),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates"] }),
+    onError: (_e, _v, ctx) => restoreLabourCaches(ctx),
+    onSettled: () => invalidateLabourCaches(),
   });
 
   const deleteLabourTemplateMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/labour-task-templates/${id}`, "DELETE"),
-    onMutate: async (id) => {
-      const prev = queryClient.getQueryData<LabourTemplate[]>(["/api/labour-task-templates"]);
-      queryClient.setQueryData<LabourTemplate[]>(["/api/labour-task-templates"], old =>
-        old?.filter(t => t.id !== id) ?? []
-      );
-      return { prev };
+    onMutate: async (id) => patchLabourCaches(rows => rows.filter(t => t.id !== id)),
+    onError: (_e, _v, ctx) => {
+      restoreLabourCaches(ctx);
+      toast({ title: "Couldn't delete that row", variant: "destructive" });
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/labour-task-templates"], ctx?.prev),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates"] }),
+    onSettled: () => invalidateLabourCaches(),
   });
 
   // E-Notes tab queries — always load so group panel works in both Labour and E-Notes
@@ -318,17 +392,41 @@ export default function EstimateTemplates() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] }),
   });
 
-  // Derived: all distinct groups (from E-Notes + Labour) in sorted order
+  // ── Group order (company-wide, migration 0084) ─────────────────────────────
+  // Both groups panels used to sort alphabetically. The order is now whatever the
+  // user drags it into, saved once for the whole company. See templateGroupOrder.
+  const { data: groupOrderData } = useQuery<{ groupNames: string[] }>({
+    queryKey: ["/api/template-group-order"],
+    enabled: activeTab === 'labour' || activeTab === 'enotes',
+  });
+  const savedGroupOrder = groupOrderData?.groupNames;
+
+  const saveGroupOrderMutation = useMutation({
+    mutationFn: (groupNames: string[]) => apiRequest("/api/template-group-order", "PUT", { groupNames }),
+    onMutate: async (groupNames) => {
+      await queryClient.cancelQueries({ queryKey: ["/api/template-group-order"] });
+      const prev = queryClient.getQueryData<{ groupNames: string[] }>(["/api/template-group-order"]);
+      queryClient.setQueryData(["/api/template-group-order"], { groupNames });
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => {
+      queryClient.setQueryData(["/api/template-group-order"], ctx?.prev);
+      toast({ title: "Couldn't save the group order", variant: "destructive" });
+    },
+  });
+
+  const groupDragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+
+  // Derived: all distinct groups (from E-Notes + Labour), in the company order
   const { allGroups, labourOnlyGroups } = useMemo(() => {
     const enoteGroupNames = new Set(enoteTemplates.map((t: any) => t.groupName));
-    const labourCats = [...new Set(allLabourTemplates.map(t => t.categoryName))].sort();
-    const enoteGroupsSorted = [...new Set(enoteTemplates.map((t: any) => t.groupName))].sort();
-    // Groups that exist in E-Notes (primary list)
-    const merged = [...enoteGroupsSorted];
-    // Add labour-only groups (not in E-Notes)
-    labourCats.forEach(cat => { if (!enoteGroupNames.has(cat)) merged.push(cat); });
-    return { allGroups: merged, labourOnlyGroups: new Set(labourCats.filter(c => !enoteGroupNames.has(c))) };
-  }, [enoteTemplates, allLabourTemplates]);
+    const labourCats = Array.from(new Set(allLabourTemplates.map(t => t.categoryName)));
+    const names = Array.from(new Set([...Array.from(enoteGroupNames), ...labourCats])).filter(Boolean) as string[];
+    return {
+      allGroups: orderGroups(names, savedGroupOrder),
+      labourOnlyGroups: new Set(labourCats.filter(c => !enoteGroupNames.has(c))),
+    };
+  }, [enoteTemplates, allLabourTemplates, savedGroupOrder]);
 
   // Group required status (from E-Notes — first row in group)
   const groupRequiredStatus = useMemo(() => {
@@ -364,9 +462,32 @@ export default function EstimateTemplates() {
     ? (openDetailsRows as any[])
     : (enoteTemplates as any[]).filter((t: any) => !t.templateSetId);
 
+  /** The company's own Details columns — the same set the estimate's list uses. */
+  const { data: detailFieldDefs = [] } = useQuery<any[]>({
+    queryKey: ["/api/detail-field-defs"],
+  });
+  const detailsGridTemplate = useMemo(
+    () => ["1fr", "1fr", ...detailFieldDefs.map((d: any) => (d.type === "checkbox" ? "64px" : "140px")), "32px"].join(" "),
+    [detailFieldDefs],
+  );
+
+  // Columns are company-wide, so adding one here adds it to every estimate's
+  // Details list too — that is the point: the template carries the default.
+  const addDetailFieldDef = useMutation({
+    mutationFn: (data: { label: string; type: string; options: string[] }) =>
+      apiRequest("/api/detail-field-defs", "POST", data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] }),
+    onError: () => toast({ title: "Could not add the column", variant: "destructive" }),
+  });
+  const removeDetailFieldDef = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/detail-field-defs/${id}`, "DELETE"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] }),
+    onError: () => toast({ title: "Could not remove the column", variant: "destructive" }),
+  });
+
   const detailsGroups = useMemo(
-    () => Array.from(new Set(detailsRows.map((t: any) => t.groupName))).sort() as string[],
-    [detailsRows],
+    () => orderGroups(Array.from(new Set(detailsRows.map((t: any) => t.groupName))).filter(Boolean) as string[], savedGroupOrder),
+    [detailsRows, savedGroupOrder],
   );
 
   const detailsGroupRequired = useMemo(() => {
@@ -388,6 +509,46 @@ export default function EstimateTemplates() {
   // enote_templates row. Labour now has its own sets and its own categories.
   const [openLabourSet, setOpenLabourSet] = useState<{ id: string | null; name: string } | null>(null);
 
+  openLabourSetRef.current = openLabourSet?.id ?? null;
+  /** Same, for the Details tab's paste — see pasteDetailsRowsMutation. */
+  const openDetailsSetRef = useRef<string | null>(null);
+  openDetailsSetRef.current = openDetailsSet?.id ?? null;
+
+  /* Renaming and deleting a group. The panel had neither — a group could be
+     made and never touched again. Both work across the open template's rows:
+     the "group" is just the categoryName they carry. */
+  const [renamingLabourGroup, setRenamingLabourGroup] = useState<string | null>(null);
+  const [labourGroupRenameValue, setLabourGroupRenameValue] = useState("");
+  const [labourGroupToDelete, setLabourGroupToDelete] = useState<string | null>(null);
+
+  const renameLabourGroupMutation = useMutation({
+    mutationFn: async ({ from, to }: { from: string; to: string }) => {
+      const rows = (labourRowsRef.current ?? []).filter((t: any) => t.categoryName === from);
+      await Promise.all(rows.map((t: any) =>
+        apiRequest(`/api/labour-task-templates/${t.id}`, "PATCH", { categoryName: to })));
+    },
+    onMutate: ({ from, to }) =>
+      patchLabourCaches(rows => rows.map(t => (t.categoryName === from ? { ...t, categoryName: to } : t))),
+    onError: (_e, _v, ctx) => {
+      restoreLabourCaches(ctx);
+      toast({ title: "Couldn't rename that group", variant: "destructive" });
+    },
+    onSettled: () => invalidateLabourCaches(),
+  });
+
+  const deleteLabourGroupMutation = useMutation({
+    mutationFn: async (group: string) => {
+      const rows = (labourRowsRef.current ?? []).filter((t: any) => t.categoryName === group);
+      await Promise.all(rows.map((t: any) => apiRequest(`/api/labour-task-templates/${t.id}`, "DELETE")));
+    },
+    onMutate: (group) => patchLabourCaches(rows => rows.filter(t => t.categoryName !== group)),
+    onError: (_e, _v, ctx) => {
+      restoreLabourCaches(ctx);
+      toast({ title: "Couldn't delete that group", variant: "destructive" });
+    },
+    onSettled: () => invalidateLabourCaches(),
+  });
+
   const { data: labourTemplateSets = [] } = useQuery<any[]>({
     queryKey: ["/api/labour-template-sets"],
     enabled: activeTab === 'labour',
@@ -404,10 +565,160 @@ export default function EstimateTemplates() {
     ? (openLabourRows as any[])
     : (allLabourTemplates as any[]).filter((t: any) => !t.templateSetId);
 
+  labourRowsRef.current = labourRows;
+
+  const pasteLabourRowsMutation = useMutation({
+    mutationFn: (rows: Array<{ description: string; numMen: number; hoursPerMan: number }>) =>
+      apiRequest("/api/labour-task-templates/bulk", "POST", {
+        rows,
+        categoryName: selectedGroupRef.current,
+        templateSetId: openLabourSetRef.current,
+      }),
+    onSuccess: () => invalidateLabourCaches(),
+    onError: () => toast({ title: "Couldn't add those rows", variant: "destructive" }),
+  });
+
+  /**
+   * Paste a block straight out of a spreadsheet, the same way the project's
+   * Labour estimate does — same parser, same column sniffing, same limits. A
+   * template is built from a spreadsheet as often as a job is, and this tab had
+   * no way to do it: every row was typed in one at a time.
+   *
+   * The listener is on `document` because focus is usually on <body> after
+   * clicking about, which is why it needs the guards: an editable target keeps
+   * its own paste, the labour panel has to be the one on screen, and the text
+   * has to actually be a block (a tab or a newline) rather than a stray word.
+   */
+  const labourPasteRef = useRef<HTMLDivElement>(null);
+  const detailsPasteRef = useRef<HTMLDivElement>(null);
+  const selectedGroupRef = useRef<string>("");
+  selectedGroupRef.current = selectedGroup;
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (activeTab !== 'labour' || !selectedGroupRef.current) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (!labourPasteRef.current || labourPasteRef.current.offsetParent === null) return;
+
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!text.includes("\t") && !text.includes("\n")) return;
+
+      const parsed = parseLabourPaste(text);
+      if (parsed.rows.length === 0) return;
+      e.preventDefault();
+
+      if (parsed.rows.length > MAX_PASTE_ROWS) {
+        toast({
+          title: "That paste is too big",
+          description: `${parsed.rows.length} rows — the limit is ${MAX_PASTE_ROWS}. Paste it in a few goes.`,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      // Say how the columns were read, so a wrong guess is obvious now rather
+      // than after the template has been applied to a job.
+      const notes: string[] = [];
+      const layout = describeRoles(parsed.roles);
+      if (layout) notes.push(`read as ${layout}`);
+      if (parsed.skippedHeader) notes.push("header row skipped");
+      if (parsed.skippedBlank) notes.push(`${parsed.skippedBlank} row(s) had no description`);
+      if (parsed.extraColumns > 0) notes.push(`${parsed.extraColumns} extra column(s) ignored`);
+
+      pasteLabourRowsMutation.mutate(parsed.rows, {
+        onSuccess: () => toast({
+          title: `Added ${parsed.rows.length} row${parsed.rows.length === 1 ? "" : "s"} to ${selectedGroupRef.current}`,
+          description: notes.length ? notes.join(" · ") : undefined,
+        }),
+      });
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [activeTab, pasteLabourRowsMutation, toast]);
+
+  const pasteDetailsRowsMutation = useMutation({
+    mutationFn: (rows: Array<{ categoryName: string; brainstormNotes: string; isRequired: boolean }>) =>
+      apiRequest("/api/enote-templates/bulk", "POST", {
+        rows,
+        groupName: selectedGroupRef.current,
+        templateSetId: openDetailsSetRef.current,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] });
+    },
+    onError: () => toast({ title: "Couldn't add those rows", variant: "destructive" }),
+  });
+
+  /**
+   * The same paste for Details as the Labour tab has. A Details list is built
+   * from a spreadsheet as often as a labour one — this tab just had no way to
+   * do it, so every line was typed in one at a time.
+   *
+   * Guards match the labour handler: an editable target keeps its own paste,
+   * the Details panel has to be the one on screen, a group has to be selected
+   * to paste into, and the text has to be a block rather than a stray word.
+   */
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (activeTab !== 'enotes' || !selectedGroupRef.current) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (!detailsPasteRef.current || detailsPasteRef.current.offsetParent === null) return;
+
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!text.includes("\t") && !text.includes("\n")) return;
+
+      const parsed = parseDetailsPaste(text);
+      if (parsed.rows.length === 0) return;
+      e.preventDefault();
+
+      if (parsed.rows.length > MAX_PASTE_ROWS) {
+        toast({
+          title: "That paste is too big",
+          description: `${parsed.rows.length} rows — the limit is ${MAX_PASTE_ROWS}. Paste it in a few goes.`,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const notes: string[] = [];
+      const layout = describeDetailsRoles(parsed.roles);
+      if (layout) notes.push(`read as ${layout}`);
+      if (parsed.skippedHeader) notes.push("header row skipped");
+      if (parsed.skippedBlank) notes.push(`${parsed.skippedBlank} row(s) had no item`);
+      if (parsed.extraColumns > 0) notes.push(`${parsed.extraColumns} extra column(s) ignored`);
+
+      pasteDetailsRowsMutation.mutate(parsed.rows, {
+        onSuccess: () => toast({
+          title: `Added ${parsed.rows.length} row${parsed.rows.length === 1 ? "" : "s"} to ${selectedGroupRef.current}`,
+          description: notes.length ? notes.join(" · ") : undefined,
+        }),
+      });
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [activeTab, pasteDetailsRowsMutation, toast]);
+
   const labourGroups = useMemo(
-    () => Array.from(new Set(labourRows.map((t: any) => t.categoryName))).filter(Boolean).sort() as string[],
-    [labourRows],
+    () => orderGroups(Array.from(new Set(labourRows.map((t: any) => t.categoryName))).filter(Boolean) as string[], savedGroupOrder),
+    [labourRows, savedGroupOrder],
   );
+
+  /**
+   * A drag in either panel reorders the COMPANY list. The panel only shows the
+   * open template's groups, so the move is made against every group name known
+   * here, which keeps groups this template doesn't have in their places.
+   */
+  const handleGroupDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    const everyName = orderGroups(
+      Array.from(new Set([...allGroups, ...detailsGroups, ...labourGroups])),
+      savedGroupOrder,
+    );
+    saveGroupOrderMutation.mutate(moveGroup(everyName, String(active.id), String(over.id)));
+  };
 
   // A group with no real task in it is a placeholder row carrying only the
   // category name — the same trick the Details side uses to hold an empty group.
@@ -738,7 +1049,16 @@ export default function EstimateTemplates() {
           costCodeId: costCodeMatch.id,
           costCodeTitle: costCodeMatch.display,
           unit: row.unit ? String(row.unit).trim() : undefined,
-          quantity: row.quantity ? parseFloat(String(row.quantity)) || 1 : undefined,
+          // Keep the quantity the sheet had. `row.quantity ? … : undefined`
+          // treated a 0 as missing, and `|| 1` turned anything unparseable into
+          // 1 — so zero-quantity placeholder lines were stored with no quantity
+          // at all, then applied as 1. A 0 stays 0; only a blank or non-numeric
+          // cell is left unset.
+          quantity: (() => {
+            if (row.quantity == null || String(row.quantity).trim() === "") return undefined;
+            const n = parseFloat(String(row.quantity));
+            return Number.isFinite(n) ? n : undefined;
+          })(),
           unitPrice: row.unitPrice ? (() => {
             let price = parseFloat(String(row.unitPrice)) || 0;
             if (unitPriceIncludesGst) {
@@ -1248,6 +1568,9 @@ export default function EstimateTemplates() {
                   </p>
                 </div>
               )}
+              {/* Drag to reorder — the order is shared by the whole company. */}
+              <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
+              <SortableContext items={labourGroups} strategy={verticalListSortingStrategy}>
               {labourGroups.map(group => {
                 const isSelected = selectedGroup === group;
                 // Counts this template's tasks, not every template's. The
@@ -1255,17 +1578,86 @@ export default function EstimateTemplates() {
                 // rows this tab used to borrow its groups from, and means
                 // nothing now labour has its own.
                 const labourCount = labourRows.filter((t: any) => t.categoryName === group && t.description).length;
+                const renaming = renamingLabourGroup === group;
                 return (
-                  <button key={group} onClick={() => setSelectedGroup(group)}
-                    data-testid={`labour-group-${group}`}
-                    className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 border-b border-border/20 transition-colors hover-elevate ${isSelected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
-                    <span className="text-xs font-medium truncate w-full">{group}</span>
-                    <span className="text-data text-muted-foreground">
-                      {labourCount} task{labourCount !== 1 ? 's' : ''}
-                    </span>
-                  </button>
+                  <SortableGroupRow key={group} id={group}>
+                  <div className={`group/lgroup flex items-center border-b border-border/20 ${isSelected ? 'bg-primary/15' : ''}`}>
+                  {renaming ? (
+                    <Input
+                      autoFocus
+                      value={labourGroupRenameValue}
+                      onChange={e => setLabourGroupRenameValue(e.target.value)}
+                      onPointerDown={e => e.stopPropagation()}
+                      onBlur={() => {
+                        const next = labourGroupRenameValue.trim();
+                        if (next && next !== group) {
+                          renameLabourGroupMutation.mutate({ from: group, to: next });
+                          if (selectedGroup === group) setSelectedGroup(next);
+                        }
+                        setRenamingLabourGroup(null);
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') { setRenamingLabourGroup(null); return; }
+                        if (e.key !== 'Enter') return;
+                        const next = labourGroupRenameValue.trim();
+                        if (next && next !== group) {
+                          renameLabourGroupMutation.mutate({ from: group, to: next });
+                          if (selectedGroup === group) setSelectedGroup(next);
+                        }
+                        setRenamingLabourGroup(null);
+                      }}
+                      className="h-7 text-xs m-1.5"
+                      data-testid={`input-rename-labour-group-${group}`}
+                    />
+                  ) : (
+                    <>
+                      <button onClick={() => setSelectedGroup(group)}
+                        data-testid={`labour-group-${group}`}
+                        title="Drag to reorder"
+                        className={`flex-1 min-w-0 text-left px-3 py-2 flex flex-col gap-0.5 transition-colors hover-elevate cursor-grab active:cursor-grabbing ${isSelected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
+                        <span className="text-xs font-medium truncate w-full">{group}</span>
+                        <span className="text-data text-muted-foreground">
+                          {labourCount} task{labourCount !== 1 ? 's' : ''}
+                        </span>
+                      </button>
+                      {/* Rename / delete. Outside the drag button, and with
+                          pointerdown stopped, or dnd-kit swallows the click. */}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            onPointerDown={e => e.stopPropagation()}
+                            onClick={e => e.stopPropagation()}
+                            className="h-6 w-6 mr-1 flex-shrink-0 flex items-center justify-center rounded text-muted-foreground hover-elevate opacity-0 group-hover/lgroup:opacity-100 focus-visible:opacity-100"
+                            aria-label={`Options for ${group}`}
+                            data-testid={`button-labour-group-menu-${group}`}
+                          >
+                            <MoreVertical className="w-3 h-3" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            onClick={() => { setRenamingLabourGroup(group); setLabourGroupRenameValue(group); }}
+                            data-testid={`menu-rename-labour-group-${group}`}
+                          >
+                            <Edit3 className="h-4 w-4 mr-2" /> Rename group
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => setLabourGroupToDelete(group)}
+                            className="text-destructive"
+                            data-testid={`menu-delete-labour-group-${group}`}
+                          >
+                            <Trash2 className="h-4 w-4 mr-2" /> Delete group
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </>
+                  )}
+                  </div>
+                  </SortableGroupRow>
                 );
               })}
+              </SortableContext>
+              </DndContext>
             </div>
             {/* Add new group */}
             <div className="border-t border-border/50 p-2 flex-shrink-0 flex gap-1">
@@ -1294,7 +1686,7 @@ export default function EstimateTemplates() {
           </div>
 
           {/* RIGHT: Items for selected group */}
-          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div ref={labourPasteRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {!selectedGroup ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <Clock className="w-8 h-8 text-muted-foreground/40" />
@@ -1442,6 +1834,9 @@ export default function EstimateTemplates() {
                     onClick={() => { if (newLabourDesc.trim()) { addLabourTemplateMutation.mutate({ description: newLabourDesc.trim(), categoryName: selectedGroup, subHeading: newLabourSubHeading || undefined }); setNewLabourDesc(""); } }}>
                     <Plus className="w-3 h-3 mr-1" />Add
                   </Button>
+                  <span className="text-[11px] text-muted-foreground whitespace-nowrap" data-testid="labour-paste-hint">
+                    or paste from a spreadsheet
+                  </span>
                 </div>
               </>
             )}
@@ -1449,6 +1844,39 @@ export default function EstimateTemplates() {
         </div>
         </div>
       )}
+
+      {/* Deleting a group takes its tasks with it, so it says how many. */}
+      <AlertDialog open={!!labourGroupToDelete} onOpenChange={(open) => !open && setLabourGroupToDelete(null)}>
+        <AlertDialogContent data-testid="dialog-delete-labour-group">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{labourGroupToDelete}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {(() => {
+                const n = labourRows.filter((t: any) => t.categoryName === labourGroupToDelete && t.description).length;
+                return n === 0
+                  ? "The group is empty, so nothing else goes with it."
+                  : `Its ${n} task${n === 1 ? "" : "s"} will be deleted from this template too. This cannot be undone.`;
+              })()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-cancel-delete-labour-group">Keep it</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (labourGroupToDelete) {
+                  deleteLabourGroupMutation.mutate(labourGroupToDelete);
+                  if (selectedGroup === labourGroupToDelete) setSelectedGroup("");
+                }
+                setLabourGroupToDelete(null);
+              }}
+              data-testid="button-confirm-delete-labour-group"
+            >
+              Delete group
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Details Tab — the library. Open one to edit it. */}
       {activeTab === 'enotes' && !openDetailsSet && (
@@ -1525,14 +1953,20 @@ export default function EstimateTemplates() {
                   </p>
                 </div>
               )}
+              {/* Drag to reorder — the order is shared by the whole company. */}
+              <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
+              <SortableContext items={detailsGroups} strategy={verticalListSortingStrategy}>
               {detailsGroups.map(group => {
                 const isSelected = selectedGroup === group;
                 const enoteCount = detailsRows.filter((t: any) => t.groupName === group && t.categoryName).length;
                 const isRequired = detailsGroupRequired.get(group);
                 const hasEnotes = !labourOnlyGroups.has(group);
                 return (
-                  <button key={group} onClick={() => setSelectedGroup(group)}
-                    className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 border-b border-border/20 transition-colors hover-elevate ${isSelected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
+                  <SortableGroupRow key={group} id={group}>
+                  <button onClick={() => setSelectedGroup(group)}
+                    data-testid={`details-group-${group}`}
+                    title="Drag to reorder"
+                    className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 border-b border-border/20 transition-colors hover-elevate cursor-grab active:cursor-grabbing ${isSelected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
                     <div className="flex items-center justify-between gap-1 w-full">
                       <span className="text-xs font-medium truncate">{group}</span>
                       {hasEnotes && (
@@ -1554,8 +1988,11 @@ export default function EstimateTemplates() {
                     </div>
                     {enoteCount > 0 && <span className="text-data text-muted-foreground">{enoteCount} categor{enoteCount !== 1 ? 'ies' : 'y'}</span>}
                   </button>
+                  </SortableGroupRow>
                 );
               })}
+              </SortableContext>
+              </DndContext>
             </div>
             {/* Add new group */}
             <div className="border-t border-border/50 p-2 flex-shrink-0 flex gap-1">
@@ -1584,7 +2021,7 @@ export default function EstimateTemplates() {
           </div>
 
           {/* RIGHT: Categories for selected group */}
-          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div ref={detailsPasteRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {!selectedGroup ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <StickyNote className="w-8 h-8 text-muted-foreground/40" />
@@ -1594,9 +2031,12 @@ export default function EstimateTemplates() {
               <>
                 {/* Column headers */}
                 <div className="grid px-4 py-1.5 text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/30 border-b border-border/50 flex-shrink-0"
-                  style={{ gridTemplateColumns: "1fr 1fr 32px" }}>
+                  style={{ gridTemplateColumns: detailsGridTemplate }}>
                   <span>Category</span>
                   <span>Default Notes</span>
+                  {/* The company's own columns, the same set the estimate's
+                      Details list shows — so a template can carry them too. */}
+                  {detailFieldDefs.map((d: any) => <span key={d.id}>{d.label}</span>)}
                   <span />
                 </div>
                 <div className="flex-1 overflow-y-auto">
@@ -1607,7 +2047,7 @@ export default function EstimateTemplates() {
                   )}
                   {detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => (
                     <div key={t.id} className="grid items-center border-b border-border/10 group/erow min-h-[34px] px-4"
-                      style={{ gridTemplateColumns: "1fr 1fr 32px" }}>
+                      style={{ gridTemplateColumns: detailsGridTemplate }}>
                       {/* Category */}
                       <div className="pr-2 py-0.5">
                         {editingEnoteCell?.id === t.id && editingEnoteCell.field === 'categoryName' ? (
@@ -1636,6 +2076,58 @@ export default function EstimateTemplates() {
                           </span>
                         )}
                       </div>
+                      {/* The company's own columns. A template row stores the
+                          same customFields shape an estimate row does, so what
+                          is set here is what the job starts with. */}
+                      {detailFieldDefs.map((d: any) => {
+                        const vals = (t.customFields ?? {}) as Record<string, any>;
+                        const v = vals[d.id];
+                        const save = (next: any) =>
+                          updateEnoteTemplateMutation.mutate({
+                            id: t.id,
+                            data: { customFields: { ...vals, [d.id]: next } } as any,
+                          });
+                        if (d.type === "checkbox") {
+                          return (
+                            <div key={d.id} className="pr-2 py-0.5 flex justify-center">
+                              <Checkbox checked={v === true} onCheckedChange={x => save(!!x)} />
+                            </div>
+                          );
+                        }
+                        if (d.type === "date") {
+                          return (
+                            <div key={d.id} className="pr-2 py-0.5">
+                              <input type="date" value={typeof v === "string" ? v : ""}
+                                onChange={e => save(e.target.value || null)}
+                                className="w-full bg-transparent text-xs outline-none" />
+                            </div>
+                          );
+                        }
+                        if (d.type === "select") {
+                          const options: string[] = Array.isArray(d.options) ? d.options : [];
+                          return (
+                            <div key={d.id} className="pr-2 py-0.5">
+                              <select value={typeof v === "string" ? v : ""}
+                                onChange={e => save(e.target.value || null)}
+                                className="w-full bg-transparent text-xs outline-none cursor-pointer">
+                                <option value="">—</option>
+                                {!options.includes(String(v ?? "")) && v ? <option value={String(v)}>{String(v)}</option> : null}
+                                {options.map(o => <option key={o} value={o}>{o}</option>)}
+                              </select>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={d.id} className="pr-2 py-0.5">
+                            <Input
+                              defaultValue={typeof v === "string" ? v : ""}
+                              onBlur={e => { if (e.target.value !== (v ?? "")) save(e.target.value || null); }}
+                              className="h-6 text-xs focus-visible:ring-0 border-transparent hover:border-border"
+                              placeholder="—"
+                            />
+                          </div>
+                        );
+                      })}
                       {/* Delete */}
                       <div className="flex justify-center opacity-0 group-hover/erow:opacity-100 transition-opacity">
                         <button onClick={() => deleteEnoteTemplateMutation.mutate(t.id)}
@@ -1655,6 +2147,42 @@ export default function EstimateTemplates() {
                     onClick={() => { if (newEnoteCategory.trim()) { addEnoteTemplateMutation.mutate({ groupName: selectedGroup, categoryName: newEnoteCategory.trim() }); setNewEnoteCategory(""); } }}>
                     <Plus className="w-3 h-3 mr-1" />Add
                   </Button>
+                  {/* The same columns the estimate's Details list offers, managed
+                      from here as well so a template can be built out in one go. */}
+                  {/* A Popover rather than a DropdownMenu: this holds a form,
+                      and a menu's keyboard handling is built for items. */}
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button size="sm" variant="outline" className="h-7 px-3 text-xs" data-testid="button-details-template-columns">
+                        <Columns3 className="w-3 h-3 mr-1" />Columns
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-52 p-2" onOpenAutoFocus={e => e.preventDefault()}>
+                      {detailFieldDefs.length === 0 ? (
+                        <div className="text-[11px] text-muted-foreground pb-2">No columns of your own yet.</div>
+                      ) : (
+                        <div className="pb-2 space-y-0.5">
+                          {detailFieldDefs.map((d: any) => (
+                            <div key={d.id} className="flex items-center gap-2 px-1 py-0.5 rounded hover-elevate">
+                              <span className="flex-1 text-xs truncate">{d.label}</span>
+                              <button
+                                className="text-muted-foreground/50 hover:text-destructive flex-shrink-0"
+                                onClick={() => removeDetailFieldDef.mutate(d.id)}
+                                title="Remove this column"
+                                data-testid={`remove-detail-column-${d.id}`}>
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="border-t border-border pt-2">
+                        <DetailColumnsForm
+                          onAdd={(label, type, options) => addDetailFieldDef.mutate({ label, type, options })}
+                        />
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
               </>
             )}

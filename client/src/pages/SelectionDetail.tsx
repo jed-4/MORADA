@@ -1,3 +1,6 @@
+import { optionClientPriceCents } from "@shared/selectionPricing";
+import { ImageLightbox } from "@/components/ImageLightbox";
+import { CroppedImage } from "@/components/CroppedImage";
 import { useState, useEffect, useRef } from "react";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { arrayMove, SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
@@ -26,6 +29,7 @@ import {
   getDerivedStatus,
   isDecided,
   isRestricted,
+  firstImage,
 } from "@/components/selections/selectionHelpers";
 import { useSelectionPdfExport } from "@/components/selections/useSelectionPdfExport";
 import { OptionsSection, type OptionView } from "@/components/selections/OptionViews";
@@ -121,6 +125,7 @@ import {
   File as FileIcon,
   BookMarked,
   Crosshair,
+  Maximize2,
 } from "lucide-react";
 import { format } from "date-fns";
 import { FocalPointPicker, saveFocalPoint } from "@/components/FocalPointPicker";
@@ -135,6 +140,7 @@ function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAt
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: att.id });
   const { toast } = useToast();
   const [focalOpen, setFocalOpen] = useState(false);
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [isSavingFocal, setIsSavingFocal] = useState(false);
   const isImage = att.fileType?.toLowerCase() === "image" || /\.(jpe?g|png|gif|webp|avif)$/i.test(att.filePath || "");
   const style = {
@@ -144,12 +150,14 @@ function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAt
     zIndex: isDragging ? 10 : undefined,
   };
 
-  const handleSaveFocal = async (x: number, y: number) => {
+  const handleSaveFocal = async (x: number, y: number, zoom: number) => {
     setIsSavingFocal(true);
     try {
-      await saveFocalPoint("option_attachments", att.id, x, y);
+      await saveFocalPoint("option_attachments", att.id, x, y, zoom);
       queryClient.invalidateQueries({ queryKey: ["/api/selections", selectionId] });
-      toast({ title: "Focal point saved" });
+      // The list renders this attachment as the row thumbnail.
+      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+      toast({ title: "Thumbnail crop saved" });
       setFocalOpen(false);
     } catch {
       toast({ title: "Failed to save focal point", variant: "destructive" });
@@ -161,12 +169,7 @@ function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAt
   return (
     <>
       <div ref={setNodeRef} style={style} className="relative group aspect-square rounded-md overflow-hidden bg-muted cursor-grab active:cursor-grabbing">
-        <img
-          src={att.filePath}
-          alt={att.fileName || "attachment"}
-          className="w-full h-full object-cover"
-          style={{ objectPosition: `${att.thumbnailX ?? 50}% ${att.thumbnailY ?? 50}%` }}
-        />
+        <CroppedImage src={att.filePath} alt={att.fileName || "attachment"} x={att.thumbnailX} y={att.thumbnailY} zoom={att.thumbnailZoom} />
         <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
           <button
             type="button"
@@ -182,9 +185,20 @@ function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAt
             <button
               type="button"
               className="text-white p-1"
+              onClick={(e) => { e.stopPropagation(); setViewerIndex(0); }}
+              aria-label="View full size"
+              title="View full size"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
+          {isImage && (
+            <button
+              type="button"
+              className="text-white p-1"
               onClick={(e) => { e.stopPropagation(); setFocalOpen(true); }}
-              aria-label="Set thumbnail focal point"
-              title="Set focal point"
+              aria-label="Set thumbnail crop"
+              title="Set thumbnail crop (position and zoom)"
             >
               <Crosshair className="w-4 h-4" />
             </button>
@@ -200,12 +214,17 @@ function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAt
         </div>
       </div>
       {isImage && (
+        <ImageLightbox images={[{ src: att.filePath, alt: att.fileName }]} index={viewerIndex} onIndexChange={setViewerIndex} />
+      )}
+      {isImage && (
         <FocalPointPicker
           open={focalOpen}
           onOpenChange={setFocalOpen}
           imageUrl={att.filePath}
           initialX={att.thumbnailX ?? 50}
           initialY={att.thumbnailY ?? 50}
+          initialZoom={att.thumbnailZoom ?? 100}
+          allowZoom
           onSave={handleSaveFocal}
           isSaving={isSavingFocal}
         />
@@ -252,6 +271,8 @@ function SortableImageGrid({
 }
 
 export default function SelectionDetail() {
+  // Roles without selections pricing are never sent cost, markup or charge.
+  const canSeeSelectionPricing = usePermission("projects.selections.pricing");
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   const [, setLocation] = useLocation();
   const { currentProject } = useProject();
@@ -365,13 +386,21 @@ export default function SelectionDetail() {
     return () => subscription.unsubscribe();
   }, [selectionForm.watch]);
 
+  // Every write on this page has to refresh two caches: this selection, and the
+  // project Selections list, which is keyed on /api/selections/with-options.
+  // staleTime is Infinity, so a list left out of the invalidation goes on
+  // serving the row exactly as it looked before the edit until a full reload.
+  const invalidateSelection = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+    queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+  };
+
   const updateSelectionMutation = useMutation({
     mutationFn: async (data: Partial<InsertSelection>) => {
       return await apiRequest(`/api/selections/${id}`, "PATCH", data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", effectiveProjectId] });
+      invalidateSelection();
       setHasUnsavedChanges(false);
       toast({
         title: "Selection updated",
@@ -451,7 +480,7 @@ export default function SelectionDetail() {
         message: sendMessage.trim() || undefined,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+      invalidateSelection();
       setSendDialogOpen(false);
       setSendMessage("");
       toast({ title: "Sent to client", description: `Portal link emailed to ${sendTo.trim()}.` });
@@ -476,7 +505,7 @@ export default function SelectionDetail() {
       return await apiRequest(`/api/selections/${id}/options`, "POST", option);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+      invalidateSelection();
       setIsAddingOption(false);
       toast({
         title: "Option added",
@@ -497,7 +526,7 @@ export default function SelectionDetail() {
       return await apiRequest(`/api/selection-options/${optionId}`, "PATCH", data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+      invalidateSelection();
       setEditingOption(null);
       toast({
         title: "Option updated",
@@ -519,7 +548,7 @@ export default function SelectionDetail() {
       await apiRequest(`/api/selection-options/${optionId}`, "DELETE");
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+      invalidateSelection();
       toast({
         title: "Option deleted",
         description: "The selection option has been deleted successfully.",
@@ -539,8 +568,7 @@ export default function SelectionDetail() {
       return await apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH");
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+      invalidateSelection();
       toast({ title: "Option approved", description: "The option has been approved and locked." });
     },
     onError: (err: any) => {
@@ -553,8 +581,7 @@ export default function SelectionDetail() {
       return await apiRequest(`/api/selection-options/${optionId}/unapprove`, "PATCH");
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+      invalidateSelection();
       toast({ title: "Approval removed", description: "The option has been unlocked." });
     },
     onError: (err: any) => {
@@ -571,6 +598,9 @@ export default function SelectionDetail() {
         sku: option.sku ?? null,
         description: option.description ?? null,
         defaultUnitCost: option.unitCost ?? null,
+        gstInclusive: option.gstInclusive === true,
+        defaultMarkupPercent: option.markupPercent ?? null,
+        defaultUnitCharge: (option as any).unitCharge ?? null,
         unitType: option.unitType ?? "ea",
         url: option.url ?? null,
         isActive: true,
@@ -590,10 +620,21 @@ export default function SelectionDetail() {
     queryKey: ["/api/selection-options", editingOption?.id, "attachments"],
     queryFn: async () => {
       if (!editingOption?.id) return [];
-      const res = await fetch(`/api/selection-options/${editingOption.id}/attachments`);
+      const res = await fetch(`/api/selection-options/${editingOption.id}/attachments`, { credentials: "include" });
+      // An error body is not a list of attachments.
+      if (!res.ok) throw new Error(`Failed to load attachments (${res.status})`);
       return res.json();
     },
     enabled: !!editingOption?.id,
+    // The selection payload already carries this option's attachments, so
+    // show those immediately. The dialog used to say "No images yet" for an
+    // option WITH photos while this request was still in flight.
+    placeholderData: () => (editingOption as any)?.attachments as OptionAttachment[] | undefined,
+    // The app default is staleTime Infinity: an option opened once with no
+    // photos kept showing none after photos were added elsewhere (the phone,
+    // another tab) until a reload. Always refetch when the dialog opens.
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   const deleteAttachmentMutation = useMutation({
@@ -623,7 +664,7 @@ export default function SelectionDetail() {
           fileSize: file.size,
         });
         refetchAttachments();
-        queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+        invalidateSelection();
       } catch {
         toast({ title: "Upload failed", variant: "destructive" });
       } finally {
@@ -653,7 +694,7 @@ export default function SelectionDetail() {
           fileSize: file.size,
         });
         refetchAttachments();
-        queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+        invalidateSelection();
       } catch {
         toast({ title: "Upload failed", variant: "destructive" });
       } finally {
@@ -668,8 +709,7 @@ export default function SelectionDetail() {
       return await apiRequest(`/api/selections/${id}/mark-received`, "PATCH");
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+      invalidateSelection();
       toast({ title: "Marked as received", description: "This selection has been marked as received." });
     },
     onError: (err: any) => {
@@ -701,8 +741,7 @@ export default function SelectionDetail() {
     mutationFn: async (productId: number) =>
       await apiRequest(`/api/selections/${id}/options/from-product`, "POST", { productId }),
     onSuccess: (newOption: any) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+      invalidateSelection();
       setProductLibraryOpen(false);
       toast({
         title: "Added from library",
@@ -826,7 +865,7 @@ export default function SelectionDetail() {
     if (noteSaveRef.current) clearTimeout(noteSaveRef.current);
     noteSaveRef.current = setTimeout(() => {
       apiRequest(`/api/selections/${id}`, "PATCH", { notes: value }).then(() => {
-        queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+        invalidateSelection();
       });
     }, 600);
   };
@@ -850,7 +889,7 @@ export default function SelectionDetail() {
             for (const { file } of pendingImages) {
               await uploadImageToOption(newOption.id, file);
             }
-            queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+            invalidateSelection();
           } finally {
             setUploadingImage(false);
           }
@@ -869,7 +908,7 @@ export default function SelectionDetail() {
                 description: `${result.failed.length} image${result.failed.length === 1 ? "" : "s"} failed to download.`,
               });
             }
-            queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+            invalidateSelection();
           } catch {
             toast({ title: "Image import failed", description: "The product was saved without its images.", variant: "destructive" });
           } finally {
@@ -882,7 +921,7 @@ export default function SelectionDetail() {
             for (const { file } of pendingDocs) {
               await uploadDocumentToOption(newOption.id, file);
             }
-            queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
+            invalidateSelection();
           } finally {
             setUploadingDoc(false);
           }
@@ -944,14 +983,25 @@ export default function SelectionDetail() {
     quantity: o.quantity,
     unitType: o.unitType,
     unitCost: o.unitCost,
-    totalCost: o.totalCost,
+    // What the client pays for the line, inc GST — the same figure the client
+    // portal and the PDF show, not the raw stored total.
+    totalCost: optionClientPriceCents(o as any) ?? o.totalCost,
     markupPercent: o.markupPercent,
     visibleToClient: o.visibleToClient,
     isSelectedByClient: o.isSelectedByClient,
     approvedAt: o.approvedAt as any,
     approvedBy: o.approvedBy,
     lockedAt: o.lockedAt as any,
-    heroUrl: o.attachments?.[0]?.filePath ?? null,
+    // First IMAGE, not first attachment — a spec PDF sorted first isn't a hero.
+    heroUrl: firstImage(o)?.filePath ?? null,
+    heroX: firstImage(o)?.thumbnailX,
+    heroY: firstImage(o)?.thumbnailY,
+    heroZoom: firstImage(o)?.thumbnailZoom,
+    clientSuggested: (o as any).clientSuggested,
+    suggestedBy: (o as any).suggestedBy,
+    imageUrls: ((o.attachments ?? []) as OptionAttachment[])
+      .filter((a) => a.fileType?.toLowerCase() === "image")
+      .map((a) => a.filePath),
   }));
 
   /** OptionsSection hands back an OptionView; the handlers want the real row. */
@@ -1013,6 +1063,9 @@ export default function SelectionDetail() {
   // it after them crashed the page on any cold/direct load ("Rendered more
   // hooks than during the previous render").
   const canApproveSelections = usePermission("projects.selections", "approve");
+  const canEditSelectionsPerm = usePermission("projects.selections", "edit");
+  const canDeleteSelectionsPerm = usePermission("projects.selections", "delete");
+  const canAddSelectionsPerm = usePermission("projects.selections", "add");
 
   if (isLoading) {
     return (
@@ -1053,16 +1106,22 @@ export default function SelectionDetail() {
 
   // Calculate selected price from options (ensure we have valid numbers)
   const selectedOption = selection.options?.find(opt => opt.isSelectedByClient);
-  const selectedPrice = selectedOption
-    ? (selectedOption.totalCost != null
-        ? selectedOption.totalCost
-        : selectedOption.unitCost != null
-          ? Math.round(selectedOption.unitCost * (selectedOption.quantity || 1) * (1 + (selectedOption.markupPercent || 0) / 100))
-          : 0)
-    : 0;
+  const selectedPrice = selectedOption ? (optionClientPriceCents(selectedOption as any) ?? 0) : 0;
   const allowanceAmount = Number(selection.allowance) || 0;
 
   const isAdminUser = !!user?.isAdminLike;
+
+  // Editing an option, deleting one, saving one to the Product Library and
+  // deleting a comment used to be gated on `isAdminUser` alone — which is a
+  // BUILT-IN role whose name contains admin/owner/general manager. A custom
+  // role can never satisfy that, so on a company that runs its own roles (a
+  // Design Manager, say) these were unreachable and no amount of ticking boxes
+  // helped. `projects.selections` already declares add/edit/delete/approve;
+  // they just were not wired to anything. Admin keeps its bypass, so nothing an
+  // owner could do before is lost.
+  const canEditOptions = isAdminUser || canEditSelectionsPerm;
+  const canDeleteOptions = isAdminUser || canDeleteSelectionsPerm;
+  const canSaveToLibrary = isAdminUser || canAddSelectionsPerm;
   const isOverAllowance = allowanceAmount > 0 && selectedPrice > allowanceAmount;
   const linkedAllowanceName = selection.estimateItemId
     ? (projectAllowances.find((a: any) => a.id === selection.estimateItemId)?.name ?? "Linked allowance")
@@ -1378,7 +1437,7 @@ export default function SelectionDetail() {
                 <DropdownMenuItem
                   onSelect={(e) => e.preventDefault()}
                   disabled={isExportingPdf}
-                  onClick={() => exportPdf(`/api/selections/${id}/pdf`, "selection.pdf")}
+                  onClick={() => exportPdf({ selectionId: id!, filename: `${selection?.name || "selection"}.pdf` })}
                 >
                   {isExportingPdf ? (
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -2026,7 +2085,7 @@ export default function SelectionDetail() {
               /* Was `isAdminUser` alone, which hid the whole menu — and with it
                  the only Approve control in the DEFAULT view — from a site
                  manager who actually holds `projects.selections:approve`. */
-              if (!isAdminUser && !canApproveSelections) return null;
+              if (!canApproveSelections && !canEditOptions && !canDeleteOptions && !canSaveToLibrary) return null;
               return (
                 <AlertDialog>
                   <DropdownMenu>
@@ -2061,7 +2120,7 @@ export default function SelectionDetail() {
                           Approve
                         </DropdownMenuItem>
                       )}
-                      {isAdminUser && !isLocked && (
+                      {canEditOptions && !isLocked && (
                         <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleEditOption(option); }}>
                           <Edit3 className="w-4 h-4 mr-2" />
                           Edit
@@ -2075,17 +2134,20 @@ export default function SelectionDetail() {
                           </DropdownMenuItem>
                         </AlertDialogTrigger>
                       )}
-                      {/* Editing the catalogue and deleting an option are not
-                          approval rights — they stay on isAdminUser. */}
-                      {isAdminUser && (
+                      {/* Writing to the company catalogue is an "add", deleting
+                          an option is a "delete" — separate rights from approval,
+                          and now separately grantable. */}
+                      {canSaveToLibrary && (
+                        <DropdownMenuItem
+                          onClick={(e) => { e.stopPropagation(); saveToLibraryMutation.mutate(option); }}
+                          disabled={saveToLibraryMutation.isPending}
+                        >
+                          <BookMarked className="w-4 h-4 mr-2" />
+                          Save to Product Library
+                        </DropdownMenuItem>
+                      )}
+                      {canDeleteOptions && (
                         <>
-                          <DropdownMenuItem
-                            onClick={(e) => { e.stopPropagation(); saveToLibraryMutation.mutate(option); }}
-                            disabled={saveToLibraryMutation.isPending}
-                          >
-                            <BookMarked className="w-4 h-4 mr-2" />
-                            Save to Product Library
-                          </DropdownMenuItem>
                           <DropdownMenuItem
                             onClick={(e) => { e.stopPropagation(); if (!isLocked) deleteOptionMutation.mutate(option.id); }}
                             className="text-destructive"
@@ -2229,7 +2291,7 @@ export default function SelectionDetail() {
                             <span className="text-xs text-muted-foreground">
                               {format(new Date(comment.createdAt), "d MMM, h:mm a")}
                             </span>
-                            {isAdminUser && !comment.isClientComment && (
+                            {canDeleteOptions && !comment.isClientComment && (
                               <button
                                 onClick={() => deleteCommentMutation.mutate(comment.id)}
                                 className="h-4 w-4 flex items-center justify-center rounded hover:text-destructive"
@@ -2333,6 +2395,7 @@ export default function SelectionDetail() {
           unitTax: editingOption.unitTax,
           totalCost: editingOption.totalCost,
           markupPercent: editingOption.markupPercent,
+          unitCharge: (editingOption as any).unitCharge,
           gstInclusive: editingOption.gstInclusive,
           visibleToClient: editingOption.visibleToClient,
         } : prefillValues}
@@ -2341,6 +2404,8 @@ export default function SelectionDetail() {
           : prefillSpecifications}
         onPaste={(files) => stageOrUploadImageFiles(files)}
         onSubmit={onOptionSubmit}
+        chargePricing
+        hidePricing={!canSeeSelectionPricing}
         mediaPane={optionMediaPane}
       />
 
@@ -2389,7 +2454,9 @@ export default function SelectionDetail() {
                   data-testid={`library-product-${product.id}`}
                 >
                   {product.images?.[0]?.filePath ? (
-                    <img src={product.images[0].filePath} alt={product.name} className="w-10 h-10 rounded object-cover flex-shrink-0" />
+                    <div className="w-10 h-10 rounded overflow-hidden flex-shrink-0">
+                      <CroppedImage src={product.images[0].filePath} alt={product.name} x={product.images[0].thumbnailX} y={product.images[0].thumbnailY} zoom={product.images[0].thumbnailZoom} />
+                    </div>
                   ) : (
                     <div className="w-10 h-10 rounded bg-muted flex items-center justify-center flex-shrink-0">
                       <Package className="h-4 w-4 text-muted-foreground" />

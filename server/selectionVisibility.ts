@@ -23,7 +23,7 @@
 
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "@shared/schema";
-import { exGstFromInc, incGstFromEx } from "@shared/money";
+import { optionClientPriceCents } from "@shared/selectionPricing";
 
 // `./db` and `./middleware/auth` are imported lazily inside
 // computeSelectionViewer. Both open a database pool at module load, and the
@@ -32,19 +32,53 @@ import { exGstFromInc, incGstFromEx } from "@shared/money";
 
 export const SELECTIONS_PENDING_KEY = "projects.selections.pending";
 export const SELECTIONS_PRICING_KEY = "projects.selections.pricing";
+export const CLIENT_SELECTIONS_PRICING_KEY = "portal.selections.pricing";
 
 export interface SelectionViewer {
   /** Client-portal user — sees pending (that's the point) but never raw costs. */
   isClient: boolean;
   canSeePending: boolean;
+  /**
+   * Team: see costs, markups and allowances.
+   * Client: may be shown the client PRICE (portal.selections.pricing) — still
+   * only on selections set to show price, and never the cost base.
+   */
   canSeePricing: boolean;
 }
 
 const FULL_ACCESS: SelectionViewer = { isClient: false, canSeePending: true, canSeePricing: true };
 const SPEC_ONLY: SelectionViewer = { isClient: false, canSeePending: false, canSeePricing: false };
 
-/** Cost fields on an option that only a pricing-permitted viewer may see. */
-const OPTION_MONEY_FIELDS = ["unitCost", "unitTax", "markupPercent", "totalCost", "gstInclusive"] as const;
+/**
+ * Money fields on an option that only a pricing-permitted TEAM viewer may see.
+ * `unitCharge` is the client's price, but it sits here too: beside a markup it
+ * gives the cost away, and a trade without pricing access gets no money at all.
+ *
+ * 🚨 Adding a column to selection_options? It must be listed here or in
+ * OPTION_NON_MONEY_FIELDS — selection-visibility.test.ts fails otherwise.
+ */
+export const OPTION_MONEY_FIELDS = ["unitCost", "unitTax", "markupPercent", "unitCharge", "totalCost", "gstInclusive"] as const;
+
+/** Every other selection_options column: safe for a team member without pricing access. */
+export const OPTION_NON_MONEY_FIELDS = [
+  "id", "selectionId", "name", "description", "sku", "brand", "category", "subcategory",
+  "quantity", "unitType", "url", "visibleToClient", "isSelectedByClient", "sortOrder",
+  "approvedAt", "approvedById", "approvedBy", "lockedAt", "productId", "specifications",
+  "notes", "clientSuggested", "suggestedBy", "createdAt", "updatedAt",
+] as const;
+
+/**
+ * The ONLY option fields a client is ever sent — an allow-list, so a column
+ * added later stays private until someone deliberately lists it here. No cost,
+ * no markup, no internal notes. A price, when the client may see one, is
+ * written into `totalCost` by clientOptionView().
+ */
+export const CLIENT_OPTION_FIELDS = [
+  "id", "selectionId", "name", "description", "sku", "brand", "category", "subcategory",
+  "quantity", "unitType", "url", "visibleToClient", "isSelectedByClient", "sortOrder",
+  "approvedAt", "approvedBy", "lockedAt", "specifications", "clientSuggested", "suggestedBy",
+  "createdAt", "updatedAt", "attachments",
+] as const;
 
 /**
  * Resolve what the caller is allowed to see. Cached on the request — a single
@@ -66,9 +100,17 @@ async function computeSelectionViewer(req: any): Promise<SelectionViewer> {
 
   if (user.userCategory === "client") {
     // A client must see unapproved selections — choosing is the whole point —
-    // but never the builder's cost base. Per-selection `clientCanSeePrice`
-    // decides whether they get a price at all; see redactForClient().
-    return { isClient: true, canSeePending: true, canSeePricing: false };
+    // but never the builder's cost base. Whether they get a PRICE needs both
+    // their role (portal.selections.pricing) and the selection's own
+    // `clientCanSeePrice`; see redactForClient().
+    try {
+      const { storage } = await import("./storage");
+      const pricing = await storage.checkUserPermission(user.id, CLIENT_SELECTIONS_PRICING_KEY, "view");
+      return { isClient: true, canSeePending: true, canSeePricing: pricing };
+    } catch (error) {
+      console.error("[selectionVisibility] failed to resolve client pricing:", error);
+      return { isClient: true, canSeePending: true, canSeePricing: false };
+    }
   }
 
   if (!user.roleId) return SPEC_ONLY;
@@ -163,35 +205,105 @@ function stripOptionMoney(option: any): any {
 }
 
 /**
- * The price a client may be shown: cost × qty × markup, inc GST — the same
- * figure the selection portal quotes. Never the raw cost or the markup itself.
+ * The option as a client sees it. `totalCost` carries the client's price for
+ * the line (what they pay, inc GST) when they may see one, and is otherwise
+ * absent. Never the cost, the markup or the per-unit charge.
  */
-function clientPriceCents(option: any): number | null {
-  const rawUnit = option?.unitCost;
-  if (rawUnit == null) return null;
-  const qty = Number(option.quantity) || 1;
-  const markup = Number(option.markupPercent) || 0;
-  const unitEx = option.gstInclusive ? exGstFromInc(rawUnit) : rawUnit;
-  const totalEx = Math.round(unitEx * qty * (1 + markup / 100));
-  return incGstFromEx(totalEx);
+function clientOptionView(option: any, showPrice: boolean): any {
+  const out: any = {};
+  for (const field of CLIENT_OPTION_FIELDS) {
+    if (option[field] !== undefined) out[field] = option[field];
+  }
+  const price = showPrice ? optionClientPriceCents(option) : null;
+  if (price !== null) out.totalCost = price;
+  return out;
 }
 
-function redactForClient(selection: any): any {
-  const showPrice = selection?.clientCanSeePrice === true;
-  const options = Array.isArray(selection?.options) ? selection.options : null;
-  const out: any = { ...selection };
+/** Options the builder has hidden from the client never reach them. */
+const clientVisibleOptions = (options: any[]) => options.filter((o) => o?.visibleToClient !== false);
+
+/** Trades/builder notes live on both the selection and each option. */
+const stripNotes = <T extends Record<string, any>>(row: T): T => {
+  const copy = { ...row };
+  delete (copy as any).notes;
+  return copy;
+};
+
+function redactForClient(selection: any, rolePricing: boolean): any {
+  const showPrice = rolePricing && selection?.clientCanSeePrice === true;
+  const options = Array.isArray(selection?.options) ? clientVisibleOptions(selection.options) : null;
+  const out: any = stripNotes(selection);
 
   delete out.portalToken;
   if (!showPrice) delete out.allowance;
   if (options) {
-    out.options = options.map((option: any) => {
-      const price = showPrice ? clientPriceCents(option) : null;
-      const stripped = stripOptionMoney(option);
-      if (price !== null) stripped.totalCost = price;
-      return stripped;
-    });
+    out.options = options.map((option: any) => clientOptionView(option, showPrice));
   }
   return out;
+}
+
+/**
+ * A single option row as `viewer` may see it — for write responses (create,
+ * update), which otherwise hand the saved row, cost and all, straight back.
+ * A client gets no price here; they read prices from the GET routes.
+ */
+export function redactOptionForViewer(option: any, viewer: SelectionViewer): any {
+  if (!option) return option;
+  if (viewer.isClient) return clientOptionView(option, false);
+  return viewer.canSeePricing ? option : stripOptionMoney(option);
+}
+
+/**
+ * The decision log ("Jane chose “X” ($1,250.00 inc GST)") is written once, as
+ * text, when the choice is made — but read later by people with different
+ * rights, and a selection's "show prices" setting can be switched off after
+ * the fact. So the price is taken out on READ for anyone who may not see it.
+ * Only the system's "Decision log" entries are touched; a person's own comment
+ * is left exactly as they wrote it.
+ */
+const DECISION_LOG_PRICE = / \(\$[\d,]+(?:\.\d{1,2})? inc GST\)/g;
+
+export function redactDecisionLogPrices<T extends { createdByName?: string | null; content?: string | null }>(
+  comments: T[],
+  showPrice: boolean,
+): T[] {
+  if (showPrice || !Array.isArray(comments)) return comments;
+  return comments.map((c) =>
+    c?.createdByName === "Decision log" && typeof c.content === "string"
+      ? { ...c, content: c.content.replace(DECISION_LOG_PRICE, "") }
+      : c,
+  );
+}
+
+/**
+ * Money a caller may WRITE. A team role without selections pricing can't see
+ * cost, markup or charge, so it must not set them either — and its forms,
+ * which never received the figures, would otherwise save them back as blanks
+ * and wipe the real ones. Clients never reach these routes.
+ */
+export function stripOptionMoneyForWrite<T extends Record<string, any>>(data: T, viewer: SelectionViewer): T {
+  if (viewer.canSeePricing && !viewer.isClient) return data;
+  const copy: any = { ...data };
+  for (const field of OPTION_MONEY_FIELDS) delete copy[field];
+  return copy;
+}
+
+/** Product Library money: cost, markup and charge are for pricing-permitted team only. */
+export const PRODUCT_MONEY_FIELDS = ["defaultUnitCost", "defaultMarkupPercent", "defaultUnitCharge", "gstInclusive"] as const;
+
+/** As stripOptionMoneyForWrite, for Product Library writes. */
+export function stripProductMoneyForWrite<T extends Record<string, any>>(data: T, viewer: SelectionViewer): T {
+  if (viewer.canSeePricing && !viewer.isClient) return data;
+  const copy: any = { ...data };
+  for (const field of PRODUCT_MONEY_FIELDS) delete copy[field];
+  return copy;
+}
+
+export function redactProductForViewer<T extends Record<string, any>>(product: T, viewer: SelectionViewer): T {
+  if (!product || (!viewer.isClient && viewer.canSeePricing)) return product;
+  const copy: any = { ...product };
+  for (const field of PRODUCT_MONEY_FIELDS) delete copy[field];
+  return copy;
 }
 
 /**
@@ -215,7 +327,7 @@ export function applySelectionVisibilityToOne<T extends Record<string, any>>(
 ): any {
   if (!selection) return selection;
 
-  if (viewer.isClient) return redactForClient(selection);
+  if (viewer.isClient) return redactForClient(selection, viewer.canSeePricing);
   if (viewer.canSeePending && viewer.canSeePricing) return selection;
 
   let out: any = { ...selection };
@@ -266,13 +378,8 @@ export function applyOptionVisibility(
   if (!Array.isArray(options)) return options;
 
   if (viewer.isClient) {
-    const showPrice = parentSelection?.clientCanSeePrice === true;
-    return options.map((option) => {
-      const price = showPrice ? clientPriceCents(option) : null;
-      const stripped = stripOptionMoney(option);
-      if (price !== null) stripped.totalCost = price;
-      return stripped;
-    });
+    const showPrice = viewer.canSeePricing && parentSelection?.clientCanSeePrice === true;
+    return clientVisibleOptions(options).map((option) => clientOptionView(option, showPrice));
   }
 
   let out = options;

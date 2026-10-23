@@ -1,8 +1,13 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, Fragment } from "react";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
+import { renderTextWithLinks } from "@/lib/linkify";
+import { setActiveChannel } from "@/lib/activeChannel";
+import { stripMentionMarkup } from "@/lib/messageText";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useSocket, useChannelMessages, useTypingIndicator, useAllNewMessages, useReactionUpdated, useMessageUpdated } from "@/lib/socket";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientPortal } from "@/hooks/use-client-portal";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -103,7 +108,7 @@ function renderTextWithBroadcasts(text: string, keyPrefix: string): (string | JS
   let last = 0;
   let bm;
   while ((bm = broadcastRegex.exec(text)) !== null) {
-    if (bm.index > last) result.push(text.substring(last, bm.index));
+    if (bm.index > last) result.push(...renderTextWithLinks(text.substring(last, bm.index), `${keyPrefix}-${last}`));
     result.push(
       <span
         key={`${keyPrefix}-bc-${bm.index}`}
@@ -114,7 +119,7 @@ function renderTextWithBroadcasts(text: string, keyPrefix: string): (string | JS
     );
     last = bm.index + bm[0].length;
   }
-  if (last < text.length) result.push(text.substring(last));
+  if (last < text.length) result.push(...renderTextWithLinks(text.substring(last), `${keyPrefix}-${last}`));
   return result;
 }
 
@@ -165,11 +170,6 @@ const TASK_LINK_REGEX = /\/tasks\/([a-zA-Z0-9_-]{8,})/;
 function extractTaskLink(content: string): string | null {
   const m = content.match(TASK_LINK_REGEX);
   return m ? m[1] : null;
-}
-
-// Strip @[Name](userId:xxx) markup to plain text for pre-filling the task title
-function stripMentionMarkup(content: string): string {
-  return content.replace(/@\[([^\]]+)\]\(userId:[^)]+\)/g, "@$1");
 }
 
 // Compact task preview card rendered below messages containing /tasks/UUID links
@@ -318,6 +318,10 @@ function shouldShowTimestamp(
 
 export default function Messages({ channelTypeFilter = "all", projectId }: MessagesProps) {
   const { user } = useAuth();
+  // A client can read, reply, react and attach (clientAccessGate allows those),
+  // but not create, rename, delete or re-member conversations, pin, or turn a
+  // message into a task — every one of those 403s, so they are not shown.
+  const { isClient } = useClientPortal();
   const { toast } = useToast();
   const { socket, isConnected, isReconnecting, joinChannel, leaveChannel, startTyping, stopTyping, markAsRead } = useSocket();
 
@@ -370,7 +374,8 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
   const [isClientFacing, setIsClientFacing] = useState(false);
   
   const [isCreateDmOpen, setIsCreateDmOpen] = useState(false);
-  const [selectedDmUserId, setSelectedDmUserId] = useState<string>("");
+  const [selectedDmUserIds, setSelectedDmUserIds] = useState<string[]>([]);
+  const [dmSearch, setDmSearch] = useState("");
   
   const [isChannelPanelOpen, setIsChannelPanelOpen] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
@@ -1104,6 +1109,22 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
     }
   }, [reactionsMap, user]);
 
+  /**
+   * How many messages were unread at the moment this channel was opened.
+   *
+   * Opening a channel marks it read, so the count is gone a beat later — it
+   * has to be taken first and kept. Without it there was nothing in the
+   * conversation to say where you had got up to: the unread badge told you
+   * there were nine, then you opened it and landed at the bottom with no idea
+   * which nine.
+   */
+  const [unreadOnOpen, setUnreadOnOpen] = useState(0);
+  const unreadCountsRef = useRef<Record<string, number>>({});
+  unreadCountsRef.current = unreadCounts;
+  useEffect(() => {
+    setUnreadOnOpen(selectedChannelId ? (unreadCountsRef.current[selectedChannelId] || 0) : 0);
+  }, [selectedChannelId]);
+
   useEffect(() => {
     if (!selectedChannelId || !socket) return;
 
@@ -1154,40 +1175,34 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
     }
   }, []);
 
-  useEffect(() => {
-    const totalUnread = Object.values(unreadCounts).reduce((sum, count) => sum + count, 0);
-    updateFaviconBadge(totalUnread);
-  }, [unreadCounts]);
+  // The tab badge is written by GlobalMessageNotifier, which is mounted for the
+  // whole app and reads the same unread query this page does. Writing it here
+  // as well would give one number two owners, and the page would only be one of
+  // them while it happened to be open.
 
+  /**
+   * Tell the app-wide notifier which conversation is on screen, so it does not
+   * interrupt about a message being read as it arrives.
+   */
+  useEffect(() => {
+    setActiveChannel(selectedChannelId);
+    return () => setActiveChannel(null);
+  }, [selectedChannelId]);
+
+  /**
+   * This page's own business when a message lands: refresh the counts and mark
+   * it as newly arrived so the row highlights.
+   *
+   * Showing the notification is NOT here any more. It was in both this handler
+   * and the global one, each with its own rules — this one skipped a focused,
+   * open channel, the global one skipped the whole page — so the behaviour
+   * depended on which happened to be mounted. Two owners of one decision is
+   * also how the tab badge came to be wrong. The global notifier owns it now.
+   */
   useAllNewMessages((message: Message) => {
     queryClient.invalidateQueries({ queryKey: ["/api/channels/unread/counts"] });
-    
     if (message.userId === user?.id) return;
-    // Skip notification only when the user is actively viewing this exact channel (window focused)
-    if (document.hasFocus() && selectedChannelId === message.channelId) return;
-    
-    const channel = channels.find(c => c.id === message.channelId);
-    if (!channel) return;
-    
     setNewMessageIds(prev => new Set(prev).add(message.id));
-    
-    const mentions = Array.isArray(message.mentions) ? message.mentions : [];
-    const isMention = mentions.includes(user?.id || "");
-    
-    const senderName = message.userFirstName && message.userLastName
-      ? `${message.userFirstName} ${message.userLastName}`
-      : message.userEmail || "Someone";
-    
-    showMessageNotification({
-      channelName: channel.name,
-      senderName,
-      messageContent: message.content,
-      isMention,
-      onClickChannel: () => {
-        setSelectedChannelId(channel.id);
-        window.focus();
-      },
-    });
   });
 
   const handleRequestNotificationPermission = async () => {
@@ -1217,11 +1232,14 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
   });
 
   const createDmMutation = useMutation({
-    mutationFn: async (otherUserId: string) => {
+    mutationFn: async (otherUserIds: string[]) => {
       if (!user?.id) throw new Error("User not found");
-      
-      // Generate DM name from user IDs (sorted for consistency)
-      const userIds = [user.id, otherUserId].sort();
+
+      // Sorted and de-duplicated, so the same set of people always produces
+      // the same name — which is what lets the server recognise a conversation
+      // that already exists instead of starting a second one.
+      const all = [user.id, ...otherUserIds];
+      const userIds = all.filter((id, i) => !!id && all.indexOf(id) === i).sort();
       const dmName = `dm-${userIds.join('-')}`;
       
       const response = await fetch("/api/channels", {
@@ -1629,16 +1647,22 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
   // Get DM display name - shows other participant's name
   const getDmDisplayName = (channel: Channel) => {
     if (channel.type !== "dm" || !channel.dmParticipants) return channel.name;
-    
+
+    // A DM's stored name is generated — "dm-<uuid>-<uuid>" — so it is never
+    // something to show anyone. When the other person cannot be resolved,
+    // which happens once they are archived and drop out of the user list, say
+    // so plainly rather than falling back to the id.
+    const unnamed = "Direct message";
+
     const otherUserId = (channel.dmParticipants as string[]).find(id => id !== user?.id);
-    if (!otherUserId) return channel.name;
-    
+    if (!otherUserId) return unnamed;
+
     const otherUser = allUsers.find((u: any) => u.id === otherUserId);
-    if (!otherUser) return channel.name;
-    
+    if (!otherUser) return unnamed;
+
     return otherUser.firstName && otherUser.lastName 
       ? `${otherUser.firstName} ${otherUser.lastName}` 
-      : otherUser.email || channel.name;
+      : otherUser.email || unnamed;
   };
 
   useEffect(() => {
@@ -1664,6 +1688,17 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
     const fullName = `${u.firstName || ''} ${u.lastName || ''}`.toLowerCase();
     return fullName.includes(mentionSearch) || (u.email || '').toLowerCase().includes(mentionSearch);
   }), [allUsers, mentionSearch]);
+
+  /** Everyone you could start a conversation with, narrowed by the search box. */
+  const dmCandidates = useMemo(() => {
+    const term = dmSearch.trim().toLowerCase();
+    return allUsers.filter((u: any) => {
+      if (u.id === user?.id) return false;
+      if (!term) return true;
+      const name = `${u.firstName || ""} ${u.lastName || ""}`.trim().toLowerCase();
+      return name.includes(term) || (u.email || "").toLowerCase().includes(term);
+    });
+  }, [allUsers, dmSearch, user?.id]);
 
   // Broadcast mention options (@channel / @here) that appear above users in the picker
   const broadcastMentionOptions = useMemo(() => {
@@ -1802,27 +1837,46 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                   </div>
                 </PopoverContent>
               </Popover>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-6 w-6 p-0"
-                onClick={() => seedSampleDataMutation.mutate()}
-                disabled={seedSampleDataMutation.isPending || channels.length > 0}
-                title="Load sample channels"
-                data-testid="button-seed-sample"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-6 w-6 p-0"
-                onClick={() => channelTypeFilter === "dm" ? setIsCreateDmOpen(true) : setIsCreateChannelOpen(true)}
-                data-testid="button-new-channel"
-                title={channelTypeFilter === "dm" ? "Start DM" : "Create Channel"}
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </Button>
+              {/* Both ways in, said out loud.
+                  This button used to create a channel, UNLESS the list filter
+                  happened to be set to "dm" — in which case the same button
+                  started a direct message instead. The filter lives inside a
+                  popover, so anyone who had not found it had no way to start a
+                  DM at all, and nothing on screen suggested one existed. One
+                  control with two meanings, and the meaning hidden behind a
+                  setting you had to go looking for. */}
+              {!isClient && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 w-6 p-0"
+                    data-testid="button-new-channel"
+                    title="New conversation"
+                    aria-label="New conversation"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => setIsCreateDmOpen(true)}
+                    data-testid="menu-new-dm"
+                  >
+                    <MessageSquare className="h-4 w-4 mr-2" />
+                    New direct message
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => setIsCreateChannelOpen(true)}
+                    data-testid="menu-new-channel"
+                  >
+                    <Hash className="h-4 w-4 mr-2" />
+                    New channel
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              )}
             </div>
           </div>
 
@@ -1833,13 +1887,36 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                   <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                 </div>
               ) : filteredChannels.length === 0 ? (
-                <EmptyState
-                  variant="inline"
-                  title={channels.length > 0
-                    ? "All channels are hidden by filters"
-                    : channelTypeFilter === "dm" ? "No direct messages yet" : channelTypeFilter === "channel" ? "No channels yet" : "No channels yet"}
-                  className="p-4"
-                />
+                <div className="p-4 space-y-3">
+                  <EmptyState
+                    variant="inline"
+                    title={channels.length > 0
+                      ? "All channels are hidden by filters"
+                      : channelTypeFilter === "dm" ? "No direct messages yet" : "No channels yet"}
+                    className="p-0"
+                  />
+                  {/* Loading sample channels belongs here, where there is
+                      nothing yet, rather than as a permanent button in the
+                      header beside the real controls — where it sat greyed out
+                      for everyone who already had channels, which is everyone,
+                      forever. */}
+                  {channels.length === 0 && !isClient && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full h-8 text-xs"
+                      onClick={() => seedSampleDataMutation.mutate()}
+                      disabled={seedSampleDataMutation.isPending}
+                      data-testid="button-seed-sample"
+                    >
+                      {seedSampleDataMutation.isPending ? (
+                        <><Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />Loading…</>
+                      ) : (
+                        <><Sparkles className="h-3.5 w-3.5 mr-1.5" />Load sample channels</>
+                      )}
+                    </Button>
+                  )}
+                </div>
               ) : (
                 filteredChannels.map((channel) => {
                   const unreadCount = unreadCounts[channel.id] || 0;
@@ -1879,6 +1956,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                             {unreadCount}
                           </Badge>
                         )}
+                        {!isClient && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1900,6 +1978,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                             <Pin className="h-3.5 w-3.5" />
                           )}
                         </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1916,8 +1995,14 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
               {/* Channel Header - aligned with conversation panel */}
               <div className="shrink-0 h-11 px-4 flex items-center justify-between border-b bg-background">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Hash className="h-4 w-4 text-primary shrink-0" />
-                  <span className="text-base font-semibold truncate">{selectedChannel.name}</span>
+                  {/* A direct message is a person, not a channel. The sidebar
+                      already resolved the name; the header did not, so opening
+                      a DM put its generated id — "dm-<uuid>-<uuid>" — across
+                      the top of the conversation, and a hash in front of it. */}
+                  {selectedChannel.type === "dm"
+                    ? <User className="h-4 w-4 text-primary shrink-0" />
+                    : <Hash className="h-4 w-4 text-primary shrink-0" />}
+                  <span className="text-base font-semibold truncate">{getDmDisplayName(selectedChannel)}</span>
                   {selectedChannel.isClientFacing && (
                     <Badge variant="secondary" className="h-5 text-data shrink-0">
                       <Eye className="h-3 w-3 mr-1" />
@@ -1930,6 +2015,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                     <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-sage' : isReconnecting ? 'bg-amber animate-pulse' : 'bg-muted-foreground/40'}`} />
                     <span>{isConnected ? 'Connected' : isReconnecting ? 'Reconnecting…' : 'Disconnected'}</span>
                   </div>
+                  {!isClient && (
                   <Button
                     size="icon"
                     variant="ghost"
@@ -1942,6 +2028,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                   >
                     <Settings className="h-4 w-4" />
                   </Button>
+                  )}
                 </div>
               </div>
               {/* Messages Area */}
@@ -1968,6 +2055,13 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                       const msgReactions = reactionsMap[message.id] || [];
                       const threadOpen = openThreads.has(message.id);
                       const threadCount = message.threadCount || 0;
+
+                      // Where the unread run begins. The list is in order and
+                      // the count is of the newest messages, so the run is the
+                      // last N — no extra request to find the boundary.
+                      const firstUnreadIdx =
+                        unreadOnOpen > 0 && unreadOnOpen <= arr.length ? arr.length - unreadOnOpen : -1;
+                      const showUnreadMarker = idx === firstUnreadIdx;
 
                       // Day divider + grouping rules
                       const prev = idx > 0 ? arr[idx - 1] : null;
@@ -2004,6 +2098,18 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
 
                       return (
                         <Fragment key={message.id}>
+                          {showUnreadMarker && (
+                            <div
+                              className="flex items-center gap-3 py-1"
+                              data-testid="unread-marker"
+                            >
+                              <div className="flex-1 h-px bg-destructive/50" />
+                              <span className="text-xs font-medium text-destructive px-2">
+                                {unreadOnOpen} new {unreadOnOpen === 1 ? "message" : "messages"}
+                              </span>
+                              <div className="flex-1 h-px bg-destructive/50" />
+                            </div>
+                          )}
                           {showDayDivider && (
                             <div
                               className="flex items-center gap-3 py-1"
@@ -2183,6 +2289,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                                 >
                                   <MessageSquare className="h-3.5 w-3.5" />
                                 </button>
+                                {!isClient && (<>
                                 <div className="w-px h-4 bg-border mx-0.5" />
                                 <button
                                   type="button"
@@ -2217,6 +2324,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                                     : <Pin className="h-3.5 w-3.5" />
                                   }
                                 </button>
+                                </>)}
                               </div>
                               )}
                             </div>
@@ -2762,7 +2870,10 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                     >
                       <Paperclip className="h-4 w-4" />
                     </Button>
-                    <Textarea
+                    {/* Was a hand-rolled scrollHeight handler — one of the
+                        five AutoTextarea was written to replace. Same
+                        behaviour: one line, grows to five, then scrolls. */}
+                    <AutoTextarea
                       ref={inputRef}
                       value={messageInput}
                       onChange={handleMessageInputChange}
@@ -2792,15 +2903,10 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                         }
                         // Shift+Enter inserts newline (default textarea behaviour — no override needed)
                       }}
-                      placeholder="Type a message... (@ to mention, /task to create task)"
-                      rows={1}
-                      className="flex-1 min-h-[36px] max-h-[120px] resize-none overflow-y-auto py-2 text-sm leading-5"
-                      style={{ height: "auto" }}
-                      onInput={(e) => {
-                        const el = e.currentTarget;
-                        el.style.height = "auto";
-                        el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-                      }}
+                      placeholder={isClient ? "Type a message... (@ to mention)" : "Type a message... (@ to mention, /task to create task)"}
+                      minRows={1}
+                      maxRows={5}
+                      className="flex-1 min-w-0 py-2 text-sm leading-5"
                       data-testid="input-message"
                     />
                     {/* Schedule popover */}
@@ -2953,24 +3059,60 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
+            {/* A searchable list, and more than one person.
+                It was a plain <select>: fine with three people on the team,
+                unusable at thirty, since the only way through is to scroll a
+                native dropdown. It also took exactly one person, although a
+                channel's dmParticipants has always been a list — so a group
+                conversation was modelled and unreachable. */}
             <div className="space-y-2">
-              <Label htmlFor="dm-user">Select User *</Label>
-              <select
-                id="dm-user"
-                value={selectedDmUserId}
-                onChange={(e) => setSelectedDmUserId(e.target.value)}
-                className="w-full h-9 px-3 rounded-md border border-border bg-background text-sm"
-                data-testid="select-dm-user"
-              >
-                <option value="">Choose a user...</option>
-                {allUsers
-                  .filter((u: any) => u.id !== user?.id)
-                  .map((u: any) => (
-                    <option key={u.id} value={u.id}>
-                      {u.firstName && u.lastName ? `${u.firstName} ${u.lastName}` : u.email}
-                    </option>
-                  ))}
-              </select>
+              <Label htmlFor="dm-search">Who do you want to talk to?</Label>
+              <Input
+                id="dm-search"
+                autoFocus
+                value={dmSearch}
+                onChange={(e) => setDmSearch(e.target.value)}
+                placeholder="Search by name or email"
+                data-testid="input-dm-search"
+              />
+              <div className="max-h-64 overflow-auto rounded-md border border-border divide-y divide-border">
+                {dmCandidates.length === 0 ? (
+                  <p className="px-3 py-4 text-sm text-muted-foreground">
+                    {dmSearch ? `Nobody matches "${dmSearch}"` : "There is nobody else on the team yet"}
+                  </p>
+                ) : (
+                  dmCandidates.map((u: any) => {
+                    const name = u.firstName && u.lastName ? `${u.firstName} ${u.lastName}` : u.email;
+                    const picked = selectedDmUserIds.includes(u.id);
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm hover-elevate ${picked ? "bg-primary/10" : ""}`}
+                        onClick={() =>
+                          setSelectedDmUserIds((prev) =>
+                            prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+                          )
+                        }
+                        data-testid={`dm-candidate-${u.id}`}
+                      >
+                        <span className={`h-4 w-4 rounded-sm border flex items-center justify-center flex-shrink-0 ${picked ? "bg-primary border-primary" : "border-muted-foreground/40"}`}>
+                          {picked && <Check className="h-3 w-3 text-primary-foreground" />}
+                        </span>
+                        <span className="min-w-0 truncate">{name}</span>
+                        {u.email && name !== u.email && (
+                          <span className="ml-auto text-xs text-muted-foreground truncate">{u.email}</span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              {selectedDmUserIds.length > 1 && (
+                <p className="text-xs text-muted-foreground">
+                  A group conversation with {selectedDmUserIds.length} people.
+                </p>
+              )}
             </div>
           </div>
           <DialogFooter>
@@ -2978,7 +3120,8 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
               variant="ghost"
               onClick={() => {
                 setIsCreateDmOpen(false);
-                setSelectedDmUserId("");
+                setSelectedDmUserIds([]);
+                setDmSearch("");
               }}
               data-testid="button-cancel-dm"
             >
@@ -2986,13 +3129,14 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
             </Button>
             <Button
               onClick={() => {
-                if (selectedDmUserId) {
-                  createDmMutation.mutate(selectedDmUserId);
+                if (selectedDmUserIds.length > 0) {
+                  createDmMutation.mutate(selectedDmUserIds);
                   setIsCreateDmOpen(false);
-                  setSelectedDmUserId("");
+                  setSelectedDmUserIds([]);
+                  setDmSearch("");
                 }
               }}
-              disabled={!selectedDmUserId || createDmMutation.isPending}
+              disabled={selectedDmUserIds.length === 0 || createDmMutation.isPending}
               data-testid="button-start-dm"
             >
               {createDmMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Starting...</>) : "Start Conversation"}
@@ -3139,7 +3283,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
           <SheetHeader className="px-5 pt-5 pb-4 border-b shrink-0">
             <SheetTitle className="text-base">
               {selectedChannel?.type === "dm"
-                ? "Conversation"
+                ? getDmDisplayName(selectedChannel)
                 : `#${selectedChannel?.name}`}
             </SheetTitle>
           </SheetHeader>
@@ -3186,7 +3330,7 @@ export default function Messages({ channelTypeFilter = "all", projectId }: Messa
                             const snippet = pm.content.length > 80
                               ? pm.content.substring(0, 80) + "…"
                               : pm.content;
-                            const canUnpin = amChannelOwner || pm.pinnedByUserId === user?.id;
+                            const canUnpin = !isClient && (amChannelOwner || pm.pinnedByUserId === user?.id);
                             return (
                               <div
                                 key={pm.id}

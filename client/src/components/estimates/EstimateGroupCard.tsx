@@ -28,33 +28,28 @@ import { useQuery } from "@tanstack/react-query";
 import { useSortable } from '@dnd-kit/sortable';
 import { StatusBadge } from "@/components/StatusBadge";
 import type { EstimateGroup, EstimateItem, CostCode, CostCategory, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
+import { activeStatusOptions, effectiveStatusKey, nextStatusKey, resolveStatusChip } from "@/lib/statusChip";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 
 /** Any key configured under Field Settings > Estimate Section Statuses. */
 type GroupStatus = string;
 
 /**
- * Used only until the field settings query resolves, or on a company that has
- * no estimate item statuses configured at all.
- */
-const FALLBACK_STATUS_OPTIONS: Pick<FieldOption, "key" | "name" | "color">[] = [
-  { key: "not_started", name: "Not Started", color: null },
-  { key: "in_progress", name: "In Progress", color: null },
-  { key: "complete", name: "Complete", color: null },
-];
-
-/**
  * A section and the lines inside it are the same kind of thing at different
  * scales, so they share one list of statuses — the estimate_item.status
  * options from Field Settings. Configure them once and both follow.
+ *
+ * There is deliberately no group-only fallback list. The one that used to live
+ * here (not_started / in_progress / complete) is where groups got a status the
+ * lines beneath them could never have, under a label no one had configured.
  */
-function useGroupStatusOptions() {
+function useGroupStatusOptions(): FieldOption[] {
   const { data } = useQuery<FieldCategoryWithOptions>({
     queryKey: ["/api/field-categories/by-key/estimate_item.status"],
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
-  const configured = (data?.options || []).filter((o) => o.isActive);
-  return configured.length > 0 ? configured : FALLBACK_STATUS_OPTIONS;
+  return data?.options ?? [];
 }
 
 type ColumnConfig = { id: string; label: string; visible: boolean; widthPx: number };
@@ -78,6 +73,8 @@ interface EstimateGroupCardProps {
   renderItemRow: (item: EstimateItem, groupContext?: { isInGroup?: boolean; isLastInGroup?: boolean }, gridTemplate?: string, visibleCols?: ColumnConfig[], rowIndex?: number) => React.ReactNode;
   onDeleteGroup: (groupId: string) => void;
   onEditGroup: (groupId: string) => void;
+  /** Open the group's description in the rich-text editor. */
+  onEditGroupDescription?: (groupId: string) => void;
   onDuplicateGroup: (groupId: string) => void;
   onCopyGroup: (groupId: string) => void;
   onAddSubgroup: (parentGroupId: string) => void;
@@ -118,6 +115,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   renderItemRow,
   onDeleteGroup,
   onEditGroup,
+  onEditGroupDescription,
   onDuplicateGroup,
   onCopyGroup,
   onAddSubgroup,
@@ -205,8 +203,10 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
     'quantity', 'unitCostExTax', 'unitCostIncTax', 'builderCost', 'builderCostIncTax',
     'markup', 'markupDollarAmount', 'clientPriceExTax', 'clientTax', 'clientPriceIncTax',
   ]);
+  // Kept in step with estimateGridRow, so a column reads the same on the group
+  // row as on the lines under it. Unit Cost Inc Tax is editable, so not here.
   const DERIVED_COLUMNS = new Set([
-    'unitCostIncTax', 'builderCost', 'builderCostIncTax',
+    'builderCost', 'builderCostIncTax',
     'clientTax', 'markupDollarAmount', 'clientPriceExTax', 'clientPriceIncTax',
   ]);
   const columnCellClass = (columnId: string) =>
@@ -218,11 +218,12 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   // Right-click opens the full list; left click just cycles.
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const statusOptions = useGroupStatusOptions();
-  const currentStatus = ((group as any).status as GroupStatus) || statusOptions[0]?.key || "not_started";
-  const currentStatusOption = statusOptions.find((o) => o.key === currentStatus);
-  // A status removed from Field Settings after the fact still has to render.
-  const statusLabel = currentStatusOption?.name
-    ?? currentStatus.replace(/[_-]+/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
+  // Same resolver as the line chips beneath (lib/statusChip.ts). The column
+  // default "not_started" was never a configured option, so it resolves to the
+  // Field Settings default — the status a new line starts on too.
+  const currentStatus: GroupStatus = effectiveStatusKey((group as any).status, statusOptions);
+  const statusChip = resolveStatusChip(currentStatus, statusOptions);
+  const activeStatuses = activeStatusOptions(statusOptions);
 
   return (
     <div
@@ -300,17 +301,6 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                     )}
                   </Button>
                   <span className="font-semibold text-sm flex-shrink-0">{group.name}</span>
-                  {group.description && (
-                    // The name keeps its full width; the description takes what
-                    // is left. Previously both truncated equally, so a real
-                    // description squeezed the group name down to a few letters.
-                    <span
-                      className="text-xs text-muted-foreground truncate min-w-0"
-                      title={group.description}
-                    >
-                      {group.description}
-                    </span>
-                  )}
                   {(group as any).defaultCostCode && costCodes.length > 0 && (() => {
                     const code = costCodes.find(c => c.id === (group as any).defaultCostCode);
                     return code ? (
@@ -366,11 +356,48 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             );
           }
 
+          // The group's description lives in the Description column, drawn the
+          // same way as the line descriptions directly beneath it: a one-line
+          // preview, the full formatted text on hover, and a click to edit in the
+          // rich-text editor (#19). It used to sit truncated inside the name cell,
+          // leaving this column empty on every group row. It is the text the
+          // proposal prints under the group, so it is rich text like the lines.
+          if (column.id === 'description') {
+            const canEdit = !isLocked && !!onEditGroupDescription;
+            return (
+              <div key={column.id} className={columnCellClass(column.id)} role="gridcell" data-testid={`group-description-${group.id}`}>
+                <HoverCard openDelay={200}>
+                  <HoverCardTrigger asChild>
+                    <div
+                      className={`truncate w-full min-w-0 text-xs text-muted-foreground font-normal ${canEdit ? 'cursor-pointer border-b border-transparent hover:border-primary/30 transition-colors' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (canEdit) onEditGroupDescription!(group.id);
+                      }}
+                      // A click opens the editor; don't let the second click of a
+                      // double-click reach the row and open something else too.
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      dangerouslySetInnerHTML={{ __html: group.description || '' }}
+                    />
+                  </HoverCardTrigger>
+                  {group.description && (
+                    <HoverCardContent className="w-96" align="start">
+                      <div
+                        className="prose prose-sm max-w-none"
+                        dangerouslySetInnerHTML={{ __html: group.description }}
+                      />
+                    </HoverCardContent>
+                  )}
+                </HoverCard>
+              </div>
+            );
+          }
+
           // Group status badge lives in the Status column, aligned with the
           // line-item status cells below it.
           if (column.id === 'status') {
             return (
-              <div key={column.id} className={columnCellClass(column.id)} role="gridcell">
+              <div key={column.id} className={`${columnCellClass(column.id)} justify-center`} role="gridcell">
                 {onUpdateStatus && !isLocked ? (
                   <DropdownMenu open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
                     <DropdownMenuTrigger asChild>
@@ -385,9 +412,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                         onPointerDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          const i = statusOptions.findIndex(o => o.key === currentStatus);
-                          const next = statusOptions[(i + 1) % statusOptions.length];
-                          if (next) onUpdateStatus(group.id, next.key);
+                          const next = nextStatusKey(currentStatus, statusOptions);
+                          if (next) onUpdateStatus(group.id, next);
                         }}
                         onDoubleClick={(e) => e.stopPropagation()}
                         onContextMenu={(e) => {
@@ -396,11 +422,11 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                           setStatusMenuOpen(true);
                         }}
                       >
-                        <StatusBadge status={currentStatus} label={statusLabel} />
+                        <StatusBadge status={statusChip.key} label={statusChip.label} paint={statusChip.paint} tone={statusChip.tone} />
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" onClick={(e) => e.stopPropagation()}>
-                      {statusOptions.map((option) => (
+                      {activeStatuses.map((option) => (
                         <DropdownMenuItem
                           key={option.key}
                           onClick={(e) => {
@@ -411,14 +437,17 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                           className={currentStatus === option.key ? "font-medium" : ""}
                           data-testid={`menu-item-status-${option.key}-${group.id}`}
                         >
-                          <StatusBadge status={option.key} label={option.name} />
+                          {(() => {
+                            const c = resolveStatusChip(option.key, statusOptions);
+                            return <StatusBadge status={c.key} label={c.label} paint={c.paint} tone={c.tone} />;
+                          })()}
                         </DropdownMenuItem>
                       ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ) : (
                   <span className="flex-shrink-0" data-testid={`badge-group-status-${group.id}`}>
-                    <StatusBadge status={currentStatus} label={statusLabel} />
+                    <StatusBadge status={statusChip.key} label={statusChip.label} paint={statusChip.paint} tone={statusChip.tone} />
                   </span>
                 )}
               </div>
@@ -602,6 +631,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 renderItemRow={renderItemRow}
                 onDeleteGroup={onDeleteGroup}
                 onEditGroup={onEditGroup}
+                onEditGroupDescription={onEditGroupDescription}
                 onDuplicateGroup={onDuplicateGroup}
                 onCopyGroup={onCopyGroup}
                 onAddSubgroup={onAddSubgroup}

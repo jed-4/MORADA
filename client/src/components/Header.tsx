@@ -1,4 +1,5 @@
 import { Calendar, User, Settings, LogOut, Plus, FileText, CheckSquare, Folder, Palette, FileBarChart, FileSearch, HelpCircle, File, Receipt, BookOpen, Timer, ClipboardList, Kanban, Search, Clipboard, LayoutDashboard, Check, Lightbulb, Bug, LifeBuoy, Gift } from "lucide-react";
+import { usePermission } from "@/hooks/use-permission";
 import moradaLogo from "@assets/icon_1783074833445.png";
 import { useLocation } from "wouter";
 import { openCrispChat, resetCrispSession } from "@/lib/crisp";
@@ -25,6 +26,16 @@ import { UserCalendarDialog } from "./UserCalendarDialog";
 import { MessagesDropdown } from "./MessagesDropdown";
 import { NotificationBell } from "./NotificationBell";
 import { MoradaAI } from "./MoradaAI";
+
+/**
+ * The Morada AI button is hidden from the global header. The assistant does not
+ * work yet, and an inert control sitting among the ones people use all day is
+ * worse than no control at all.
+ *
+ * Nothing else is removed — MoradaAI.tsx and the routes behind it are untouched
+ * — so bringing it back is this one flag.
+ */
+const SHOW_MORADA_AI = false;
 import { GlobalSearch } from "./GlobalSearch";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { useToast } from "@/hooks/use-toast";
@@ -35,6 +46,7 @@ import type { Company } from "@shared/schema";
 
 export default function Header() {
   const [location, navigate] = useLocation();
+  const canViewInvoices = usePermission("projects.invoices", "view");
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -154,6 +166,7 @@ export default function Header() {
         {/* Shared project switcher (same popover as the sidebar) with a compact icon trigger.
             Clients can still switch between their own projects, but can't create one. */}
         <ProjectSwitcher
+          alwaysOpenOverview
           trigger={
             <button
               className="h-7 w-7 border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
@@ -225,10 +238,12 @@ export default function Header() {
               <FileText className="h-3.5 w-3.5 mr-2" />
               Variations
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => navigate('/client-invoices')} className="text-xs">
-              <Receipt className="h-3.5 w-3.5 mr-2" />
-              Client Invoices
-            </DropdownMenuItem>
+            {canViewInvoices && (
+              <DropdownMenuItem onClick={() => navigate('/client-invoices')} className="text-xs">
+                <Receipt className="h-3.5 w-3.5 mr-2" />
+                Client Invoices
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => navigate('/site-diary')} className="text-xs">
               <BookOpen className="h-3.5 w-3.5 mr-2" />
               Site Diary
@@ -267,7 +282,11 @@ export default function Header() {
         </Button>
         )}
 
+        {/* Calendar, Morada AI, the time clock and the New menu are the
+            builder's tools: every request behind them is refused for a client
+            session (clientAccessGate), so a client is not shown them. */}
         {/* Calendar Button */}
+        {!isClient && (
         <Button
           variant="ghost"
           size="icon"
@@ -277,22 +296,28 @@ export default function Header() {
         >
           <Calendar className="h-3.5 w-3.5" />
         </Button>
+        )}
 
         {/* Messages Dropdown */}
         <MessagesDropdown />
 
-        {/* Morada AI (hidden on mobile to reduce crowding) */}
-        <div className="hidden md:flex items-center">
-          <MoradaAI />
-        </div>
+        {/* Morada AI — see SHOW_MORADA_AI above. Never for a client: the
+            /api/ai/* routes are refused for a client session. */}
+        {SHOW_MORADA_AI && !isClient && (
+          <div className="hidden md:flex items-center">
+            <MoradaAI />
+          </div>
+        )}
 
         {/* Notifications Bell */}
         <NotificationBell />
 
         {/* Time Clock Widget (hidden on mobile to reduce crowding) */}
+        {!isClient && (
         <div className="hidden md:flex items-center">
           <TimeClockWidget />
         </div>
+        )}
 
         {/* Dark Mode Toggle (hidden on mobile to reduce crowding) */}
         <div className="hidden md:flex items-center">
@@ -300,6 +325,7 @@ export default function Header() {
         </div>
 
         {/* New Button with Dropdown */}
+        {!isClient && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -331,6 +357,7 @@ export default function Header() {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
         
         {/* User Menu */}
         <DropdownMenu>
@@ -349,10 +376,12 @@ export default function Header() {
               <User className="h-4 w-4 mr-2" />
               Profile
             </DropdownMenuItem>
+            {!isClient && (
             <DropdownMenuItem onClick={() => navigate("/settings")} data-testid="menu-settings">
               <Settings className="h-4 w-4 mr-2" />
               Settings
             </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={toggleToolbar} data-testid="menu-toggle-toolbar">
               <LayoutDashboard className="h-4 w-4 mr-2" />
@@ -366,6 +395,9 @@ export default function Header() {
                 Refer a Builder
               </DropdownMenuItem>
             )}
+            {/* Morada's own support and feedback channels are for the builder;
+                a homeowner's questions go to their builder via Messages. */}
+            {!isClient && (<>
             <DropdownMenuItem onSelect={handleChatWithSupport} data-testid="menu-chat-support">
               <LifeBuoy className="h-4 w-4 mr-2" />
               Chat with Support
@@ -379,6 +411,7 @@ export default function Header() {
               Report an Issue
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            </>)}
             <DropdownMenuItem onClick={handleLogout} data-testid="menu-logout">
               <LogOut className="h-4 w-4 mr-2" />
               Log out
@@ -386,6 +419,9 @@ export default function Header() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {/* None of these can be opened by a client (their triggers are hidden
+          above), and several fetch on mount — so they are not mounted. */}
+      {!isClient && (<>
       {/* Create Project Dialog */}
       <CreateProjectDialog 
         open={isCreateProjectOpen} 
@@ -412,6 +448,7 @@ export default function Header() {
       {/* Report an Issue Modal (controlled from the user menu) */}
       <ReportIssueModal open={reportIssueOpen} onOpenChange={setReportIssueOpen} />
       <ReferABuilderDialog open={referBuilderOpen} onOpenChange={setReferBuilderOpen} />
+      </>)}
     </header>
   );
 }

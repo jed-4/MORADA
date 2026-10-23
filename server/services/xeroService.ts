@@ -1,6 +1,8 @@
 import { storage } from "../storage";
+import { selectAdoptableBills } from "./xeroBillStatus";
 import type { XeroConnection } from "@shared/schema";
 import { encryptToken, decryptToken } from "../utils/encryption";
+import { parseBankSummaryBalances } from "./xeroBankSummary";
 
 // Encrypt Xero tokens at rest when a 32-char key is configured; otherwise store
 // as-is so a missing key never breaks the connection. Reads transparently
@@ -113,7 +115,8 @@ export interface XeroBillData {
   // Xero invoice status: "DRAFT" | "SUBMITTED" | "AUTHORISED".
   //   - SUBMITTED   → "Awaiting Approval" in the Xero UI
   //   - AUTHORISED  → "Awaiting Payment" in the Xero UI (approved)
-  // Defaults to AUTHORISED for backward compatibility.
+  // Create defaults to SUBMITTED; an update omits Status entirely when unset,
+  // so Xero keeps whatever status the bill has there.
   xeroStatus?: "DRAFT" | "SUBMITTED" | "AUTHORISED";
 }
 
@@ -223,6 +226,11 @@ async function xeroErrorFromResponse(response: Response, fallbackPrefix: string)
  * failure into a brief wait. The wait is capped and retries are bounded so a
  * request can never hang indefinitely.
  */
+/** Xero `where` clause for "on or after this day": Date>=DateTime(2025,9,24). */
+function xeroDateFilter(since: Date): string {
+  return `Date>=DateTime(${since.getUTCFullYear()},${since.getUTCMonth() + 1},${since.getUTCDate()})`;
+}
+
 async function xeroFetchWithRetry(
   url: string,
   init: RequestInit,
@@ -873,7 +881,8 @@ export class XeroService {
       Date: billData.billDate,
       LineItems: xeroLineItems,
       LineAmountTypes: billData.taxMode === "inclusive" ? "Inclusive" : "Exclusive",
-      Status: billData.xeroStatus || "AUTHORISED",
+      // Morada never approves a bill in Xero; Jed approves there.
+      Status: billData.xeroStatus || "SUBMITTED",
     };
 
     if (billData.dueDate) {
@@ -886,8 +895,13 @@ export class XeroService {
       invoicePayload.InvoiceNumber = billData.invoiceNumber;
     }
 
+    // PUT, not POST. Xero documents POST /Invoices as "Updates or creates" and
+    // matches on InvoiceNumber, so a re-entered supplier invoice whose earlier
+    // copy had been voided was sent as an EDIT to the voided bill and refused
+    // with "Invoice not of valid status for modification" (BILL-1805). PUT is
+    // create-only.
     const response = await xeroFetchWithRetry(`${XERO_API_BASE}/Invoices`, {
-      method: "POST",
+      method: "PUT",
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Xero-Tenant-Id": connection.tenantId,
@@ -940,7 +954,9 @@ export class XeroService {
       Date: billData.billDate,
       LineItems: xeroLineItems,
       LineAmountTypes: billData.taxMode === "inclusive" ? "Inclusive" : "Exclusive",
-      Status: billData.xeroStatus || "AUTHORISED",
+      // No Status unless the caller sets one: an edit must never change a
+      // bill's status in Xero.
+      ...(billData.xeroStatus ? { Status: billData.xeroStatus } : {}),
     };
 
     if (billData.dueDate) invoicePayload.DueDate = billData.dueDate;
@@ -1006,7 +1022,8 @@ export class XeroService {
         return lineItem;
       }),
       LineAmountTypes: billData.taxMode === "inclusive" ? "Inclusive" : "Exclusive",
-      Status: billData.xeroStatus || "AUTHORISED",
+      // Create passes SUBMITTED; update passes nothing so Xero keeps its status.
+      ...(billData.xeroStatus ? { Status: billData.xeroStatus } : {}),
     };
     // The supplier's own credit note number, mirroring how billReference maps
     // to InvoiceNumber on a bill.
@@ -1024,8 +1041,10 @@ export class XeroService {
     const connection = await storage.getXeroConnection(connectionId);
     if (!connection) throw new Error("Connection not found");
 
+    // Create is PUT (create-only); POST is Xero's "updates or creates" and
+    // would match an existing credit note by number — see createBill.
     const response = await xeroFetchWithRetry(`${XERO_API_BASE}${path}`, {
-      method: "POST",
+      method: label === "createCreditNote" ? "PUT" : "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Xero-Tenant-Id": connection.tenantId,
@@ -1298,7 +1317,7 @@ export class XeroService {
    */
   async listBills(
     connectionId: string,
-    opts: { modifiedSince?: Date; page?: number; statuses?: string[]; maxRetries?: number } = {}
+    opts: { modifiedSince?: Date; page?: number; statuses?: string[]; maxRetries?: number; since?: Date; type?: "ACCPAY" | "ACCREC" } = {}
   ): Promise<any[]> {
     const accessToken = await this.getValidToken(connectionId);
     const connection = await storage.getXeroConnection(connectionId);
@@ -1310,7 +1329,10 @@ export class XeroService {
 
     // Build filter: Type=="ACCPAY" AND (Status=="AUTHORISED" OR ...)
     const statusClause = statuses.map(s => `Status=="${s}"`).join(" OR ");
-    const where = `Type=="ACCPAY" AND (${statusClause})`;
+    // ACCPAY unless asked otherwise — the client-invoice sweep passes ACCREC
+    // so it gets this method's paging, pacing and 429 retry rather than a copy.
+    const invoiceType = opts.type ?? "ACCPAY";
+    const where = `Type=="${invoiceType}" AND (${statusClause})${opts.since ? ` AND ${xeroDateFilter(opts.since)}` : ""}`;
 
     const params = new URLSearchParams({
       where,
@@ -1351,7 +1373,7 @@ export class XeroService {
    */
   async listAllBills(
     connectionId: string,
-    opts: { modifiedSince?: Date; statuses?: string[]; maxPages?: number; maxRetries?: number } = {}
+    opts: { modifiedSince?: Date; statuses?: string[]; maxPages?: number; maxRetries?: number; since?: Date; type?: "ACCPAY" | "ACCREC" } = {}
   ): Promise<any[]> {
     const maxPages = opts.maxPages ?? 50;
     const all: any[] = [];
@@ -1365,12 +1387,50 @@ export class XeroService {
         statuses: opts.statuses,
         page,
         maxRetries: opts.maxRetries,
+        since: opts.since,
+        type: opts.type,
       });
       pagesFetched = page;
       all.push(...batch);
       if (batch.length < 100) break;
     }
     console.log(`[Xero] listAllBills: fetched ${pagesFetched} page(s), ${all.length} bill(s) total`);
+    return all;
+  }
+
+  /**
+   * Money spent straight from the bank (direct debits, card payments) since a
+   * date — SPEND bank transactions, 100 per page, deleted ones left out.
+   * Bills paid in Xero are Payments, not bank transactions, so the two never
+   * double up.
+   */
+  async listAllSpendTransactions(
+    connectionId: string,
+    opts: { since: Date; maxPages?: number; maxRetries?: number },
+  ): Promise<any[]> {
+    const accessToken = await this.getValidToken(connectionId);
+    const connection = await storage.getXeroConnection(connectionId);
+    if (!connection) throw new Error("Xero connection not found");
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+      "Xero-Tenant-Id": connection.tenantId,
+      Accept: "application/json",
+    };
+    const where = `Type=="SPEND" AND Status=="AUTHORISED" AND ${xeroDateFilter(opts.since)}`;
+    const all: any[] = [];
+    for (let page = 1; page <= (opts.maxPages ?? 20); page++) {
+      if (page > 1) await new Promise((resolve) => setTimeout(resolve, 300));
+      const params = new URLSearchParams({ where, order: "Date DESC", page: String(page) });
+      const response = await xeroFetchWithRetry(
+        `${XERO_API_BASE}/BankTransactions?${params}`,
+        { headers },
+        { label: "listSpendTransactions", maxRetries: opts.maxRetries },
+      );
+      if (!response.ok) throw await xeroErrorFromResponse(response, "Failed to fetch Xero bank transactions");
+      const batch = ((await response.json()) as any).BankTransactions || [];
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
     return all;
   }
 
@@ -1504,6 +1564,70 @@ export class XeroService {
     if (!response.ok) {
       throw new Error(summarizeXeroError(await response.text()));
     }
+  }
+
+  /**
+   * Find existing ACCPAY bills in Xero for a supplier's invoice number and/or
+   * our own bill reference.
+   *
+   * The last line of defence before a create. A Morada bill that is not linked
+   * to Xero might still BE in Xero — from an earlier push that timed out after
+   * Xero had already created it, or from a concurrent push. Creating again
+   * makes the supplier's invoice exist twice in the customer's accounts, which
+   * is exactly what happened to BILL-1743.
+   *
+   * Voided and deleted invoices are excluded: those are not something to link
+   * to, and re-creating after a void is deliberate.
+   */
+  async findBillsByReference(
+    connectionId: string,
+    opts: { invoiceNumber?: string | null; reference?: string | null; contactId?: string | null },
+  ): Promise<any[]> {
+    const clauses: string[] = [];
+    const esc = (v: string) => v.replace(/"/g, '\\"');
+    if (opts.invoiceNumber) clauses.push(`InvoiceNumber=="${esc(opts.invoiceNumber)}"`);
+    if (opts.reference) clauses.push(`Reference=="${esc(opts.reference)}"`);
+    if (clauses.length === 0) return [];
+
+    const accessToken = await this.getValidToken(connectionId);
+    const connection = await storage.getXeroConnection(connectionId);
+    if (!connection) throw new Error("Xero connection not found");
+
+    const found: any[] = [];
+    const seen = new Set<string>();
+
+    // Xero's `where` has no OR across different fields in a way that is
+    // reliable for these, so each clause is its own request. Two small GETs
+    // beat one unreliable filter when the cost of missing a match is a
+    // duplicate bill in someone's accounts.
+    for (const clause of clauses) {
+      const params = new URLSearchParams({ where: `Type=="ACCPAY" AND ${clause}` });
+      const response = await xeroFetchWithRetry(
+        `${XERO_API_BASE}/Invoices?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Xero-Tenant-Id": connection.tenantId,
+            Accept: "application/json",
+          },
+        },
+        { label: "findBillsByReference" },
+      );
+      if (!response.ok) {
+        // A lookup failure must not block the push; the caller treats an empty
+        // result as "no match known" and carries on.
+        console.warn(`[findBillsByReference] ${clause} -> ${response.status}`);
+        continue;
+      }
+      const data = (await response.json()) as any;
+      for (const inv of selectAdoptableBills(data.Invoices || [], opts.contactId)) {
+        if (inv.InvoiceID && !seen.has(inv.InvoiceID)) {
+          seen.add(inv.InvoiceID);
+          found.push(inv);
+        }
+      }
+    }
+    return found;
   }
 
   async getInvoice(connectionId: string, invoiceId: string): Promise<any> {
@@ -1971,9 +2095,12 @@ export class XeroService {
       "Xero-Tenant-Id": connection.tenantId,
       Accept: "application/json",
     };
+    // Balance as at today in Sydney — left unset, Xero reports to the end of
+    // the current month, which counts future-dated transactions.
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date());
     const [accountsResponse, summaryResponse] = await Promise.all([
       fetch(`${XERO_API_BASE}/Accounts?where=Type=="BANK"`, { headers }),
-      fetch(`${XERO_API_BASE}/Reports/BankSummary`, { headers }),
+      fetch(`${XERO_API_BASE}/Reports/BankSummary?fromDate=${today}&toDate=${today}`, { headers }),
     ]);
     if (!accountsResponse.ok) {
       const errorText = await accountsResponse.text();
@@ -1982,29 +2109,15 @@ export class XeroService {
     const accountsData = (await accountsResponse.json()) as any;
     const accounts: any[] = accountsData.Accounts || [];
 
-    // BankSummary parsing: each non-summary section corresponds to one bank
-    // account. The header row carries the account UUID via the `account`
-    // Attribute; the SummaryRow inside the section carries the closing
-    // balance (last numeric cell).
-    const balances = new Map<string, { statement: number; xero: number }>();
-    if (summaryResponse.ok) {
-      const summaryData = (await summaryResponse.json()) as any;
-      const report = summaryData.Reports?.[0];
-      const sections: any[] = report?.Rows || [];
-      for (const section of sections) {
-        if (section.RowType !== "Section" || !Array.isArray(section.Rows)) continue;
-        const headerRow = section.Rows.find((r: any) => r.RowType === "Row");
-        const accountUuid = headerRow?.Cells?.[0]?.Attributes?.find((a: any) => a.Id === "account")?.Value;
-        if (!accountUuid) continue;
-        const summaryRow = section.Rows.find((r: any) => r.RowType === "SummaryRow");
-        const cells: any[] = summaryRow?.Cells || headerRow?.Cells || [];
-        const numericCells = cells
-          .map((c: any) => parseFloat(c?.Value || ""))
-          .filter((v: number) => Number.isFinite(v));
-        const closing = numericCells.length > 0 ? numericCells[numericCells.length - 1] : 0;
-        balances.set(accountUuid, { statement: closing, xero: closing });
-      }
+    // A failed report must not read as $0 in every account.
+    if (!summaryResponse.ok) {
+      const errorText = await summaryResponse.text();
+      throw new Error(`Failed to fetch BankSummary: ${summaryResponse.status} ${errorText}`);
     }
+    const summaryData = (await summaryResponse.json()) as any;
+    const closing = parseBankSummaryBalances(summaryData.Reports?.[0]);
+    const balances = new Map<string, { statement: number; xero: number }>();
+    closing.forEach((v, id) => balances.set(id, { statement: v, xero: v }));
 
     return accounts.map((a: any) => {
       const bal = balances.get(a.AccountID) || { statement: 0, xero: 0 };

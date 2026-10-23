@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { usePermission } from "@/hooks/use-permission";
 import { Link, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { useProject } from "@/contexts/ProjectContext";
@@ -446,6 +447,17 @@ export function SidebarNav() {
   const [location, navigate] = useLocation();
   const isMobile = useIsMobile();
   const { isClient, canSeeSidebarItem } = useClientPortal();
+  // Client invoices follow "Progress Claims" for the team too (admins pass).
+  const canViewInvoices = usePermission("projects.invoices", "view");
+  // Minutes are internal and often commercial. Until projects.minutes existed,
+  // anyone with a login could read every one of them.
+  const canViewMinutes = usePermission("projects.minutes", "view");
+  const teamCanSee = (title: string) => {
+    if (isClient) return true;
+    if (title === "Client Invoices") return canViewInvoices;
+    if (title === "Minutes") return canViewMinutes;
+    return true;
+  };
   // Clients get no company-wide "Resources" library — only their project.
   const visibleSectionOrder = useMemo(
     () => (isClient ? sectionOrder.filter((s) => s === "projects") : sectionOrder),
@@ -979,7 +991,12 @@ export function SidebarNav() {
         <div
           ref={drawerRef}
           className={cn(
-            "bg-background shadow-xl z-30 transition-all duration-200 ease-out",
+            // z-40 to match the rail this flies out of. It was z-30, the same
+            // as the sticky column header on the estimate and template grids,
+            // and equal z-index falls back to DOM order — the grid comes later,
+            // so its white header band painted straight across the open drawer.
+            // Above page content, below dialogs and popovers at z-50.
+            "bg-background shadow-xl z-40 transition-all duration-200 ease-out",
             isMobile 
               ? "fixed bottom-0 left-0 right-0 h-[70vh] rounded-t-xl border-t border-border"
               : isPinned
@@ -1124,7 +1141,7 @@ export function SidebarNav() {
                       if (!item) return null;
                       // Clients only see sections their role has view permission
                       // for — nothing renders for the rest, not even disabled.
-                      if (!canSeeSidebarItem(title)) return null;
+                      if (!canSeeSidebarItem(title) || !teamCanSee(title)) return null;
                       const url = getItemUrl(sectionId, item);
                       // Overview (empty baseUrl) must match exactly so it doesn't
                       // light up on every project subpage. Other items match nested
@@ -1184,6 +1201,7 @@ export function SidebarNav() {
               <ScrollArea className="flex-1">
                 <div className={isMobile ? "p-2" : "p-1.5"}>
                   {dynamicSections[activeSection as Exclude<SectionId, "projects" | "business">].items.map((item, index) => {
+                    if (!teamCanSee(item.title)) return null;
                     const url = getItemUrl(activeSection, item);
                     const isActive = item.url === ""
                       ? location === url

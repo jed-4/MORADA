@@ -1,6 +1,9 @@
 import { useState, useCallback, useMemo, useRef } from "react";
+import { useResizableColumns } from "@/components/useResizableColumns";
+import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { useGridNavigation, type GridCoord } from "@/components/spreadsheet/useGridNavigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import type { DetailFieldDef } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
@@ -41,6 +44,7 @@ import {
   StickyNote,
   EyeOff,
   Columns3,
+  Pencil,
   ChevronUp,
   ChevronDown,
   Paperclip,
@@ -100,6 +104,9 @@ interface ColDef {
   visible: boolean;
 }
 
+/** Used when a column has no usable width, so the grid cannot collapse. */
+const FALLBACK_COL_WIDTH = 120;
+
 const DEFAULT_COLUMNS: ColDef[] = [
   { id: "required",       label: "Req?",            defaultWidth: 56,  minWidth: 44,  visible: true },
   { id: "brainstorm",     label: "Brainstorm Notes", defaultWidth: 180, minWidth: 80,  visible: true },
@@ -112,19 +119,32 @@ const DEFAULT_COLUMNS: ColDef[] = [
   { id: "completed",      label: "Done",             defaultWidth: 52,  minWidth: 44,  visible: true },
 ];
 
-type ColPrefs = { order: string[]; hidden: string[]; widths: Record<string, number> };
+/**
+ * Which Details columns are hidden.
+ *
+ * Widths and order are no longer kept here — they come from
+ * useResizableColumns, the same mechanism the template grid, the labour sheet,
+ * the price list and the allowance tables already use. This screen had its own
+ * private copy of all three, which is how it ended up the only grid that
+ * reorders with buttons instead of by dragging a header, and how it got a
+ * width map that did not include the company's own columns (#282).
+ *
+ * Kept global rather than per estimate, matching those other grids: a column
+ * layout is something about the person reading it, not about the job.
+ */
+const HIDDEN_KEY = "enotes_hidden_columns";
 
-function loadColPrefs(estimateId: string): ColPrefs {
+function loadHidden(): string[] {
   try {
-    const raw = localStorage.getItem(`enotes_columns_${estimateId}`);
-    if (raw) return JSON.parse(raw) as ColPrefs;
+    const raw = localStorage.getItem(HIDDEN_KEY);
+    if (raw) return JSON.parse(raw) as string[];
   } catch (_) {}
-  return { order: DEFAULT_COLUMNS.map(c => c.id), hidden: [], widths: {} };
+  return [];
 }
 
-function saveColPrefs(estimateId: string, prefs: ColPrefs) {
+function saveHidden(hidden: string[]) {
   try {
-    localStorage.setItem(`enotes_columns_${estimateId}`, JSON.stringify(prefs));
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
   } catch (_) {}
 }
 
@@ -240,16 +260,33 @@ function ColumnsDropdown({
   onToggle,
   onMoveUp,
   onMoveDown,
+  customIds,
+  customDefs,
+  onAddColumn,
+  onRemoveColumn,
+  onEditColumn,
 }: {
   columns: ColDef[];
   hidden: string[];
   onToggle: (id: string) => void;
   onMoveUp: (id: string) => void;
   onMoveDown: (id: string) => void;
+  /** Ids of the company's own columns — the only ones that can be removed. */
+  customIds: Set<string>;
+  /** The company's own column definitions, so one can be opened for editing. */
+  customDefs: { id: string; label: string; type: string; options?: unknown }[];
+  onAddColumn: (label: string, type: string, options: string[]) => void;
+  onRemoveColumn: (id: string) => void;
+  onEditColumn: (id: string, label: string, type: string, options: string[]) => void;
 }) {
+  // Which of the company's own columns is open for editing, if any.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editingDef = customDefs.find(d => d.id === editingId) ?? null;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    // A Popover rather than a DropdownMenu: this holds a form, and a menu's
+    // keyboard handling (typeahead, arrow keys, Escape) is built for items.
+    <Popover>
+      <PopoverTrigger asChild>
         <button
           className="flex items-center gap-1.5 text-table px-2 py-1 rounded border border-border/50 text-muted-foreground hover:text-foreground transition-colors"
           title="Manage columns"
@@ -257,8 +294,8 @@ function ColumnsDropdown({
           <Columns3 className="w-3 h-3" />
           Columns
         </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-52 p-1" onCloseAutoFocus={e => e.preventDefault()}>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-1" onOpenAutoFocus={e => e.preventDefault()}>
         {columns.map((col, idx) => {
           const isHidden = hidden.includes(col.id);
           const isFirst = idx === 0;
@@ -298,11 +335,58 @@ function ColumnsDropdown({
                   <ChevronDown className="w-3 h-3" />
                 </button>
               </div>
+              {customIds.has(col.id) && (
+                <>
+                  {/* Renaming one of your own columns had no way in at all:
+                      the server has accepted a change since the feature
+                      shipped, and the only options on screen were add and
+                      remove — so a typo in a column name meant deleting it
+                      and losing every value recorded against it. */}
+                  <button
+                    className="text-muted-foreground/50 hover:text-foreground flex-shrink-0"
+                    onClick={() => setEditingId(editingId === col.id ? null : col.id)}
+                    title="Edit this column"
+                    data-testid={`edit-detail-column-${col.id}`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    className="text-muted-foreground/50 hover:text-destructive flex-shrink-0"
+                    onClick={() => onRemoveColumn(col.id)}
+                    title="Remove this column"
+                    data-testid={`remove-detail-column-${col.id}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </>
+              )}
             </div>
           );
         })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+
+        {/* Your own columns. Managed here rather than in Settings because this
+            is where you are when you notice one is wrong. */}
+        <div className="mt-1 border-t border-border pt-2 px-2 pb-1">
+          {editingDef ? (
+            <DetailColumnsForm
+              key={editingDef.id}
+              initial={{
+                label: editingDef.label,
+                type: editingDef.type,
+                options: Array.isArray(editingDef.options) ? (editingDef.options as string[]) : [],
+              }}
+              onSave={(label, type, options) => {
+                onEditColumn(editingDef.id, label, type, options);
+                setEditingId(null);
+              }}
+              onCancel={() => setEditingId(null)}
+            />
+          ) : (
+            <DetailColumnsForm onAdd={onAddColumn} />
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -564,110 +648,138 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const [selectedTemplateSetId, setSelectedTemplateSetId] = useState<string>("");
   const [applyReplaceExisting, setApplyReplaceExisting] = useState<"replace" | "merge">("replace");
 
-  // ── Column preferences (visibility, order, widths) ────────────────────────
-  const [colPrefs, setColPrefs] = useState<ColPrefs>(() => loadColPrefs(estimateId));
+  // ── Which columns are hidden (widths and order live in the shared hook) ───
+  const [hidden, setHidden] = useState<string[]>(() => loadHidden());
 
-  const updateColPrefs = useCallback((updater: (prev: ColPrefs) => ColPrefs) => {
-    setColPrefs(prev => {
-      const next = updater(prev);
-      saveColPrefs(estimateId, next);
-      return next;
-    });
-  }, [estimateId]);
+  /**
+   * The company's own Details columns, which sit alongside the built-in ones.
+   * A column is identified by its definition id, and its value lives in the
+   * row's `customFields` under that id.
+   */
+  const { data: fieldDefs = [] } = useQuery<DetailFieldDef[]>({
+    queryKey: ["/api/detail-field-defs"],
+  });
 
-  // Ordered + annotated column list (DEFAULT_COLUMNS reordered by colPrefs.order)
-  const orderedCols = useMemo<ColDef[]>(() => {
-    const byId = Object.fromEntries(DEFAULT_COLUMNS.map(c => [c.id, c]));
-    const result: ColDef[] = [];
-    for (const id of colPrefs.order) {
-      if (byId[id]) result.push(byId[id]);
-    }
-    // add any new columns not yet in prefs
-    for (const col of DEFAULT_COLUMNS) {
-      if (!result.find(c => c.id === col.id)) result.push(col);
-    }
-    return result;
-  }, [colPrefs.order]);
+  const customCols = useMemo<ColDef[]>(
+    () => fieldDefs.map(d => ({
+      id: d.id,
+      label: d.label,
+      defaultWidth: d.type === "checkbox" ? 64 : d.type === "date" ? 110 : 150,
+      minWidth: 48,
+      visible: true,
+    })),
+    [fieldDefs],
+  );
+  const addFieldDef = useMutation({
+    mutationFn: (body: { label: string; type: string; options: string[] }) =>
+      apiRequest("/api/detail-field-defs", "POST", body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] }),
+  });
 
-  const visibleCols = useMemo(
-    () => orderedCols.filter(c => !colPrefs.hidden.includes(c.id)),
-    [orderedCols, colPrefs.hidden]
+  /**
+   * Retires the column rather than deleting it: the values already recorded
+   * against it stay in each row, so adding it back brings them with it.
+   */
+  const updateFieldDef = useMutation({
+    mutationFn: ({ id, ...body }: { id: string; label: string; type: string; options: string[] }) =>
+      apiRequest(`/api/detail-field-defs/${id}`, "PATCH", body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] }),
+  });
+
+  const removeFieldDef = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/detail-field-defs/${id}`, "DELETE"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] }),
+  });
+
+  const defById = useMemo(
+    () => Object.fromEntries(fieldDefs.map(d => [d.id, d])) as Record<string, DetailFieldDef>,
+    [fieldDefs],
   );
 
-  const colWidths = useMemo<Record<string, number>>(() => {
-    const out: Record<string, number> = {};
-    for (const col of DEFAULT_COLUMNS) {
-      out[col.id] = colPrefs.widths[col.id] ?? col.defaultWidth;
-    }
-    return out;
-  }, [colPrefs.widths]);
+  /**
+   * Every column this grid can draw — the built-ins plus the company's own.
+   * Order and widths are decided by the shared hook below, not here.
+   */
+  const allCols = useMemo<ColDef[]>(() => [...DEFAULT_COLUMNS, ...customCols], [customCols]);
 
-  // Grid template: fixed "Item" column (1fr) + visible cols + fixed actions column (52px)
-  const gridTemplate = useMemo(() => {
-    const mid = visibleCols.map(c => `${colWidths[c.id]}px`).join(" ");
-    return `1fr ${mid} 52px`;
-  }, [visibleCols, colWidths]);
+  /**
+   * Widths and order, from the same mechanism every other bespoke grid uses.
+   *
+   * `item` is first, fixed and flexible: it never moves and soaks up the
+   * leftover width, which is what the hard-coded `1fr` used to do. The 52px
+   * actions column is the trailing track.
+   *
+   * Hidden columns are filtered out before the hook sees them, the way the
+   * template grid does it, so a hidden column takes no track.
+   */
+  const shownCols = useMemo(
+    () => allCols.filter(c => !hidden.includes(c.id)),
+    [allCols, hidden],
+  );
 
-  // ── Column resize ─────────────────────────────────────────────────────────
-  const resizingRef = useRef<{ colId: string; startX: number; startWidth: number } | null>(null);
+  const detailCols = useResizableColumns(
+    "estimate-details",
+    useMemo(
+      () => [
+        { key: "item", defaultWidth: 240, flex: true, fixed: true },
+        ...shownCols.map(c => ({ key: c.id, defaultWidth: c.defaultWidth })),
+      ],
+      [shownCols],
+    ),
+    52,
+    { reorderable: true },
+  );
 
+  /** The visible columns in the order the hook decided, `item` excluded. */
+  const visibleCols = useMemo<ColDef[]>(() => {
+    const byId = Object.fromEntries(allCols.map(c => [c.id, c]));
+    return detailCols.cols
+      .filter((c: { key: string }) => c.key !== "item")
+      .map((c: { key: string }) => byId[c.key])
+      .filter(Boolean) as ColDef[];
+  }, [detailCols.cols, allCols]);
+
+  /** For the Columns popover, which lists hidden ones too. */
+  const orderedCols = useMemo<ColDef[]>(() => {
+    const rest = allCols.filter(c => !visibleCols.find(v => v.id === c.id));
+    return [...visibleCols, ...rest];
+  }, [allCols, visibleCols]);
+
+  const gridTemplate = detailCols.gridTemplate;
+
+  /** Resize, through the shared hook. Its own minimum applies. */
   const startResize = useCallback((colId: string, e: React.MouseEvent) => {
     e.preventDefault();
-    const startWidth = colWidths[colId];
-    resizingRef.current = { colId, startX: e.clientX, startWidth };
-
-    const onMove = (ev: MouseEvent) => {
-      if (!resizingRef.current) return;
-      const { colId: id, startX, startWidth: sw } = resizingRef.current;
-      const col = DEFAULT_COLUMNS.find(c => c.id === id);
-      const minW = col?.minWidth ?? 40;
-      const newW = Math.max(minW, sw + ev.clientX - startX);
-      updateColPrefs(prev => ({
-        ...prev,
-        widths: { ...prev.widths, [id]: newW },
-      }));
-    };
-
-    const onUp = () => {
-      resizingRef.current = null;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, [colWidths, updateColPrefs]);
+    const current = detailCols.cols.find((c: { key: string }) => c.key === colId);
+    detailCols.startResize(colId, e.clientX, current?.width ?? FALLBACK_COL_WIDTH);
+  }, [detailCols]);
 
   // ── Toggle column visibility ──────────────────────────────────────────────
   const toggleCol = useCallback((id: string) => {
-    updateColPrefs(prev => {
-      const hidden = prev.hidden.includes(id)
-        ? prev.hidden.filter(h => h !== id)
-        : [...prev.hidden, id];
-      return { ...prev, hidden };
+    setHidden(prev => {
+      const next = prev.includes(id) ? prev.filter(h => h !== id) : [...prev, id];
+      saveHidden(next);
+      return next;
     });
-  }, [updateColPrefs]);
+  }, []);
 
-  // ── Move column up/down ───────────────────────────────────────────────────
+  /**
+   * Up and down still move a column, now through the hook's own order, so the
+   * buttons and dragging a header agree. Kept alongside dragging rather than
+   * replaced by it: the popover is where you go when you know which column you
+   * want and it is off the side of the screen.
+   */
   const moveColUp = useCallback((id: string) => {
-    updateColPrefs(prev => {
-      const order = [...prev.order];
-      const idx = order.indexOf(id);
-      if (idx <= 0) return prev;
-      [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]];
-      return { ...prev, order };
-    });
-  }, [updateColPrefs]);
+    const idx = visibleCols.findIndex(c => c.id === id);
+    if (idx <= 0) return;
+    detailCols.moveColumn(id, visibleCols[idx - 1].id);
+  }, [visibleCols, detailCols]);
 
   const moveColDown = useCallback((id: string) => {
-    updateColPrefs(prev => {
-      const order = [...prev.order];
-      const idx = order.indexOf(id);
-      if (idx < 0 || idx >= order.length - 1) return prev;
-      [order[idx], order[idx + 1]] = [order[idx + 1], order[idx]];
-      return { ...prev, order };
-    });
-  }, [updateColPrefs]);
+    const idx = visibleCols.findIndex(c => c.id === id);
+    if (idx < 0 || idx >= visibleCols.length - 1) return;
+    detailCols.moveColumn(id, visibleCols[idx + 1].id);
+  }, [visibleCols, detailCols]);
 
   // ── Data queries ──────────────────────────────────────────────────────────
   const { data: enotes = [], isLoading } = useQuery<EnoteRow[]>({
@@ -857,7 +969,65 @@ export default function EstimateEnotes({ estimateId }: Props) {
   };
 
   // ── Cell renderer per column id ────────────────────────────────────────────
+  /** Write one of the company's own columns without disturbing the others. */
+  const setCustom = (row: EnoteRow, defId: string, value: unknown) => {
+    const current = ((row as any).customFields ?? {}) as Record<string, unknown>;
+    update(row.id, { customFields: { ...current, [defId]: value } } as any);
+  };
+
   const renderCell = (colId: string, row: EnoteRow) => {
+    // One of the company's own columns. Checked before the switch so a custom
+    // column can never be shadowed by a built-in id.
+    const def = defById[colId];
+    if (def) {
+      const current = ((row as any).customFields ?? {}) as Record<string, unknown>;
+      const value = current[colId];
+      if (def.type === "checkbox") {
+        return (
+          <div className="flex justify-center">
+            <Checkbox checked={value === true} onCheckedChange={v => setCustom(row, colId, !!v)} />
+          </div>
+        );
+      }
+      if (def.type === "date") {
+        return (
+          <input
+            type="date"
+            value={typeof value === "string" ? value : ""}
+            onChange={e => setCustom(row, colId, e.target.value || null)}
+            className="w-full bg-transparent px-2 py-0.5 text-table outline-none"
+          />
+        );
+      }
+      if (def.type === "select") {
+        const options = Array.isArray(def.options) ? (def.options as string[]) : [];
+        return (
+          <select
+            value={typeof value === "string" ? value : ""}
+            onChange={e => setCustom(row, colId, e.target.value || null)}
+            className="w-full bg-transparent px-1.5 py-0.5 text-table outline-none cursor-pointer"
+          >
+            <option value="">—</option>
+            {/* A value saved before an option was renamed or removed would
+                otherwise vanish from the cell without being deleted. */}
+            {!options.includes(String(value ?? "")) && value ? (
+              <option value={String(value)}>{String(value)}</option>
+            ) : null}
+            {options.map(o => <option key={o} value={o}>{o}</option>)}
+          </select>
+        );
+      }
+      return (
+        <div className="pl-2 py-0.5 overflow-hidden">
+          <NotePopover
+            value={typeof value === "string" ? value : ""}
+            placeholder="—"
+            onSave={v => setCustom(row, colId, v || null)}
+          />
+        </div>
+      );
+    }
+
     switch (colId) {
       case "required":
         return (
@@ -1042,10 +1212,15 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
                 <ColumnsDropdown
                   columns={orderedCols}
-                  hidden={colPrefs.hidden}
+                  hidden={hidden}
                   onToggle={toggleCol}
                   onMoveUp={moveColUp}
                   onMoveDown={moveColDown}
+                  customIds={new Set(fieldDefs.map(d => d.id))}
+                  customDefs={fieldDefs}
+                  onAddColumn={(label, type, options) => addFieldDef.mutate({ label, type, options })}
+                  onRemoveColumn={id => removeFieldDef.mutate(id)}
+                  onEditColumn={(id, label, type, options) => updateFieldDef.mutate({ id, label, type, options })}
                 />
 
                 <div className="flex-1" />
@@ -1089,7 +1264,14 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   {visibleCols.map((col, idx) => {
                     const isCenter = ["required", "rfi", "rfq", "labour", "completed"].includes(col.id);
                     return (
-                      <div key={col.id} className="relative flex items-center">
+                      // Drag the header to move the column, the way the template
+                      // grid and the labour sheet already work. The up/down
+                      // buttons in the Columns popover move the same order.
+                      <div
+                        key={col.id}
+                        className="relative flex items-center cursor-grab data-[dragging=true]:opacity-40"
+                        {...detailCols.headerDragProps(col.id)}
+                      >
                         <span className={`flex-1 truncate ${isCenter ? "text-center" : "pl-1"}`}>
                           {col.label}
                         </span>

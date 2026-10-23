@@ -1,4 +1,7 @@
 import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
+import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
+import { EmptyState } from "@/components/EmptyState";
+import { usePermission } from "@/hooks/use-permission";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -241,6 +244,8 @@ const invoiceFormSchema = z.object({
   introductionText: z.string().optional(),
   closingText: z.string().optional(),
   markupPercent: z.number().optional(),
+  // The schedule item whose finish triggers this claim (see schema).
+  scheduleItemId: z.string().nullable().optional(),
 });
 
 const paymentFormSchema = z.object({
@@ -287,7 +292,7 @@ type ClaimState = Record<string, number>; // variationId/allowanceId -> claimPer
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function ClientInvoiceDetail() {
+function ClientInvoiceDetailInner() {
   const { id, invoiceId, projectId: projectIdFromParams } = useParams<{
     id?: string;
     invoiceId?: string;
@@ -489,6 +494,25 @@ export default function ClientInvoiceDetail() {
   });
 
   const selectedProjectId = invoice?.projectId || projectIdFromParams || "";
+  // The job's schedule items, for "Claim when".
+  const { data: claimWhenItems = [], isLoading: claimWhenLoading } = useQuery<Array<{ id: string; name: string; type: string; endDate: string | null; actualEndDate: string | null }>>({
+    queryKey: [`/api/projects/${selectedProjectId}/schedule-items`],
+    enabled: !!selectedProjectId,
+  });
+  const claimWhenOptions = useMemo(
+    () =>
+      [...claimWhenItems]
+        .sort((a, b) => String(a.endDate ?? "").localeCompare(String(b.endDate ?? "")))
+        .map((i) => {
+          const end = i.actualEndDate ?? i.endDate;
+          return {
+            value: i.id,
+            label: i.name,
+            description: end ? `Finishes ${format(new Date(end), "d MMM yyyy")}${i.type === "milestone" ? " · milestone" : ""}` : undefined,
+          };
+        }),
+    [claimWhenItems],
+  );
 
   const { data: currentProject } = useQuery<Project>({
     queryKey: [`/api/projects/${selectedProjectId}`],
@@ -614,6 +638,7 @@ export default function ClientInvoiceDetail() {
       introductionText: "",
       closingText: "",
       markupPercent: undefined,
+      scheduleItemId: null,
     },
   });
 
@@ -641,6 +666,7 @@ export default function ClientInvoiceDetail() {
         introductionText: invoice.introductionText || "",
         closingText: invoice.closingText || "",
         markupPercent: invoice.markupPercent || undefined,
+        scheduleItemId: (invoice as any).scheduleItemId ?? null,
       });
       // Restore column config
       if ((invoice as any).columnConfig) {
@@ -1405,6 +1431,7 @@ export default function ClientInvoiceDetail() {
       markupPercent: data.markupPercent,
       introductionText: data.introductionText,
       closingText: data.closingText,
+      scheduleItemId: data.scheduleItemId ?? null,
       termsAndConditions: termsAndConditions || null,
       attachments: invoiceAttachments,
       subtotal: totals.subtotal,
@@ -2841,6 +2868,32 @@ export default function ClientInvoiceDetail() {
                           </div>
                         </div>
                       </div>
+                      {/* Claim when — the schedule item whose finish triggers this
+                          claim. The cashflow forecasts a linked draft then, and
+                          the schedule shows the claim on that item. */}
+                      <FormField
+                        control={form.control}
+                        name="scheduleItemId"
+                        render={({ field }) => (
+                          <FormItem className="mt-3">
+                            <FormLabel className="h-4 leading-none flex items-center text-[9px] text-muted-foreground uppercase tracking-wide font-semibold">Claim when</FormLabel>
+                            <FormControl>
+                              <SearchableSelect
+                                options={claimWhenOptions}
+                                value={field.value ?? ""}
+                                onValueChange={(v) => field.onChange(v || null)}
+                                allowClear
+                                placeholder={claimWhenLoading ? "Loading schedule…" : claimWhenOptions.length ? "Link to a schedule item…" : "No schedule items on this job"}
+                                searchPlaceholder="Search the schedule…"
+                                disabled={!claimWhenLoading && claimWhenOptions.length === 0}
+                                triggerClassName="h-7 text-xs"
+                                data-testid="select-invoice-claim-when"
+                              />
+                            </FormControl>
+                            <ClaimWhenStatus invoice={invoice} selectedItemId={field.value} items={claimWhenItems} />
+                          </FormItem>
+                        )}
+                      />
                     </div>
 
                     {/* Bill To — static context, so it reads as a panel rather than
@@ -5351,5 +5404,96 @@ export default function ClientInvoiceDetail() {
         }}
       />
     </div>
+  );
+}
+
+/**
+ * Client invoices follow "Progress Claims" (projects.invoices) for the team —
+ * the server refuses the data without it, so say so rather than show an error.
+ * Clients reach their own invoices through the portal pages, not this one.
+ */
+export default function ClientInvoiceDetail() {
+  const canView = usePermission("projects.invoices", "view");
+  if (!canView) {
+    return (
+      <EmptyState
+        icon={Lock}
+        title="No access to client invoices"
+        description="Your role doesn't include Progress Claims. Ask an admin if you need it."
+        variant="inline"
+        className="h-full"
+        data-testid="invoices-page-denied"
+      />
+    );
+  }
+  return <ClientInvoiceDetailInner  />;
+}
+
+/**
+ * Under "Claim when": whether the invoice's dates follow its schedule item
+ * (draft), were set by hand, or are locked (approved and on — it's in Xero).
+ * See shared/invoiceScheduleDates.
+ */
+function ClaimWhenStatus({
+  invoice,
+  selectedItemId,
+  items,
+}: {
+  invoice: ClientInvoice | undefined;
+  selectedItemId: string | null | undefined;
+  items: Array<{ id: string; name: string; endDate: string | null; actualEndDate: string | null }>;
+}) {
+  const { toast } = useToast();
+  const follow = useMutation({
+    mutationFn: () => apiRequest(`/api/client-invoices/${invoice!.id}`, "PATCH", { datePinned: false }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0].startsWith("/api/client-invoices") || q.queryKey[0].startsWith("/api/cashflow")),
+      }),
+    onError: () => toast({ title: "Couldn't switch back to the schedule", variant: "destructive" }),
+  });
+  if (!selectedItemId) {
+    return <p className="text-[10px] text-muted-foreground">Optional — link it to the schedule item it claims for, and its dates follow that item.</p>;
+  }
+  const item = items.find((i) => i.id === selectedItemId);
+  const claim = item ? itemClaimDate(item) : null;
+  const claimLabel = claim ? format(new Date(`${claim}T00:00:00`), "d MMM yyyy") : null;
+  const saved = invoice as any;
+  const linkedNow = saved?.scheduleItemId === selectedItemId;
+  const mode = saved ? invoiceDateMode(saved) : "follows";
+
+  if (!saved || !linkedNow) {
+    return (
+      <p className="text-[10px] text-muted-foreground" data-testid="text-claim-when-status">
+        {mode === "locked"
+          ? "Linked for the record — this invoice is approved, so its dates won't change."
+          : `Dates move to ${item?.name ?? "this item"}${claimLabel ? ` (${claimLabel})` : ""} when you save, and follow it from then on.`}
+      </p>
+    );
+  }
+  if (mode === "locked") {
+    const moved = scheduleMovedSinceLock(saved, claim);
+    return (
+      <p className="text-[10px] text-muted-foreground" data-testid="text-claim-when-status">
+        Dates locked when it was approved.
+        {moved && <span className="text-status-warning"> The schedule has since moved to {format(new Date(`${moved}T00:00:00`), "d MMM yyyy")}.</span>}
+      </p>
+    );
+  }
+  if (mode === "pinned") {
+    return (
+      <p className="text-[10px] text-muted-foreground" data-testid="text-claim-when-status">
+        Date set by hand — not following the schedule.{" "}
+        <button type="button" className="text-primary hover:underline" disabled={follow.isPending} onClick={() => follow.mutate()} data-testid="button-follow-schedule">
+          Follow the schedule again
+        </button>
+      </p>
+    );
+  }
+  return (
+    <p className="text-[10px] text-muted-foreground" data-testid="text-claim-when-status">
+      Dates follow {item?.name ?? "the schedule item"}
+      {claimLabel ? ` (finishes ${claimLabel})` : ""} until it's approved. Changing the invoice date here stops that.
+    </p>
   );
 }

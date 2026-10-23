@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { storage } from '../storage';
-import { User } from '@shared/schema';
+import { User, Company } from '@shared/schema';
 
 // Extend Express Request and Session to include user
 declare global {
@@ -40,6 +40,26 @@ export function toSafeUser(user: User): SafeUser {
     ...safeUser
   } = user;
   return safeUser;
+}
+
+/**
+ * A company row minus its credentials. GET /api/companies/:id and /api/company
+ * used to send the raw row to every signed-in user, which included the Google
+ * Drive OAuth client secret and access/refresh tokens plus the Stripe ids.
+ * Nothing in the web or mobile client reads any of them.
+ */
+export function toSafeCompany<T extends Partial<Company>>(company: T) {
+  const {
+    googleDriveClientId: _gci,
+    googleDriveClientSecret: _gcs,
+    googleDriveAccessToken: _gat,
+    googleDriveRefreshToken: _grt,
+    googleDriveTokenExpiry: _gte,
+    stripeCustomerId: _sci,
+    stripeSubscriptionId: _ssi,
+    ...safe
+  } = company;
+  return safe;
 }
 
 /**
@@ -197,6 +217,48 @@ export function requirePermission(permissionKey: string, action: 'view' | 'add' 
     } catch (error) {
       res.status(500).json({ error: 'Permission check failed' });
     }
+  };
+}
+
+/**
+ * The same decision as requirePermission, for code that isn't a route: AI
+ * tools, a figure inside a larger response. Development passes, as it does
+ * for requirePermission; admin-like roles pass; otherwise the role's actions.
+ */
+export async function userHasPermission(
+  user: { roleId?: string | null; companyId?: string | null } | null | undefined,
+  permissionKey: string,
+  action: 'view' | 'add' | 'edit' | 'delete' | 'approve' | 'send',
+): Promise<boolean> {
+  if (process.env.NODE_ENV === 'development') return true;
+  if (!user?.roleId || !user.companyId) return false;
+  const role = await storage.getUserRole(user.roleId, user.companyId);
+  if (role && isAdminRole(role)) return true;
+  const [rolePermissions, allPermissions] = await Promise.all([
+    storage.getRolePermissions(user.roleId),
+    storage.getPermissions(),
+  ]);
+  const permission = allPermissions.find((p) => p.key === permissionKey);
+  if (!permission) return false;
+  const rp = rolePermissions.find((r) => r.permissionId === permission.id);
+  return Array.isArray(rp?.allowedActions) && (rp!.allowedActions as string[]).includes(action);
+}
+
+/**
+ * requirePermission for the builder's side of a route the client portal also
+ * uses. A client login carries only portal.* keys, so the team key would 403
+ * them; their access is already decided by clientAccessGate (deny-by-default,
+ * per-route portal permission, response shaping). Everyone else — team and
+ * suppliers — is checked against the team permission as usual.
+ */
+export function requireTeamPermission(...args: Parameters<typeof requirePermission>) {
+  const check = requirePermission(...args);
+  return (req: Request, res: Response, next: NextFunction): Promise<void> | void => {
+    if ((req.user as any)?.userCategory === 'client') {
+      next();
+      return;
+    }
+    return check(req, res, next);
   };
 }
 

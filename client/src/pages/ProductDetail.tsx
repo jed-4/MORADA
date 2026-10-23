@@ -9,13 +9,17 @@
  * Layout and tokens follow the price list pages: page header at px-4 pt-3 pb-2,
  * cards as bg-card rounded-md border with --shadow-card, 6px controls.
  */
+import { PricingFields } from "@/components/selections/PricingFields";
+import { costIncGstCents, type PricingTriple } from "@shared/selectionPricing";
+import { CroppedImage } from "@/components/CroppedImage";
+import { FocalPointPicker, saveFocalPoint } from "@/components/FocalPointPicker";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useParams, Link, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import {
-  ChevronLeft, Package, Trash2, Loader2, ImagePlus, X, Star, MoreVertical, Plus,
+  ChevronLeft, Package, Trash2, Loader2, ImagePlus, X, Star, MoreVertical, Plus, Crosshair,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +40,9 @@ interface ProductImage {
   filePath: string;
   fileName: string | null;
   sortOrder: number | null;
+  thumbnailX?: number | null;
+  thumbnailY?: number | null;
+  thumbnailZoom?: number | null;
 }
 
 interface ProductGroup { id: string; parentId: string | null; name: string }
@@ -51,6 +58,9 @@ interface Product {
   subcategory: string | null;
   supplierContactId: string | null;
   defaultUnitCost: number | null;
+  gstInclusive?: boolean | null;
+  defaultMarkupPercent?: number | null;
+  defaultUnitCharge?: number | null;
   unitType: string | null;
   url: string | null;
   notes: string | null;
@@ -63,12 +73,12 @@ interface Product {
 /** Matches the units a selection option offers, so a product drops straight in. */
 const UNIT_TYPES = ["ea", "m", "m2", "m3", "lm", "kg", "tonne", "litre", "hour", "day", "pack", "set", "pair", "lot"];
 
-/** Cents in the database, dollars in the field. */
-const centsToInput = (c: number | null | undefined) => (c == null ? "" : (c / 100).toFixed(2));
-const inputToCents = (v: string) => {
-  const n = parseFloat(v);
-  return v.trim() === "" || Number.isNaN(n) ? null : Math.round(n * 100);
-};
+/** The product's stored pricing as an inc-GST triple for the form. */
+const pricingOf = (p: Partial<Product>): PricingTriple => ({
+  costCents: costIncGstCents(p.defaultUnitCost, p.gstInclusive === true),
+  markupPercent: p.defaultMarkupPercent ?? null,
+  chargeCents: p.defaultUnitCharge ?? null,
+});
 
 type SpecRow = { key: string; value: string };
 
@@ -94,6 +104,8 @@ export default function ProductDetail() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
+  const [cropOpen, setCropOpen] = useState(false);
+  const [savingCrop, setSavingCrop] = useState(false);
 
   const { data: product, isLoading, isError } = useQuery<Product>({
     queryKey: ["/api/products", id],
@@ -109,7 +121,15 @@ export default function ProductDetail() {
     return parent ? `${parent.name} › ${g.name}` : g.name;
   };
 
-  const [form, setForm] = useState<Partial<Product> & { unitCostInput?: string }>({});
+  const [form, setForm] = useState<Partial<Product>>({});
+  const [pricing, setPricing] = useState<PricingTriple>({ costCents: null, markupPercent: null, chargeCents: null });
+  // Bumped with setPricing, not keyed on product.id: the fields' own effect runs
+  // before this component's, so keying on the id reloaded them from stale state.
+  const [pricingResetKey, setPricingResetKey] = useState(0);
+  // Roles without selections pricing access are not sent cost, markup or
+  // charge. Hide the fields AND leave them out of the save, or saving any
+  // other change would blank the prices.
+  const canSeePricing = !!product && "defaultUnitCost" in product;
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [taxonomyOpen, setTaxonomyOpen] = useState<false | "groups" | "tags">(false);
   const [specRows, setSpecRows] = useState<SpecRow[]>([]);
@@ -119,14 +139,16 @@ export default function ProductDetail() {
   // refetch would throw away whatever is half-typed.
   useEffect(() => {
     if (!product) return;
-    setForm({ ...product, unitCostInput: centsToInput(product.defaultUnitCost) });
+    setForm({ ...product });
+    setPricing(pricingOf(product));
+    setPricingResetKey((k) => k + 1);
     setTagIds(product.tagIds ?? []);
     setSpecRows(specsToRows(product.specifications));
     setDirty(false);
     setHeroIdx(0);
   }, [product?.id]);
 
-  const set = <K extends keyof (Product & { unitCostInput: string })>(key: K, value: any) => {
+  const set = <K extends keyof Product>(key: K, value: any) => {
     setForm((f) => ({ ...f, [key]: value }));
     setDirty(true);
   };
@@ -143,7 +165,15 @@ export default function ProductDetail() {
         unitType: form.unitType || null,
         url: form.url || null,
         notes: form.notes || null,
-        defaultUnitCost: inputToCents(form.unitCostInput ?? ""),
+        ...(canSeePricing
+          ? {
+              // Stored including GST from here on; older products were ex GST.
+              defaultUnitCost: pricing.costCents,
+              gstInclusive: true,
+              defaultMarkupPercent: pricing.markupPercent,
+              defaultUnitCharge: pricing.chargeCents,
+            }
+          : {}),
         specifications: rowsToSpecs(specRows),
         groupId: form.groupId ?? null,
       };
@@ -323,14 +353,21 @@ export default function ProductDetail() {
             </div>
 
             <div className="p-3 space-y-2">
-              <div className="aspect-square w-full rounded-md border border-border bg-muted/30 overflow-hidden flex items-center justify-center">
+              <div className="group relative aspect-square w-full rounded-md border border-border bg-muted/30 overflow-hidden flex items-center justify-center" data-testid="img-product-hero">
                 {hero ? (
-                  <img
-                    src={hero.filePath}
-                    alt={hero.fileName ?? product.name}
-                    className="h-full w-full object-cover"
-                    data-testid="img-product-hero"
-                  />
+                  <>
+                    <CroppedImage src={hero.filePath} alt={hero.fileName ?? product.name} x={hero.thumbnailX} y={hero.thumbnailY} zoom={hero.thumbnailZoom} />
+                    <button
+                      type="button"
+                      onClick={() => setCropOpen(true)}
+                      className="absolute bottom-2 right-2 h-7 px-2 rounded-md bg-black/60 text-white text-[11px] flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                      title="Set thumbnail crop (position and zoom)"
+                      data-testid="button-crop-product-image"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      Crop
+                    </button>
+                  </>
                 ) : (
                   <div className="text-center px-4">
                     <Package className="h-7 w-7 mx-auto text-muted-foreground/50" />
@@ -353,7 +390,7 @@ export default function ProductDetail() {
                       data-testid={`button-thumb-${img.id}`}
                       aria-label={`Show image ${i + 1}`}
                     >
-                      <img src={img.filePath} alt="" className="h-full w-full object-cover" />
+                      <CroppedImage src={img.filePath} x={img.thumbnailX} y={img.thumbnailY} zoom={img.thumbnailZoom} />
                       {i === 0 && (
                         <Star className="absolute top-0.5 left-0.5 h-2.5 w-2.5 fill-primary text-primary" />
                       )}
@@ -499,18 +536,6 @@ export default function ProductDetail() {
                     </div>
                   )}
                 </Field>
-                <Field label="Unit cost" hint="ex GST">
-                  <Input
-                    type="number"
-                    step="0.01"
-                    inputMode="decimal"
-                    value={form.unitCostInput ?? ""}
-                    onChange={(e) => set("unitCostInput" as any, e.target.value)}
-                    className="h-7 text-xs text-right tabular-nums"
-                    placeholder="0.00"
-                    data-testid="input-unit-cost"
-                  />
-                </Field>
                 <Field label="Unit">
                   <Select value={form.unitType ?? ""} onValueChange={(v) => set("unitType", v)}>
                     <SelectTrigger className="h-7 text-xs" data-testid="select-unit-type">
@@ -521,6 +546,16 @@ export default function ProductDetail() {
                     </SelectContent>
                   </Select>
                 </Field>
+                {canSeePricing && (
+                  <div className="sm:col-span-2" data-testid="product-pricing">
+                    <PricingFields
+                      size="sm"
+                      value={pricing}
+                      resetKey={pricingResetKey}
+                      onChange={(next) => { setPricing(next); setDirty(true); }}
+                    />
+                  </div>
+                )}
                 <Field label="Product link" className="sm:col-span-2">
                   <div className="flex items-center gap-1.5">
                     <Input value={form.url ?? ""} onChange={(e) => set("url", e.target.value)} className="h-7 text-xs" placeholder="https://…" data-testid="input-url" />
@@ -613,6 +648,33 @@ export default function ProductDetail() {
           </div>
         </div>
       </div>
+
+      {hero && (
+        <FocalPointPicker
+          open={cropOpen}
+          onOpenChange={setCropOpen}
+          imageUrl={hero.filePath}
+          initialX={hero.thumbnailX ?? 50}
+          initialY={hero.thumbnailY ?? 50}
+          initialZoom={hero.thumbnailZoom ?? 100}
+          allowZoom
+          isSaving={savingCrop}
+          onSave={async (x, y, zoom) => {
+            setSavingCrop(true);
+            try {
+              await saveFocalPoint("product_images", String(hero.id), x, y, zoom);
+              queryClient.invalidateQueries({ queryKey: ["/api/products", id] });
+              queryClient.invalidateQueries({ queryKey: ["/api/products"] });
+              toast({ title: "Thumbnail crop saved" });
+              setCropOpen(false);
+            } catch {
+              toast({ title: "Failed to save crop", variant: "destructive" });
+            } finally {
+              setSavingCrop(false);
+            }
+          }}
+        />
+      )}
 
       <ProductTaxonomyDialog
         open={taxonomyOpen !== false}
