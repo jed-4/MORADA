@@ -270,7 +270,7 @@ app.use((req, res, next) => {
       Sentry.withScope((scope) => {
         const u = (req as any).user;
         if (u) {
-          scope.setUser({ id: u.id, email: u.email });
+          scope.setUser({ id: u.id }); // ID only: no email
           if (u.companyId) scope.setTag("company_id", u.companyId);
         }
         scope.setTag("path", req.path);
