@@ -46,10 +46,20 @@ export default function PrivacyPolicy() {
               <li>Resend (transactional email)</li>
               <li>Anthropic (AI features and support chat)</li>
               <li>Crisp (support chat)</li>
-              <li>Sentry (error monitoring)</li>
+              <li>Sentry (error monitoring and session recordings on the website)</li>
               <li>Expo (delivering push notifications to the phone app)</li>
               <li>Apple (Sign in with Apple, push notifications and voice dictation on iPhone)</li>
             </ul>
+          </section>
+
+          <section>
+            <h2 className="text-xl font-semibold mb-3">Website session recordings</h2>
+            <p className="text-muted-foreground leading-relaxed">
+              To help us find and fix problems, Sentry records some visits to our website, including visits where an
+              error happens. A recording shows the pages you opened and what you clicked. The text on the page and
+              anything you type are hidden. Recordings are linked to your user ID and company while you&apos;re signed
+              in. The phone app is not recorded.
+            </p>
           </section>
 
           <section>
