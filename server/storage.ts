@@ -13277,7 +13277,9 @@ export class DbStorage implements IStorage {
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
           customFields: e.customFields ?? {},
-          isRequired: e.required ?? false,
+          // Only a row ruled out is Not required (shared/detailTick): an
+          // untouched one (null) used to become a "no" on the next job.
+          isRequired: e.required !== false,
           sortOrder: i,
           templateSetId: templateSet.id,
         }));
