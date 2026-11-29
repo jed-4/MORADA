@@ -379,6 +379,7 @@ import { reflowLinkedTasks, scheduleDatesChanged, SCHEDULE_BOOKING_REFERENCE } f
 import { hasDependencyCycle, buildDependencyGraph, referencedTaskIds } from "./utils/scheduleRefs";
 import { scheduleDayString, scheduleDayUTC } from "@shared/scheduleDates";
 import { storedDay } from "@shared/scheduleTemplateDates";
+import { pickSchedule } from "@shared/schedulePick";
 import { z } from "zod";
 import { fromZodError } from "zod-validation-error";
 import { buildLegacyApplyRows, buildFlatApplyRows, optionFromRows } from "@shared/applyTemplate";
@@ -47972,21 +47973,13 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         }
       }
 
+      // Same rule as storage.getMainSchedule, which the items endpoint below
+      // uses: the two must agree, or a project lists with dates but no bars.
+      const schedulesByProject: Record<string, any[]> = {};
+      for (const s of scheduleRows) (schedulesByProject[s.projectId] ??= []).push(s);
       const scheduleMap = new Map<string, any>();
-      for (const s of scheduleRows) {
-        const existing = scheduleMap.get(s.projectId);
-        if (!existing) {
-          scheduleMap.set(s.projectId, s);
-          continue;
-        }
-        const existingHasItems = itemBoundsMap.has(existing.id);
-        const candidateHasItems = itemBoundsMap.has(s.id);
-        // Prefer schedule with items; then prefer online; then keep existing.
-        if (candidateHasItems && !existingHasItems) {
-          scheduleMap.set(s.projectId, s);
-        } else if (candidateHasItems === existingHasItems && s.isOnline && !existing.isOnline) {
-          scheduleMap.set(s.projectId, s);
-        }
+      for (const [pid, rows] of Object.entries(schedulesByProject)) {
+        scheduleMap.set(pid, pickSchedule(rows, id => itemBoundsMap.has(id)));
       }
 
       // Resolve milestone item dates
@@ -48144,7 +48137,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       if (!project) return res.status(404).json({ error: "Project not found" });
 
       // Find the schedule for this project
-      const [schedule] = await db.select().from(schedules).where(eq(schedules.projectId, projectId));
+      const schedule = await storage.getMainSchedule(projectId);
       if (!schedule) return res.json([]);
 
       // Fetch all schedule items ordered by startDate, joining contact type so the
