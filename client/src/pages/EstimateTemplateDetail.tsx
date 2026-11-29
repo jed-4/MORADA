@@ -76,6 +76,8 @@ import {
 } from "@/components/estimates/templateGroupTree";
 import { formatGroupPath, linkSubItemRows } from "@shared/import";
 import { formatInputs, formatQtyRule, planSheetAssemblies } from "@shared/assemblySheet";
+import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
+import { computeEstimateItemPrice } from "@shared/pricing";
 import {
   ImportEstimateItemsDialog,
   type ImportMergeMode,
@@ -371,7 +373,15 @@ export default function EstimateTemplateDetail() {
   // sheet exported here imports into an estimate and vice versa. Group header
   // rows are skipped: the Group column already carries the grouping.
 
-  const buildExportRows = (assemblyNames: Map<string, string> = new Map()): EstimateExportRow[] =>
+  const buildExportRows = (assemblyNames: Map<string, string> = new Map()): EstimateExportRow[] => {
+    const totals = sheetTotals(items, (i) => computeEstimateItemPrice({
+      unitCostExTax: (i.unitPrice ?? 0) / 100,
+      quantity: i.quantity ?? 0,
+      markupPercent: i.markup ?? 0,
+      taxRate: 10,
+      wastagePercent: i.wastagePercent ?? 0,
+    } as any).builderCost);
+    return (
     // In the order the template shows, with each line's group as a PATH —
     // "Kitchen > Joinery" — the same convention the estimate sheet uses (#317),
     // so subgroups survive the round trip instead of being flattened.
@@ -386,7 +396,8 @@ export default function EstimateTemplateDetail() {
           Quantity: i.quantity ?? 0,
           Unit: i.unit || "",
           // Stored in cents, exported in dollars to match the estimate sheet.
-          "Unit Cost": (i.unitPrice ?? 0) / 100,
+          // Blank on an assembly line: its components carry the cost.
+          "Unit Cost": i.assemblyId && !i.parentItemId ? "" : (i.unitPrice ?? 0) / 100,
           "Markup %": i.markup ?? 0,
           "Wastage %": i.wastagePercent ?? 0,
           "Cost Code": code ? `${code.code} - ${code.title}` : i.costCodeTitle || "",
@@ -403,8 +414,11 @@ export default function EstimateTemplateDetail() {
           Assembly: i.assemblyId ? assemblyNames.get(i.assemblyId) ?? i.name : "",
           Inputs: i.assemblyId ? formatInputs((i as any).assemblyInputs) : "",
           "Qty Rule": i.parentItemId ? formatQtyRule(i as any, items.find((p) => p.id === i.parentItemId) as any) : "",
+          [SHEET_TOTAL_HEADER]: totals.get(i.id) ?? "",
         };
-      });
+      })
+    );
+  };
 
   const handleExportXLSX = async () => {
     if (!template) return;
