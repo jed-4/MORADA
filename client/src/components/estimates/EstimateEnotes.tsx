@@ -1,4 +1,7 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, type CSSProperties, type ReactNode } from "react";
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 import { useResizableColumns, fitWidthFromHandle } from "@/components/useResizableColumns";
 import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
@@ -42,6 +45,7 @@ import {
 import {
   CheckCircle2,
   Circle,
+  GripVertical,
   MinusCircle,
   Plus,
   Trash2,
@@ -719,6 +723,50 @@ interface Props {
 }
 
 /**
+ * A Details row that can be dragged within its category. Only the grip starts
+ * a drag: the rest of the row is cells you click to edit. Declared here, not
+ * inside EstimateEnotes, for the reason given on requiredIcon below.
+ */
+function SortableDetailRow({ id, className, style, children }: {
+  id: string;
+  className: string;
+  style: CSSProperties;
+  children: (grip: ReactNode) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      className={className}
+      style={{
+        ...style,
+        transform: CSS.Translate.toString(transform),
+        transition,
+        position: "relative",
+        zIndex: isDragging ? 10 : undefined,
+        background: isDragging ? "hsl(var(--card))" : undefined,
+        boxShadow: isDragging ? "0 2px 8px rgba(0,0,0,0.08)" : undefined,
+      }}
+    >
+      {children(
+        <button
+          type="button"
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          aria-label="Drag to reorder"
+          title="Drag to reorder"
+          className="-ml-3 -mr-1.5 flex h-5 w-3 flex-shrink-0 items-center justify-center text-muted-foreground/40 opacity-0 transition-opacity hover:text-muted-foreground focus-visible:opacity-100 group-hover/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none"
+          data-testid={`details-drag-${id}`}
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>,
+      )}
+    </div>
+  );
+}
+
+/**
  * The Req? icon. A plain function, NOT a component declared inside
  * EstimateEnotes: a component defined in render is a new type every render, so
  * the mousedown that selects the cell remounted the icon, the press and the
@@ -1064,6 +1112,48 @@ export default function EstimateEnotes({ estimateId }: Props) {
     const all = enotes.filter(r => r.groupName === effectiveCategory);
     return hideNotRequired ? all.filter(r => r.required !== false) : all;
   }, [enotes, effectiveCategory, hideNotRequired]);
+
+  // ── Drag to reorder ───────────────────────────────────────────────────────
+  // 6px before a drag starts, so a plain click on the grip does nothing.
+  const rowDragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const reorderMutation = useMutation({
+    mutationFn: ({ updates }: { updates: { id: string; sortOrder: number }[]; next: EnoteRow[] }) =>
+      apiRequest(`/api/estimates/${estimateId}/enotes/reorder`, "PATCH", { updates }),
+    onMutate: async ({ next }) => {
+      const key = ["/api/estimates", estimateId, "enotes"];
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<EnoteRow[]>(key);
+      queryClient.setQueryData<EnoteRow[]>(key, next);
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(["/api/estimates", estimateId, "enotes"], ctx.prev);
+      toast({ title: "Couldn't save the new order", variant: "destructive" });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/estimates", estimateId, "enotes"] }),
+  });
+  /**
+   * Categories have no order of their own — they show in the order their first
+   * row comes in the whole list. So the category's rows are shuffled among the
+   * SLOTS they already hold and the list renumbered from there: no category
+   * moves, rows hidden by the filter keep their place relative to the rest, and
+   * rows that shared a sortOrder stop doing so. Only changed rows are sent.
+   */
+  const handleRowDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    const slots = enotes.map((r, i) => (r.groupName === effectiveCategory ? i : -1)).filter(i => i >= 0);
+    const group = slots.map(i => enotes[i]);
+    const from = group.findIndex(r => r.id === active.id);
+    const to = group.findIndex(r => r.id === over.id);
+    if (from < 0 || to < 0) return;
+    const moved = arrayMove(group, from, to);
+    const list = enotes.slice();
+    slots.forEach((slot, i) => { list[slot] = moved[i]; });
+    const next = list.map((r, i) => (r.sortOrder === i ? r : { ...r, sortOrder: i }));
+    const updates = next.filter((r, i) => r !== list[i]).map(r => ({ id: r.id, sortOrder: r.sortOrder }));
+    lastSelectedIdx.current = null; // a Shift+click range would span the old order
+    if (updates.length > 0) reorderMutation.mutate({ updates, next });
+  };
 
   // ── Bulk selection ─────────────────────────────────────────────────────────
   // A selection belongs to the category on screen: switching category (or the
@@ -1584,18 +1674,24 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   <div className="flex items-center justify-center h-24 text-xs text-muted-foreground italic">
                     {hideNotRequired ? "All rows are hidden by the filter" : "No items in this category yet"}
                   </div>
-                ) : categoryItems.map((row, rowIdx) => {
+                ) : (
+                <DndContext sensors={rowDragSensors} collisionDetection={closestCenter} onDragEnd={handleRowDragEnd}>
+                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy}>
+                {categoryItems.map((row, rowIdx) => {
                   const attCount = effectiveCounts[row.id] ?? 0;
                   return (
-                    <div
+                    <SortableDetailRow
                       key={row.id}
+                      id={row.id}
                       className={`grid items-center px-3 border-b border-border/10 transition-colors group/erow ${
                         row.required === false ? "opacity-40" : ""
                       } ${selected.has(row.id) ? "bg-primary/[0.07]" : row.completed ? "bg-status-success-bg/50" : ""}`}
                       style={{ gridTemplateColumns: gridTemplate, minHeight: "34px", minWidth: gridMinWidth }}
                     >
+                      {grip => (<>
                       {/* Fixed: Item name + attachment badge */}
                       <div className="flex items-center gap-1.5 min-w-0">
+                        {grip}
                         <Checkbox
                           checked={selected.has(row.id)}
                           onClick={e => onSelectClick(e, rowIdx)}
@@ -1732,9 +1828,13 @@ export default function EstimateEnotes({ estimateId }: Props) {
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
-                    </div>
+                      </>)}
+                    </SortableDetailRow>
                   );
                 })}
+                </SortableContext>
+                </DndContext>
+                )}
 
                 {/* Per-group add blank row button */}
                 {effectiveCategory && (
