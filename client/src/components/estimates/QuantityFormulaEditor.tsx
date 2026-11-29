@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Calculator, Ruler, Search, X } from "lucide-react";
 import type { TakeoffMeasurement, TakeoffCategory } from "@shared/schema";
 import { isPlainNumber } from "@shared/quantityFormula";
+import { placeTakeoffRef } from "@shared/takeoffPicks";
 
 /**
  * The quantity cell, when a quantity can come from the take-off.
@@ -223,50 +224,23 @@ export default function QuantityFormulaEditor({
     if (pickerOpen) searchRef.current?.focus();
   }, [pickerOpen]);
 
-  /**
-   * Put the chosen item into the cell.
-   *
-   * Three cases, because "append" is only right for one of them. Typing `{`
-   * means replace from the brace. A cell holding nothing or a bare number —
-   * which is every cell that has never had a formula, since quantity defaults
-   * to 1 — means the number is a placeholder, not something to build on:
-   * appending there gave `1{Wall linings}`, which is not a valid expression.
-   * Anything else is a part-written expression, so the reference goes on the end.
-   */
+  /** Put the chosen item into the cell — see placeTakeoffRef for where. */
   const insert = (m: TakeoffMeasurement) => {
     onPick(m.name, m.id);
-    const ref = `{${m.name}}`;
     const el = inputRef.current;
-    const start = el?.selectionStart ?? value.length;
-
-    // A half-typed `{wal` is a search, not text to keep: the reference replaces
-    // it, from the brace up to the caret.
-    const open = value.lastIndexOf("{", Math.max(0, start - 1));
-    const inBrace = open >= 0 && !value.slice(open, start).includes("}");
-
-    if (inBrace) {
-      const caret = open + ref.length;
-      onChange(value.slice(0, open) + ref + value.slice(start));
-      requestAnimationFrame(() => {
-        const again = inputRef.current;
-        if (!again) return;
-        again.focus();
-        again.setSelectionRange(caret, caret);
-      });
-    } else if (!value.trim() || isPlainNumber(value)) {
-      // A bare number — almost always the untouched default of 1 — is a
-      // placeholder rather than something to build on; appending to it gave
-      // `1{Wall linings}`, which is not an expression.
-      onChange(ref);
-      requestAnimationFrame(() => {
-        const again = inputRef.current;
-        if (!again) return;
-        again.focus();
-        again.setSelectionRange(ref.length, ref.length);
-      });
-    } else {
-      insertAtCaret(ref);
-    }
+    const placed = placeTakeoffRef(
+      value,
+      el?.selectionStart ?? value.length,
+      el?.selectionEnd ?? value.length,
+      m.name,
+    );
+    onChange(placed.value);
+    requestAnimationFrame(() => {
+      const again = inputRef.current;
+      if (!again) return;
+      again.focus();
+      again.setSelectionRange(placed.caret, placed.caret);
+    });
     closePicker();
   };
 

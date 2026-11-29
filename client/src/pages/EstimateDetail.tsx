@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import {
-  formulaToDisplay, displayToFormula, evaluateQuantityFormula, isPlainNumber,
+  formulaToDisplay, evaluateQuantityFormula, isPlainNumber,
 } from "@shared/quantityFormula";
 import { ToastAction } from "@/components/ui/toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -112,6 +112,8 @@ import { startDragGhost } from "@/components/estimates/estimateDragGhost";
 import { ESTIMATE_DEFAULT_COLUMNS, EstimateColumnsPicker, useColumnResize } from "@/components/estimates/estimateColumns";
 import { EstimateSelectionBar } from "@/components/estimates/EstimateSelectionBar";
 import { linesForApply } from "@/components/estimates/templateGroupTree";
+import { templateLoadedToast } from "@/components/estimates/templateLoadedToast";
+import { startTakeoffPicks, recordTakeoffPick, takeoffTextToFormula, type TakeoffPicks } from "@shared/takeoffPicks";
 import {
   renderEstimateItemWithSubItems,
   type EstimateGridCtx,
@@ -625,8 +627,9 @@ export default function EstimateDetail() {
   const takeoffByName = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const m of takeoffMeasurements) {
-      if (!map.has(m.name)) map.set(m.name, []);
-      map.get(m.name)!.push(m.id);
+      const name = m.name.trim();
+      if (!map.has(name)) map.set(name, []);
+      map.get(name)!.push(m.id);
     }
     return map;
   }, [takeoffMeasurements]);
@@ -635,8 +638,12 @@ export default function EstimateDetail() {
     [takeoffMeasurements],
   );
   /* Which item a name was picked from, so two measurements sharing a name still
-     resolve to the one that was actually chosen from the list. */
-  const pickedTakeoffRef = useRef<Map<string, string>>(new Map());
+     resolve to the one that was actually chosen from the list. Reset for every
+     edit (handleCellEdit): a pick on one line must not decide another's. */
+  const takeoffPicksRef = useRef<TakeoffPicks>(startTakeoffPicks(null, new Map()));
+  // Re-picking a name can leave the cell's text as it was; the preview still
+  // has to be worked out again.
+  const [, bumpTakeoffPicks] = useState(0);
 
   const quantityPreview = useCallback(
     (text: string): { text: string; error?: string } => {
@@ -645,7 +652,7 @@ export default function EstimateDetail() {
       // Mid-reference — "{Wall ti" — is not an error, it is someone typing.
       const lastOpen = trimmed.lastIndexOf("{");
       if (lastOpen >= 0 && !trimmed.slice(lastOpen).includes("}")) return { text: "" };
-      const converted = displayToFormula(trimmed, takeoffByName, pickedTakeoffRef.current);
+      const converted = takeoffTextToFormula(trimmed, takeoffByName, takeoffPicksRef.current);
       if (!converted.ok) return { text: "", error: converted.error };
       const result = evaluateQuantityFormula(converted.formula, takeoffQuantities);
       return result.ok
@@ -2875,6 +2882,7 @@ export default function EstimateDetail() {
         // A take-off-backed quantity opens as its formula, in words — editing
         // the number it produced would only throw the link away.
         const formula = (item as any).quantityFormula as string | null | undefined;
+        takeoffPicksRef.current = startTakeoffPicks(formula, takeoffNames);
         if (formula) {
           setEditingValue(formulaToDisplay(formula, takeoffNames));
           break;
@@ -2950,13 +2958,14 @@ export default function EstimateDetail() {
       const text = String(editingValue ?? "").trim();
       // A line waiting for its take-off item opens as `{Wall tiles} * 1.1`,
       // which can't be converted until that item exists. Left as it was, it is
-      // simply not an edit.
+      // simply not an edit — unless an item was picked: choosing between two
+      // of the same name changes the link without changing a letter.
       const currentFormula = (item as any).quantityFormula as string | null | undefined;
-      if (currentFormula && text === formulaToDisplay(currentFormula, takeoffNames).trim()) {
+      if (currentFormula && !takeoffPicksRef.current.touched && text === formulaToDisplay(currentFormula, takeoffNames).trim()) {
         setEditingCell(null);
         return;
       }
-      const converted = displayToFormula(text, takeoffByName, pickedTakeoffRef.current);
+      const converted = takeoffTextToFormula(text, takeoffByName, takeoffPicksRef.current);
       if (!converted.ok) {
         toast({ title: "Can't read that quantity", description: converted.error, variant: "destructive" });
         return;
@@ -4725,7 +4734,10 @@ export default function EstimateDetail() {
       categories: takeoffCategories,
       names: takeoffNames,
       preview: quantityPreview,
-      onPick: (name, id) => pickedTakeoffRef.current.set(name, id),
+      onPick: (name, id) => {
+        recordTakeoffPick(takeoffPicksRef.current, name, id);
+        bumpTakeoffPicks((n) => n + 1);
+      },
       onAddInTakeoff: () => setEstimateTab('takeoff'),
     },
   };
@@ -7918,25 +7930,4 @@ export default function EstimateDetail() {
       </Dialog>
     </div>
   );
-}
-/**
- * What loading a template did with its take-off quantities. Silent about the
- * take-off when the template had none; otherwise says how many lines took
- * their quantity from the plan and which items the rest are waiting for.
- */
-function templateLoadedToast(takeoff?: { linked: number; waiting: number; waitingFor: string[]; ambiguous: string[] }) {
-  if (!takeoff || takeoff.linked + takeoff.waiting === 0) {
-    return { title: "Template loaded", description: "Groups and items have been imported from the template." };
-  }
-  const parts = [`${takeoff.linked} ${takeoff.linked === 1 ? "line" : "lines"} linked to the take-off`];
-  if (takeoff.waiting > 0) {
-    const names = takeoff.waitingFor.slice(0, 4).join(", ") + (takeoff.waitingFor.length > 4 ? "…" : "");
-    parts.push(`${takeoff.waiting} waiting for: ${names}`);
-  }
-  const tail = takeoff.ambiguous.length
-    ? ` More than one take-off item is called ${takeoff.ambiguous.map((n) => `"${n}"`).join(", ")} — pick the right one on those lines.`
-    : takeoff.waiting > 0
-      ? " They fill in when those items are measured."
-      : "";
-  return { title: "Template loaded", description: `${parts.join(" · ")}.${tail}` };
 }
