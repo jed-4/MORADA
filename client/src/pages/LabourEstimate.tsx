@@ -818,6 +818,9 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
   const lead = selectable ? 42 : 20; // select box + grip, px
   const [selectedTasks, setSelectedTasks] = useState<Set<string>>(() => new Set());
   const lastTaskIdx = useRef<number | null>(null);
+  /** Result of the last bulk edit, shown in the bar until the selection changes. */
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
+  useEffect(() => { setBulkNote(null); }, [selectedTasks]);
   useEffect(() => { setSelectedTasks(new Set()); lastTaskIdx.current = null; }, [effectiveCatId]);
   const visibleTaskIds = useMemo(() => (selectable ? tasks.map(t => t.id) : []), [selectable, tasks]);
   const selectedTaskList = useMemo(() => tasks.filter(t => selectedTasks.has(t.id)), [tasks, selectedTasks]);
@@ -873,7 +876,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       if (body.action === "delete") toast({ title: `Deleted ${what}` });
       else if (body.action === "duplicate") toast({ title: `Duplicated ${what}`, description: "The copies are at the bottom of this category." });
       else if (body.action === "move") toast({ title: `Moved ${what} to ${body.label ?? "another category"}` });
-      else toast({ title: `${body.label ?? "Updated"} · ${what}` });
+      else setBulkNote(body.label ?? `Updated ${what}`);
       if (body.action !== "update") clearTaskSelection();
     },
     onError: (_e, _b, ctx: any) => {
@@ -1633,6 +1636,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
               noun="task"
               onClear={clearTaskSelection}
               busy={bulkTaskMutation.isPending}
+              note={bulkNote}
               onDelete={() => bulkTaskMutation.mutate({ action: "delete", ids: selectedTaskList.map(t => t.id) })}
             >
               <BulkNumberSetter

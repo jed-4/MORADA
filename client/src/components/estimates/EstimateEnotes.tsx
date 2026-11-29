@@ -750,6 +750,9 @@ export default function EstimateEnotes({ estimateId }: Props) {
   /** Rows ticked for the bulk bar. Only rows in the open category count. */
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const lastSelectedIdx = useRef<number | null>(null);
+  /** Result of the last bulk edit, shown in the bar until the selection changes. */
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
+  useEffect(() => { setBulkNote(null); }, [selected]);
   const newCatInputRef = useRef<HTMLInputElement>(null);
   const newItemInputRef = useRef<HTMLInputElement>(null);
 
@@ -1133,7 +1136,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         toast({ title: `Moved ${rows(n)} to ${body.changes.groupName}` });
         clearSelection();
       } else {
-        toast({ title: body.label ? `${body.label} · ${rows(n)}` : `Updated ${rows(n)}` });
+        setBulkNote(body.label ?? `Updated ${rows(n)}`);
       }
     },
     onError: (_e, _b, ctx: any) => {
@@ -1756,6 +1759,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   noun="row"
                   onClear={clearSelection}
                   busy={bulkMutation.isPending}
+                  note={bulkNote}
                   onDelete={selectedCustomCount > 0
                     ? () => bulkMutation.mutate({ action: "delete", ids: selectedRows.map(r => r.id) })
                     : undefined}
