@@ -1106,7 +1106,21 @@ export default function EstimateEnotes({ estimateId }: Props) {
     update(row.id, { groupName });
     toast({ title: `Moved to ${groupName}` });
   }, [update, toast]);
-  const effectiveCategory = selectedCategory || categoryNames[0] || "";
+  /** Hide Not Required also drops categories with nothing left to show. */
+  const shownCategories = useMemo(() => {
+    if (!hideNotRequired) return categoryNames;
+    const live = new Set(enotes.filter(r => r.required !== false).map(r => r.groupName));
+    return categoryNames.filter(c => live.has(c));
+  }, [categoryNames, enotes, hideNotRequired]);
+  // The choice itself is kept, so turning the filter off returns to it. While
+  // it is hidden, show the next category down (or the last one). With every
+  // category hidden, stay put: the filter button lives in that pane.
+  const effectiveCategory = (() => {
+    const wanted = selectedCategory || categoryNames[0] || "";
+    if (shownCategories.length === 0 || shownCategories.includes(wanted)) return wanted;
+    const at = categoryNames.indexOf(wanted);
+    return shownCategories.find(c => categoryNames.indexOf(c) > at) ?? shownCategories[shownCategories.length - 1];
+  })();
 
   const categoryItems = useMemo(() => {
     const all = enotes.filter(r => r.groupName === effectiveCategory);
@@ -1260,6 +1274,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     if (categoryNames.includes(trimmed)) {
+      if (!shownCategories.includes(trimmed)) setHideNotRequired(false);
       setSelectedCategory(trimmed);
       setNewCategoryName("");
       return;
@@ -1475,7 +1490,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
           <div className="flex-1 overflow-y-auto">
             {categoryNames.length === 0 ? (
               <div className="px-3 py-4 text-xs text-muted-foreground italic">No categories yet</div>
-            ) : categoryNames.map(cat => {
+            ) : shownCategories.map(cat => {
               const catAll = enotes.filter(r => r.groupName === cat);
               const done = catAll.filter(r => r.completed).length;
               const reqCount = catAll.filter(r => r.required === true).length;
@@ -1501,6 +1516,18 @@ export default function EstimateEnotes({ estimateId }: Props) {
               );
             })}
           </div>
+
+          {shownCategories.length < categoryNames.length && (
+            <button
+              type="button"
+              onClick={() => setHideNotRequired(false)}
+              className="px-3 py-1.5 text-left text-data text-muted-foreground hover:text-foreground border-t border-border/50 flex-shrink-0"
+              title="Show not-required rows and categories"
+              data-testid="details-hidden-categories"
+            >
+              {categoryNames.length - shownCategories.length} not required, hidden · Show
+            </button>
+          )}
 
           {/* Add category input */}
           <div className="p-2 border-t border-border/50 flex-shrink-0 flex gap-1">
@@ -1542,7 +1569,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                       ? "bg-primary/10 border-primary/30 text-primary"
                       : "border-border/50 text-muted-foreground hover:text-foreground"
                   }`}
-                  title="Toggle hide not-required rows"
+                  title="Hide not-required rows, and categories with nothing else in them"
                 >
                   <EyeOff className="w-3 h-3" />
                   Hide Not Required
