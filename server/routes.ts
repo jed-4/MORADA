@@ -10938,6 +10938,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Drag-to-reorder of Details rows. Before /:categoryId, which would match it.
+  app.patch("/api/estimates/:id/enotes/reorder", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const updates = await ownedSortUpdates(
+        req.body?.updates, schema.estimateEnotes, schema.estimateEnotes.estimateId, req.params.id);
+      await bulkSetSortOrder(schema.estimateEnotes, updates);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("[enotes] reorder:", error);
+      res.status(500).json({ error: "Failed to reorder rows" });
+    }
+  });
+
   app.patch("/api/estimates/:id/enotes/:categoryId", requireAuth, async (req, res) => {
     try {
       const enote = await getOwnedEnote(req, res, req.params.categoryId, "Row not found");
@@ -11269,7 +11283,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedLabourEstimateCategory(req, res, req.params.catId))) return;
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourEstimateTasks, schema.labourEstimateTasks.categoryId, req.params.catId);
-      await storage.reorderLabourEstimateTasks(updates);
+      await bulkSetSortOrder(schema.labourEstimateTasks, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder tasks" });
