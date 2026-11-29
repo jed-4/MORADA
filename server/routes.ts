@@ -7157,12 +7157,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     (await storage.getSystemConfiguration(companyId).catch(() => undefined))?.timezone || "Australia/Sydney";
 
   // Ranked candidate fences + the company's geofence settings.
-  // Optional ?lat=&lng= (the phone's last known position) ranks by distance
+  // Optional lat/lng (the phone's last known position) ranks by distance
   // inside each group. The position is used for this response only — never stored.
-  app.get("/api/mobile/site-fences", requireAuth, async (req, res) => {
+  // POST takes it in the body, so it stays out of URLs; GET (?lat=&lng=) is for
+  // app builds up to 1.4.0.
+  const handleSiteFences = async (
+    req: any, res: any, companyId: string | null | undefined, rawPosition: { lat?: unknown; lng?: unknown },
+  ) => {
     try {
       const user = req.user as any;
-      const companyId = getSessionCompanyId(req);
       if (!user?.id || !companyId) return res.status(401).json({ error: "Unauthorized" });
       const userId = String(user.id);
       const settings = geofenceSettingsOf(await storage.getCompanySettings(companyId).catch(() => null));
@@ -7219,8 +7222,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         recentProjectIds = recent.map((r) => r.projectId).filter((id): id is string => !!id);
       }
 
-      const lat = Number(req.query.lat);
-      const lng = Number(req.query.lng);
+      const lat = Number(rawPosition.lat ?? NaN);
+      const lng = Number(rawPosition.lng ?? NaN);
       const position = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
         ? { lat, lng } : null;
 
@@ -7233,10 +7236,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.json({ settings, timezone, activeTimesheet: active, fences });
     } catch (error: any) {
-      console.error("[GET /api/mobile/site-fences]", error);
+      console.error("[/api/mobile/site-fences]", error);
       res.status(500).json({ error: "Failed to load site fences" });
     }
-  });
+  };
+  app.get("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.query));
+  app.post("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.body ?? {}));
 
   const handleSiteVisit = async (kind: "arrive" | "leave", req: any, res: any, companyId: string | null | undefined) => {
     try {

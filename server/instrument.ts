@@ -7,6 +7,7 @@
 // Initialization is a no-op when SENTRY_DSN is unset, so local development
 // without a DSN runs cleanly.
 import * as Sentry from "@sentry/node";
+import { scrubPosition } from "./lib/scrubPosition";
 
 const dsn = process.env.SENTRY_DSN;
 
@@ -27,5 +28,9 @@ if (dsn) {
     tracesSampleRate: process.env.NODE_ENV === "production" ? 0.1 : 1.0,
     // Do not attach PII (cookies, request bodies, user IPs) by default.
     sendDefaultPii: false,
+    // A phone's position must never reach Sentry (see scrubPosition).
+    beforeSend: (event) => scrubPosition(event),
+    beforeSendTransaction: (event) => scrubPosition(event),
+    beforeBreadcrumb: (crumb) => scrubPosition(crumb),
   });
 }
