@@ -24,7 +24,7 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as Notifications from 'expo-notifications';
 import * as Crypto from 'expo-crypto';
-import { apiFetch, apiRequest, getSessionId, loadSession, isPermanentError } from './api';
+import { ApiError, apiFetch, apiRequest, getSessionId, loadSession, isPermanentError } from './api';
 import { addToQueue } from './offlineQueue';
 import {
   alreadyPrompted, arrivalPrompt, leavePrompt, markPrompted, partsInTz, regionsFor,
@@ -131,6 +131,17 @@ export function refreshSiteFences(): Promise<SiteFencesResponse | null> {
   return refreshInFlight;
 }
 
+async function fetchSiteFences(position: { lat: number; lng: number } | null): Promise<SiteFencesResponse> {
+  try {
+    const r = await apiRequest('/api/mobile/site-fences', 'POST', position ?? {});
+    return await r.json();
+  } catch (err) {
+    // A server from before the POST route: ask the old way, without a position.
+    if (err instanceof ApiError && err.status === 404) return apiFetch<SiteFencesResponse>('/api/mobile/site-fences');
+    throw err;
+  }
+}
+
 async function doRefresh(): Promise<SiteFencesResponse | null> {
   if (!(await isGeofenceOptedIn())) {
     await stopMonitoring();
@@ -139,17 +150,18 @@ async function doRefresh(): Promise<SiteFencesResponse | null> {
   if (!(await ensureSession())) return readCachedFences();
 
   // The last known position only ranks the list on the server; it is not stored.
-  let query = '';
+  // Sent in the body, never the URL: URLs end up in logs and crash reports.
+  let position: { lat: number; lng: number } | null = null;
   try {
     const pos = await Location.getLastKnownPositionAsync({ maxAge: 30 * 60 * 1000 });
-    if (pos) query = `?lat=${pos.coords.latitude.toFixed(4)}&lng=${pos.coords.longitude.toFixed(4)}`;
+    if (pos) position = { lat: Number(pos.coords.latitude.toFixed(4)), lng: Number(pos.coords.longitude.toFixed(4)) };
   } catch {
     // no position — server ranks without distance
   }
 
   let res: SiteFencesResponse;
   try {
-    res = await apiFetch<SiteFencesResponse>(`/api/mobile/site-fences${query}`);
+    res = await fetchSiteFences(position);
   } catch {
     return readCachedFences(); // offline: keep the regions already registered
   }

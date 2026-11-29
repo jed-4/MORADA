@@ -6,6 +6,7 @@
 import * as Sentry from '@sentry/react-native';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
+import { scrubPosition } from './scrubPosition';
 
 const dsn =
   process.env.EXPO_PUBLIC_SENTRY_DSN ||
@@ -30,6 +31,11 @@ if (dsn) {
     tracesSampleRate: __DEV__ ? 1.0 : 0.1,
     integrations: [navigationIntegration],
     sendDefaultPii: false,
+    // A phone's position must never reach Sentry (see scrubPosition). The native
+    // SDK records URLs without passing these hooks, so never put one in a URL.
+    beforeSend: (event) => scrubPosition(event),
+    beforeSendTransaction: (event) => scrubPosition(event),
+    beforeBreadcrumb: (crumb) => scrubPosition(crumb),
   });
 }
 
