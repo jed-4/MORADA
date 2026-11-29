@@ -101,6 +101,7 @@ import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
 import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
 import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
+import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
 import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
 import { DriftReviewDialog } from "@/components/estimates/DriftReviewDialog";
@@ -3650,6 +3651,8 @@ export default function EstimateDetail() {
       return formatGroupPath(segments);
     };
 
+    const totals = sheetTotals(items as any[], (it) => calculatePricingValues(it as any).builderCost);
+
     const rowFor = (it: EstimateItem): EstimateExportRow => {
       const code = costCodes.find(c => c.id === it.costCode);
       return {
@@ -3659,7 +3662,8 @@ export default function EstimateDetail() {
         Description: it.description || '',
         Quantity: Number(it.quantity ?? 0),
         Unit: it.unitType || '',
-        'Unit Cost': Number(it.unitCostExTax ?? 0),
+        // Blank on an assembly line: its components carry the cost.
+        'Unit Cost': isAssemblyLine(it) ? '' : Number(it.unitCostExTax ?? 0),
         'Markup %': it.markupPercent ?? '',
         'Wastage %': it.wastagePercent ?? 0,
         'Cost Code': code ? `${code.code} - ${code.title}` : '',
@@ -3677,6 +3681,7 @@ export default function EstimateDetail() {
         'Qty Rule': it.parentItemId
           ? formatQtyRule(it as any, items.find(p => p.id === it.parentItemId) as any)
           : '',
+        [SHEET_TOTAL_HEADER]: totals.get(it.id) ?? '',
       };
     };
     // Parent items in order, each followed by its sub-items.
@@ -3784,8 +3789,17 @@ export default function EstimateDetail() {
 
   const submitEditItem = (data: z.infer<typeof addItemFormSchema>) => {
     if (!editingItemId) return;
+    // An assembly line has no money of its own and the server refuses any
+    // (applyAssemblyPatchRules). The dialog shows no cost fields for one; leave
+    // the form's copies of them out so a rename or new quantity always saves.
+    const payload: Record<string, any> = { ...data };
+    if (isAssemblyLine(items.find(i => i.id === editingItemId))) {
+      delete payload.unitCostExTax;
+      delete payload.unitCostIncTax;
+      delete payload.markupPercent;
+    }
     updateItemMutation.mutate(
-      { itemId: editingItemId, data },
+      { itemId: editingItemId, data: payload as typeof data },
       {
         onSuccess: () => {
           setIsEditDialogOpen(false);
@@ -4057,6 +4071,9 @@ export default function EstimateDetail() {
           unitCostExTax: item.unitCostExTax,
           unitCostIncTax: (item as any).unitCostIncTax ?? null,
           markupPercent: item.markupPercent || undefined,
+          // No field for it here, but the schema defaults a missing wastage to
+          // 0 — so saving any edit in this dialog wiped the line's wastage.
+          wastagePercent: item.wastagePercent ?? 0,
           groupId: item.groupId || undefined,
           costCode: item.costCode || '',
           costCategoryId: (item as any).costCategoryId || undefined,
@@ -6746,7 +6763,16 @@ export default function EstimateDetail() {
                     />
                   </div>
 
-                  {/* Pricing Section */}
+                  {/* Pricing Section. An assembly line has none of its own: the
+                      fields used to be offered here and the save then failed. */}
+                  {isAssemblyLine(editingItem) ? (
+                  <div className="space-y-1.5" data-testid="edit-item-assembly-pricing">
+                    <h4 className="text-sm font-medium">Pricing</h4>
+                    <p className="text-sm text-muted-foreground">
+                      Priced by its components. To change the cost or markup, edit the components under this line.
+                    </p>
+                  </div>
+                  ) : (
                   <div className="space-y-4">
                     <h4 className="text-sm font-medium">Pricing</h4>
                     
@@ -6863,6 +6889,7 @@ export default function EstimateDetail() {
                       )}
                     />
                   </div>
+                  )}
 
 
                   <Separator className="my-4" />
@@ -7030,8 +7057,28 @@ export default function EstimateDetail() {
                     const markupRaw = editForm.watch("markupPercent");
                     const markup = markupRaw != null ? markupRaw : (editingItem?.markupPercent ?? estimate?.projectMarkupPercent ?? 0);
                     const taxRate = estimate?.taxRate ?? 10;
-                    const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                     const round2 = (n: number) => Math.round(n * 100) / 100;
+                    // An assembly line shows what its components come to at the
+                    // quantity in the form — the same rescale the save will do.
+                    const rollup = isAssemblyLine(editingItem)
+                      ? getSubItems(editingItem.id).map(c => {
+                          const a = c as any;
+                          const q = a.assemblyQtyMode && !a.assemblyQtyOverridden
+                            ? componentQuantityOf(
+                                { mode: a.assemblyQtyMode, factor: a.assemblyQtyFactor, formula: a.assemblyQtyFormula },
+                                { quantity: Number(qty) || 0, inputs: (editingItem as any).assemblyInputs },
+                              )
+                            : null;
+                          return calculatePricingValues(q === null ? c : { ...c, quantity: q });
+                        })
+                      : null;
+                    const priced = rollup
+                      ? {
+                          builderCost: round2(rollup.reduce((s, p) => s + p.builderCost, 0)),
+                          lineExTax: round2(rollup.reduce((s, p) => s + p.clientPriceExTax, 0)),
+                          lineIncTax: round2(rollup.reduce((s, p) => s + p.clientPriceIncTax, 0)),
+                        }
+                      : computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                     const fmt = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
                     return (
                       <div className="border-t bg-muted/30 px-6 py-3 shrink-0">

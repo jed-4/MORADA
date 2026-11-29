@@ -12,7 +12,10 @@ import {
   type EstimateExportHeader,
 } from "@shared/import";
 
-export type EstimateExportRow = Partial<Record<EstimateExportHeader, string | number>>;
+import { SHEET_TOTAL_HEADER } from "@shared/estimateSheetTotals";
+
+/** The importable columns, plus the export-only total (never read back). */
+export type EstimateExportRow = Partial<Record<EstimateExportHeader | typeof SHEET_TOTAL_HEADER, string | number>>;
 
 /** Filesystem-safe stem for a download, e.g. "Two Storey Reno" -> "Two_Storey_Reno". */
 export function safeFileStem(name: string): string {
@@ -30,6 +33,8 @@ export async function downloadEstimateWorkbook(
 ): Promise<void> {
   const XLSX = await import("xlsx");
   const ws = XLSX.utils.json_to_sheet(rows, {
+    // json_to_sheet appends keys not listed here, so Total Ex GST lands last on
+    // an export and is absent from the blank import template.
     header: ESTIMATE_EXPORT_HEADERS as unknown as string[],
   });
   const wb = XLSX.utils.book_new();
