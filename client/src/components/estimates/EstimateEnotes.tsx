@@ -8,6 +8,7 @@ import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { useGridNavigation, type GridCoord } from "@/components/spreadsheet/useGridNavigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import type { DetailFieldDef } from "@shared/schema";
+import { detailProgress, detailTickFields, detailTickOf, type DetailTick } from "@shared/detailTick";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
@@ -44,7 +45,6 @@ import {
 } from "@/components/ui/select";
 import {
   CheckCircle2,
-  Circle,
   GripVertical,
   MinusCircle,
   Plus,
@@ -118,7 +118,8 @@ interface ColDef {
 const FALLBACK_COL_WIDTH = 120;
 
 const DEFAULT_COLUMNS: ColDef[] = [
-  { id: "required",       label: "Req?",            defaultWidth: 56,  minWidth: 44,  visible: true },
+  // One tick: soft = required, green = done, − = not required (shared/detailTick).
+  { id: "required",       label: "Done",            defaultWidth: 56,  minWidth: 48,  visible: true },
   { id: "brainstorm",     label: "Brainstorm Notes", defaultWidth: 180, minWidth: 80,  visible: true },
   { id: "rfi",            label: "RFI",              defaultWidth: 44,  minWidth: 40,  visible: true },
   { id: "rfq",            label: "RFQ",              defaultWidth: 44,  minWidth: 40,  visible: true },
@@ -126,7 +127,6 @@ const DEFAULT_COLUMNS: ColDef[] = [
   { id: "labour",         label: "Labour",           defaultWidth: 52,  minWidth: 44,  visible: true },
   { id: "estimatorNotes", label: "Estimator Notes",  defaultWidth: 180, minWidth: 80,  visible: true },
   { id: "status",         label: "Status",           defaultWidth: 120, minWidth: 90,  visible: true },
-  { id: "completed",      label: "Done",             defaultWidth: 52,  minWidth: 44,  visible: true },
 ];
 
 /**
@@ -725,7 +725,7 @@ interface Props {
 /**
  * A Details row that can be dragged within its category. Only the grip starts
  * a drag: the rest of the row is cells you click to edit. Declared here, not
- * inside EstimateEnotes, for the reason given on requiredIcon below.
+ * inside EstimateEnotes, for the reason given on tickIcon below.
  */
 function SortableDetailRow({ id, className, style, children }: {
   id: string;
@@ -767,23 +767,24 @@ function SortableDetailRow({ id, className, style, children }: {
 }
 
 /**
- * The Req? icon. A plain function, NOT a component declared inside
+ * The row's tick. A plain function, NOT a component declared inside
  * EstimateEnotes: a component defined in render is a new type every render, so
  * the mousedown that selects the cell remounted the icon, the press and the
  * release landed on different elements, and the browser never fired a click —
  * the tick could not be changed at all.
  */
-function requiredIcon(val: boolean | null) {
-  if (val === true) return <CheckCircle2 className="w-4 h-4 text-status-success cursor-pointer flex-shrink-0" />;
-  if (val === false) return <MinusCircle className="w-4 h-4 text-muted-foreground cursor-pointer flex-shrink-0" />;
-  return <Circle className="w-4 h-4 text-muted-foreground/40 cursor-pointer flex-shrink-0" />;
+function tickIcon(t: DetailTick) {
+  if (t === "completed") return <CheckCircle2 className="w-4 h-4 fill-status-success text-white flex-shrink-0" />;
+  if (t === "not_required") return <MinusCircle className="w-4 h-4 text-muted-foreground flex-shrink-0" />;
+  return <CheckCircle2 className="w-4 h-4 text-status-success/60 flex-shrink-0" />;
 }
 
-function requiredTitle(val: boolean | null) {
-  if (val === true) return "Required — click for Not required";
-  if (val === false) return "Not required — click to clear";
-  return "Not reviewed — click for Required";
-}
+/** What the tick is, and what clicking it does. */
+const TICK_TITLE: Record<DetailTick, string> = {
+  required: "Required — click when done",
+  completed: "Done — click to reopen",
+  not_required: "Not required — click to bring back",
+};
 
 export default function EstimateEnotes({ estimateId }: Props) {
   const { toast } = useToast();
@@ -1087,10 +1088,11 @@ export default function EstimateEnotes({ estimateId }: Props) {
     }
   };
 
-  const cycleRequired = (row: EnoteRow) => {
-    const next = row.required === null ? true : row.required === true ? false : null;
-    update(row.id, { required: next });
-  };
+  /** Required ⇄ done. Ruling a row out is the separate −, so a click too many
+   *  can't drop it from the job; clicking a ruled-out row brings it back. */
+  const setTick = (row: EnoteRow, t: DetailTick) => update(row.id, detailTickFields(t));
+  const onTickClick = (row: EnoteRow) =>
+    setTick(row, detailTickOf(row) === "required" ? "completed" : "required");
 
   // ── Derived data ───────────────────────────────────────────────────────────
   const categoryNames = useMemo(() => [...new Set(enotes.map(r => r.groupName))], [enotes]);
@@ -1359,21 +1361,38 @@ export default function EstimateEnotes({ estimateId }: Props) {
     }
 
     switch (colId) {
-      case "required":
+      case "required": {
+        const tick = detailTickOf(row);
         return (
-          <div className="flex justify-center">
+          <div className="flex items-center justify-center gap-0.5">
+            {/* Balances the − so the tick sits in the middle of the cell. */}
+            <span className="w-3.5 flex-shrink-0" />
             <button
               type="button"
-              onClick={() => cycleRequired(row)}
+              onClick={() => onTickClick(row)}
               className="flex items-center justify-center rounded-full"
-              title={requiredTitle(row.required)}
-              aria-label={requiredTitle(row.required)}
+              title={TICK_TITLE[tick]}
+              aria-label={TICK_TITLE[tick]}
+              data-tick={tick}
               data-testid={`button-required-${row.id}`}
             >
-              {requiredIcon(row.required)}
+              {tickIcon(tick)}
             </button>
+            {tick === "not_required" ? <span className="w-3.5 flex-shrink-0" /> : (
+              <button
+                type="button"
+                onClick={() => setTick(row, "not_required")}
+                className="flex w-3.5 flex-shrink-0 items-center justify-center rounded-full text-muted-foreground/50 opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/erow:opacity-100"
+                title="Mark not required"
+                aria-label="Mark not required"
+                data-testid={`button-not-required-${row.id}`}
+              >
+                <MinusCircle className="w-3 h-3" />
+              </button>
+            )}
           </div>
         );
+      }
       case "brainstorm":
         return (
           <div className="pl-2 py-0.5 overflow-hidden">
@@ -1448,12 +1467,6 @@ export default function EstimateEnotes({ estimateId }: Props) {
             />
           </div>
         );
-      case "completed":
-        return (
-          <div className="flex justify-center">
-            <Checkbox checked={row.completed} onCheckedChange={v => update(row.id, { completed: !!v })} />
-          </div>
-        );
       default:
         return null;
     }
@@ -1492,8 +1505,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
               <div className="px-3 py-4 text-xs text-muted-foreground italic">No categories yet</div>
             ) : shownCategories.map(cat => {
               const catAll = enotes.filter(r => r.groupName === cat);
-              const done = catAll.filter(r => r.completed).length;
-              const reqCount = catAll.filter(r => r.required === true).length;
+              const { done, total } = detailProgress(catAll);
               const isSelected = effectiveCategory === cat;
               return (
                 <button
@@ -1505,12 +1517,9 @@ export default function EstimateEnotes({ estimateId }: Props) {
                 >
                   <span className="text-xs font-medium truncate w-full">{cat}</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-data text-muted-foreground">{done}/{catAll.length} done</span>
-                    {reqCount > 0 && (
-                      <span className="text-label px-1 rounded font-medium bg-status-success-bg text-status-success">
-                        {reqCount} req.
-                      </span>
-                    )}
+                    <span className={`text-data ${total > 0 && done === total ? "text-status-success" : "text-muted-foreground"}`}>
+                      {total === 0 && catAll.length > 0 ? "Not required" : `${done}/${total} done`}
+                    </span>
                   </div>
                 </button>
               );
@@ -1649,7 +1658,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
                   {/* Dynamic visible columns */}
                   {visibleCols.map((col, idx) => {
-                    const isCenter = ["required", "rfi", "rfq", "labour", "completed"].includes(col.id);
+                    const isCenter = ["required", "rfi", "rfq", "labour"].includes(col.id);
                     return (
                       // Drag the header to move the column, the way the template
                       // grid and the labour sheet already work. The up/down
@@ -1712,7 +1721,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                       id={row.id}
                       className={`grid items-center px-3 border-b border-border/10 transition-colors group/erow ${
                         row.required === false ? "opacity-40" : ""
-                      } ${selected.has(row.id) ? "bg-primary/[0.07]" : row.completed ? "bg-status-success-bg/50" : ""}`}
+                      } ${selected.has(row.id) ? "bg-primary/[0.07]" : detailTickOf(row) === "completed" ? "bg-status-success-bg/50" : ""}`}
                       style={{ gridTemplateColumns: gridTemplate, minHeight: "34px", minWidth: gridMinWidth }}
                     >
                       {grip => (<>
@@ -1756,7 +1765,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                           looked odd around a checkbox); the focus outline on the
                           box itself is enough. */}
                       {visibleCols.map((col, colIdx) => {
-                        const isCheckboxCol = col.id === "rfi" || col.id === "rfq" || col.id === "labour" || col.id === "completed" || col.id === "required";
+                        const isCheckboxCol = col.id === "rfi" || col.id === "rfq" || col.id === "labour" || col.id === "required";
                         const active = nav.isActive(rowIdx, colIdx);
                         return (
                           <div
@@ -1897,19 +1906,19 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button size="sm" variant="outline" className="h-7 text-xs gap-1" data-testid="bulk-required">
-                        <CheckCircle2 className="w-3 h-3" /> Required
+                        <CheckCircle2 className="w-3 h-3" /> Mark as
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-44">
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: true }, "Required")}>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-status-success" /> Required
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: false }, "Not required")}>
-                        <MinusCircle className="w-3.5 h-3.5 text-muted-foreground" /> Not required
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: null }, "Not reviewed")}>
-                        <Circle className="w-3.5 h-3.5 text-muted-foreground/50" /> Not reviewed
-                      </DropdownMenuItem>
+                      {([
+                        ["required", "Required"],
+                        ["completed", "Done"],
+                        ["not_required", "Not required"],
+                      ] as const).map(([t, label]) => (
+                        <DropdownMenuItem key={t} className="text-xs gap-2" onSelect={() => bulkUpdate(detailTickFields(t), `Marked ${label.toLowerCase()}`)}>
+                          {tickIcon(t)} {label}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
 
@@ -1922,7 +1931,6 @@ export default function EstimateEnotes({ estimateId }: Props) {
                         ["rfiRequired", "RFI"],
                         ["rfqRequired", "RFQ"],
                         ["labourRequired", "Labour"],
-                        ["completed", "Completed"],
                       ] as const).map(([key, label]) => (
                         <DropdownMenuSub key={key}>
                           <DropdownMenuSubTrigger className="text-xs">{label}</DropdownMenuSubTrigger>

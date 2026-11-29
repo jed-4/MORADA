@@ -101,6 +101,7 @@ import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
 import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
 import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
+import { detailProgress } from "@shared/detailTick";
 import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
 import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
@@ -723,6 +724,8 @@ export default function EstimateDetail() {
     queryFn: () => fetch(`/api/estimates/${effectiveEstimateId}/enotes`, { credentials: "include" }).then(r => r.json()),
     enabled: estimateTab === 'enotes' && !!effectiveEstimateId && !isNewEstimate,
   });
+  /** Not-required rows are in neither number. */
+  const detailStats = useMemo(() => detailProgress(Array.isArray(enotesStats) ? enotesStats : []), [enotesStats]);
 
   const getRevLabel = (v: number) => "Rev " + String.fromCharCode(64 + v);
   const latestRevisionNumber = estimateVersions.reduce(
@@ -5467,12 +5470,12 @@ export default function EstimateDetail() {
           <div className="flex-1" />
           {estimateTab === 'enotes' && enotesStats.length > 0 && (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
-              <span className="tabular-nums">{enotesStats.filter((r: any) => r.completed).length}/{enotesStats.length}</span>
+              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
               <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
                 <div className="bg-primary h-full rounded-full transition-all"
-                  style={{ width: `${(enotesStats.filter((r: any) => r.completed).length / enotesStats.length) * 100}%` }} />
+                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
               </div>
-              <span className="text-data">reviewed</span>
+              <span className="text-data">done</span>
             </div>
           )}
           {effectiveEstimateId && project?.id && (
