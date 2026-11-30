@@ -301,7 +301,13 @@ export function PdfLineTable<T>({
               }}
               wrap={false}
             >
-              {showText && <View style={cell("left")}>{renderText?.(row)}</View>}
+              {showText && (
+                // The gutter keeps text off the first column; with none, the
+                // cell reaches the same right edge as the header's total.
+                <View style={{ ...cell("left"), paddingRight: columns.length > 0 ? 6 : 0 }}>
+                  {renderText?.(row)}
+                </View>
+              )}
               {columns.map((c) => (
                 <Text
                   key={c.key}
