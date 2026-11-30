@@ -102,6 +102,13 @@ import { SetReminderDialog, PendingReminderData } from "@/components/SetReminder
 import { DriveFilePicker } from "@/components/DriveFilePicker";
 import { Switch } from "@/components/ui/switch";
 import { logActivity } from "@/lib/activityLogger";
+import { saveTask, useTaskSaving, type TaskPatch } from "@/lib/taskSaver";
+import {
+  completedTaskStatus,
+  isTaskStatusDone,
+  openTaskStatus,
+  statusAfterChecklistChange,
+} from "@shared/taskStatus";
 
 const taskFormSchema = z.object({
   title: z.string().min(1, "Title is required"),
@@ -234,6 +241,7 @@ function SortableChecklistItem({
       {isEditing ? (
         <Input
           ref={editInputRef}
+          data-escape-cancels
           value={editValue}
           onChange={(e) => setEditValue(e.target.value)}
           onBlur={commitEdit}
@@ -352,16 +360,23 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleValue, setTitleValue] = useState(task?.title || "");
   const [showReminderDialog, setShowReminderDialog] = useState(false);
-  const [checklistItems, setChecklistItems] = useState<Array<{ id?: string; text: string; completed: boolean; assigneeId?: string; assigneeName?: string }>>([]);
+  const [checklistItems, setChecklistState] = useState<ChecklistItemData[]>([]);
   const [checklistInput, setChecklistInput] = useState("");
   const [showChecklistInput, setShowChecklistInput] = useState(false);
-  const [isChecklistMutating, setIsChecklistMutating] = useState(false);
   const [showDriveFilePicker, setShowDriveFilePicker] = useState(false);
   const [showAttachmentMenu, setShowAttachmentMenu] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pendingAttachments, setPendingAttachments] = useState<Array<{ id: string; name: string; mimeType: string; webViewLink?: string }>>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [optimisticCompleted, setOptimisticCompleted] = useState<boolean | null>(null);
+  /** Bumped to remount the description editor when its text changed elsewhere. */
+  const [descriptionVersion, setDescriptionVersion] = useState(0);
+  const saving = useTaskSaving(effectiveTaskId);
+  /** Which task (or "new") the form currently holds; null while closed. */
+  const loadedFor = useRef<string | null>(null);
+  const checklistRef = useRef<ChecklistItemData[]>([]);
+  const titleCancelled = useRef(false);
+  const descriptionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushDescription = useRef<() => void>(() => {});
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [pendingReminder, setPendingReminder] = useState<PendingReminderData | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -415,7 +430,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   const labelCategory = fieldCategories.find(cat => cat.key === "task.labels");
   const labelOptions = labelCategory?.options || [];
 
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  /** Label NAMES, which is what notes.labels stores and every list reads. */
+  const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
 
   const { data: attachments = [] } = useQuery<any[]>({
     queryKey: ["/api/drive-attachments", "task", task?.id],
@@ -509,11 +525,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusOptions.find(opt => opt.isCompleted);
   const defaultStatusFromOptions = statusOptions.find(opt => opt.isDefault)?.key || statusOptions[0]?.key;
-  // Use optimistic state if set, otherwise derive from task status
-  const isCompleted = optimisticCompleted !== null ? optimisticCompleted : task?.status === completedOption?.key;
-  
   const priorityCategory = fieldCategories.find(cat => cat.key === "task.priority");
   const priorityOptions = priorityCategory?.options || [];
   const defaultPriorityFromOptions = priorityOptions.find(opt => opt.isDefault)?.key || priorityOptions[0]?.key;
@@ -553,6 +565,77 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     },
   });
 
+  // One status, shown by both the tick box and the Status dropdown.
+  const isCompleted = !!task && isTaskStatusDone(form.watch("status"), statusOptions);
+
+  const persist = (patch: TaskPatch) => {
+    if (!task) return;
+    saveTask(task.id, patch).catch((error: any) => {
+      toast({ title: "Couldn't save that change", description: error?.message, variant: "destructive" });
+    });
+  };
+
+  /**
+   * Change fields on the form. An existing task saves straight away — there is
+   * no Save button to press; a new one waits for Create. `patch` is for when
+   * what's sent differs from what the form holds (null to clear a column).
+   */
+  const setFields = (values: Partial<TaskFormData>, patch: TaskPatch = values as TaskPatch) => {
+    for (const [key, value] of Object.entries(values)) {
+      form.setValue(key as keyof TaskFormData, value as any, { shouldDirty: true, shouldTouch: true });
+    }
+    persist(patch);
+  };
+
+  const setChecklistItems = (items: ChecklistItemData[]) => {
+    checklistRef.current = items;
+    setChecklistState(items);
+  };
+
+  /** Every checklist edit. Reads the ref, not the render, so quick ticks stack. */
+  const changeChecklist = (change: (items: ChecklistItemData[]) => ChecklistItemData[]) => {
+    const previous = checklistRef.current;
+    const next = change(previous);
+    setChecklistItems(next);
+    if (!task) return;
+    const status = statusAfterChecklistChange(previous, next, form.getValues("status"), statusOptions);
+    if (status) setFields({ status }, { checklist: next, status });
+    else persist({ checklist: next });
+  };
+
+  const handleDescriptionChange = (html: string) => {
+    // The editor announces its own tidied-up copy when it loads. That isn't an
+    // edit, and opening a task must not save it.
+    const before = form.getValues("content");
+    if (html === before || html === `<p>${before}</p>`) return;
+    form.setValue("content", html, { shouldDirty: true, shouldTouch: true });
+    if (!task) return;
+    const taskIdAtEdit = task.id;
+    flushDescription.current = () => {
+      if (!descriptionTimer.current) return;
+      clearTimeout(descriptionTimer.current);
+      descriptionTimer.current = null;
+      saveTask(taskIdAtEdit, { content: html }).catch((error: any) => {
+        toast({ title: "Couldn't save the description", description: error?.message, variant: "destructive" });
+      });
+    };
+    if (descriptionTimer.current) clearTimeout(descriptionTimer.current);
+    descriptionTimer.current = setTimeout(() => flushDescription.current(), 800);
+  };
+  // A parent that unmounts the dialog outright must not take the text with it.
+  useEffect(() => () => flushDescription.current(), []);
+
+  const handleStartTimeChange = (startTime: string) => {
+    if (startTime === form.getValues("startTime")) return;
+    const values: Partial<TaskFormData> = { startTime };
+    const [hours, minutes] = startTime.split(":").map(Number);
+    if (!form.getValues("endTime") && !isNaN(hours) && !isNaN(minutes)) {
+      const end = hours * 60 + minutes + 15;
+      values.endTime = `${String(Math.floor(end / 60) % 24).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}`;
+    }
+    setFields(values);
+  };
+
   /* The task's project, as the form currently holds it — a task can be moved
      between projects in this dialog, so the client offered has to follow. */
   const assigneeProjectId = form.watch("projectId") || projectId || null;
@@ -579,6 +662,13 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
 
   useEffect(() => {
     if (open) {
+      const formKey = task?.id ?? "new";
+      const firstLoad = loadedFor.current !== formKey;
+      // Once a new task is open, what's typed is the only copy of it.
+      if (!firstLoad && !task) return;
+      // Mid-save the cache can briefly hold an older answer than the screen.
+      if (!firstLoad && saving) return;
+      loadedFor.current = formKey;
       const effectiveSourceData = task || initialData;
       const newDefaults = {
         title: effectiveSourceData?.title || "New Task",
@@ -608,38 +698,45 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         isPrivate: (effectiveSourceData as any)?.isPrivate || false,
         checklistInstanceId: (effectiveSourceData as any)?.checklistInstanceId || undefined,
       };
-      form.reset(newDefaults);
-      setTitleValue(newDefaults.title);
-      setShowAdvanced(newDefaults.isRecurring);
-      // Initialize checklist from task/initialData - preserve existing IDs, only generate for items without IDs
-      // Don't reset if we're in the middle of a mutation (to preserve optimistic updates)
-      if (!isChecklistMutating) {
-        if (effectiveSourceData) {
-          const taskChecklist = (effectiveSourceData.checklist as Array<{ id?: string; text: string; completed: boolean; assigneeId?: string; assigneeName?: string }>) || [];
-          setChecklistItems(taskChecklist.map(item => ({
-            ...item,
-            id: item.id || crypto.randomUUID(), // Only generate ID if item doesn't have one
-          })));
-        } else {
-          // Clear checklist for new task creation
-          setChecklistItems([]);
-        }
+      if (firstLoad) {
+        form.reset(newDefaults);
+        setTitleValue(newDefaults.title);
+        setIsEditingTitle(false);
+        setShowAdvanced(newDefaults.isRecurring);
+        setShowChecklistInput(false);
+        setChecklistInput("");
+        setDescriptionVersion((v) => v + 1);
+        if (!task) setPendingReminder(null);
+      } else {
+        // The task changed under an open dialog: a save came back, or someone
+        // else edited it. Follow it, but never over text still being typed.
+        const current = form.getValues();
+        const typingDescription = descriptionTimer.current !== null;
+        const typingDate = document.activeElement?.getAttribute("data-testid") === "input-due-date";
+        if (!typingDescription && newDefaults.content !== current.content) setDescriptionVersion((v) => v + 1);
+        form.reset({
+          ...newDefaults,
+          content: typingDescription ? current.content : newDefaults.content,
+          dueDate: typingDate ? current.dueDate : newDefaults.dueDate,
+          // Not stored on a task yet, so the saved copy can't say otherwise.
+          dueDayOfMonth: current.dueDayOfMonth,
+          recurringSchedule: current.recurringSchedule,
+        });
       }
-      setShowChecklistInput(false);
-      setChecklistInput("");
-      // Reset optimistic completion state when modal opens
-      setOptimisticCompleted(null);
-      // Initialize selected tags from task or initialData (for duplication)
-      setSelectedTagIds((effectiveSourceData?.tagIds as string[]) || []);
-      // Clear pending reminder when opening a new task modal
-      if (!task) {
-        setPendingReminder(null);
-      }
+      // Preserve existing IDs, only generate for items without one
+      const taskChecklist = (effectiveSourceData?.checklist as ChecklistItemData[] | undefined) || [];
+      setChecklistItems(taskChecklist.map((item, index) => ({
+        ...item,
+        id: item.id || checklistRef.current[index]?.id || crypto.randomUUID(),
+      })));
+      setSelectedLabels((effectiveSourceData?.labels as string[]) || []);
     } else {
+      loadedFor.current = null;
+      checklistRef.current = [];
       // Modal is closing - clear pending reminder to avoid accidental creation
       setPendingReminder(null);
     }
-  }, [task, open, initialData, initialStatus, projectId, defaultAssigneeId, form, isChecklistMutating]);
+  }, [task, open, saving, initialData, initialStatus, projectId, defaultAssigneeId, form]);
 
   useEffect(() => {
     if (isEditingTitle && titleInputRef.current) {
@@ -647,36 +744,6 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       titleInputRef.current.select();
     }
   }, [isEditingTitle]);
-
-  // Auto-set endTime to 15 minutes after startTime when startTime is first set
-  const startTimeValue = form.watch("startTime");
-  const endTimeValue = form.watch("endTime");
-  const prevStartTimeRef = useRef<string | undefined>(task?.startTime || undefined);
-  
-  useEffect(() => {
-    // Only auto-populate if:
-    // 1. startTime is set and has actually changed from previous value
-    // 2. endTime is not set (empty, null, or undefined)
-    // 3. This is a new task OR the user is changing the start time
-    const startTimeChanged = startTimeValue !== prevStartTimeRef.current;
-    const endTimeEmpty = !endTimeValue || endTimeValue === "";
-    
-    if (startTimeValue && startTimeChanged && endTimeEmpty) {
-      try {
-        const [hours, minutes] = startTimeValue.split(":").map(Number);
-        if (!isNaN(hours) && !isNaN(minutes)) {
-          const totalMinutes = hours * 60 + minutes + 15; // Add 15 minutes
-          const newHours = Math.floor(totalMinutes / 60) % 24; // Handle overflow past midnight
-          const newMinutes = totalMinutes % 60;
-          const newEndTime = `${String(newHours).padStart(2, "0")}:${String(newMinutes).padStart(2, "0")}`;
-          form.setValue("endTime", newEndTime, { shouldDirty: true });
-        }
-      } catch (e) {
-        // Ignore parsing errors
-      }
-    }
-    prevStartTimeRef.current = startTimeValue;
-  }, [startTimeValue]); // Only trigger when startTime changes
 
   // Get the current linked checklist ID from form (must be after form initialization)
   const linkedChecklistId = form.watch("checklistInstanceId");
@@ -738,7 +805,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       
       const payload: any = { 
         ...data, 
-        tagIds: selectedTagIds,
+        labels: selectedLabels,
         assigneeNames, // Cache names for display
         checklistInstanceName, // Cache checklist name for display
       };
@@ -752,13 +819,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       if (!payload.dueDate) {
         payload.dueDate = null;
       }
-      if (task) {
-        return await apiRequest(`/api/tasks/${task.id}`, "PATCH", payload);
-      } else {
-        // Include checklist items when creating a new task
-        const createPayload = { ...payload, type: "task", checklist: checklistItems };
-        return await apiRequest("/api/tasks", "POST", createPayload);
-      }
+      // New tasks only: an existing one saves as you go (see setFields).
+      return await apiRequest("/api/tasks", "POST", { ...payload, type: "task", checklist: checklistItems });
     },
     onSuccess: async (newTask: any) => {
       // Attach any pending files to the newly created task
@@ -810,161 +872,55 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       }
       
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      toast({ title: task ? "Task updated" : "Task created" });
+      toast({ title: "Task created" });
       onOpenChange(false);
     },
     onError: (error: any) => {
       toast({
-        title: "Failed to save task",
+        title: "Failed to create task",
         description: error.message,
         variant: "destructive",
       });
-    },
-  });
-
-  // Get default status for reverting (from field categories or fallback)
-  const defaultStatusOption = statusOptions.find(opt => opt.isDefault);
-  const defaultStatus = defaultStatusOption?.key || "todo";
-
-  const toggleCompleteMutation = useMutation({
-    mutationFn: async (checked: boolean) => {
-      if (!task?.id) throw new Error("No task to update");
-      // Set optimistic state immediately
-      setOptimisticCompleted(checked);
-      const newStatus = checked ? (completedOption?.key || "done") : defaultStatus;
-      return await apiRequest(`/api/tasks/${task.id}`, "PATCH", { status: newStatus });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks", task?.id] });
-      // Don't clear optimistic state here - let the useEffect below handle it
-      // when task data actually reflects the change
-    },
-    onError: () => {
-      // Revert optimistic state on error
-      setOptimisticCompleted(null);
-    },
-  });
-  
-  // Clear optimistic state when task data catches up with the change
-  useEffect(() => {
-    if (optimisticCompleted !== null && task) {
-      const taskIsCompleted = task.status === completedOption?.key;
-      // If server state now matches optimistic state, clear the optimistic override
-      if (taskIsCompleted === optimisticCompleted) {
-        setOptimisticCompleted(null);
-      }
-    }
-  }, [task?.status, optimisticCompleted, completedOption?.key]);
-
-  // Checklist mutations and handlers
-  const updateChecklistMutation = useMutation({
-    mutationFn: async (newChecklist: Array<{ id?: string; text: string; completed: boolean }>) => {
-      if (!task?.id) throw new Error("No task to update");
-      setIsChecklistMutating(true);
-      return await apiRequest(`/api/tasks/${task.id}`, "PATCH", { checklist: newChecklist });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      // Small delay to allow invalidation to complete before allowing reset
-      setTimeout(() => setIsChecklistMutating(false), 500);
-    },
-    onError: (error: any) => {
-      setIsChecklistMutating(false);
-      toast({
-        title: "Failed to update checklist",
-        description: error.message,
-        variant: "destructive",
-      });
-      // Revert to previous state on error by re-fetching
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
     },
   });
 
   const handleAddChecklistItem = () => {
-    if (checklistInput.trim()) {
-      const newItem = { id: crypto.randomUUID(), text: checklistInput.trim(), completed: false };
-      const newChecklist = [...checklistItems, newItem];
-      setChecklistItems(newChecklist);
-      // Only call API mutation for existing tasks
-      if (task) {
-        updateChecklistMutation.mutate(newChecklist);
-      }
-      // Keep the input open and focused for rapid entry of the next item
-      setChecklistInput("");
-      requestAnimationFrame(() => checklistInputRef.current?.focus());
-    }
+    const text = checklistInput.trim();
+    if (!text) return;
+    changeChecklist(items => [...items, { id: crypto.randomUUID(), text, completed: false }]);
+    // Keep the input open and focused for rapid entry of the next item
+    setChecklistInput("");
+    requestAnimationFrame(() => checklistInputRef.current?.focus());
   };
 
-  const handleToggleChecklistItem = (itemId: string) => {
-    const newChecklist = checklistItems.map(item =>
-      item.id === itemId ? { ...item, completed: !item.completed } : item
-    );
-    setChecklistItems(newChecklist);
-    // Only call API mutation for existing tasks
-    if (task) {
-      updateChecklistMutation.mutate(newChecklist);
-    }
-    
-    // Auto-complete: if all checklist items are now completed, mark the task as done
-    // If unchecking an item and task was completed, revert to default/in-progress status
-    // Only apply auto-complete for existing tasks (not during new task creation)
-    if (task) {
-      const allCompleted = newChecklist.length > 0 && newChecklist.every(item => item.completed);
-      // Use isCompleted which already incorporates optimistic state
-      const currentlyCompleted = isCompleted;
-      
-      if (allCompleted && !currentlyCompleted) {
-        // All items checked - auto-complete the task
-        toggleCompleteMutation.mutate(true);
-      } else if (!allCompleted && currentlyCompleted) {
-        // Unchecked an item on a completed task - revert to default status
-        toggleCompleteMutation.mutate(false);
-      }
-    }
-  };
+  const handleToggleChecklistItem = (itemId: string) =>
+    changeChecklist(items => items.map(item =>
+      item.id === itemId ? { ...item, completed: !item.completed } : item));
 
-  const handleRemoveChecklistItem = (itemId: string) => {
-    const newChecklist = checklistItems.filter(item => item.id !== itemId);
-    setChecklistItems(newChecklist);
-    // Only call API mutation for existing tasks
-    if (task) {
-      updateChecklistMutation.mutate(newChecklist);
-    }
-  };
+  const handleRemoveChecklistItem = (itemId: string) =>
+    changeChecklist(items => items.filter(item => item.id !== itemId));
 
   const handleEditChecklistItem = (itemId: string, newText: string) => {
-    const previous = checklistItems.find(item => item.id === itemId);
+    const previous = checklistRef.current.find(item => item.id === itemId);
     if (!previous || previous.text === newText) return;
-    const newChecklist = checklistItems.map(item =>
-      item.id === itemId ? { ...item, text: newText } : item
-    );
-    setChecklistItems(newChecklist);
-    // Only call API mutation for existing tasks
-    if (task) {
-      updateChecklistMutation.mutate(newChecklist);
-      // Record the change in the project activity feed
-      if (task.projectId) {
-        const actorName = user ? getUserDisplayName(user as any) : "Someone";
-        logActivity({
-          projectId: task.projectId,
-          activityType: "task",
-          action: "updated",
-          description: `${actorName} edited checklist item on task '${task.title}' from "${previous.text}" to "${newText}"`,
-          entityId: task.id,
-          entityName: task.title,
-        });
-      }
+    changeChecklist(items => items.map(item => (item.id === itemId ? { ...item, text: newText } : item)));
+    // Record the change in the project activity feed
+    if (task?.projectId) {
+      const actorName = user ? getUserDisplayName(user as any) : "Someone";
+      logActivity({
+        projectId: task.projectId,
+        activityType: "task",
+        action: "updated",
+        description: `${actorName} edited checklist item on task '${task.title}' from "${previous.text}" to "${newText}"`,
+        entityId: task.id,
+        entityName: task.title,
+      });
     }
   };
 
-  const handleChecklistAssigneeChange = (itemId: string, userId: string | undefined, userName: string | undefined) => {
-    const newChecklist = checklistItems.map(item =>
-      item.id === itemId ? { ...item, assigneeId: userId, assigneeName: userName } : item
-    );
-    setChecklistItems(newChecklist);
-    if (task) updateChecklistMutation.mutate(newChecklist);
-  };
+  const handleChecklistAssigneeChange = (itemId: string, userId: string | undefined, userName: string | undefined) =>
+    changeChecklist(items => items.map(item =>
+      item.id === itemId ? { ...item, assigneeId: userId, assigneeName: userName } : item));
 
   // Drag-and-drop sensors for checklist reorder
   const checklistSensors = useSensors(
@@ -976,16 +932,11 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     const { active, over } = event;
     if (!over || active.id === over.id) return;
 
-    const oldIndex = checklistItems.findIndex(item => item.id === active.id);
-    const newIndex = checklistItems.findIndex(item => item.id === over.id);
-
-    if (oldIndex !== -1 && newIndex !== -1) {
-      const newChecklist = arrayMove(checklistItems, oldIndex, newIndex);
-      setChecklistItems(newChecklist);
-      if (task) {
-        updateChecklistMutation.mutate(newChecklist);
-      }
-    }
+    changeChecklist(items => {
+      const oldIndex = items.findIndex(item => item.id === active.id);
+      const newIndex = items.findIndex(item => item.id === over.id);
+      return oldIndex === -1 || newIndex === -1 ? items : arrayMove(items, oldIndex, newIndex);
+    });
   };
 
   const onSubmit = (data: TaskFormData) => {
@@ -993,17 +944,31 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   };
 
   const handleTitleSave = () => {
-    if (titleValue.trim()) {
-      form.setValue("title", titleValue, { shouldDirty: true, shouldTouch: true });
-      setIsEditingTitle(false);
+    setIsEditingTitle(false);
+    if (titleCancelled.current) {
+      titleCancelled.current = false;
+      return;
     }
+    const title = titleValue.trim();
+    if (title && title !== form.getValues("title")) setFields({ title });
+  };
+
+  /** Closing never throws away something half-typed. */
+  const handleOpenChange = (next: boolean) => {
+    if (!next && task) {
+      if (isEditingTitle) handleTitleSave();
+      if (checklistInput.trim()) handleAddChecklistItem();
+      flushDescription.current();
+    }
+    onOpenChange(next);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // Posting a comment is also Ctrl/Cmd+Enter; it has already been handled.
+    if (e.defaultPrevented) return;
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      form.handleSubmit(onSubmit)();
-    } else if (e.key === "Escape") {
-      onOpenChange(false);
+      if (task) handleOpenChange(false);
+      else form.handleSubmit(onSubmit)();
     }
   };
 
@@ -1021,9 +986,9 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   const toggleDay = (day: number) => {
     const current = selectedDays || [];
     if (current.includes(day)) {
-      form.setValue("recurringDays", current.filter(d => d !== day), { shouldDirty: true, shouldTouch: true });
+      setFields({ recurringDays: current.filter(d => d !== day) });
     } else {
-      form.setValue("recurringDays", [...current, day], { shouldDirty: true, shouldTouch: true });
+      setFields({ recurringDays: [...current, day] });
     }
   };
 
@@ -1042,12 +1007,32 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     return user.email || 'Unknown User';
   };
   
+  const setAssignees = (ids: string[]) => {
+    const names = ids
+      .map((id) => users.find((u) => u.id === id) ?? peopleIncludingArchived.byId.get(id))
+      .filter(Boolean)
+      .map((u: any) => getUserDisplayName(u));
+    setFields(
+      { assigneeIds: ids, assigneeId: ids[0] },
+      { assigneeIds: ids, assigneeId: ids[0] ?? null, assigneeNames: names },
+    );
+  };
+
+  const setLabels = (labels: string[]) => {
+    setSelectedLabels(labels);
+    persist({ labels });
+  };
+
   const getInitials = (name: string) => name?.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) || '?';
 
   return (
     <>
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        onEscapeKeyDown={(e) => {
+          // Escape in one of these backs out of that edit, not the whole task.
+          if (document.activeElement?.closest("[data-escape-cancels]")) e.preventDefault();
+        }}
         className="max-w-4xl p-0 gap-0 rounded-lg overflow-hidden flex flex-col max-h-[85vh]"
         onKeyDown={handleKeyDown}
         data-testid="task-modal-asana"
@@ -1066,7 +1051,9 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
               <div className="flex items-center gap-2">
                 <Checkbox
                   checked={isCompleted}
-                  onCheckedChange={(checked) => toggleCompleteMutation.mutate(!!checked)}
+                  onCheckedChange={(checked) => setFields({
+                    status: checked ? completedTaskStatus(statusOptions) : openTaskStatus(statusOptions),
+                  })}
                   className="h-5 w-5"
                   data-testid="checkbox-complete-task"
                 />
@@ -1152,7 +1139,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                         priority: task.priority,
                         assigneeId: task.assigneeId,
                         assigneeIds: task.assigneeIds,
-                        tagIds: task.tagIds,
+                        labels: task.labels,
                         projectId: task.projectId,
                         dueDate: task.dueDate,
                         startTime: task.startTime,
@@ -1254,13 +1241,15 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
               {isEditingTitle ? (
                 <Input
                   ref={titleInputRef}
+                  data-escape-cancels
                   value={titleValue}
                   onChange={(e) => setTitleValue(e.target.value)}
                   onBlur={handleTitleSave}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") handleTitleSave();
                     if (e.key === "Escape") {
-                      setTitleValue(form.watch("title"));
+                      titleCancelled.current = true;
+                      setTitleValue(form.getValues("title"));
                       setIsEditingTitle(false);
                     }
                   }}
@@ -1271,6 +1260,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 <h2
                   className={`text-xl font-semibold leading-tight cursor-pointer hover:text-primary ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
                   onClick={() => {
+                    titleCancelled.current = false;
                     setTitleValue(form.watch("title"));
                     setIsEditingTitle(true);
                   }}
@@ -1289,8 +1279,9 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 control={form.control}
                 render={({ field }) => (
                   <RichTextEditor
+                    key={descriptionVersion}
                     content={field.value}
-                    onChange={(html) => field.onChange(html)}
+                    onChange={handleDescriptionChange}
                     placeholder="Add a description..."
                     className="min-h-[120px]"
                     verticalToolbar
@@ -1455,6 +1446,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                         <div className="flex items-center gap-2 p-2">
                           <Input
                             ref={checklistInputRef}
+                            data-escape-cancels
                             value={checklistInput}
                             onChange={(e) => setChecklistInput(e.target.value)}
                             onKeyDown={(e) => {
@@ -1561,11 +1553,9 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                   value={form.watch("scope") === "business" ? "business" : (form.watch("projectId") || "")}
                   onValueChange={(value) => {
                     if (value === "business") {
-                      form.setValue("scope", "business", { shouldDirty: true, shouldTouch: true });
-                      form.setValue("projectId", undefined, { shouldDirty: true, shouldTouch: true });
-                    } else {
-                      form.setValue("scope", "project", { shouldDirty: true, shouldTouch: true });
-                      form.setValue("projectId", value || undefined, { shouldDirty: true, shouldTouch: true });
+                      setFields({ scope: "business", projectId: undefined }, { scope: "business", projectId: null });
+                    } else if (value) {
+                      setFields({ scope: "project", projectId: value });
                     }
                   }}
                 >
@@ -1650,8 +1640,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                             } else {
                               newIds = [...currentIds, user.id];
                             }
-                            form.setValue("assigneeIds", newIds, { shouldDirty: true, shouldTouch: true });
-                            form.setValue("assigneeId", newIds[0] || undefined, { shouldDirty: true, shouldTouch: true });
+                            setAssignees(newIds);
                           }}
                         >
                           <Checkbox 
@@ -1679,8 +1668,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                         <DropdownMenuSeparator />
                         <DropdownMenuItem 
                           onClick={() => {
-                            form.setValue("assigneeIds", [], { shouldDirty: true, shouldTouch: true });
-                            form.setValue("assigneeId", undefined, { shouldDirty: true, shouldTouch: true });
+                            setAssignees([]);
                           }}
                         >
                           <span className="text-muted-foreground">Clear All</span>
@@ -1699,7 +1687,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 </label>
                 <Select
                   value={form.watch("status")}
-                  onValueChange={(value) => form.setValue("status", value, { shouldDirty: true, shouldTouch: true })}
+                  onValueChange={(value) => value && setFields({ status: value })}
                 >
                   <SelectTrigger className="h-9" data-testid="select-status">
                     <SelectValue />
@@ -1728,7 +1716,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 </label>
                 <Select
                   value={form.watch("priority")}
-                  onValueChange={(value) => form.setValue("priority", value as any, { shouldDirty: true, shouldTouch: true })}
+                  onValueChange={(value) => value && setFields({ priority: value })}
                 >
                   <SelectTrigger className="h-9" data-testid="select-priority">
                     <SelectValue />
@@ -1750,9 +1738,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                   Labels
                 </label>
                 <div className="flex flex-wrap gap-2 mb-2">
-                  {selectedTagIds.map((tagId) => {
-                    const label = labelOptions.find(l => l.id === tagId);
-                    if (!label) return null;
+                  {selectedLabels.map((name) => {
+                    const label = labelOptions.find(l => l.name === name) ?? { id: name, name, color: null };
                     return (
                       <div key={label.id} className="flex items-center gap-0.5" data-testid={`label-tag-${label.id}`}>
                         <Badge variant="secondary">
@@ -1762,7 +1749,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => setSelectedTagIds(prev => prev.filter(id => id !== label.id))}
+                          onClick={() => setLabels(selectedLabels.filter(l => l !== name))}
                           data-testid={`button-remove-tag-${label.id}`}
                         >
                           <X className="h-3 w-3" />
@@ -1774,19 +1761,18 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 <Select
                   value=""
                   onValueChange={(value) => {
-                    if (value && !selectedTagIds.includes(value)) {
-                      setSelectedTagIds(prev => [...prev, value]);
-                    }
+                    const name = labelOptions.find(l => l.id === value)?.name;
+                    if (name && !selectedLabels.includes(name)) setLabels([...selectedLabels, name]);
                   }}
                 >
                   <SelectTrigger className="h-9" data-testid="select-labels">
                     <SelectValue placeholder="Add label..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {labelOptions.filter(l => l.isActive && !selectedTagIds.includes(l.id)).length === 0 ? (
+                    {labelOptions.filter(l => l.isActive && !selectedLabels.includes(l.name)).length === 0 ? (
                       <div className="px-2 py-1.5 text-sm text-muted-foreground">No more labels available</div>
                     ) : (
-                      labelOptions.filter(l => l.isActive && !selectedTagIds.includes(l.id)).map((label) => (
+                      labelOptions.filter(l => l.isActive && !selectedLabels.includes(l.name)).map((label) => (
                         <SelectItem key={label.id} value={label.id}>
                           <div className="flex items-center gap-2">
                             <div 
@@ -1811,14 +1797,24 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 <div className="flex items-center gap-2">
                   <Input
                     type="date"
-                    {...form.register("dueDate")}
+                    value={form.watch("dueDate") || ""}
+                    onChange={(e) => {
+                      const dueDate = e.target.value;
+                      form.setValue("dueDate", dueDate, { shouldDirty: true, shouldTouch: true });
+                      // Typing a year passes through 0002, 0020 and 0202; a part-typed
+                      // date reads as "". Neither is a date to save.
+                      if (dueDate && Number(dueDate.slice(0, 4)) >= 2000) persist({ dueDate });
+                    }}
+                    onBlur={(e) => {
+                      if (!e.target.value && task?.dueDate) persist({ dueDate: null });
+                    }}
                     className="h-9 flex-1"
                     data-testid="input-due-date"
                   />
                   <button
                     type="button"
                     className="h-7 px-2 text-xs border rounded-md hover-elevate active-elevate-2 text-muted-foreground shrink-0"
-                    onClick={() => form.setValue("dueDate", format(new Date(), "yyyy-MM-dd"), { shouldDirty: true, shouldTouch: true })}
+                    onClick={() => setFields({ dueDate: format(new Date(), "yyyy-MM-dd") })}
                     data-testid="button-due-today"
                   >
                     Today
@@ -1826,7 +1822,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                   <button
                     type="button"
                     className="h-7 px-2 text-xs border rounded-md hover-elevate active-elevate-2 text-muted-foreground shrink-0"
-                    onClick={() => form.setValue("dueDate", format(addDays(new Date(), 1), "yyyy-MM-dd"), { shouldDirty: true, shouldTouch: true })}
+                    onClick={() => setFields({ dueDate: format(addDays(new Date(), 1), "yyyy-MM-dd") })}
                     data-testid="button-due-tomorrow"
                   >
                     Tmrw
@@ -1836,7 +1832,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                       variant="ghost"
                       size="icon"
                       className="shrink-0"
-                      onClick={() => form.setValue("dueDate", "", { shouldDirty: true, shouldTouch: true })}
+                      onClick={() => setFields({ dueDate: "" }, { dueDate: null })}
                     >
                       <X className="h-3 w-3" />
                     </Button>
@@ -1857,7 +1853,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     render={({ field }) => (
                       <TimeSelect
                         value={field.value}
-                        onChange={field.onChange}
+                        onChange={handleStartTimeChange}
                         placeholder="Start"
                         className="flex-1"
                         data-testid="input-start-time"
@@ -1871,13 +1867,28 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     render={({ field }) => (
                       <TimeSelect
                         value={field.value}
-                        onChange={field.onChange}
+                        onChange={(endTime) => setFields({ endTime })}
                         placeholder="End"
                         className="flex-1"
                         data-testid="input-end-time"
                       />
                     )}
                   />
+                  {(form.watch("startTime") || form.watch("endTime")) && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0"
+                      title="Clear time"
+                      onClick={() => setFields(
+                        { startTime: undefined, endTime: undefined },
+                        { startTime: null, endTime: null },
+                      )}
+                      data-testid="button-clear-time"
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -1902,7 +1913,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     <div className="flex items-center gap-2">
                       <Switch
                         checked={form.watch("isPrivate")}
-                        onCheckedChange={(checked) => form.setValue("isPrivate", checked, { shouldDirty: true })}
+                        onCheckedChange={(checked) => setFields({ isPrivate: checked })}
                         data-testid="switch-private-task"
                       />
                       <span className="text-xs text-muted-foreground">
@@ -1919,7 +1930,13 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     </label>
                     <Select
                       value={form.watch("checklistInstanceId") || "none"}
-                      onValueChange={(value) => form.setValue("checklistInstanceId", value === "none" ? null : value, { shouldDirty: true, shouldTouch: true })}
+                      onValueChange={(value) => {
+                        const checklistInstanceId = value === "none" ? null : value;
+                        setFields({ checklistInstanceId }, {
+                          checklistInstanceId,
+                          checklistInstanceName: checklistGroups.find((g: any) => g.id === checklistInstanceId)?.name ?? null,
+                        });
+                      }}
                     >
                       <SelectTrigger className="h-9" data-testid="select-linked-checklist">
                         <SelectValue placeholder="Select checklist..." />
@@ -1946,7 +1963,11 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     <div className="flex items-center gap-2">
                       <Checkbox
                         checked={form.watch("isRecurring")}
-                        onCheckedChange={(checked) => form.setValue("isRecurring", !!checked, { shouldDirty: true, shouldTouch: true })}
+                        onCheckedChange={(checked) => setFields(checked
+                          // "Weekly" is what the picker shows, so it has to be what's saved:
+                          // a repeat with no type never repeated.
+                          ? { isRecurring: true, recurringType: form.getValues("recurringType") ?? "weekly" }
+                          : { isRecurring: false })}
                         data-testid="checkbox-repeats"
                       />
                       <label className="text-xs font-medium flex items-center gap-1.5">
@@ -1959,7 +1980,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                       <div className="space-y-3 pl-6">
                         <Select
                           value={form.watch("recurringType") || "weekly"}
-                          onValueChange={(value) => form.setValue("recurringType", value as any, { shouldDirty: true, shouldTouch: true })}
+                          onValueChange={(value) => value && setFields({ recurringType: value as any })}
                         >
                           <SelectTrigger >
                             <SelectValue placeholder="Weekly" />
@@ -1983,7 +2004,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                                   render={({ field }) => (
                                     <TimeSelect
                                       value={field.value}
-                                      onChange={field.onChange}
+                                      onChange={handleStartTimeChange}
                                       placeholder="Time"
                                       className="h-8 text-xs w-28"
                                       showIcon={false}
@@ -1996,7 +2017,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                                 <div className="flex items-center gap-1.5">
                                   <Checkbox
                                     checked={form.watch("includeSaturday")}
-                                    onCheckedChange={(checked) => form.setValue("includeSaturday", !!checked, { shouldDirty: true, shouldTouch: true })}
+                                    onCheckedChange={(checked) => setFields({ includeSaturday: !!checked })}
                                     data-testid="checkbox-include-saturday"
                                   />
                                   <label className="text-data text-muted-foreground">Inc. Sat</label>
@@ -2004,7 +2025,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                                 <div className="flex items-center gap-1.5">
                                   <Checkbox
                                     checked={form.watch("includeSunday")}
-                                    onCheckedChange={(checked) => form.setValue("includeSunday", !!checked, { shouldDirty: true, shouldTouch: true })}
+                                    onCheckedChange={(checked) => setFields({ includeSunday: !!checked })}
                                     data-testid="checkbox-include-sunday"
                                   />
                                   <label className="text-data text-muted-foreground">Inc. Sun</label>
@@ -2106,7 +2127,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                                 render={({ field }) => (
                                   <TimeSelect
                                     value={field.value}
-                                    onChange={field.onChange}
+                                    onChange={handleStartTimeChange}
                                     placeholder="Time"
                                     className="h-8 text-xs w-28"
                                     showIcon={false}
@@ -2128,20 +2149,29 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
 
         {/* Footer - Sticky */}
         <div className="flex items-center justify-end gap-2 px-6 py-4 border-t bg-muted/30">
-          <Button
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            data-testid="button-cancel"
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={form.handleSubmit(onSubmit)}
-            disabled={saveTaskMutation.isPending}
-            data-testid="button-save-task"
-          >
-            {saveTaskMutation.isPending ? "Saving..." : task ? "Save Changes" : "Create Task"}
-          </Button>
+          {task ? (
+            <>
+              <span className="mr-auto text-xs text-muted-foreground" data-testid="text-task-save-state">
+                {saving ? "Saving…" : "Changes save automatically"}
+              </span>
+              <Button onClick={() => handleOpenChange(false)} data-testid="button-close-task">
+                Close
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel">
+                Cancel
+              </Button>
+              <Button
+                onClick={form.handleSubmit(onSubmit)}
+                disabled={saveTaskMutation.isPending}
+                data-testid="button-save-task"
+              >
+                {saveTaskMutation.isPending ? "Saving..." : "Create Task"}
+              </Button>
+            </>
+          )}
         </div>
       </DialogContent>
     </Dialog>

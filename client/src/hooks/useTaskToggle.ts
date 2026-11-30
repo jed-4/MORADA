@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useMutation, type QueryKey } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { isTaskDone } from "@/components/widgets/shared/TaskRow";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { saveTask } from "@/lib/taskSaver";
+import { completedTaskStatus, openTaskStatus } from "@shared/taskStatus";
+import { useToast } from "@/hooks/use-toast";
 
 /**
  * How long a just-completed task stays on screen, struck through, before the
@@ -10,18 +11,12 @@ import { isTaskDone } from "@/components/widgets/shared/TaskRow";
  */
 const DEFAULT_LINGER_MS = 4000;
 
-/** Task caches this hook patches optimistically. Neither widget reads
- * `/api/tasks`, but the Tasks page does, so it is kept in step. */
-const DEFAULT_QUERY_KEYS: readonly QueryKey[] = [["/api/tasks/my"], ["/api/tasks"]];
-
 interface TaskLike {
   id: string;
   status?: string | null;
 }
 
 interface UseTaskToggleOptions {
-  /** Task list caches to patch. Defaults to `/api/tasks/my` and `/api/tasks`. */
-  queryKeys?: readonly QueryKey[];
   /** Override the linger window (ms). */
   lingerMs?: number;
 }
@@ -32,16 +27,16 @@ interface UseTaskToggleOptions {
  * names) — three sequential round trips to us-east-1 before a single pixel
  * moved, so a click looked like it had done nothing for several seconds.
  *
- * This writes the new status into the task caches immediately, so `TaskRow` /
- * `TaskCard` strike the row through on the click, then holds the row in place
- * for a moment before the list filter drops it. The server is reconciled once
- * the linger is over, off the critical path.
+ * `saveTask` writes the new status into every task cache immediately, so
+ * `TaskRow` / `TaskCard` strike the row through on the click; this then holds
+ * the row in place for a moment before the list filter drops it.
  *
  * Callers keep a lingering task visible themselves — the filter that normally
  * hides done tasks has to admit `isLingering(task.id)`. See `PersonalTasksWidget`.
  */
 export function useTaskToggle(options?: UseTaskToggleOptions) {
-  const queryKeys = options?.queryKeys ?? DEFAULT_QUERY_KEYS;
+  const { isDone, statusOptions } = useTaskDone();
+  const { toast } = useToast();
   const lingerMs = options?.lingerMs ?? DEFAULT_LINGER_MS;
 
   // Ids of tasks just marked done that the list should still render.
@@ -71,51 +66,10 @@ export function useTaskToggle(options?: UseTaskToggleOptions) {
     };
   }, []);
 
-  const patchCaches = useCallback(
-    (taskId: string, status: string) => {
-      for (const key of queryKeys) {
-        queryClient.setQueryData<unknown>(key, (old: unknown) => {
-          if (!Array.isArray(old)) return old;
-          let changed = false;
-          const next = old.map((t: TaskLike) => {
-            if (t?.id !== taskId) return t;
-            changed = true;
-            return { ...t, status };
-          });
-          return changed ? next : old;
-        });
-      }
-    },
-    [queryKeys],
-  );
-
-  const mutation = useMutation({
-    mutationFn: async ({ task, nextStatus }: { task: TaskLike; nextStatus: string }) => {
-      return apiRequest(`/api/tasks/${task.id}`, "PATCH", { status: nextStatus });
-    },
-    onMutate: async ({ task, nextStatus }) => {
-      // Stop an in-flight refetch from landing on top of the optimistic write.
-      await Promise.all(queryKeys.map(key => queryClient.cancelQueries({ queryKey: key })));
-
-      const snapshots = queryKeys.map(
-        key => [key, queryClient.getQueryData<unknown>(key)] as const,
-      );
-      patchCaches(task.id, nextStatus);
-      return { snapshots };
-    },
-    onError: (_error, { task }, context) => {
-      // Put the caches back and un-strike the row.
-      context?.snapshots.forEach(([key, data]) => queryClient.setQueryData<unknown>(key, data));
-      stopLingering(task.id);
-    },
-  });
-
-  const { mutate } = mutation;
-
   const toggleTask = useCallback(
     (task: TaskLike) => {
-      const wasDone = isTaskDone(task.status);
-      const nextStatus = wasDone ? "todo" : "done";
+      const wasDone = isDone(task.status);
+      const nextStatus = wasDone ? openTaskStatus(statusOptions) : completedTaskStatus(statusOptions);
 
       if (wasDone) {
         // Un-completing: the row stays either way, so drop it out of the
@@ -135,16 +89,16 @@ export function useTaskToggle(options?: UseTaskToggleOptions) {
               next.delete(task.id);
               return next;
             });
-            // Reconcile with the server now the row is on its way out, so the
-            // refetch can't make the list jump while it is still being read.
-            queryKeys.forEach(key => queryClient.invalidateQueries({ queryKey: key }));
           }, lingerMs),
         );
       }
 
-      mutate({ task, nextStatus });
+      saveTask(task.id, { status: nextStatus }).catch((error: any) => {
+        stopLingering(task.id);
+        toast({ title: "Couldn't update the task", description: error?.message, variant: "destructive" });
+      });
     },
-    [mutate, stopLingering, lingerMs, queryKeys],
+    [isDone, statusOptions, stopLingering, lingerMs, toast],
   );
 
   const isLingering = useCallback((taskId: string) => lingeringIds.has(taskId), [lingeringIds]);

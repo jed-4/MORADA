@@ -442,6 +442,7 @@ import { ensureCompanyReferralCode, getCompanyIdByReferralCode, getReferralStats
 import multer from "multer";
 import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
+import { isTaskStatusDone, normaliseTaskStatus, statusAfterChecklistChange, type TaskStatusOption } from "@shared/taskStatus";
 import { initializeSocketManager, emitTaskCreated, emitTaskUpdated, emitTaskDeleted, emitNotification, emitReactionUpdated, emitMessagesRead, getIO, getConnectedUserIdsForCompany } from "./socketManager";
 import { dispatchChatMessageNotifications } from "./utils/chatNotifications";
 import { fireWorkflowEvent, fireProjectChangeWorkflows, runWorkflowManually, actorFrom, normaliseWorkflow } from "./services/workflowEngine";
@@ -4205,6 +4206,104 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  async function taskStatusOptions(companyId: string): Promise<TaskStatusOption[]> {
+    try {
+      const category = await storage.getFieldCategoryWithOptions("task.status", companyId);
+      return (category?.options ?? []) as TaskStatusOption[];
+    } catch (err) {
+      console.error("[tasks] Couldn't load task statuses:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Saves a change to a task and does everything that follows from it. Every
+   * route that changes an existing task goes through here, so ticking one on a
+   * phone, in a list or in bulk all mean the same thing.
+   */
+  async function applyTaskUpdate(
+    req: any,
+    existingTask: any,
+    changes: Record<string, any>,
+  ): Promise<any | undefined> {
+    const user = req.user as any;
+    const data: Record<string, any> = { ...changes };
+    const touchesStatus = typeof data.status === "string" || Array.isArray(data.checklist);
+    const options = touchesStatus ? await taskStatusOptions(user.companyId) : [];
+
+    if (typeof data.status === "string") {
+      data.status = normaliseTaskStatus(data.status, options);
+    } else if (Array.isArray(data.checklist)) {
+      const implied = statusAfterChecklistChange(
+        existingTask.checklist as any[], data.checklist, existingTask.status, options);
+      if (implied) data.status = implied;
+    }
+
+    const wasDone = touchesStatus && isTaskStatusDone(existingTask.status, options);
+    const nowDone = touchesStatus && isTaskStatusDone(data.status ?? existingTask.status, options);
+    if (nowDone && !wasDone) data.completedAt = new Date();
+    if (touchesStatus && !nowDone) data.completedAt = null;
+
+    // Lists are filtered on the task's context, so a move has to move that too.
+    // projectId alone left the task on its old project's page.
+    if (data.projectId !== undefined) {
+      if (data.projectId) {
+        data.taskContextType = "project";
+        data.taskContextId = data.projectId;
+      } else if (existingTask.projectId) {
+        data.projectId = null;
+        data.taskContextType = "business";
+        data.taskContextId = user.companyId;
+      }
+    }
+
+    // The single-assignee column is kept in step with the list. Left behind, it
+    // kept an unassigned task in that person's My Tasks.
+    if (Array.isArray(data.assigneeIds)) {
+      data.assigneeId = data.assigneeIds[0] ?? null;
+    } else if (typeof data.assigneeId === "string" && data.assigneeId !== existingTask.assigneeId) {
+      // A quick-assign sends only the one person, meaning "this person instead".
+      data.assigneeIds = [data.assigneeId];
+      const person = await storage.getUser(data.assigneeId);
+      const name = person ? `${person.firstName || ""} ${person.lastName || ""}`.trim() : "";
+      data.assigneeNames = name ? [name] : [];
+    }
+
+    const task: any = await storage.updateTask(existingTask.id, data as any);
+    if (!task) return undefined;
+
+    const actorName = user.firstName && user.lastName
+      ? `${user.firstName} ${user.lastName}`
+      : user.email || "Someone";
+
+    if (nowDone && !wasDone) {
+      if (task.dueDate) {
+        // Operational Tasks (template-based): create next week's instance.
+        if (task.templateId) {
+          await bestEffort("createNextRecurringTask", task.id, () =>
+            storage.createNextRecurringTask(task, user.companyId));
+        } else if (task.isRecurring && task.recurringType) {
+          await bestEffort("createNextStandardRecurringTask", task.id, () =>
+            storage.createNextStandardRecurringTask(task, user.companyId));
+        }
+      }
+      // Notify the task owner/assigner when it's newly completed by someone else.
+      await bestEffort("notifyTaskCompleted", task.id, () =>
+        notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName }));
+      fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
+    }
+
+    if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
+      await bestEffort("notifyTaskAssignment", task.id, () =>
+        notifyTaskAssignment({ task, previousTask: existingTask, actorUserId: user.id, companyId: user.companyId, actorName }));
+    }
+
+    // Record auto-activity for meaningful field changes (best-effort).
+    await bestEffort("recordTaskActivity", task.id, () => recordTaskActivity(req, existingTask, task));
+    await bestEffort("emitTaskUpdated", task.id, () => emitTaskUpdated(user.companyId, task, user.id));
+    return task;
+  }
+
   app.patch("/api/tasks/:id", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -4216,17 +4315,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingTask = await getOwnedTask(req, res, req.params.id);
       if (!existingTask) return;
 
-      // Preprocess: drop empty-string date/time/assignee fields to avoid validation errors.
-      // startTime/endTime keep an explicit null — that is how a task is un-timeboxed and
-      // sent back to the unscheduled tray. Dropping null made clearing them impossible.
-      // dueDate is the same: an explicit null is "remove the due date", and has to
-      // reach the update. Only "" — a date input the browser reports as empty — is
-      // normalised, because z.coerce.date() would read it as an Invalid Date.
+      // Preprocess: an explicit null clears a date or time, so it has to reach
+      // the update. "" is what an emptied input sends and means the same thing;
+      // z.coerce.date() would otherwise read it as an Invalid Date.
       const body = { ...req.body };
       if (body.dueDate === "") body.dueDate = null;
-      if (body.startTime === "") delete body.startTime;
-      if (body.endTime === "") delete body.endTime;
-      if (body.assigneeId === "" || body.assigneeId === null) delete body.assigneeId;
+      if (body.startTime === "") body.startTime = null;
+      if (body.endTime === "") body.endTime = null;
+      // Cleared assignee: carried by assigneeIds, which the schema allows empty.
+      if (body.assigneeId === "" || body.assigneeId === null) {
+        delete body.assigneeId;
+        if (body.assigneeIds === undefined) {
+          body.assigneeIds = [];
+          body.assigneeNames = [];
+        }
+      }
 
       const updateSchema = insertTaskSchema.partial();
       const validationResult = updateSchema.safeParse(body);
@@ -4237,63 +4340,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const task = await storage.updateTask(req.params.id, validationResult.data);
+      const changes = validationResult.data;
+      // A move writes into the target project, so it has to be one of ours.
+      if (changes.projectId && changes.projectId !== existingTask.projectId
+        && !(await enforceProjectCompany(req, res, String(changes.projectId), "Project not found"))) return;
+
+      const task = await applyTaskUpdate(req, existingTask, changes);
       if (!task) {
         return res.status(404).json({ error: "Task not found" });
       }
-
-      // Handle recurring tasks when transitioning to 'done'
-      const wasNotDone = existingTask.status !== 'done';
-      const nowDone = task.status === 'done';
-      
-      if (wasNotDone && nowDone && task.dueDate) {
-        // Operational Tasks (template-based): Create next week's instance
-        if (task.templateId) {
-          try {
-            await storage.createNextRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next recurring task:", err);
-          }
-        }
-        // Standard recurring tasks (isRecurring=true): Create next instance based on recurringType
-        else if (task.isRecurring && task.recurringType) {
-          try {
-            await storage.createNextStandardRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next standard recurring task:", err);
-          }
-        }
-      }
-
-      // Notify the task owner/assigner when it's newly completed by someone else.
-      if (wasNotDone && nowDone) {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await bestEffort("notifyTaskCompleted", task.id, () =>
-          notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName }));
-        fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
-      }
-
-      // Create notification when task is assigned to a different user
-      {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await bestEffort("notifyTaskAssignment", task.id, () =>
-          notifyTaskAssignment({
-            task,
-            previousTask: existingTask,
-            actorUserId: user.id,
-            companyId: user.companyId,
-            actorName,
-          }));
-      }
-
-      // Record auto-activity for meaningful field changes (best-effort).
-      await bestEffort("recordTaskActivity", task.id, () => recordTaskActivity(req, existingTask, task));
-
-      await bestEffort("emitTaskUpdated", task.id, () => emitTaskUpdated(user.companyId, task, user.id));
       res.json(task);
     } catch (error) {
       console.error("Error updating task:", error);
@@ -4304,58 +4359,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/tasks/:id/status", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
+      if (!user?.companyId) {
+        return res.status(401).json({ error: "Unauthorized - no company context" });
+      }
       const { status } = req.body;
-      if (!status || !["todo", "in-progress", "done"].includes(status)) {
+      if (!status || typeof status !== "string") {
         return res.status(400).json({ error: "Invalid status" });
       }
 
       // Get existing task to check previous status (also enforces company ownership)
       const existingTask = await getOwnedTask(req, res, req.params.id);
       if (!existingTask) return;
-      
-      const task = await storage.updateTaskStatus(req.params.id, status);
+
+      const task = await applyTaskUpdate(req, existingTask, { status });
       if (!task) {
         return res.status(404).json({ error: "Task not found" });
       }
-      
-      // Handle recurring tasks when transitioning to 'done'
-      const wasNotDone = existingTask?.status !== 'done';
-      const nowDone = status === 'done';
-      
-      if (wasNotDone && nowDone && task.dueDate) {
-        // Operational Tasks (template-based)
-        if (task.templateId) {
-          try {
-            await storage.createNextRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next recurring task:", err);
-          }
-        }
-        // Standard recurring tasks
-        else if (task.isRecurring && task.recurringType) {
-          try {
-            await storage.createNextStandardRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next standard recurring task:", err);
-          }
-        }
-      }
-
-      // Notify the task owner/assigner when it's newly completed by someone else.
-      if (wasNotDone && nowDone) {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await bestEffort("notifyTaskCompleted", task.id, () =>
-          notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName }));
-        fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
-      }
-
-      // Record auto-activity for the status change (best-effort).
-      await bestEffort("recordTaskActivity", task.id, () => recordTaskActivity(req, existingTask, task));
-
       res.json(task);
     } catch (error) {
+      console.error("Error updating task status:", error);
       res.status(500).json({ error: "Failed to update task status" });
     }
   });
@@ -4428,13 +4450,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
             case "changeStatus":
               if (!status) throw new Error("Status required");
               const existingBulkTask = await storage.getTask(taskId);
-              const updatedBulkTask = await storage.updateTask(taskId, { status });
-              if (existingBulkTask && updatedBulkTask) {
-                await recordTaskActivity(req, existingBulkTask, updatedBulkTask);
-                if (existingBulkTask.status !== "done" && updatedBulkTask.status === "done" && (updatedBulkTask as any).companyId === user.companyId) {
-                  fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: updatedBulkTask.id, taskTitle: updatedBulkTask.title, templateId: (updatedBulkTask as any).templateId ?? null, projectId: (updatedBulkTask as any).projectId ?? null, actor: actorFrom(user) });
-                }
-              }
+              if (!existingBulkTask) throw new Error("Task not found");
+              await applyTaskUpdate(req, existingBulkTask, { status });
               success++;
               break;
               

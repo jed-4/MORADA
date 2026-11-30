@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { type FieldCategoryWithOptions } from "@shared/schema";
 
@@ -6,8 +7,11 @@ export function useTaskStatusOptions() {
     queryKey: ["/api/field-categories"],
   });
   
-  const taskStatusCategory = fieldCategories.find(cat => cat.key === "task.status");
-  const statusOptions = taskStatusCategory?.options || [];
+  // Stable between renders: callbacks and memos downstream depend on it.
+  const statusOptions = useMemo(
+    () => fieldCategories.find(cat => cat.key === "task.status")?.options ?? [],
+    [fieldCategories],
+  );
   
   // Create lookup maps for easy access
   const statusMap = statusOptions.reduce((acc, option) => {

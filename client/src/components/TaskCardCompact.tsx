@@ -13,9 +13,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Calendar, Flag, Pencil, DollarSign, GripVertical, MoreHorizontal, Trash2, FolderKanban, ClipboardList } from "lucide-react";
 import { Task, type FieldCategoryWithOptions } from "@shared/schema";
-import { useToast } from "@/hooks/use-toast";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest } from "@/lib/queryClient";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { useQuery } from "@tanstack/react-query";
 import { useTimezone, formatInTimezone } from "@/hooks/useTimezone";
 import { getPriorityStyle, type PriorityStyle } from "@/lib/priorityConfig";
 
@@ -58,7 +57,6 @@ const getInitials = (name: string | null | undefined): string => {
 
 export default function TaskCardCompact({ task, onClick, isDragging = false, displaySettings, onDelete, showActions = false }: TaskCardCompactProps) {
   const [isHovered, setIsHovered] = useState(false);
-  const { toast } = useToast();
   const { effectiveTimezone } = useTimezone();
 
   // Fetch field categories to get completed status option
@@ -67,42 +65,12 @@ export default function TaskCardCompact({ task, onClick, isDragging = false, dis
   });
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
-  const completedOption = statusCategory?.options.find(opt => opt.isCompleted);
-  const defaultOption = statusCategory?.options.find(opt => opt.isDefault);
   const statusOption = statusCategory?.options.find(opt => opt.key === task.status);
 
-  const isCompleted = task.status === completedOption?.key;
+  const { isDone, setDone } = useTaskDone();
+  const isCompleted = isDone(task.status);
 
-  // Mutation to update task status
-  const updateTaskStatusMutation = useMutation({
-    mutationFn: async (newStatus: string) => {
-      return await apiRequest(`/api/tasks/${task.id}`, "PATCH", { status: newStatus });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Failed to update task",
-        description: error.message,
-        variant: "destructive",
-      });
-    }
-  });
-
-  const handleToggleComplete = (checked: boolean | string) => {
-    if (!completedOption) {
-      toast({
-        title: "No completed status configured",
-        description: "Please configure a completed status in field settings",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    const newStatus = checked ? completedOption.key : (defaultOption?.key || "todo");
-    updateTaskStatusMutation.mutate(newStatus);
-  };
+  const handleToggleComplete = (checked: boolean | string) => void setDone(task.id, !!checked);
 
   const statusTone = getTaskStatusTone(task.status, isCompleted);
   const priorityColor = getPriorityColor(task.priority);

@@ -36,6 +36,7 @@ import { CalendarView } from "@/components/SavedViews";
 import { CalendarViewBar, calendarSnapshotKey, lastViewStore } from "@/components/calendar/CalendarViewBar";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -148,7 +149,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
 
   // Fetch tasks for displayed user
   const { data: userTasks = [], isLoading: isLoadingTasks } = useQuery({
-    queryKey: ["/api/tasks", { assigneeId: displayedUserId }],
+    queryKey: ["/api/tasks", { assigneeId: displayedUserId, dated: true }],
     queryFn: async () => {
       const tasks = await apiRequest(
         `/api/tasks?assigneeId=${encodeURIComponent(displayedUserId!)}`,
@@ -226,26 +227,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
   // Get the completed status option for tasks
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusOptions.find(opt => opt.isCompleted);
-
-  // Task completion mutation
-  const toggleTaskCompleteMutation = useMutation({
-    mutationFn: async ({ taskId, isCompleted }: { taskId: string; isCompleted: boolean }) => {
-      const newStatus = isCompleted ? (completedOption?.key || "done") : "todo";
-      return await apiRequest(`/api/tasks/${taskId}`, "PATCH", { status: newStatus });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      toast({ title: "Task updated" });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Failed to update task",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
+  const { isDone, setDone } = useTaskDone();
 
   const deleteTaskMutation = useMutation({
     mutationFn: async (taskId: string) => {
@@ -259,7 +241,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
 
   // Handler for task completion from calendar
   const handleEventComplete = (eventId: string, isCompleted: boolean) => {
-    toggleTaskCompleteMutation.mutate({ taskId: eventId, isCompleted });
+    void setDone(eventId, isCompleted);
   };
 
   // Task reschedule mutation (for drag-and-drop)
@@ -570,7 +552,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
           projectColor: taskProjectColor,
           color: taskProjectColor,
           status: task.status,
-          isCompleted: task.status === "completed" || task.status === "done",
+          isCompleted: isDone(task.status),
           description: task.content,
           templateId: task.taskTemplateId,
           isModified: task.isModified,

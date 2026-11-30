@@ -4,6 +4,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { TaskTooltip } from "@/components/ui/task-tooltip";
 import { getPriorityStyle } from "@/lib/priorityConfig";
 import { cn } from "@/lib/utils";
+import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
+import { isTaskStatusDone, type TaskStatusOption } from "@shared/taskStatus";
 
 /**
  * One task row, shared by every task-bearing widget:
@@ -29,10 +31,11 @@ export interface TaskLike {
   checklist?: unknown;
 }
 
-export function isTaskDone(status: string | null | undefined): boolean {
-  // Task list filters treat "complete" as done too; without it here a task in
-  // that state was hidden from the list while never rendering struck through.
-  return status === "done" || status === "complete";
+export function isTaskDone(
+  status: string | null | undefined,
+  options?: readonly TaskStatusOption[] | null,
+): boolean {
+  return isTaskStatusDone(status, options);
 }
 
 /** Day-boundary comparison — a task due today is not overdue until tomorrow. */
@@ -109,7 +112,8 @@ export function TaskRow({
   compact = false,
   testIdPrefix = "task-row",
 }: TaskRowProps) {
-  const completed = isTaskDone(task.status);
+  const { statusOptions } = useTaskStatusOptions();
+  const completed = isTaskDone(task.status, statusOptions);
   const due = formatTaskDue(task.dueDate);
   const priorityColor = priorityDotColor(task.priority);
 
@@ -227,7 +231,8 @@ export function TaskCard({
   onClick,
   testIdPrefix = "task-card",
 }: TaskRowProps) {
-  const completed = isTaskDone(task.status);
+  const { statusOptions } = useTaskStatusOptions();
+  const completed = isTaskDone(task.status, statusOptions);
   const due = formatTaskDue(task.dueDate);
   const priorityColor = priorityDotColor(task.priority);
   const dueWash = due && !completed ? DUE_WASH[due.tone] : undefined;

@@ -67,6 +67,9 @@ import { type TaskView, type Task, type FieldCategoryWithOptions, type Project }
 import { apiRequest } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions } from "@/utils/taskFilters";
 import { useToast } from "@/hooks/use-toast";
+import { format } from "date-fns";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { TaskTitleCell } from "@/components/tasks/TaskTitleCell";
 import { type FilterState } from "@/components/FilterPanel";
 import { useTaskPriorityOptions } from "@/hooks/useTaskPriorityOptions";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
@@ -570,7 +573,7 @@ export default function BusinessTasks() {
   // Extract status options from field categories
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusCategory?.options.find(opt => opt.isCompleted);
+  const { isDone, setDone } = useTaskDone();
   const defaultOption = statusCategory?.options.find(opt => opt.isDefault);
 
   // Extract label options from field categories
@@ -609,19 +612,6 @@ export default function BusinessTasks() {
   });
 
   // Update task mutations
-  const updateTaskMutation = useMutation({
-    mutationFn: async ({ taskId, status }: { taskId: string; status: string }) => {
-      return await apiRequest(`/api/tasks/${taskId}`, "PATCH", { status });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      toast({
-        title: "Task updated",
-        description: "Task status has been updated successfully.",
-      });
-    },
-  });
-
   const rescheduleTaskMutation = useMutation({
     mutationFn: async ({ taskId, dueDate, startTime }: { taskId: string; dueDate: string; startTime?: string }) => {
       const payload: any = { dueDate };
@@ -707,7 +697,7 @@ export default function BusinessTasks() {
       .filter(task => task.dueDate)
       .map(task => {
         const project = projects.find(p => p.id === task.projectId);
-        const isCompleted = task.status === completedOption?.key;
+        const isCompleted = isDone(task.status);
         
         return {
           id: task.id,
@@ -727,13 +717,10 @@ export default function BusinessTasks() {
           resource: task,
         };
       });
-  }, [filteredTasks, projects, completedOption]);
+  }, [filteredTasks, projects, isDone]);
 
   const handleEventComplete = (eventId: string, completed: boolean) => {
-    const newStatus = completed 
-      ? (completedOption?.key || "done") 
-      : (defaultOption?.key || "todo");
-    updateTaskMutation.mutate({ taskId: eventId, status: newStatus });
+    void setDone(eventId, completed);
   };
 
   // The calendar hands back the full CalendarEvent["type"] union. This view only
@@ -743,7 +730,7 @@ export default function BusinessTasks() {
     if (eventType !== "task") return;
     const updatePayload: any = {
       taskId: eventId,
-      dueDate: new Date(newDate).toISOString().split('T')[0]
+      dueDate: format(newDate, "yyyy-MM-dd")
     };
 
     if (newTime) {
@@ -783,9 +770,7 @@ export default function BusinessTasks() {
       header: "Title",
       accessorFn: (t) => t.title || "",
       cell: ({ row }) => (
-        <span className="text-xs font-medium" data-testid={`cell-title-${row.original.id}`}>
-          {row.original.title}
-        </span>
+        <TaskTitleCell task={row.original} isDone={isDone} setDone={setDone} />
       ),
       size: 280,
       meta: { defaultWidth: 280, headerLabel: "Title" } satisfies DataTableColumnMeta,
