@@ -64,6 +64,8 @@ import type { User, Task, Project, FieldCategoryWithOptions, TaskView, Company }
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { updateTaskLists } from "@/lib/taskSaver";
 import { type FilterState, type DueDatePreset } from "@/components/FilterPanel";
 import { useTaskPriorityOptions } from "@/hooks/useTaskPriorityOptions";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
@@ -262,8 +264,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusCategory?.options?.find(opt => opt.isCompleted);
-  const defaultOption = statusCategory?.options?.find(opt => opt.isDefault);
+  const { isDone, setDone } = useTaskDone();
 
   const projectMap = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects]);
 
@@ -439,7 +440,6 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
         title,
         content: title,
         scope: "personal",
-        taskContextType: "business",
         status: "todo",
         assigneeId: user.id,
       });
@@ -463,21 +463,11 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
     // Optimistically drop the task from every task list so it disappears
     // immediately instead of after the server round-trip.
     onMutate: async (taskId: string) => {
-      await queryClient.cancelQueries({ queryKey: ["/api/tasks"], exact: false });
-      const previousData = queryClient
-        .getQueriesData<Task[]>({ queryKey: ["/api/tasks"] })
-        .map(([key, data]) => ({ key, data }));
-      queryClient.setQueriesData<Task[]>({ queryKey: ["/api/tasks"] }, (old) =>
-        old ? old.filter((task) => task.id !== taskId) : old
-      );
-      return { previousData };
+      const undo = await updateTaskLists((tasks) => tasks.filter((task) => task.id !== taskId));
+      return { undo };
     },
     onError: (_error, _taskId, context: any) => {
-      if (context?.previousData) {
-        context.previousData.forEach(({ key, data }: { key: any; data: any }) => {
-          queryClient.setQueryData(key, data);
-        });
-      }
+      context?.undo?.();
       toast({ title: "Failed to delete task", variant: "destructive" });
     },
     onSuccess: () => {
@@ -637,16 +627,6 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
     return sortedGroups;
   }, [tasksWithProjects, groupBy, fieldCategories]);
 
-  const updateTaskMutation = useMutation({
-    mutationFn: async ({ taskId, status }: { taskId: string; status: string }) => {
-      return await apiRequest(`/api/tasks/${taskId}`, "PATCH", { status });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks", { assigneeId: user.id }] });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-    },
-  });
-
   const rescheduleTaskMutation = useMutation({
     mutationFn: async ({ taskId, dueDate, startTime }: { taskId: string; dueDate: string; startTime?: string }) => {
       const payload: any = { dueDate };
@@ -675,7 +655,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
       .filter(task => task.dueDate)
       .map(task => {
         const project = task.projectId ? projectMap.get(task.projectId) : null;
-        const isCompleted = task.status === completedOption?.key;
+        const isCompleted = isDone(task.status);
         
         return {
           id: task.id,
@@ -695,11 +675,10 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
           resource: task,
         };
       });
-  }, [filteredTasks, projectMap, completedOption]);
+  }, [filteredTasks, projectMap, isDone]);
 
   const handleEventComplete = (eventId: string, completed: boolean) => {
-    const newStatus = completed ? (completedOption?.key || "done") : (defaultOption?.key || "todo");
-    updateTaskMutation.mutate({ taskId: eventId, status: newStatus });
+    void setDone(eventId, completed);
   };
 
   // The calendar hands back the full CalendarEvent["type"] union. This view only
@@ -709,7 +688,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
     if (eventType !== "task") return;
     const updatePayload: any = {
       taskId: eventId,
-      dueDate: new Date(newDate).toISOString().split('T')[0]
+      dueDate: format(newDate, "yyyy-MM-dd")
     };
     if (newTime) updatePayload.startTime = newTime;
     rescheduleTaskMutation.mutate(updatePayload);

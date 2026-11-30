@@ -36,6 +36,7 @@ import { CalendarView } from "@/components/SavedViews";
 import { CalendarViewBar, calendarSnapshotKey, lastViewStore } from "@/components/calendar/CalendarViewBar";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { completedTaskStatus } from "@shared/taskStatus";
 import { useAuth } from "@/hooks/use-auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -232,7 +233,6 @@ export default function BusinessCalendar() {
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusCategory?.options.find(opt => opt.isCompleted);
   const defaultOption = statusCategory?.options.find(opt => opt.isDefault);
 
   // Create default view on first load
@@ -283,13 +283,13 @@ export default function BusinessCalendar() {
         schedules,
         projects,
         users,
-        completedStatusKey: completedOption?.key,
+        completedStatusKey: completedTaskStatus(statusOptions),
         filters,
         viewAsUserId: selectedViewUserId,
         showParentItems,
         showChildItems,
       }),
-    [allTasks, allScheduleItems, schedules, projects, users, completedOption, filters, selectedViewUserId, showParentItems, showChildItems],
+    [allTasks, allScheduleItems, schedules, projects, users, statusOptions, filters, selectedViewUserId, showParentItems, showChildItems],
   );
 
   // Optional layers — off unless switched on, so the default calendar is unchanged
