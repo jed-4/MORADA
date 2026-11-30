@@ -18973,7 +18973,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return { side: "team", via: "app", id: approver.id, name: approver.name };
   }
 
-  async function ownedSelection(req: any, res: any, id: string) {
+  async function getOwnedSelection(req: any, res: any, id: string) {
     const selection = await storage.getSelection(id);
     if (!selection) { res.status(404).json({ error: "Selection not found" }); return null; }
     if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return null;
@@ -19074,10 +19074,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Draft → open (the client can now see it), and back while nobody has signed.
-  async function moveDraft(req: any, res: any, decide: typeof openSelection) {
+  async function moveDraft(req: any, res: any, selection: any, decide: typeof openSelection) {
     try {
-      const selection = await ownedSelection(req, res, req.params.id);
-      if (!selection) return;
       const who = await resolveApprover(req);
       const outcome = await applySignoff({
         selectionId: selection.id,
@@ -19095,15 +19093,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to update selection" });
     }
   }
-  app.post("/api/selections/:id/open", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"),
-    (req, res) => moveDraft(req, res, openSelection));
-  app.post("/api/selections/:id/return-to-draft", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"),
-    (req, res) => moveDraft(req, res, returnToDraft));
+  app.post("/api/selections/:id/open", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res, next) => {
+    try {
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (selection) await moveDraft(req, res, selection, openSelection);
+    } catch (error) { next(error); }
+  });
+  app.post("/api/selections/:id/return-to-draft", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res, next) => {
+    try {
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (selection) await moveDraft(req, res, selection, returnToDraft);
+    } catch (error) { next(error); }
+  });
 
   // Permanent history. Prices only for those who may see them.
   app.get("/api/selections/:id/history", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      const selection = await ownedSelection(req, res, req.params.id);
+      const selection = await getOwnedSelection(req, res, req.params.id);
       if (!selection) return;
       const viewer = await resolveSelectionViewer(req);
       if (!viewer.canSeePending) return res.status(403).json({ error: "You don't have permission to see this." });
@@ -19125,7 +19131,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const actor = await requireSelectionApprover(req, res);
       if (!actor) return;
-      const selection = await ownedSelection(req, res, req.params.id);
+      const selection = await getOwnedSelection(req, res, req.params.id);
       if (!selection) return;
       if (!selection.changeRequestedAt) return res.status(409).json({ error: "There's no change request to accept." });
       await undoSelectionApproval(req, res, selection, actor, `Change requested by the client: ${selection.changeRequestReason}`);
@@ -19139,7 +19145,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const actor = await requireSelectionApprover(req, res);
       if (!actor) return;
-      const selection = await ownedSelection(req, res, req.params.id);
+      const selection = await getOwnedSelection(req, res, req.params.id);
       if (!selection) return;
       const outcome = await declineChange(selection.id, actor, req.body?.reason);
       if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
@@ -22900,6 +22906,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   app.post("/api/portal/selections/:token/request-change", async (req, res) => {
+    // No session, so no companyId to scope by: the emailed token is the
+    // credential and names exactly one selection.
     try {
       const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
