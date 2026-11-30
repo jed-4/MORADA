@@ -14,8 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { resolveStatusChip } from "@/lib/statusChip";
 import { useTaskDone } from "@/hooks/useTaskDone";
-import { saveTask, useTaskSaving } from "@/lib/taskSaver";
-import { statusAfterChecklistChange } from "@shared/taskStatus";
+import { saveChecklist, useTaskSaving } from "@/lib/taskSaver";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -239,8 +238,7 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
     checklistRef.current = next;
     setChecklistItems(next);
     const current = queryClient.getQueryData<Task>(["/api/tasks", effectiveTaskId]) ?? taskDetails;
-    const status = statusAfterChecklistChange(previous, next, current.status, statusOptions);
-    saveTask(effectiveTaskId, status ? { checklist: next, status } : { checklist: next }).catch((error: any) => {
+    saveChecklist(effectiveTaskId, previous, next, current.status, statusOptions).saved.catch((error: any) => {
       toast({ title: "Failed to update checklist", description: error?.message, variant: "destructive" });
     });
   };

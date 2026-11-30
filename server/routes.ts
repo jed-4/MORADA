@@ -442,7 +442,9 @@ import { ensureCompanyReferralCode, getCompanyIdByReferralCode, getReferralStats
 import multer from "multer";
 import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
-import { isTaskStatusDone, normaliseTaskStatus, statusAfterChecklistChange, type TaskStatusOption } from "@shared/taskStatus";
+import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
+import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
+import { saveChecklistChange } from "./services/taskChecklist";
 import { initializeSocketManager, emitTaskCreated, emitTaskUpdated, emitTaskDeleted, emitNotification, emitReactionUpdated, emitMessagesRead, getIO, getConnectedUserIdsForCompany } from "./socketManager";
 import { dispatchChatMessageNotifications } from "./utils/chatNotifications";
 import { fireWorkflowEvent, fireProjectChangeWorkflows, runWorkflowManually, actorFrom, normaliseWorkflow } from "./services/workflowEngine";
@@ -3051,6 +3053,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // use storage to perform CRUD operations on the storage interface
   // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
 
+  // Tasks live in the notes table, so a note route given a task's id reaches it.
+  const isHiddenTask = (req: Request, note: any): boolean =>
+    note?.type === "task" && !canSeeTask(req.user as any, note);
+
   // Notes API Routes
   app.get("/api/notes", async (req, res) => {
     try {
@@ -3098,7 +3104,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenTask(req, note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       res.json(note);
@@ -3185,7 +3191,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Verify the note belongs to the user's company before updating
       const currentNote = await storage.getNote(req.params.id, companyId);
-      if (!currentNote) {
+      if (!currentNote || isHiddenTask(req, currentNote)) {
         return res.status(404).json({ error: "Note not found" });
       }
 
@@ -3236,7 +3242,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company before deleting
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenTask(req, note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3262,7 +3268,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenTask(req, note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3289,7 +3295,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenTask(req, note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3976,20 +3982,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Filter private tasks: only show if user is assigned or is admin
       if (user?.id) {
         const userId = String(user.id);
-        const isAdmin = user.roleName?.toLowerCase()?.includes('admin') || 
-                        user.roleName?.toLowerCase()?.includes('owner') ||
-                        user.roleName?.toLowerCase()?.includes('general manager');
-        
-        tasks = tasks.filter((task: any) => {
-          // Not private - show to everyone
-          if (!task.isPrivate) return true;
-          // Admin sees all
-          if (isAdmin) return true;
-          // Check if user is assigned
-          const assigneeIds = task.assigneeIds || [];
-          return assigneeIds.includes(userId) || task.assigneeId === userId;
-        });
-        
+        const isAdmin = isTaskAdmin(user);
+        tasks = tasks.filter((task: any) => canSeeTask(user, task));
+
         if (!isAdmin) {
           const userAccess = await storage.getUserProjectAccess(userId);
           const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
@@ -4216,6 +4211,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  /** The status an un-ticked task goes back to: the one it was done from. */
+  async function statusBeforeDone(task: any, options: TaskStatusOption[]): Promise<string> {
+    try {
+      const history = await storage.getTaskActivity(task.id);
+      const completed = history
+        .filter((entry) => entry.eventType === "status" && entry.newValue === task.status)
+        .pop();
+      const previous = completed?.previousValue;
+      const stillAnOption = options.length === 0 || options.some((o) => o.key === previous);
+      if (previous && stillAnOption && !isTaskStatusDone(previous, options)) return previous;
+    } catch (err) {
+      console.error(`[tasks] Couldn't read the history of task ${task.id}:`, err);
+    }
+    return openTaskStatus(options);
+  }
+
   /**
    * Saves a change to a task and does everything that follows from it. Every
    * route that changes an existing task goes through here, so ticking one on a
@@ -4223,21 +4234,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   async function applyTaskUpdate(
     req: any,
-    existingTask: any,
+    storedTask: any,
     changes: Record<string, any>,
+    intent: { reopen?: boolean; checklistBase?: TaskChecklistItem[] } = {},
   ): Promise<any | undefined> {
     const user = req.user as any;
     const data: Record<string, any> = { ...changes };
-    const touchesStatus = typeof data.status === "string" || Array.isArray(data.checklist);
+    let existingTask = storedTask;
+    const touchesStatus =
+      typeof data.status === "string" || Array.isArray(data.checklist) || !!intent.reopen;
     const options = touchesStatus ? await taskStatusOptions(user.companyId) : [];
 
-    if (typeof data.status === "string") {
+    // Told what the person started from, only their change is applied; without
+    // it (phones) the list they sent replaces the stored one, as before.
+    if (Array.isArray(data.checklist) && intent.checklistBase) {
+      const { before, after } = await saveChecklistChange(existingTask.id, intent.checklistBase, data.checklist);
+      existingTask = { ...existingTask, checklist: before };
+      data.checklist = after;
+    }
+
+    if (intent.reopen) {
+      if (isTaskStatusDone(existingTask.status, options)) {
+        data.status = await statusBeforeDone(existingTask, options);
+      } else {
+        delete data.status;
+      }
+    } else if (typeof data.status === "string") {
       data.status = normaliseTaskStatus(data.status, options);
     } else if (Array.isArray(data.checklist)) {
       const implied = statusAfterChecklistChange(
         existingTask.checklist as any[], data.checklist, existingTask.status, options);
-      if (implied) data.status = implied;
+      if (implied) {
+        data.status = isTaskStatusDone(implied, options)
+          ? implied
+          : await statusBeforeDone(existingTask, options);
+      }
     }
+    // Already stored, under the lock. Writing it again here would undo a change
+    // that landed in between.
+    if (intent.checklistBase) delete data.checklist;
 
     const wasDone = touchesStatus && isTaskStatusDone(existingTask.status, options);
     const nowDone = touchesStatus && isTaskStatusDone(data.status ?? existingTask.status, options);
@@ -4284,7 +4319,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             storage.createNextRecurringTask(task, user.companyId));
         } else if (task.isRecurring && task.recurringType) {
           await bestEffort("createNextStandardRecurringTask", task.id, () =>
-            storage.createNextStandardRecurringTask(task, user.companyId));
+            storage.createNextStandardRecurringTask(task, user.companyId, openTaskStatus(options)));
         }
       }
       // Notify the task owner/assigner when it's newly completed by someone else.
@@ -4345,7 +4380,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (changes.projectId && changes.projectId !== existingTask.projectId
         && !(await enforceProjectCompany(req, res, String(changes.projectId), "Project not found"))) return;
 
-      const task = await applyTaskUpdate(req, existingTask, changes);
+      const task = await applyTaskUpdate(req, existingTask, changes, {
+        reopen: body.reopen === true,
+        checklistBase: Array.isArray(body.checklistBase) ? body.checklistBase : undefined,
+      });
       if (!task) {
         return res.status(404).json({ error: "Task not found" });
       }
@@ -8267,6 +8305,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!task) { res.status(404).json({ error: notFound }); return null; }
     const companyId = req.user?.companyId;
     if (!companyId || (task as any).companyId !== companyId) {
+      res.status(404).json({ error: notFound }); return null;
+    }
+    // A private task is hidden from lists; knowing its id must not open it,
+    // its comments or its edits either.
+    if (!canSeeTask(req.user, task as any)) {
       res.status(404).json({ error: notFound }); return null;
     }
     return task;
@@ -47495,7 +47538,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Gather project data
       const [project, tasks, rfis, rfqs, estimates] = await Promise.all([
         storage.getProject(projectId),
-        storage.getTasks(projectId),
+        storage.getTasks(projectId).then((rows) => rows.filter((t: any) => canSeeTask(user, t))),
         storage.getRFIs(user.companyId, projectId),
         storage.getRFQs(user.companyId, projectId),
         storage.getEstimates(projectId),

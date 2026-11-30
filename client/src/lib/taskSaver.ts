@@ -2,6 +2,16 @@ import { useSyncExternalStore } from "react";
 import type { Query } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import type { Task } from "@shared/schema";
+import {
+  completedTaskStatus,
+  isTaskStatusDone,
+  openTaskStatus,
+  statusAfterChecklistChange,
+  type TaskChecklistItem,
+  type TaskStatusOption,
+} from "@shared/taskStatus";
+
+type StatusOptions = readonly TaskStatusOption[] | null | undefined;
 
 /**
  * The one way a task edit reaches the server.
@@ -23,6 +33,8 @@ const TASKS = "/api/tasks";
 interface Entry {
   inFlight: boolean;
   pending: TaskPatch | null;
+  /** What the screen shows for `pending`, where that differs from what's sent. */
+  pendingShown: TaskPatch | null;
   waiting: { resolve: (t: any) => void; reject: (e: unknown) => void }[];
   /** Each cache's copy of the task before the first unsent edit. */
   before: Map<string, { key: readonly unknown[]; task: any }>;
@@ -72,11 +84,12 @@ async function run(taskId: string, entry: Entry) {
     const patch = entry.pending;
     const waiting = entry.waiting;
     entry.pending = null;
+    entry.pendingShown = null;
     entry.waiting = [];
     try {
       const saved = await apiRequest(`${TASKS}/${taskId}`, "PATCH", patch);
       // Server truth, with anything typed since laid back over the top.
-      const newer = entry.pending as TaskPatch | null;
+      const newer = entry.pendingShown as TaskPatch | null;
       entry.before.clear();
       mapTask(taskId, (t, key) => {
         const stored = { ...t, ...saved };
@@ -91,6 +104,7 @@ async function run(taskId: string, entry: Entry) {
       const { before } = entry;
       mapTask(taskId, (t, key) => before.get(JSON.stringify(key))?.task ?? t);
       entry.pending = null;
+      entry.pendingShown = null;
       const stacked = entry.waiting;
       entry.waiting = [];
       entry.before.clear();
@@ -102,10 +116,31 @@ async function run(taskId: string, entry: Entry) {
   void invalidateTasks();
 }
 
-export function saveTask(taskId: string, patch: TaskPatch): Promise<Task> {
+/** Folds a later edit into one still waiting to be sent. */
+function mergePatch(earlier: TaskPatch | null, later: TaskPatch, laterShown: TaskPatch): TaskPatch {
+  if (!earlier) return later;
+  const merged: TaskPatch = { ...earlier, ...later };
+  // The server compares against where this person STARTED.
+  if (earlier.checklistBase && later.checklistBase) merged.checklistBase = earlier.checklistBase;
+  // Whichever said something about the status last is the one that counts.
+  if ("status" in later) delete merged.reopen;
+  else if (later.reopen) delete merged.status;
+  else if ("status" in laterShown) {
+    // A checklist change that implies a status: the server works it out.
+    delete merged.status;
+    delete merged.reopen;
+  }
+  return merged;
+}
+
+/**
+ * @param shown What the screen should show meanwhile, when that isn't simply
+ *   `patch` — `reopen`, for one, is an instruction rather than a field.
+ */
+export function saveTask(taskId: string, patch: TaskPatch, shown: TaskPatch = patch): Promise<Task> {
   let entry = entries.get(taskId);
   if (!entry) {
-    entry = { inFlight: false, pending: null, waiting: [], before: new Map() };
+    entry = { inFlight: false, pending: null, pendingShown: null, waiting: [], before: new Map() };
     entries.set(taskId, entry);
   }
   const e = entry;
@@ -115,16 +150,67 @@ export function saveTask(taskId: string, patch: TaskPatch): Promise<Task> {
   mapTask(taskId, (t, key) => {
     const id = JSON.stringify(key);
     if (!e.before.has(id)) e.before.set(id, { key, task: t });
-    return { ...t, ...patch };
+    return { ...t, ...shown };
   });
 
   const promise = new Promise<Task>((resolve, reject) => {
-    e.pending = { ...(e.pending ?? {}), ...patch };
+    e.pending = mergePatch(e.pending, patch, shown);
+    e.pendingShown = { ...(e.pendingShown ?? {}), ...shown };
     e.waiting.push({ resolve, reject });
   });
   if (!e.inFlight) void run(taskId, e);
   notify();
   return promise;
+}
+
+/** Statuses tasks were ticked off from, to show straight away on an un-tick. */
+const openBefore = new Map<string, string>();
+
+const cachedStatus = (taskId: string): string | undefined => {
+  for (const query of taskQueries()) {
+    const data: any = query.state.data;
+    const task = Array.isArray(data) ? data.find((t) => t?.id === taskId) : data?.id === taskId ? data : undefined;
+    if (task?.status) return task.status;
+  }
+  return undefined;
+};
+
+/** Note the status a task is about to be completed from. */
+export function rememberOpenStatus(taskId: string, status: string | null | undefined, options: StatusOptions) {
+  if (status && !isTaskStatusDone(status, options)) openBefore.set(taskId, status);
+}
+
+/** What an un-ticked task will most likely go back to. The server decides. */
+export const likelyOpenStatus = (taskId: string, options: StatusOptions) =>
+  openBefore.get(taskId) ?? openTaskStatus(options);
+
+/** Tick a task off, or put it back to how it was before it was. */
+export function setTaskDone(taskId: string, done: boolean, options: StatusOptions): Promise<Task> {
+  if (done) {
+    rememberOpenStatus(taskId, cachedStatus(taskId), options);
+    return saveTask(taskId, { status: completedTaskStatus(options) });
+  }
+  return saveTask(taskId, { reopen: true }, { status: likelyOpenStatus(taskId, options) });
+}
+
+/** A checklist edit: sent as a change, so it adds to anyone else's. */
+export function saveChecklist(
+  taskId: string,
+  previous: TaskChecklistItem[],
+  next: TaskChecklistItem[],
+  status: string | null | undefined,
+  options: StatusOptions,
+): { saved: Promise<Task>; status: string | null } {
+  const implied = statusAfterChecklistChange(previous, next, status, options);
+  let shownStatus = implied;
+  if (implied && isTaskStatusDone(implied, options)) rememberOpenStatus(taskId, status, options);
+  else if (implied) shownStatus = likelyOpenStatus(taskId, options);
+  const saved = saveTask(
+    taskId,
+    { checklist: next, checklistBase: previous },
+    shownStatus ? { checklist: next, status: shownStatus } : { checklist: next },
+  );
+  return { saved, status: shownStatus };
 }
 
 export const isTaskSaving = (taskId: string | undefined) => !!taskId && entries.has(taskId);
