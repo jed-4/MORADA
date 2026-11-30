@@ -88,6 +88,8 @@ export const dbLookups: ClientObjectLookups = {
         .where(
           and(
             inArray(schema.selections.projectId, projectIds),
+            // A client never sees a draft selection, so neither its files.
+            ne(schema.selections.status, "draft"),
             eq(schema.selectionOptions.visibleToClient, true),
             columnEndsWith(schema.optionAttachments.filePath, tail),
           ),

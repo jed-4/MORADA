@@ -79,7 +79,9 @@ export function ClientOptionDialog({
             {approved ? (
               <ClientStatus label="Confirmed" tone="done" />
             ) : picked ? (
-              <ClientStatus label="Your choice" tone="info" />
+              <ClientStatus label="You approved this" tone="info" />
+            ) : option.builderApproved ? (
+              <ClientStatus label="Approved by your builder" tone="waiting" />
             ) : null}
           </DialogTitle>
           {(option.brand || option.sku) && (
@@ -192,11 +194,15 @@ export function ClientOptionDialog({
               data-testid="button-choose-in-dialog"
             >
               {choosing && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              {/* Not "Approve": the builder confirms a client's pick, so a
-                  client approving would promise something the flow doesn't do.
-                  This says what the button actually does. */}
-              {picked ? <><Check className="h-4 w-4 mr-2" />Selected — your builder has been told</> : "Select this option"}
+              {picked ? <><Check className="h-4 w-4 mr-2" />Approved — your builder has been told</> : "Approve this option"}
             </Button>
+          )}
+          {canChoose && !approved && !picked && (
+            <p className="text-xs text-muted-foreground text-center">
+              {option.builderApproved
+                ? "Your builder has approved this too, so approving it locks it in."
+                : "Once you approve, you'll need to ask your builder to change it."}
+            </p>
           )}
         </div>
       </DialogContent>

@@ -22,7 +22,7 @@ import { haptic } from '../../lib/haptics';
 import { timeAgo } from '../../lib/format';
 import { useTheme, fontSize, fontWeight, radius } from '../../theme';
 import { firstImage, formatMoney, type SelectionOption } from '../../lib/selections';
-import { PORTAL_KEYS, canClientChoose, formatDay, selectionStatus } from '../../lib/clientPortal';
+import { PORTAL_KEYS, canClientAskForChange, canClientChoose, formatDay, selectionStatus } from '../../lib/clientPortal';
 import CroppedImage from '../../components/selections/CroppedImage';
 import { PressableScale } from '../../components/ui/PressableScale';
 import { readableFrame } from '../../components/ui/ReadableColumn';
@@ -35,15 +35,15 @@ import type { ClientSelectionRow } from './ClientSelectionsScreen';
 /**
  * One selection, for a client deciding — the phone twin of the web portal's
  * ClientSelectionDetail. Open an option to see every photo and the specs, and
- * choose it there. A pick is a pick, not an approval: the builder confirms it.
+ * approve it there. It takes the client and the builder approving the same one.
  *
  * Choosing, suggesting and commenting go through the session routes the web
  * portal uses (…/client-select, …/client-options, …/client-comments), which
- * share the emailed link's guards — locked once confirmed, clientCanChange,
+ * share the emailed link's guards — locked once the client approves,
  * the decision log and the builder's notification.
  */
 
-type ClientOption = SelectionOption & { clientSuggested?: boolean | null; suggestedBy?: string | null };
+type ClientOption = SelectionOption & { builderApproved?: boolean; clientSuggested?: boolean | null; suggestedBy?: string | null };
 
 interface SelectionComment {
   id: string;
@@ -76,6 +76,9 @@ export default function ClientSelectionDetailScreen() {
   const [suggesting, setSuggesting] = useState(false);
   const [draft, setDraft] = useState('');
   const [posting, setPosting] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [changeReason, setChangeReason] = useState('');
+  const [asking, setAsking] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -108,6 +111,7 @@ export default function ClientSelectionDetailScreen() {
   const merged = useMemo(() => (selection ? { ...selection, options } : null), [selection, options]);
   const status = merged ? selectionStatus(merged) : null;
   const confirmed = options.find((o) => o.approvedAt);
+  const builderPick = options.find((o) => o.builderApproved);
   const chosen = confirmed ?? options.find((o) => o.isSelectedByClient);
   const showMoney = options.some((o) => o.totalCost != null);
   const allowanceCents = showMoney ? selection?.allowance ?? null : null;
@@ -121,11 +125,26 @@ export default function ClientSelectionDetailScreen() {
       haptic.success();
       setOpenOptionId(null);
       await load();
-      Alert.alert('Choice sent', 'Your builder has been notified. They will confirm it with you.');
+      Alert.alert('Approved', 'Your builder has been notified.');
     } catch (err: any) {
       Alert.alert("We couldn't save that", err?.message || 'Please try again, or contact your builder.');
     } finally {
       setChoosing(false);
+    }
+  };
+
+  const askForChange = async () => {
+    setAsking(true);
+    try {
+      await apiRequest(`/api/selections/${selectionId}/request-change`, 'POST', { reason: changeReason.trim() });
+      haptic.success();
+      setChangeOpen(false);
+      setChangeReason('');
+      await load();
+    } catch (err: any) {
+      Alert.alert("We couldn't send that", err?.message || 'Please try again.');
+    } finally {
+      setAsking(false);
     }
   };
 
@@ -202,7 +221,9 @@ export default function ClientSelectionDetailScreen() {
 
           {canChoose && options.length > 0 && (
             <Text style={[styles.hint, { color: theme.textSecondary }]}>
-              Open an option to see the photos and details, then choose the one you'd like.
+              {builderPick
+                ? `Your builder has approved “${builderPick.name}”. Open it to approve it too, or approve a different option.`
+                : "Open an option to see the photos and details, then approve the one you'd like."}
             </Text>
           )}
 
@@ -216,6 +237,47 @@ export default function ClientSelectionDetailScreen() {
                 Seen something you'd prefer? <Text style={{ color: theme.primary, fontWeight: fontWeight.semibold }}>Suggest an option</Text>
               </Text>
             </Pressable>
+          )}
+
+          {canChoosePerm && !!merged && canClientAskForChange(merged) && (
+            <ClientCard style={styles.comments}>
+              <Text style={{ color: theme.textSecondary, fontSize: fontSize.sm }}>
+                {merged.changeRequestedAt
+                  ? "You've asked for a change. Your builder will get back to you."
+                  : confirmed ? 'This is locked in.' : "You've approved an option. Your builder needs to approve it too."}
+              </Text>
+              {!!merged.changeDeclinedReason && (
+                <Text style={{ color: theme.textPrimary, fontSize: fontSize.sm }}>
+                  Your builder declined your last change request: {merged.changeDeclinedReason}
+                </Text>
+              )}
+              {!merged.changeRequestedAt && !changeOpen && (
+                <Pressable onPress={() => setChangeOpen(true)} hitSlop={8}>
+                  <Text style={{ color: theme.primary, fontSize: fontSize.sm, fontWeight: fontWeight.semibold }}>Request a change</Text>
+                </Pressable>
+              )}
+              {changeOpen && (
+                <View style={[styles.composer, { borderColor: theme.border, backgroundColor: theme.background }]}>
+                  <TextInput
+                    value={changeReason}
+                    onChangeText={setChangeReason}
+                    placeholder="What would you like to change?"
+                    placeholderTextColor={theme.textMuted}
+                    multiline
+                    autoFocus
+                    style={[styles.composerInput, { color: theme.textPrimary }]}
+                  />
+                  <Pressable
+                    onPress={askForChange}
+                    disabled={!changeReason.trim() || asking}
+                    accessibilityLabel="Send change request"
+                    style={[styles.send, { backgroundColor: changeReason.trim() ? theme.primary : theme.border }]}
+                  >
+                    {asking ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="arrow-up" size={18} color="#FFFFFF" />}
+                  </Pressable>
+                </View>
+              )}
+            </ClientCard>
           )}
 
           <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
@@ -251,7 +313,9 @@ export default function ClientSelectionDetailScreen() {
                           {option.approvedAt ? (
                             <ClientStatusPill label="Confirmed" tone="done" />
                           ) : option.isSelectedByClient ? (
-                            <ClientStatusPill label="Your choice" tone="info" />
+                            <ClientStatusPill label="You approved this" tone="info" />
+                          ) : option.builderApproved ? (
+                            <ClientStatusPill label="Approved by your builder" tone="waiting" />
                           ) : null}
                           {option.clientSuggested && (
                             <ClientStatusPill label={option.suggestedBy ? `Suggested by ${option.suggestedBy}` : 'Suggested'} tone="waiting" />

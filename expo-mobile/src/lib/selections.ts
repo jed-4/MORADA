@@ -65,15 +65,19 @@ export interface Selection {
    * yet, so the row arrived as a name and nothing else.
    */
   restricted?: boolean;
+  /** Which option each side has approved. */
+  clientSignedOptionId?: string | null;
+  teamSignedOptionId?: string | null;
+  changeRequestedAt?: string | null;
 }
 
-export type SelectionState = 'approved' | 'ordered' | 'received' | 'awaiting' | 'open';
+export type SelectionState =
+  | 'approved' | 'ordered' | 'received' | 'awaiting' | 'open' | 'draft' | 'pending_client' | 'pending_builder';
 
 /**
- * What the row says. `approved` is the gate that matters on site — approval is
- * permission-driven (a client with projects.selections:approve approves their
- * own choice), so an approved option is one that's locked in and safe to
- * order against.
+ * What the row says. `approved` is the gate that matters on site: the client
+ * and the team have both approved the same option, so it's locked in and safe
+ * to order against.
  */
 export function getSelectionState(selection: Selection): SelectionState {
   if (selection.restricted) return 'awaiting';
@@ -82,6 +86,7 @@ export function getSelectionState(selection: Selection): SelectionState {
   if (status === 'ordered') return 'ordered';
   const options = selection.options ?? [];
   if (options.some((o) => o.approvedAt)) return 'approved';
+  if (status === 'draft' || status === 'pending_client' || status === 'pending_builder') return status;
   if (options.some((o) => o.isSelectedByClient)) return 'awaiting';
   return 'open';
 }
@@ -92,6 +97,9 @@ export const STATE_LABEL: Record<SelectionState, string> = {
   received: 'Received',
   awaiting: 'Not approved',
   open: 'Not selected',
+  draft: 'Draft',
+  pending_client: 'Pending client',
+  pending_builder: 'Pending builder',
 };
 
 /** True once there is a product to build to. */

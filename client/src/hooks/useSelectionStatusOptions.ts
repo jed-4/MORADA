@@ -23,14 +23,32 @@ const defaultStatuses: Record<string, SelectionStatusOption> = {
     bgClass: "bg-muted",
     textClass: "text-secondary"
   },
-  pending: {
-    key: "pending",
+  open: {
+    key: "open",
     name: "Open",
     color: "#3B82F6",
     icon: Eye,
     description: "Selection is open for client to view and choose",
     bgClass: "bg-blue-100 dark:bg-blue-900/30",
     textClass: "text-status-info dark:text-blue-400"
+  },
+  pending_client: {
+    key: "pending_client",
+    name: "Pending client",
+    color: "#3B82F6",
+    icon: Eye,
+    description: "Waiting for the client to approve",
+    bgClass: "bg-status-info-bg",
+    textClass: "text-status-info"
+  },
+  pending_builder: {
+    key: "pending_builder",
+    name: "Pending builder",
+    color: "#D5B772",
+    icon: Eye,
+    description: "The client has approved; waiting for the team",
+    bgClass: "bg-status-warning-bg",
+    textClass: "text-status-warning"
   },
   approved: {
     key: "approved",

@@ -180,6 +180,8 @@ export interface ClientSelection {
   name: string;
   status: string;
   deadline?: string | null;
+  changeRequestedAt?: string | null;
+  /** For a client, `isSelectedByClient` means the option THEY approved. */
   options?: Array<{ approvedAt?: string | null; isSelectedByClient?: boolean | null }>;
 }
 
@@ -239,14 +241,17 @@ export function buildSelectionGallery<T extends ClientSelection & { room?: strin
 }
 
 /**
- * Whether the client can still pick: nothing confirmed by the builder, and
- * the builder hasn't switched "client can change" off. The server enforces
- * the same (isSelectionLockedForClient) and refuses otherwise.
+ * Whether the client can still approve an option: they haven't approved one
+ * yet and nothing is confirmed. After that they ask for a change. The server
+ * enforces the same (shared/selectionSignoff.ts).
  */
-export function canClientChoose(
-  s: ClientSelection & { clientCanChange?: boolean | null },
-): boolean {
-  return selectionStatus(s).tone !== 'done' && s.clientCanChange !== false;
+export function canClientChoose(s: ClientSelection): boolean {
+  return selectionStatus(s).tone === 'waiting';
+}
+
+/** They approved one, or it's confirmed, and it hasn't been ordered. */
+export function canClientAskForChange(s: ClientSelection): boolean {
+  return selectionStatus(s).tone !== 'waiting' && !['ordered', 'received'].includes(s.status);
 }
 
 export interface ClientInvoice {

@@ -32,6 +32,8 @@ import {
   firstImage,
 } from "@/components/selections/selectionHelpers";
 import { useSelectionPdfExport } from "@/components/selections/useSelectionPdfExport";
+import { ReasonDialog } from "@/components/selections/ReasonDialog";
+import { SelectionSignoffPanel, signoffError } from "@/components/selections/SelectionSignoffPanel";
 import { OptionsSection, type OptionView } from "@/components/selections/OptionViews";
 import { OptionDialog, type OptionDialogValues } from "@/components/selections/OptionDialog";
 import { 
@@ -296,7 +298,8 @@ export default function SelectionDetail() {
   const [isEditingDetails, setIsEditingDetails] = useState(false);
   const { toast } = useToast();
   const { user } = useAuth();
-  const { statusOptions, getStatusInfo, getStatusLabel } = useSelectionStatusOptions();
+  const [onBehalfOptionId, setOnBehalfOptionId] = useState<string | null>(null);
+  const { getStatusInfo, getStatusLabel } = useSelectionStatusOptions();
   const noteSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -394,6 +397,7 @@ export default function SelectionDetail() {
   const invalidateSelection = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
     queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/selections", id, "history"] });
   };
 
   const updateSelectionMutation = useMutation({
@@ -565,28 +569,19 @@ export default function SelectionDetail() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: async (optionId: string) => {
-      return await apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH");
+    mutationFn: async ({ optionId, onBehalfNote }: { optionId: string; onBehalfNote?: string }) => {
+      return await apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH",
+        onBehalfNote ? { onBehalfOfClient: true, note: onBehalfNote } : {});
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      setOnBehalfOptionId(null);
       invalidateSelection();
-      toast({ title: "Option approved", description: "The option has been approved and locked." });
+      toast(data?.approved
+        ? { title: "Approved by both sides", description: "The option is now locked." }
+        : { title: "Approved by your team", description: "Waiting for the client to approve the same option." });
     },
     onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to approve option.", variant: "destructive" });
-    },
-  });
-
-  const unapproveMutation = useMutation({
-    mutationFn: async (optionId: string) => {
-      return await apiRequest(`/api/selection-options/${optionId}/unapprove`, "PATCH");
-    },
-    onSuccess: () => {
-      invalidateSelection();
-      toast({ title: "Approval removed", description: "The option has been unlocked." });
-    },
-    onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to unapprove option.", variant: "destructive" });
+      toast({ title: "Couldn't approve", description: signoffError(err, "Please try again."), variant: "destructive" });
     },
   });
 
@@ -1101,6 +1096,11 @@ export default function SelectionDetail() {
   // has nothing to show — it must explain that rather than offer an empty
   // "add your first product" state for options that already exist.
   const restricted = isRestricted(selection as any);
+
+  // Signable by the team: open, not locked, and no client change request waiting.
+  const selectionOpenToSign = canApproveSelections && !selection.changeRequestedAt
+    && ["open", "pending_client", "pending_builder"].includes(selection.status);
+  const canSignOption = (o: SelectionOption) => selectionOpenToSign && selection.teamSignedOptionId !== o.id;
 
   const currentStatus = getStatusInfo(selection.status);
   const StatusIcon = currentStatus.icon;
@@ -1799,30 +1799,6 @@ export default function SelectionDetail() {
                     />
                     <FormField
                       control={selectionForm.control}
-                      name="status"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-data text-muted-foreground uppercase tracking-wide">Status</FormLabel>
-                          <Select onValueChange={(val) => { field.onChange(val); setHasUnsavedChanges(true); }} value={field.value || ""}>
-                            <FormControl>
-                              <SelectTrigger className="h-9 text-sm shadow-none border-border" data-testid="select-status">
-                                <SelectValue placeholder="Select status" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              {statusOptions.map((status) => (
-                                <SelectItem key={status.key} value={status.key}>
-                                  {status.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={selectionForm.control}
                       name="estimateItemId"
                       render={({ field }) => (
                         <FormItem>
@@ -1893,27 +1869,6 @@ export default function SelectionDetail() {
                         </div>
                       </AccordionTrigger>
                       <AccordionContent className="pt-2 pb-3 space-y-2">
-                        <FormField
-                          control={selectionForm.control}
-                          name="clientCanChange"
-                          render={({ field }) => (
-                            <FormItem className="flex flex-row items-center justify-between rounded-md border p-2 gap-3">
-                              <div className="space-y-0.5">
-                                <FormLabel className="text-sm">Allow Changes</FormLabel>
-                                <FormDescription className="text-xs">
-                                  Client can change their selection after choosing
-                                </FormDescription>
-                              </div>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={(val) => { field.onChange(val); setHasUnsavedChanges(true); }}
-                                  data-testid="switch-client-can-change"
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
                         <FormField
                           control={selectionForm.control}
                           name="clientCanSeePrice"
@@ -1999,12 +1954,31 @@ export default function SelectionDetail() {
               approve, unapprove, lock, save to the library, and measure against
               the allowance. Those are passed in as render props rather than
               branched on inside the view. */}
+          {!restricted && (
+            <SelectionSignoffPanel
+              selection={selection as any}
+              canEdit={canEditSelectionsPerm}
+              canApprove={canApproveSelections}
+              onChanged={invalidateSelection}
+            />
+          )}
+          <ReasonDialog
+            open={!!onBehalfOptionId}
+            onOpenChange={(o) => { if (!o) setOnBehalfOptionId(null); }}
+            title="Approve for the client?"
+            description="This approves the option for both sides and locks it. Your name and note stay on the record."
+            placeholder="How did the client approve? e.g. by phone today"
+            confirmLabel="Approve for client"
+            pending={approveMutation.isPending}
+            onConfirm={(note) => onBehalfOptionId && approveMutation.mutate({ optionId: onBehalfOptionId, onBehalfNote: note })}
+          />
+
           <OptionsSection
             options={optionViews}
             viewStorageKey="selection-options-view"
             allowanceCents={selection.allowance}
             hasDecision={hasDecision}
-            chosenLabel="Client selected"
+            chosenLabel={selection.clientSignedOptionId ? "Client approved" : "Team approved"}
             onOpen={(v) => {
               const option = rowOf(v);
               if (option.lockedAt) handleViewOption(option); else handleEditOption(option);
@@ -2047,7 +2021,6 @@ export default function SelectionDetail() {
             )}
             renderPrimaryAction={(v) => {
               const option = rowOf(v);
-              const isApproved = !!option.approvedAt;
               /* Approve, promoted out of the hover-only kebab. `approvedAt` is
                  what the server's visibility rules actually gate on
                  (server/selectionVisibility.ts), and the ONLY control in the
@@ -2060,13 +2033,13 @@ export default function SelectionDetail() {
                  purely on `isSelectedByClient` would leave the builder with no
                  visible way to approve anything. Once a decision exists, the
                  other cards fall back to the kebab. */
-              if (!canApproveSelections || isApproved) return null;
+              if (!canSignOption(option)) return null;
               if (!option.isSelectedByClient && hasDecision) return null;
               return (
                 <Button
                   size="sm"
                   className="mt-2 w-full h-7 text-xs"
-                  onClick={(e) => { e.stopPropagation(); approveMutation.mutate(option.id); }}
+                  onClick={(e) => { e.stopPropagation(); approveMutation.mutate({ optionId: option.id }); }}
                   disabled={approveMutation.isPending}
                   data-testid={`button-approve-option-${option.id}`}
                 >
@@ -2075,20 +2048,18 @@ export default function SelectionDetail() {
                   ) : (
                     <CheckCircle className="w-3.5 h-3.5 mr-1" />
                   )}
-                  Approve
+                  Approve this option
                 </Button>
               );
             }}
             renderMenu={(v, place) => {
               const option = rowOf(v);
-              const isApproved = !!option.approvedAt;
               const isLocked = !!option.lockedAt;
               /* Was `isAdminUser` alone, which hid the whole menu — and with it
                  the only Approve control in the DEFAULT view — from a site
                  manager who actually holds `projects.selections:approve`. */
               if (!canApproveSelections && !canEditOptions && !canDeleteOptions && !canSaveToLibrary) return null;
               return (
-                <AlertDialog>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -2112,13 +2083,22 @@ export default function SelectionDetail() {
                         <Eye className="w-4 h-4 mr-2" />
                         View
                       </DropdownMenuItem>
-                      {canApproveSelections && !isApproved && (
+                      {canSignOption(option) && (
                         <DropdownMenuItem
-                          onClick={(e) => { e.stopPropagation(); approveMutation.mutate(option.id); }}
+                          onClick={(e) => { e.stopPropagation(); approveMutation.mutate({ optionId: option.id }); }}
                           disabled={approveMutation.isPending}
                         >
                           <CheckCircle className="w-4 h-4 mr-2" />
-                          Approve
+                          Approve this option
+                        </DropdownMenuItem>
+                      )}
+                      {selectionOpenToSign && selection.clientSignedOptionId !== option.id && (
+                        <DropdownMenuItem
+                          onClick={(e) => { e.stopPropagation(); setOnBehalfOptionId(option.id); }}
+                          data-testid={`menu-approve-for-client-${option.id}`}
+                        >
+                          <Users className="w-4 h-4 mr-2" />
+                          Approve for client
                         </DropdownMenuItem>
                       )}
                       {canEditOptions && !isLocked && (
@@ -2126,14 +2106,6 @@ export default function SelectionDetail() {
                           <Edit3 className="w-4 h-4 mr-2" />
                           Edit
                         </DropdownMenuItem>
-                      )}
-                      {canApproveSelections && isApproved && (
-                        <AlertDialogTrigger asChild>
-                          <DropdownMenuItem onSelect={(e) => e.preventDefault()} onClick={(e) => e.stopPropagation()}>
-                            <XCircle className="w-4 h-4 mr-2" />
-                            Remove approval
-                          </DropdownMenuItem>
-                        </AlertDialogTrigger>
                       )}
                       {/* Writing to the company catalogue is an "add", deleting
                           an option is a "delete" — separate rights from approval,
@@ -2161,21 +2133,6 @@ export default function SelectionDetail() {
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <AlertDialogContent onClick={(e) => e.stopPropagation()}>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>Remove approval?</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        This will unlock <span className="font-medium text-foreground">{option.name}</span> and revert the selection status to submitted.
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction onClick={() => unapproveMutation.mutate(option.id)}>
-                        Remove approval
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
               );
             }}
           />

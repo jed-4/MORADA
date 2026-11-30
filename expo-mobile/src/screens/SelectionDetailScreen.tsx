@@ -192,6 +192,8 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   }, [load]);
 
   const state = selection ? getSelectionState(selection) : 'open';
+  // A draft is opened on the web first; a client change request is answered there.
+  const canSign = canApprove && selection?.status !== 'draft' && !selection?.changeRequestedAt;
   const settled = isSettled(state);
   const chosen = selection ? getChosenOption(selection) : undefined;
 
@@ -232,11 +234,13 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
     setViewerIndex(index);
   };
 
-  /** Approving an option makes it THE choice and locks it — same as the web. */
+  /** The team's approval. It locks once the client approves the same option. */
   const approve = (option: SelectionOption) => {
     Alert.alert(
       'Approve this option?',
-      `${option.name} becomes the approved choice for ${selection?.name ?? 'this selection'} and is locked in.`,
+      selection?.clientSignedOptionId === option.id
+        ? `The client has approved ${option.name} too, so this locks it in.`
+        : `${option.name} then waits for the client to approve it.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -244,9 +248,10 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
           onPress: async () => {
             setApprovingId(option.id);
             try {
-              await apiRequest(`/api/selection-options/${option.id}/approve`, 'PATCH');
+              const res = await apiRequest(`/api/selection-options/${option.id}/approve`, 'PATCH', {});
+              const result = await res.json();
               haptic.success();
-              toast.success('Approved');
+              toast.success(result?.approved === false ? 'Approved, waiting on the client' : 'Approved');
               await load();
             } catch (err: any) {
               toast.error(err?.message || 'Could not approve it.');
@@ -514,7 +519,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
           )}
 
           {/* A client's pick waiting on sign-off: approve it from site. */}
-          {chosen && !chosen.approvedAt && canApprove && (
+          {chosen && !chosen.approvedAt && canSign && selection.teamSignedOptionId !== chosen.id && (
             <TouchableOpacity
               onPress={() => approve(chosen)}
               disabled={approvingId !== null}
@@ -570,7 +575,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
                         <Text style={[styles.optionMeta, { color: theme.textPrimary }]}>{formatMoney(optionPrice)}</Text>
                       )}
                     </View>
-                    {canApprove && (
+                    {canSign && (
                       <TouchableOpacity
                         onPress={() => approve(option)}
                         disabled={approvingId !== null}

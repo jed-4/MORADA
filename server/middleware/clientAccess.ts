@@ -515,11 +515,17 @@ const ALLOW_RULES: AllowRule[] = [
     permission: [PORTAL_KEYS.selections, "view"],
     project: projectViaSelectionOption,
   },
-  // The client CHOOSES an option; the builder confirms it (Jed, 2026-09-17),
-  // so there is deliberately no client route to APPROVE one.
+  // The client's sign-off. It takes the team's as well to approve a selection
+  // (shared/selectionSignoff.ts), so the team's approve route is not here.
   {
     methods: ["PATCH"],
     pattern: /^\/selections\/[^/]+\/options\/[^/]+\/client-select$/,
+    permission: [PORTAL_KEYS.selections, "edit"],
+    project: projectViaSelection,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/selections\/[^/]+\/request-change$/,
     permission: [PORTAL_KEYS.selections, "edit"],
     project: projectViaSelection,
   },
