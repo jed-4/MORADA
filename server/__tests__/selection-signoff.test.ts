@@ -3,7 +3,7 @@
  */
 import assert from "node:assert";
 import {
-  afterOptionEdit, changeRequestRefusal, clientSign, isVisibleToClient, materialChanges, openSelection,
+  afterOptionEdit, changeRequestRefusal, clientSign, declinedChangeReason, isVisibleToClient, materialChanges, openSelection,
   returnToDraft, signOnBehalf, teamSign, undoApproval, type SignoffState,
 } from "@shared/selectionSignoff";
 import { applyOptionVisibility, applySelectionVisibility, applySelectionVisibilityToOne } from "../selectionVisibility";
@@ -96,6 +96,19 @@ check("a change request needs an approval, a reason, and nothing ordered or alre
   assert.equal(changeRequestRefusal({ ...st("approved", "a", "a"), changeRequestedAt: new Date() }, "x")?.code, 409);
   assert.equal(changeRequestRefusal(st("pending_builder", "a"), "Too dark"), null);
   assert.equal(changeRequestRefusal(st("approved", null, "a"), "Too dark"), null);
+});
+
+check("a decline reason stays with the client until something newer happens", () => {
+  const asked = { type: "change_requested", note: "Too dark" };
+  const declined = { type: "change_request_declined", note: "Lead time" };
+  const held = st("pending_builder", "a");
+  assert.equal(declinedChangeReason(held, [asked, declined]), "Lead time");
+  assert.equal(declinedChangeReason(st("approved", "a", "a"), [asked, declined, { type: "team_approved" }]), "Lead time");
+  assert.equal(declinedChangeReason(st("approved", null, "a"), [asked, declined]), "Lead time");
+  assert.equal(declinedChangeReason({ ...held, changeRequestedAt: new Date() }, [asked, declined, asked]), null);
+  assert.equal(declinedChangeReason(st("pending_client", null, "b"), [asked, declined, { type: "team_approved" }]), null);
+  assert.equal(declinedChangeReason(st("approved", "b", "b"), [asked, declined, { type: "team_approved" }, { type: "client_approved" }]), null);
+  assert.equal(declinedChangeReason(held, []), null);
 });
 
 const client = { isClient: true, canSeePending: true, canSeePricing: true };

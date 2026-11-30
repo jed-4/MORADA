@@ -56,6 +56,7 @@ interface PortalData {
     clientSignedOptionId?: string | null;
     teamSignedOptionId?: string | null;
     changeRequestedAt?: string | null;
+    changeDeclinedReason?: string | null;
     options: PortalOption[];
   };
   clientSelection: { id: string; optionId: string } | null;
@@ -227,11 +228,18 @@ export default function SelectionPortal() {
 
         {canAskForChange && (
           <div className="bg-card rounded-xl shadow-sm p-4 flex items-center justify-between gap-3">
-            <p className="text-sm text-muted-foreground">
-              {selection.changeRequestedAt
-                ? "You've asked for a change. Your builder will get back to you."
-                : "Need something different? Ask your builder to change it."}
-            </p>
+            <div className="min-w-0 text-sm text-muted-foreground">
+              <p>
+                {selection.changeRequestedAt
+                  ? "You've asked for a change. Your builder will get back to you."
+                  : "Need something different? Ask your builder to change it."}
+              </p>
+              {selection.changeDeclinedReason && (
+                <p className="mt-1 whitespace-pre-wrap break-words text-foreground" data-testid="text-portal-change-declined">
+                  Your builder declined your last change request: {selection.changeDeclinedReason}
+                </p>
+              )}
+            </div>
             {!selection.changeRequestedAt && (
               <Button variant="outline" size="sm" onClick={() => setChangeOpen(true)} data-testid="button-portal-request-change">
                 Request a change

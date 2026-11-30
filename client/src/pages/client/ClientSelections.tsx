@@ -63,6 +63,8 @@ export interface ClientSelection {
   /** The option this client approved, and any change they've asked for since. */
   clientSignedOptionId?: string | null;
   changeRequestedAt?: string | null;
+  /** Why the team said no to their last request, while that still stands. */
+  changeDeclinedReason?: string | null;
   options?: ClientSelectionOption[];
 }
 

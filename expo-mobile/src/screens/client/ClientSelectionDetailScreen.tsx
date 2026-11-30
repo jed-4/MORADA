@@ -246,6 +246,11 @@ export default function ClientSelectionDetailScreen() {
                   ? "You've asked for a change. Your builder will get back to you."
                   : confirmed ? 'This is locked in.' : "You've approved an option. Your builder needs to approve it too."}
               </Text>
+              {!!merged.changeDeclinedReason && (
+                <Text style={{ color: theme.textPrimary, fontSize: fontSize.sm }}>
+                  Your builder declined your last change request: {merged.changeDeclinedReason}
+                </Text>
+              )}
               {!merged.changeRequestedAt && !changeOpen && (
                 <Pressable onPress={() => setChangeOpen(true)} hitSlop={8}>
                   <Text style={{ color: theme.primary, fontSize: fontSize.sm, fontWeight: fontWeight.semibold }}>Request a change</Text>

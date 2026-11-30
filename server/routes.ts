@@ -27,11 +27,11 @@ import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
 import {
-  afterOptionEdit, clientSign, isFinalised, isVisibleToClient, materialChanges,
+  afterOptionEdit, clientSign, declinedChangeReason, isFinalised, isVisibleToClient, materialChanges,
   openSelection, returnToDraft, signOnBehalf, teamSign, undoApproval, type MaterialChange,
 } from "@shared/selectionSignoff";
 import {
-  applySignoff, declineChange, getSelectionEvents, requestChange, type SignoffActor,
+  applySignoff, declineChange, getSelectionEvents, requestChange, signoffStateOf, type SignoffActor,
 } from "./services/selectionSignoff";
 import { db, pool } from "./db";
 import { google } from "googleapis";
@@ -18369,6 +18369,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const visible = applySelectionVisibilityToOne(selection, viewer);
       if (!visible) return res.status(404).json({ error: "Selection not found" });
+      if (viewer.isClient) {
+        visible.changeDeclinedReason = declinedChangeReason(
+          { ...signoffStateOf(selection), changeRequestedAt: selection.changeRequestedAt },
+          await getSelectionEvents(selection.id),
+        );
+      }
       res.json(visible);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch selection" });
@@ -22524,6 +22530,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         clientSignedAt: sel.clientSignedAt,
         teamSignedOptionId: sel.teamSignedOptionId,
         changeRequestedAt: sel.changeRequestedAt,
+        changeDeclinedReason: declinedChangeReason(
+          { ...signoffStateOf(sel), changeRequestedAt: sel.changeRequestedAt },
+          await getSelectionEvents(sel.id),
+        ),
         options: safeOptions,
       };
 

@@ -267,13 +267,20 @@ export default function ClientSelectionDetail() {
 
       {canChoose && (signed || confirmed) && !["ordered", "received"].includes(selection.status) && (
         <div className="flex items-center justify-between gap-3 rounded-md border p-3" data-testid="client-change-request">
-          <p className="text-sm text-muted-foreground">
-            {selection.changeRequestedAt
-              ? "You've asked for a change. Your builder will get back to you."
-              : signed && !confirmed
-                ? "You've approved an option. Your builder needs to approve it too."
-                : "This is locked in. Need something different?"}
-          </p>
+          <div className="min-w-0 text-sm text-muted-foreground">
+            <p>
+              {selection.changeRequestedAt
+                ? "You've asked for a change. Your builder will get back to you."
+                : signed && !confirmed
+                  ? "You've approved an option. Your builder needs to approve it too."
+                  : "This is locked in. Need something different?"}
+            </p>
+            {selection.changeDeclinedReason && (
+              <p className="mt-1 whitespace-pre-wrap break-words text-foreground" data-testid="text-change-declined">
+                Your builder declined your last change request: {selection.changeDeclinedReason}
+              </p>
+            )}
+          </div>
           {!selection.changeRequestedAt && (
             <Button variant="outline" size="sm" onClick={() => setChangeOpen(true)} data-testid="button-request-change">
               Request a change

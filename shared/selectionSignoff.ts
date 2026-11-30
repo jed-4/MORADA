@@ -206,3 +206,17 @@ export function afterOptionEdit(
     next: { ...s, status: "pending_client", clientOptionId: null },
   };
 }
+
+/**
+ * The team's reason for saying no to the client's latest change request, while
+ * it is still the last word. A newer request or approval retires it. The team
+ * approving the option the client already holds does not.
+ */
+export function declinedChangeReason(
+  s: SignoffState & { changeRequestedAt?: Date | string | null },
+  events: { type: string; note?: string | null }[],
+): string | null {
+  if (s.changeRequestedAt || (!isFinalised(s.status) && !s.clientOptionId)) return null;
+  const last = events.filter((e) => e.type !== "team_approved").at(-1);
+  return last?.type === "change_request_declined" ? last.note?.trim() || null : null;
+}
