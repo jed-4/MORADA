@@ -55,6 +55,8 @@ const ITEMS = [
   item("labour", "Tiling labour", 1500, 1),
   // An allowance the builder chose not to price.
   item("quiet", "Tapware", 900, 1, { allowance: "Prime Cost", shownAs: "included" }),
+  item("excl", "Landscaping", 0, 1, { shownAs: "excluded" }),
+  item("zero", "Empty row", 0, 1),
 ];
 
 async function renderText(toggles: Record<string, unknown>, showGst = true) {
@@ -168,6 +170,28 @@ await check("the estimate section and the Allowances page quote the same figure"
   assert.ok(t.includes("$3,520.00"), "the estimate section states the allowance amount");
   assert.ok(!t.includes("$4,400.00"), "a marked-up allowance figure reached the document");
   assert.ok(!t.includes("$110.00"), "a marked-up allowance RATE reached the document");
+});
+
+/* Included / Excluded. The word lived only in the amount cells, so with the
+   amount columns off the builder's choice printed nowhere. */
+await check("with no amount column, Included and Excluded print as chips", async () => {
+  const t = await renderText({ ...BASE_TOGGLES, showZeroLines: false });
+  assert.ok(t.includes("Included"), `no Included chip — got: ${t.slice(0, 400)}`);
+  assert.ok(t.includes("Excluded"), "no Excluded chip");
+  assert.ok(t.includes("Landscaping"), "a $0 excluded line was dropped as an empty row");
+  assert.ok(!t.includes("Empty row"), "an ordinary $0 line should still be hidden");
+});
+
+await check("with an amount column on, the word prints once, not twice", async () => {
+  const t = await renderText({ ...BASE_TOGGLES, amountIncTax: true });
+  assert.equal((t.match(/Included/g) ?? []).length, 1);
+  assert.equal((t.match(/Excluded/g) ?? []).length, 1);
+});
+
+await check("turning PC / PS chips off keeps the Included / Excluded ones", async () => {
+  const t = await renderText({ ...BASE_TOGGLES, showAllowanceType: false });
+  assert.ok(!t.includes("Prime Cost"));
+  assert.ok(t.includes("Included") && t.includes("Excluded"));
 });
 
 console.log(`\n${passed} allowance-pricing checks passed`);

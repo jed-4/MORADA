@@ -220,8 +220,8 @@ export function AllowancesSection({
       backgroundColor: isS2 ? resolvedColor + '14' : 'transparent',
       paddingHorizontal: isS2 ? 6 : 0,
     },
-    /* The chip sits beside the name, not under it: "Prime Cost" is what KIND
-       of allowance this is, and reads as a label on the item. */
+    /* On the name's line, at the right edge of its cell, so the chips line up
+       down the page whatever the names' lengths — same as the estimate table. */
     chip: {
       fontSize: 7,
       fontFamily: PDF_FONT_FAMILY,
@@ -278,7 +278,7 @@ export function AllowancesSection({
                 <View key={i} wrap={false} style={styles.row}>
                   <View style={styles.cells}>
                     <View style={[styles.name, { flexDirection: 'row', alignItems: 'center' }]}>
-                      <Text style={sharedSectionStyle.text}>{r.name}</Text>
+                      <Text style={[sharedSectionStyle.text, { flex: 1 }]}>{r.name}</Text>
                       {cols.allowanceType && r.kind ? <Text style={styles.chip}>{r.kind}</Text> : null}
                     </View>
                     {cols.quantity && (
