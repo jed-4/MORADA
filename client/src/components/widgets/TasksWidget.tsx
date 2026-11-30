@@ -422,7 +422,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
   const visibleTasks = useMemo(() => {
     if (showCompleted) return processedTasks;
     return processedTasks.filter(t => !isDone(t.status));
-  }, [processedTasks, showCompleted]);
+  }, [processedTasks, showCompleted, isDone]);
 
   const cappedTasks = useMemo(() => visibleTasks.slice(0, maxItems), [visibleTasks, maxItems]);
   const hasMore = visibleTasks.length > maxItems;
@@ -481,7 +481,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
     // Assignee columns are derived from tasks, so empty ones can't exist anyway
     if (viewMode === "board") return sections;
     return sections.filter(s => s.tasks.length > 0);
-  }, [cappedTasks, visibleTasks, viewMode, groupBy, statusOptions, priorityOptions]);
+  }, [cappedTasks, visibleTasks, viewMode, groupBy, statusOptions, priorityOptions, isDone]);
 
   // Week view: Monday-start week (AU), offset by weekOffset weeks
   const weekDays = useMemo(() => {

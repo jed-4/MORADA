@@ -73,7 +73,7 @@ import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import { format } from "date-fns";
 import FilterPanel, { type FilterState } from "@/components/FilterPanel";
-import { EnhancedCalendar, CalendarEvent } from "@/components/EnhancedCalendar";
+import { EnhancedCalendar, CalendarEvent, type EnhancedCalendarView } from "@/components/EnhancedCalendar";
 import { type TaskView, type Task, type FieldCategoryWithOptions, type Project } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
@@ -510,7 +510,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
 
   // Calendar state
   const [calendarDate, setCalendarDate] = useState(new Date());
-  const [calendarMode, setCalendarMode] = useState<"day" | "week" | "month">("month");
+  const [calendarMode, setCalendarMode] = useState<EnhancedCalendarView>("month");
 
   const { isDone, setDone } = useTaskDone();
   const updateTask = (taskId: string, updates: Partial<Task>) => {
@@ -1832,6 +1832,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
               currentDate={calendarDate}
               onCurrentDateChange={setCalendarDate}
               view={calendarMode}
+              onViewChange={setCalendarMode}
               onEventClick={(event) => {
                 const task = allTasks.find((t) => t.id === event.id);
                 if (task) setEditingTask(task);
