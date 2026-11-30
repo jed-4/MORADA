@@ -169,6 +169,8 @@ await check("the estimate section and the Allowances page quote the same figure"
   assert.ok(unitInc >= 2, `the tiles rate should read $88.00 on both pages, found ${unitInc}`);
   assert.ok(t.includes("$3,520.00"), "the estimate section states the allowance amount");
   assert.ok(!t.includes("$4,400.00"), "a marked-up allowance figure reached the document");
+  // "40 m2" in the estimate section, then Qty and Unit on the Allowances page.
+  assert.ok(/Allowances.*40 m2/.test(t), `the Allowances page's Unit is blank — got: ${t.slice(0, 700)}`);
   assert.ok(!t.includes("$110.00"), "a marked-up allowance RATE reached the document");
 });
 
