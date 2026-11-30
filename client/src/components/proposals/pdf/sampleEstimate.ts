@@ -55,7 +55,7 @@ const item = (
   groupId: string,
   name: string,
   quantity: number,
-  unit: string,
+  unitType: string,
   unitCostExTax: number,
   extra: Partial<EstimateItem> = {},
 ) => ({
@@ -65,7 +65,7 @@ const item = (
   name,
   description: null,
   quantity,
-  unit,
+  unitType,
   unitCostExTax,
   markupPercent: 20,
   wastagePercent: 0,
