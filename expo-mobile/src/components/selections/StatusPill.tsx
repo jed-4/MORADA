@@ -16,6 +16,9 @@ export default function StatusPill({ state }: { state: SelectionState }) {
     ordered: { bg: theme.statusInfoBg, fg: theme.statusInfo },
     awaiting: { bg: theme.statusWarningBg, fg: theme.statusWarning },
     open: { bg: theme.subtle, fg: theme.textSecondary },
+    draft: { bg: theme.subtle, fg: theme.textMuted },
+    pending_client: { bg: theme.statusInfoBg, fg: theme.statusInfo },
+    pending_builder: { bg: theme.statusWarningBg, fg: theme.statusWarning },
   };
   const { bg, fg } = palette[state];
 

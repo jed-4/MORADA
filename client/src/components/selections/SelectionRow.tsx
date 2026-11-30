@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GripVertical, MoreVertical, Eye, Edit3, Copy, Trash2, ExternalLink, PanelRight } from "lucide-react";
 import type { SelectionWithOptions } from "@shared/schema";
@@ -42,6 +43,7 @@ export interface SelectionRowProps {
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
   isChecked: boolean;
+  onCheck: (id: string, checked: boolean) => void;
   projectId: string;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
   isDraggable?: boolean;
@@ -56,6 +58,7 @@ export function SelectionRow({
   onDelete,
   onDuplicate,
   isChecked,
+  onCheck,
   projectId,
   dragHandleProps,
   isDraggable = false,
@@ -86,6 +89,18 @@ export function SelectionRow({
         {...(isDraggable ? dragHandleProps : {})}
       >
         <GripVertical className="w-3.5 h-3.5 text-muted-foreground" />
+      </div>
+
+      <div className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+        {!restricted && (
+          <Checkbox
+            checked={isChecked}
+            onCheckedChange={(v) => onCheck(selection.id, v === true)}
+            className={isChecked ? "" : "opacity-40 group-hover:opacity-100"}
+            aria-label={`Select ${selection.name}`}
+            data-testid={`checkbox-selection-${selection.id}`}
+          />
+        )}
       </div>
 
       {/* Image-led thumbnail */}

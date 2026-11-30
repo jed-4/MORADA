@@ -26,6 +26,13 @@ import { subPoLineParts } from "@shared/subPoLines";
 import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
+import {
+  afterOptionEdit, clientSign, isFinalised, isVisibleToClient, materialChanges,
+  openSelection, returnToDraft, signOnBehalf, teamSign, undoApproval, type MaterialChange,
+} from "@shared/selectionSignoff";
+import {
+  applySignoff, declineChange, getSelectionEvents, requestChange, type SignoffActor,
+} from "./services/selectionSignoff";
 import { db, pool } from "./db";
 import { google } from "googleapis";
 import { randomBytes, randomUUID } from "crypto";
@@ -18183,7 +18190,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await storage.updateSelection(selection.id, { portalToken: token } as any);
         selection.portalToken = token;
       }
-      res.json(applySelectionVisibilityToOne(selection, viewer));
+      const visible = applySelectionVisibilityToOne(selection, viewer);
+      if (!visible) return res.status(404).json({ error: "Selection not found" });
+      res.json(visible);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch selection" });
     }
@@ -18205,7 +18214,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // A role without selections pricing can't set the allowance, and gets
       // the saved row back without it.
       const viewer = await resolveSelectionViewer(req);
-      const selection = await storage.createSelection(stripSelectionMoneyForWrite(validationResult.data, viewer));
+      // Every selection starts as a draft; only opening it shows it to the client.
+      const creator = await resolveApprover(req);
+      const selection = await storage.createSelection(stripSelectionMoneyForWrite({
+        ...validationResult.data,
+        status: "draft",
+        createdBy: creator?.id ?? null,
+      }, viewer));
       res.status(201).json(redactSelectionForViewer(selection, viewer));
     } catch (error) {
       res.status(500).json({ error: "Failed to create selection" });
@@ -18231,7 +18246,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: `${original.name} (Copy)`,
         status: "draft",
         portalToken: randomUUID(),
+        portalSentAt: null,
         purchaseOrderId: null,
+        orderedAt: null,
+        receivedAt: null,
+        clientSignedOptionId: null,
+        clientSignedAt: null,
+        clientSignedBy: null,
+        teamSignedOptionId: null,
+        teamSignedAt: null,
+        teamSignedBy: null,
+        changeRequestedAt: null,
+        changeRequestedBy: null,
+        changeRequestReason: null,
         estimateItemId: null,
         sortOrder: (original.sortOrder ?? 0) + 1,
       }).returning();
@@ -18378,13 +18405,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           skipped.push({ id: selId, reason: "Already ordered" });
           continue;
         }
+        // Both sides have approved it; a pick alone is not something to order.
+        if (!isFinalised(sel.status)) { skipped.push({ id: selId, reason: "Not approved yet" }); continue; }
         const chosenOption = sel.options?.find((o: any) => o.isSelectedByClient);
         if (!chosenOption) { skipped.push({ id: selId, reason: "No client selection made" }); continue; }
         eligible.push({ selection: sel, chosenOption });
       }
 
       if (eligible.length === 0) {
-        return res.status(400).json({ error: "No eligible selections — all must have a chosen option.", skipped });
+        return res.status(400).json({ error: "Nothing to order: selections must be approved by both sides first.", skipped });
       }
 
       // Generate PO number
@@ -18521,7 +18550,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The edit form of a role without selections pricing never received the
       // allowance, so it must not be able to set (or blank) it either.
       const viewer = await resolveSelectionViewer(req);
-      const selection = await storage.updateSelection(req.params.id, stripSelectionMoneyForWrite(validationResult.data, viewer));
+      // Status and ordering move only through their own routes. The edit forms
+      // send the whole row, so these are dropped rather than refused.
+      const {
+        status: _status, purchaseOrderId: _po, orderedAt: _ordered, receivedAt: _received,
+        portalToken: _token, projectId: _project, createdBy: _createdBy, ...editable
+      } = validationResult.data;
+      const selection = await storage.updateSelection(req.params.id, stripSelectionMoneyForWrite(editable, viewer));
       if (!selection) {
         return res.status(404).json({ error: "Selection not found" });
       }
@@ -18576,6 +18611,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return data;
   }
 
+  // Which option is chosen, approved or locked is the sign-off service's to
+  // write; an option form saving its whole row must not move it.
+  function withoutSignoffFields<T extends Record<string, any>>(data: T): T {
+    const { isSelectedByClient, approvedAt, approvedById, approvedBy, lockedAt, ...rest } = data as any;
+    return rest as T;
+  }
+
   app.post("/api/selections/:selectionId/options", async (req, res) => {
     try {
       const validationResult = insertSelectionOptionSchema.safeParse({
@@ -18600,7 +18642,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await enforceProjectCompany(req, res, parentSelection.projectId, "Selection not found"))) return;
 
       const viewer = await resolveSelectionViewer(req);
-      const option = await storage.createSelectionOption(withOptionLineTotal(stripOptionMoneyForWrite(validationResult.data, viewer)));
+      const option = await storage.createSelectionOption(withOptionLineTotal(
+        withoutSignoffFields(stripOptionMoneyForWrite(validationResult.data, viewer)),
+      ));
       res.status(201).json(redactOptionForViewer(option, viewer));
     } catch (error) {
       res.status(500).json({ error: "Failed to create selection option" });
@@ -18631,18 +18675,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "An option can't be moved to another selection" });
       }
       const viewer = await resolveSelectionViewer(req);
-      const updateData: Partial<InsertSelectionOption> & { lockedAt?: Date } = withOptionLineTotal(
-        stripOptionMoneyForWrite({ ...validationResult.data } as Partial<InsertSelectionOption>, viewer),
+      const updateData: Partial<InsertSelectionOption> = withOptionLineTotal(
+        withoutSignoffFields(stripOptionMoneyForWrite({ ...validationResult.data } as Partial<InsertSelectionOption>, viewer)),
         existing,
       );
-      if (validationResult.data.isSelectedByClient === true && !existing.lockedAt) {
-        updateData.lockedAt = new Date();
+      const parent = await storage.getSelection(existing.selectionId);
+      const clientSigned = parent?.clientSignedOptionId === existing.id;
+      if (clientSigned && updateData.visibleToClient === false) {
+        return res.status(409).json({ error: "The client has approved this option, so it can't be hidden from them." });
       }
       const option = await storage.updateSelectionOption(req.params.id, updateData);
       if (!option) {
         return res.status(404).json({ error: "Selection option not found" });
       }
-      res.json(redactOptionForViewer(option, viewer));
+      // The client approved what it was. If that has changed, they approve again.
+      let signoffCleared = false;
+      const changes = clientSigned ? materialChanges(existing, option, {
+        before: optionClientPriceCents(existing), after: optionClientPriceCents(option),
+      }) : [];
+      if (changes.length > 0) {
+        const editor = await resolveApprover(req);
+        const outcome = await applySignoff({
+          selectionId: existing.selectionId,
+          optionId: existing.id,
+          actor: { side: "team", via: "app", id: editor?.id ?? null, name: editor?.name ?? "Your team" },
+          changes,
+          decide: (state) => {
+            const cleared = afterOptionEdit(state, existing.id, changes);
+            return cleared
+              ? { ok: true, approved: false, ...cleared }
+              : { ok: false, code: 409, error: "No sign-off to clear" };
+          },
+        });
+        if (outcome.ok) {
+          signoffCleared = true;
+          void notifyClientsOfSelection(outcome.selection, "An option you approved has changed",
+            `“${option.name}” on ${outcome.selection.name} has changed. Please check it and approve again.`, editor?.id);
+        }
+      }
+      res.json({ ...redactOptionForViewer(option, viewer), signoffCleared });
     } catch (error) {
       res.status(500).json({ error: "Failed to update selection option" });
     }
@@ -18655,6 +18726,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (existing.lockedAt) {
         return res.status(403).json({ error: "This option is locked and cannot be deleted." });
       }
+      const parent = await storage.getSelection(existing.selectionId);
+      if (parent && (parent.clientSignedOptionId === existing.id || parent.teamSignedOptionId === existing.id)) {
+        return res.status(409).json({ error: "This option has been approved by one side, so it can't be deleted." });
+      }
       const success = await storage.deleteSelectionOption(req.params.id);
       if (!success) {
         return res.status(404).json({ error: "Selection option not found" });
@@ -18665,10 +18740,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Selection approval is driven by the permission system: admin-like roles keep
-  // their implicit bypass, everyone else needs projects.selections:approve. This
-  // is what lets a client with that permission ticked approve a selection and
-  // have it flow through exactly as a staff approval does.
+  // The TEAM's sign-off is driven by the permission system: admin-like roles keep
+  // their implicit bypass, everyone else needs projects.selections:approve. A
+  // client signs through client-select or their emailed link instead.
   // Resolves the acting user from the session because the dev auth block injects
   // a req.user whose `id` may be a replitId rather than users.id.
   async function resolveApprover(req: any): Promise<{ id: string; name: string } | null> {
@@ -18692,44 +18766,212 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return await storage.checkUserPermission(approver.id, "projects.selections", "approve");
   }
 
-  app.patch("/api/selection-options/:id/unapprove", requireAuth, async (req, res) => {
+  /**
+   * Tell the project's clients about a selection. Never about a draft. Not
+   * awaited by callers: the sign-off is saved, and nobody should wait on bells.
+   */
+  async function notifyClientsOfSelection(sel: any, title: string, message: string, exceptUserId?: string | null) {
+    if (!isVisibleToClient(sel)) return;
+    const project = await storage.getProject(sel.projectId).catch(() => undefined);
+    await notifyProjectClients({
+      projectId: sel.projectId,
+      companyId: (project as any)?.companyId,
+      type: "selection_signoff",
+      title,
+      message,
+      link: `/projects/${sel.projectId}/selections/${sel.id}`,
+      entityType: "selection",
+      entityId: sel.id,
+      exceptUserId,
+    });
+  }
+
+  /** The caller as the team's signatory, or null with the 403 already sent. */
+  async function requireSelectionApprover(req: any, res: any): Promise<SignoffActor | null> {
+    const approver = await resolveApprover(req);
+    if (!approver || !(await canApproveSelections(req))) {
+      res.status(403).json({ error: "You don't have permission to approve selections." });
+      return null;
+    }
+    return { side: "team", via: "app", id: approver.id, name: approver.name };
+  }
+
+  async function ownedSelection(req: any, res: any, id: string) {
+    const selection = await storage.getSelection(id);
+    if (!selection) { res.status(404).json({ error: "Selection not found" }); return null; }
+    if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return null;
+    return selection;
+  }
+
+  /**
+   * Undo an approval: back to open, both sign-offs cleared. Takes the costing it
+   * put on the allowance back out, and refuses when that allowance is locked on
+   * a variation or invoice, so the two can't disagree.
+   */
+  async function undoSelectionApproval(req: any, res: any, selection: any, actor: SignoffActor, reason: unknown) {
+    const note = typeof reason === "string" ? reason : null;
+    const check = undoApproval(
+      { status: selection.status, clientOptionId: selection.clientSignedOptionId, teamOptionId: selection.teamSignedOptionId },
+      note,
+    );
+    if (!check.ok) return void res.status(check.code).json({ error: check.error });
+
+    const synced = selection.estimateItemId
+      ? (await storage.getAllowanceItems(selection.estimateItemId)).filter((i: any) => i.sourceSelectionId === selection.id)
+      : [];
+    if (synced.length > 0 && !(await guardAllowanceEdit(res, selection.estimateItemId))) return;
+
+    const outcome = await applySignoff({
+      selectionId: selection.id, actor, note, decide: (state) => undoApproval(state, note),
+    });
+    if (!outcome.ok) return void res.status(outcome.code).json({ error: outcome.error });
+
+    for (const item of synced) await storage.deleteAllowanceItem(item.id);
+    if (synced.length > 0) await reopenIfFinalised(selection.estimateItemId);
+    await clearClientChoice(selection.id);
+    const keptVariation = await syncOverAllowanceVariation(selection.id);
+    void notifyClientsOfSelection(outcome.selection, "A selection has been reopened",
+      `${outcome.selection.name} needs to be approved again.`, actor.id);
+    res.json({ selection: redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)), keptVariation });
+  }
+
+  app.patch("/api/selection-options/:id/unapprove", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      if (!(await canApproveSelections(req))) {
-        return res.status(403).json({ error: "You don't have permission to unapprove selections." });
-      }
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
       const existing = await assertOptionAccess(req, res, req.params.id);
       if (!existing) return;
-      const option = await storage.unapproveSelectionOption(req.params.id);
-      // Revert selection status to "submitted" (option still selected by client, just no longer admin-approved)
-      if (existing.selectionId) {
-        await storage.updateSelection(existing.selectionId, { status: "submitted" });
-      }
-      res.json(redactOptionForViewer(option, await resolveSelectionViewer(req)));
+      const selection = await storage.getSelection(existing.selectionId);
+      if (!selection) return res.status(404).json({ error: "Selection not found" });
+      await undoSelectionApproval(req, res, selection, actor, req.body?.reason);
     } catch (error) {
+      console.error("Unapprove selection error:", error);
       res.status(500).json({ error: "Failed to unapprove selection option" });
     }
   });
 
-  app.patch("/api/selection-options/:id/approve", requireAuth, async (req, res) => {
+  // The team signs an option. With onBehalfOfClient it signs for both sides,
+  // which needs a note saying how the client approved.
+  app.patch("/api/selection-options/:id/approve", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      const approver = await resolveApprover(req);
-      if (!approver || !(await canApproveSelections(req))) {
-        return res.status(403).json({ error: "You don't have permission to approve selections." });
-      }
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
       // Verify the authenticated user's company owns this option (prevents cross-tenant approval)
       const existing = await assertOptionAccess(req, res, req.params.id);
       if (!existing) return;
-      const option = await storage.approveSelectionOption(req.params.id, approver.id, approver.name);
-      // Also mark the parent selection as approved
-      if (existing.selectionId) {
-        await storage.updateSelection(existing.selectionId, { status: "approved" });
-        // If this selection is linked to a PC allowance, mirror the approved
-        // option's costing into the allowance (upsert — never duplicates).
-        await syncSelectionCostingToAllowance(existing.selectionId);
+      const onBehalf = req.body?.onBehalfOfClient === true;
+      const note = typeof req.body?.note === "string" ? req.body.note : null;
+      if (existing.visibleToClient === false) {
+        return res.status(409).json({ error: "This option is hidden from the client. Show it to them before approving it." });
       }
-      res.json(redactOptionForViewer(option, await resolveSelectionViewer(req)));
+      const outcome = await applySignoff({
+        selectionId: existing.selectionId,
+        optionId: existing.id,
+        actor: onBehalf ? { ...actor, via: "on_behalf" } : actor,
+        note,
+        decide: (state, optionId) => onBehalf ? signOnBehalf(state, optionId, note) : teamSign(state, optionId),
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+
+      // The team picked something other than the client's choice: theirs lapses.
+      if (!outcome.selection.clientSignedOptionId) await clearClientChoice(existing.selectionId);
+      if (outcome.approved) await syncSelectionCostingToAllowance(existing.selectionId);
+      await syncOverAllowanceVariation(existing.selectionId);
+      void notifyClientsOfSelection(
+        outcome.selection,
+        outcome.approved ? "Selection approved" : "Your builder has approved an option",
+        outcome.approved
+          ? `“${existing.name}” is approved for ${outcome.selection.name}.`
+          : `“${existing.name}” on ${outcome.selection.name} is waiting for your approval.`,
+        actor.id,
+      );
+      res.json({
+        ...redactOptionForViewer(await storage.getSelectionOption(existing.id), await resolveSelectionViewer(req)),
+        approved: outcome.approved,
+        selectionStatus: outcome.selection.status,
+      });
     } catch (error) {
+      console.error("Approve selection error:", error);
       res.status(500).json({ error: "Failed to approve selection option" });
+    }
+  });
+
+  // Draft → open (the client can now see it), and back while nobody has signed.
+  async function moveDraft(req: any, res: any, decide: typeof openSelection) {
+    try {
+      const selection = await ownedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const who = await resolveApprover(req);
+      const outcome = await applySignoff({
+        selectionId: selection.id,
+        actor: { side: "team", via: "app", id: who?.id ?? null, name: who?.name ?? "Your team" },
+        decide,
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      if (outcome.selection.status === "open") {
+        void notifyClientsOfSelection(outcome.selection, "A selection is ready for you",
+          `${outcome.selection.name} is ready for you to choose.`, who?.id);
+      }
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
+    } catch (error) {
+      console.error("Selection open/draft error:", error);
+      res.status(500).json({ error: "Failed to update selection" });
+    }
+  }
+  app.post("/api/selections/:id/open", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"),
+    (req, res) => moveDraft(req, res, openSelection));
+  app.post("/api/selections/:id/return-to-draft", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"),
+    (req, res) => moveDraft(req, res, returnToDraft));
+
+  // Permanent history. Prices only for those who may see them.
+  app.get("/api/selections/:id/history", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const selection = await ownedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const viewer = await resolveSelectionViewer(req);
+      if (!viewer.canSeePending) return res.status(403).json({ error: "You don't have permission to see this." });
+      const events = await getSelectionEvents(selection.id);
+      res.json(viewer.canSeePricing ? events : events.map((e) => ({
+        ...e,
+        priceCents: null,
+        changes: Array.isArray(e.changes)
+          ? (e.changes as MaterialChange[]).filter((c) => c.field !== "clientPrice") : e.changes,
+      })));
+    } catch (error) {
+      console.error("Selection history error:", error);
+      res.status(500).json({ error: "Failed to load history" });
+    }
+  });
+
+  // The client asked to change what they approved. Accepting reopens it.
+  app.post("/api/selections/:id/change-request/accept", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
+      const selection = await ownedSelection(req, res, req.params.id);
+      if (!selection) return;
+      if (!selection.changeRequestedAt) return res.status(409).json({ error: "There's no change request to accept." });
+      await undoSelectionApproval(req, res, selection, actor, `Change requested by the client: ${selection.changeRequestReason}`);
+    } catch (error) {
+      console.error("Accept change request error:", error);
+      res.status(500).json({ error: "Failed to accept the change request" });
+    }
+  });
+
+  app.post("/api/selections/:id/change-request/decline", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
+      const selection = await ownedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const outcome = await declineChange(selection.id, actor, req.body?.reason);
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      void notifyClientsOfSelection(outcome.selection, "Your change request was declined",
+        `${outcome.selection.name}: ${String(req.body.reason).trim().slice(0, 200)}`, actor.id);
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
+    } catch (error) {
+      console.error("Decline change request error:", error);
+      res.status(500).json({ error: "Failed to decline the change request" });
     }
   });
 
@@ -18983,7 +19225,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       const project = await storage.getProject(selection.projectId).catch(() => undefined);
-      await notifyProjectClients({
+      if (isVisibleToClient(selection)) await notifyProjectClients({
         projectId: selection.projectId,
         companyId: (project as any)?.companyId,
         type: "selection_builder_comment",
@@ -19026,6 +19268,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const selection = await storage.getSelection(req.params.id);
       if (!selection) return res.status(404).json({ error: "Selection not found" });
       if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
+      if (!isVisibleToClient(selection)) {
+        return res.status(409).json({ error: "This selection is still a draft. Open it before sharing it with the client." });
+      }
       let token = selection.portalToken;
       if (!token) {
         token = randomBytes(24).toString("hex");
@@ -19046,6 +19291,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!selection) return res.status(404).json({ error: "Selection not found" });
       if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
 
+      if (!isVisibleToClient(selection)) {
+        return res.status(409).json({ error: "This selection is still a draft. Open it before sending it to the client." });
+      }
       const { to, message } = req.body ?? {};
       if (!to || typeof to !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim())) {
         return res.status(400).json({ error: "A valid recipient email is required" });
@@ -21942,11 +22190,79 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Public Selection Portal (no auth required - clients access via token link)
-  // A selection is closed to further client changes once an option is approved
-  // (locked) or the selection has moved into procurement.
-  function isSelectionLockedForClient(sel: any, options: any[]): boolean {
-    if (["approved", "ordered", "received"].includes(sel.status)) return true;
-    return options.some((o: any) => o.lockedAt);
+  // Closed to the client once they have signed an option, or once it's approved.
+  // From there they ask for a change rather than making one.
+  function isSelectionLockedForClient(sel: any): boolean {
+    return isFinalised(sel.status) || !!sel.clientSignedOptionId;
+  }
+
+  /** The selection behind an emailed link. A draft's link resolves to nothing. */
+  async function selectionByPortalToken(token: string) {
+    const [sel] = await db.select().from(schema.selections)
+      .where(eq(schema.selections.portalToken, token)).limit(1);
+    return sel && isVisibleToClient(sel) ? sel : null;
+  }
+
+  /** Keep the older client_selections row in step with the sign-off. */
+  async function clearClientChoice(selectionId: string) {
+    await db.delete(schema.clientSelections).where(eq(schema.clientSelections.selectionId, selectionId));
+  }
+
+  /**
+   * Maintain the draft over-allowance variation for a selection: raised when the
+   * signed option exceeds the allowance, updated as that changes, removed when
+   * it fits or the approval is undone. Only ever touches the DRAFT. Returns the
+   * number of one already sent, which is left for a person to deal with.
+   * Non-fatal: variation upkeep must not break a sign-off.
+   */
+  async function syncOverAllowanceVariation(selectionId: string): Promise<string | null> {
+    try {
+      // One at a time per selection, from what is signed NOW: two approvals
+      // landing together must not each raise a variation.
+      return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`selection-variation:${selectionId}`}))`);
+      const sel = await storage.getSelection(selectionId);
+      if (!sel) return null;
+      const leading = sel.clientSignedOptionId ?? sel.teamSignedOptionId;
+      const option = leading ? await storage.getSelectionOption(leading) : null;
+
+      const related = (await db.select().from(schema.variations).where(eq(schema.variations.relatedTo, sel.id)))
+        .filter((v) => String(v.variationNumber || "").startsWith("SEL-OA-"));
+      const draft = related.find((v) => v.status === "draft");
+      const live = related.find((v) => !["draft", "rejected", "declined", "void", "cancelled"].includes(String(v.status).toLowerCase()));
+      if (live) return live.variationNumber;
+
+      const allowanceCents = Number(sel.allowance) || 0;
+      const overage = option && allowanceCents > 0
+        ? (selectionOptionClientPriceCents(option) ?? 0) - allowanceCents : 0;
+      if (overage > 0) {
+        // Overage is inc GST (client price vs inc-GST allowance) — split it
+        const { exGst, gst } = gstSplit(overage);
+        const payload = {
+          name: `Over-allowance: ${sel.name}`,
+          subtotal: exGst,
+          gstAmount: gst,
+          totalAmount: overage,
+          paidAmount: 0,
+          balanceAmount: overage,
+        };
+        if (draft) await storage.updateVariation(draft.id, payload as any);
+        else await storage.createVariation({
+          projectId: sel.projectId,
+          variationNumber: `SEL-OA-${Date.now().toString(36).toUpperCase()}`,
+          status: "draft",
+          relatedTo: sel.id,
+          ...payload,
+        });
+      } else if (draft) {
+        await storage.deleteVariation(draft.id);
+      }
+      return null;
+      });
+    } catch (error) {
+      console.warn("[selection→variation sync] failed:", (error as any)?.message);
+    }
+    return null;
   }
 
   // Rewrite an attachment's file path to the public, token-scoped portal file
@@ -21970,10 +22286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/portal/selections/:token", async (req, res) => {
     try {
       const { token } = req.params;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, token))
-        .limit(1);
+      const sel = await selectionByPortalToken(token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const options = await storage.getSelectionOptions(sel.id);
@@ -22023,7 +22336,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         clientCanAddOption: !!(sel as any).clientCanAddOption,
         clientCanSeePrice,
         allowance: clientCanSeePrice ? (sel as any).allowance : null,
-        locked: isSelectionLockedForClient(sel, options),
+        locked: isSelectionLockedForClient(sel),
+        clientSignedOptionId: sel.clientSignedOptionId,
+        clientSignedAt: sel.clientSignedAt,
+        teamSignedOptionId: sel.teamSignedOptionId,
+        changeRequestedAt: sel.changeRequestedAt,
         options: safeOptions,
       };
 
@@ -22040,10 +22357,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/portal/selections/:token/attachments/:attachmentId", async (req, res) => {
     try {
       const { token, attachmentId } = req.params;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, token))
-        .limit(1);
+      const sel = await selectionByPortalToken(token);
       if (!sel) return res.status(404).json({ error: "Not found" });
 
       const attachment = await storage.getOptionAttachmentById(attachmentId);
@@ -22071,7 +22385,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   /**
-   * Record the client's choice of option — shared by the emailed selection
+   * Tell whoever is running this selection: its creator and anyone who has
+   * opened or approved it. Selections made from a template have no creator.
+   */
+  const notifyTeamOfSelection = async (sel: any, type: string, title: string, message: string): Promise<void> => {
+    try {
+      const companyId = (await storage.getProject(sel.projectId))?.companyId;
+      if (!companyId) return;
+      const events = await getSelectionEvents(sel.id);
+      const recipients = new Set<string>(
+        [sel.createdBy, ...events.filter((e) => e.side === "team").map((e) => e.actorId)].filter(Boolean) as string[],
+      );
+      for (const userId of Array.from(recipients)) {
+        const notification = await storage.createNotification({
+          userId, companyId, type, title, message,
+          link: `/projects/${sel.projectId}/selections/${sel.id}`,
+          entityType: "selection",
+          entityId: sel.id,
+          isRead: false,
+          createdByUserId: null,
+        });
+        emitNotification(userId, notification);
+      }
+    } catch (error) {
+      console.error("[selection team notify] failed:", error);
+    }
+  };
+
+  /** The client asks to change what they approved — either door. */
+  const askForSelectionChange = async (
+    sel: any, reason: unknown, clientName: string, door: { via: "portal" | "link"; id: string | null },
+  ): Promise<{ status: number; body: any }> => {
+    const outcome = await requestChange(sel.id, { side: "client", via: door.via, id: door.id, name: clientName }, reason);
+    if (!outcome.ok) return { status: outcome.code, body: { error: outcome.error } };
+    void notifyTeamOfSelection(sel, "selection_change_request", "Client asked for a change",
+      `${clientName} wants to change ${sel.name}: ${String(reason).trim().slice(0, 160)}`);
+    return { status: 200, body: { changeRequestedAt: outcome.selection.changeRequestedAt } };
+  };
+
+  /**
+   * Record the client's sign-off on an option — shared by the emailed selection
    * link and a signed-in client in the portal. Everything downstream of the
    * choice (the decision log, the builder notification, the auto-maintained
    * over-allowance variation) lives here so both doors behave identically.
@@ -22080,135 +22433,52 @@ export async function registerRoutes(app: Express): Promise<Server> {
     sel: any,
     optionId: string,
     clientName: string,
+    door: { via: "portal" | "link"; id: string | null; showPrice: boolean },
   ): Promise<{ status: number; body: any }> => {
     try {
-      const { eq: eqFn, and: andFn } = await import("drizzle-orm");
-      const allOptions = await storage.getSelectionOptions(sel.id);
-      if (isSelectionLockedForClient(sel, allOptions)) {
-        return { status: 403, body: { error: "This selection has been finalised and can no longer be changed. Please contact your builder." } };
-      }
+      const outcome = await applySignoff({
+        selectionId: sel.id,
+        optionId,
+        actor: { side: "client", via: door.via, id: door.id, name: clientName },
+        showPrice: door.showPrice,
+        decide: clientSign,
+      });
+      if (!outcome.ok) return { status: outcome.code, body: { error: outcome.error } };
+      const option = outcome.option!;
 
-      const option = allOptions.find(o => o.id === optionId);
-      if (!option || option.visibleToClient === false) {
-        return { status: 403, body: { error: "Option not accessible" } };
-      }
-
-      const prevClientSelection = await storage.getClientSelectionBySelectionId(sel.id);
-      if (prevClientSelection && (sel as any).clientCanChange === false) {
-        return { status: 403, body: { error: "Your choice has been submitted and can no longer be changed. Please contact your builder." } };
-      }
-      const prevChosen = allOptions.find(o => o.isSelectedByClient);
-      if (prevClientSelection) await storage.deleteClientSelection(prevClientSelection.id);
-
-      // Move the client's choice: clear any current choice, set the new one
-      const now = new Date();
-      await db.update(schema.selectionOptions)
-        .set({ isSelectedByClient: false, updatedAt: now })
-        .where(andFn(
-          eqFn(schema.selectionOptions.selectionId, sel.id),
-          eqFn(schema.selectionOptions.isSelectedByClient, true),
-        ));
-      await db.update(schema.selectionOptions)
-        .set({ isSelectedByClient: true, updatedAt: now })
-        .where(eqFn(schema.selectionOptions.id, optionId));
-
+      await clearClientChoice(sel.id);
       const newClientSelection = await storage.createClientSelection({
         projectId: sel.projectId,
         selectionId: sel.id,
         optionId,
       });
 
-      // A choice moves a still-draft selection into pending review
-      if ((sel as any).status === "draft") {
-        await storage.updateSelection(sel.id, { status: "pending" } as any);
-      }
-
-      // Timestamped decision log + builder notification. Non-fatal — the
-      // client's choice is already saved.
+      // Conversation log + builder notification. Non-fatal — the sign-off and
+      // its permanent record are already saved.
       try {
         const priceCents = selectionOptionClientPriceCents(option);
         const priceText = priceCents != null && (sel as any).clientCanSeePrice
           ? ` ($${(priceCents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2 })} inc GST)` : "";
-        const changeText = prevChosen && prevChosen.id !== optionId
-          ? ` — changed from “${prevChosen.name}”` : "";
         await storage.createSelectionComment({
           selectionId: sel.id,
-          content: `${clientName} chose “${option.name}”${priceText}${changeText}`,
+          content: `${clientName} approved “${option.name}”${priceText}`,
           attachmentUrls: [],
           attachmentFileNames: [],
           createdById: null,
           createdByName: "Decision log",
           isClientComment: false,
         });
-
-        if ((sel as any).createdBy) {
-          const notification = await storage.createNotification({
-            userId: (sel as any).createdBy,
-            companyId: (await storage.getProject(sel.projectId))?.companyId!,
-            type: "selection_client_choice",
-            title: "Client made a selection",
-            message: `${clientName} chose “${option.name}” on ${(sel as any).name}${changeText ? " (changed)" : ""}`,
-            link: `/projects/${sel.projectId}/selections/${sel.id}`,
-            entityType: "selection",
-            entityId: sel.id,
-            isRead: false,
-            createdByUserId: null,
-          });
-          emitNotification((sel as any).createdBy, notification);
-        }
+        void notifyTeamOfSelection(sel, "selection_client_choice",
+          outcome.approved ? "Selection approved" : "Client approved an option",
+          `${clientName} approved “${option.name}” on ${(sel as any).name}${outcome.approved ? "" : " — waiting for your approval"}`);
       } catch (_logErr) {
         // Non-fatal
       }
 
-      // Maintain the auto-generated draft over-allowance variation for this
-      // selection: create it when the chosen option exceeds the allowance,
-      // update it when the client changes choice, remove it when the new
-      // choice fits within the allowance. Non-fatal — variation upkeep must
-      // not break the client's selection.
-      try {
-        const allowanceCents = Number((sel as any).allowance) || 0;
-        if (allowanceCents > 0) {
-          const priceCents = selectionOptionClientPriceCents(option) ?? 0;
-          const overageIncCents = priceCents - allowanceCents;
+      if (outcome.approved) await syncSelectionCostingToAllowance(sel.id);
+      await syncOverAllowanceVariation(sel.id);
 
-          const existingDrafts = await db.select().from(schema.variations)
-            .where(andFn(
-              eqFn(schema.variations.relatedTo, sel.id),
-              eqFn(schema.variations.status, "draft"),
-            ));
-          const existingAuto = existingDrafts.find((v: any) => String(v.variationNumber || "").startsWith("SEL-OA-"));
-
-          if (overageIncCents > 0) {
-            // Overage is inc GST (client price vs inc-GST allowance) — split it
-            const { exGst, gst } = gstSplit(overageIncCents);
-            const payload = {
-              name: `Over-allowance: ${(sel as any).name}`,
-              subtotal: exGst,
-              gstAmount: gst,
-              totalAmount: overageIncCents,
-              paidAmount: 0,
-              balanceAmount: overageIncCents,
-            };
-            if (existingAuto) {
-              await storage.updateVariation(existingAuto.id, payload as any);
-            } else {
-              await storage.createVariation({
-                projectId: sel.projectId,
-                variationNumber: `SEL-OA-${Date.now().toString(36).toUpperCase()}`,
-                status: "draft",
-                relatedTo: sel.id,
-                ...payload,
-              });
-            }
-          } else if (existingAuto) {
-            await storage.deleteVariation(existingAuto.id);
-          }
-        }
-      } catch (_varErr) {
-        // Non-fatal — variation auto-gen failure should not break selection
-      }
-
-      return { status: 200, body: { clientSelection: newClientSelection } };
+      return { status: 200, body: { clientSelection: newClientSelection, status: outcome.selection.status } };
     } catch (error) {
       console.error("Client selection choice failed:", error);
       return { status: 500, body: { error: "Failed to save selection" } };
@@ -22235,7 +22505,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return { status: 403, body: { error: "Suggestions aren't switched on for this selection." } };
     }
     const options = await storage.getSelectionOptions(sel.id);
-    if (isSelectionLockedForClient(sel, options)) {
+    if (isSelectionLockedForClient(sel)) {
       return { status: 409, body: { error: "This selection is already confirmed." } };
     }
     const name = typeof body?.name === "string" ? body.name.trim() : "";
@@ -22438,19 +22708,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Tenancy: token-authorised, so there is no session companyId. The token
       // resolves to a single selection and the chosen option must belong to it
       // (checked in applyClientOptionChoice).
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
         ? req.body.clientName.trim().slice(0, 100) : "Client";
-      const result = await applyClientOptionChoice(sel, req.params.optionId, clientName);
+      const result = await applyClientOptionChoice(sel, req.params.optionId, clientName,
+        { via: "link", id: null, showPrice: !!sel.clientCanSeePrice });
       res.status(result.status).json(result.body);
     } catch (error) {
       console.error("Portal select error:", error);
       res.status(500).json({ error: "Failed to save selection" });
+    }
+  });
+
+  app.post("/api/portal/selections/:token/request-change", async (req, res) => {
+    try {
+      const sel = await selectionByPortalToken(req.params.token);
+      if (!sel) return res.status(404).json({ error: "Invalid link" });
+      const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
+        ? req.body.clientName.trim().slice(0, 100) : "Client";
+      const result = await askForSelectionChange(sel, req.body?.reason, clientName, { via: "link", id: null });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("Portal change request error:", error);
+      res.status(500).json({ error: "Failed to send your request" });
+    }
+  });
+
+  app.post("/api/selections/:id/request-change", requireAuth, async (req, res) => {
+    try {
+      const client = getClientUser(req);
+      if (!client) return res.status(403).json({ error: "not_available_for_client" });
+      const sel = await storage.getSelection(req.params.id);
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+        return res.status(404).json({ error: "Selection not found" });
+      }
+      const result = await askForSelectionChange(sel, req.body?.reason, clientDisplayName(client), { via: "portal", id: client.id });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("Client change request error:", error);
+      res.status(500).json({ error: "Failed to send your request" });
     }
   });
 
@@ -22464,10 +22762,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
-      const result = await applyClientOptionChoice(sel, req.params.optionId, clientDisplayName(client));
+      const viewer = await resolveSelectionViewer(req);
+      const result = await applyClientOptionChoice(sel, req.params.optionId, clientDisplayName(client),
+        { via: "portal", id: client.id, showPrice: viewer.canSeePricing && sel.clientCanSeePrice === true });
       res.status(result.status).json(result.body);
     } catch (error) {
       console.error("Client select error:", error);
@@ -22481,7 +22781,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       // The decision log may name a price. A client sees it only when their
@@ -22501,7 +22801,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       const project = await storage.getProject(sel.projectId);
@@ -22519,7 +22819,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       const result = await addClientSelectionComment(sel, req.body?.content, clientDisplayName(client));
@@ -22534,12 +22834,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       // Token-authorised, like the comment and choose routes: the token
       // resolves to exactly one selection.
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
-      const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
+      const clientName =typeof req.body?.clientName === "string" && req.body.clientName.trim()
         ? req.body.clientName.trim().slice(0, 100) : "Client";
       const project = await storage.getProject((sel as any).projectId);
       const result = await addClientSuggestedOption(sel, req.body, clientName, project?.companyId ?? null);
@@ -22555,10 +22852,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Tenancy: token-authorised, no session companyId — as for the select
       // route above, the token resolves to exactly one selection.
       const { content, clientName } = req.body;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const name = typeof clientName === "string" && clientName.trim()
@@ -22598,7 +22892,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const urlPrefix = `/api/portal/project/${token}/trades`;
       const fields = resolveSiteSelectionFields((project as any).siteSelectionFields);
       const safeSelections = selectionsWithOptions
-        .filter((s: any) => s.showOnSite !== false)
+        .filter((s: any) => s.showOnSite !== false && isVisibleToClient(s))
         .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)))
         .map((s: any) => {
           const visible = (s.options ?? []).filter((o: any) => o.visibleToClient !== false);
@@ -22667,7 +22961,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // kept off the site page, or a detail (photos/documents) switched off.
       if (
         !selection || selection.projectId !== project.id || option?.visibleToClient === false ||
-        (selection as any).showOnSite === false ||
+        (selection as any).showOnSite === false || !isVisibleToClient(selection) ||
         !siteAttachmentAllowed(attachment, resolveSiteSelectionFields((project as any).siteSelectionFields))
       ) {
         return res.status(404).json({ error: "Not found" });

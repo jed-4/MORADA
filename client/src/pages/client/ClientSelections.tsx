@@ -40,6 +40,8 @@ export interface ClientSelectionOption {
   unitType?: string | null;
   totalCost?: number | null;
   isSelectedByClient?: boolean | null;
+  /** The team has approved this option and is waiting on the client. */
+  builderApproved?: boolean;
   /** Suggested by the client, and who by. */
   clientSuggested?: boolean | null;
   suggestedBy?: string | null;
@@ -58,6 +60,9 @@ export interface ClientSelection {
   clientCanChange?: boolean | null;
   /** The builder allows the client to suggest options here. */
   clientCanAddOption?: boolean | null;
+  /** The option this client approved, and any change they've asked for since. */
+  clientSignedOptionId?: string | null;
+  changeRequestedAt?: string | null;
   options?: ClientSelectionOption[];
 }
 
@@ -66,7 +71,7 @@ export const selectionStatus = (s: ClientSelection): { label: string; tone: Clie
   if (options.some((o) => o.approvedAt) || ["approved", "ordered", "received", "completed"].includes(s.status)) {
     return { label: "Confirmed", tone: "done" };
   }
-  if (options.some((o) => o.isSelectedByClient)) return { label: "Your choice sent", tone: "info" };
+  if (s.clientSignedOptionId) return { label: "Your choice sent", tone: "info" };
   return { label: "Choose an option", tone: "waiting" };
 };
 

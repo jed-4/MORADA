@@ -1,4 +1,5 @@
 import { SuggestOptionDialog, type SuggestedOption } from "@/components/selections/SuggestOptionDialog";
+import { ReasonDialog } from "@/components/selections/ReasonDialog";
 import { CroppedImage } from "@/components/CroppedImage";
 import { useState } from "react";
 import { useParams } from "wouter";
@@ -49,9 +50,12 @@ interface PortalData {
     description?: string | null;
     allowance?: number | null; // cents; null when price hidden
     clientCanSeePrice?: boolean;
-    clientCanChange?: boolean;
     clientCanAddOption?: boolean;
     locked?: boolean;
+    status?: string;
+    clientSignedOptionId?: string | null;
+    teamSignedOptionId?: string | null;
+    changeRequestedAt?: string | null;
     options: PortalOption[];
   };
   clientSelection: { id: string; optionId: string } | null;
@@ -94,6 +98,26 @@ export default function SelectionPortal() {
       return res.json();
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/portal/selections", token] });
+    },
+  });
+
+  const [changeOpen, setChangeOpen] = useState(false);
+  const changeMutation = useMutation({
+    mutationFn: async (reason: string) => {
+      const res = await fetch(`/api/portal/selections/${token}/request-change`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason, clientName: clientName.trim() || "Client" }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "We couldn't send your request");
+      }
+      return res.json();
+    },
+    onSettled: () => {
+      setChangeOpen(false);
       queryClient.invalidateQueries({ queryKey: ["/api/portal/selections", token] });
     },
   });
@@ -148,12 +172,13 @@ export default function SelectionPortal() {
     );
   }
 
-  const { selection, clientSelection, comments } = data;
+  const { selection, comments } = data;
   const isLocked = !!selection.locked;
-  const selectedOptionId = clientSelection?.optionId;
+  const selectedOptionId = selection.clientSignedOptionId;
   const allowance = selection.allowance; // cents
   const clientCanSeePrice = !!selection.clientCanSeePrice;
-  const changeBlocked = !!selectedOptionId && selection.clientCanChange === false;
+  const isFinal = ["approved", "completed", "ordered", "received"].includes(selection.status ?? "");
+  const canAskForChange = (isFinal || !!selectedOptionId) && !["ordered", "received"].includes(selection.status ?? "");
 
   return (
     <PortalLayout title="Selection Request" maxWidth="max-w-2xl">
@@ -170,10 +195,8 @@ export default function SelectionPortal() {
                 )}
               </div>
               {isLocked ? (
-                <Badge variant="outline" className="text-xs shrink-0">Locked</Badge>
-              ) : selectedOptionId ? (
                 <Badge variant="outline" className="text-xs shrink-0 text-status-success border-status-success/30 bg-status-success-bg">
-                  Choice submitted
+                  {isFinal ? "Confirmed" : "You approved — waiting on your builder"}
                 </Badge>
               ) : (
                 <Badge variant="outline" className="text-xs shrink-0">Awaiting your choice</Badge>
@@ -202,10 +225,40 @@ export default function SelectionPortal() {
           )}
         </div>
 
+        {canAskForChange && (
+          <div className="bg-card rounded-xl shadow-sm p-4 flex items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">
+              {selection.changeRequestedAt
+                ? "You've asked for a change. Your builder will get back to you."
+                : "Need something different? Ask your builder to change it."}
+            </p>
+            {!selection.changeRequestedAt && (
+              <Button variant="outline" size="sm" onClick={() => setChangeOpen(true)} data-testid="button-portal-request-change">
+                Request a change
+              </Button>
+            )}
+          </div>
+        )}
+        {(changeMutation.isError || selectOptionMutation.isError) && (
+          <p className="text-sm text-destructive px-1">
+            {((changeMutation.error ?? selectOptionMutation.error) as Error)?.message}
+          </p>
+        )}
+        <ReasonDialog
+          open={changeOpen}
+          onOpenChange={setChangeOpen}
+          title="Request a change"
+          description="Your builder will check whether it can still be changed and let you know."
+          placeholder="What would you like to change?"
+          confirmLabel="Send request"
+          pending={changeMutation.isPending}
+          onConfirm={(reason) => changeMutation.mutate(reason)}
+        />
+
         {/* Options */}
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
-            <p className="text-xs text-muted-foreground uppercase tracking-wide">Choose an option</p>
+            <p className="text-xs text-muted-foreground uppercase tracking-wide">Options</p>
             {selection.options.length > 1 && (
               <div className="flex items-center rounded-lg border bg-card p-0.5">
                 <button
@@ -269,7 +322,7 @@ export default function SelectionPortal() {
                 const images = (option.attachments ?? []).filter(a =>
                   a.fileType === "image" || /\.(jpe?g|png|gif|webp|avif)$/i.test(a.fileName || ""));
                 const hero = images[0];
-                const disabled = isLocked || isApproved || changeBlocked || selectOptionMutation.isPending;
+                const disabled = isLocked || isApproved || selectOptionMutation.isPending;
 
                 return (
                   <div
@@ -303,7 +356,7 @@ export default function SelectionPortal() {
                           "absolute top-2 left-2 flex items-center gap-1 rounded-full text-[10px] font-semibold px-2 py-0.5",
                           isApproved ? "bg-sage text-white" : "bg-primary text-primary-foreground"
                         )}>
-                          <CheckCircle2 className="w-3 h-3" /> {isApproved ? "Approved" : "Your choice"}
+                          <CheckCircle2 className="w-3 h-3" /> {isApproved ? "Confirmed" : "You approved this"}
                         </span>
                       )}
                     </button>
@@ -311,6 +364,9 @@ export default function SelectionPortal() {
                     {/* Body */}
                     <div className="p-3.5 flex flex-col flex-1">
                       <div className="font-medium text-sm leading-snug">{option.name}</div>
+                      {!isFinal && selection.teamSignedOptionId === option.id && (
+                        <div className="mt-0.5 text-[11px] text-primary">Approved by your builder</div>
+                      )}
                       {option.clientSuggested && (
                         <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                           <Lightbulb className="w-3 h-3" />
@@ -346,7 +402,7 @@ export default function SelectionPortal() {
                         >
                           {selectOptionMutation.isPending && selectOptionMutation.variables === option.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : isSelected ? "Selected" : "Choose this"}
+                          ) : isSelected ? "Approved" : "Approve this"}
                         </Button>
                       </div>
                     </div>
@@ -435,7 +491,7 @@ export default function SelectionPortal() {
                   <tr>
                     {selection.options.map((o) => {
                       const isSelected = o.id === selectedOptionId;
-                      const disabled = isLocked || !!o.approvedAt || changeBlocked || selectOptionMutation.isPending;
+                      const disabled = isLocked || !!o.approvedAt || selectOptionMutation.isPending;
                       return (
                         <td key={o.id} className="px-3 py-3 align-top">
                           <Button
@@ -445,7 +501,7 @@ export default function SelectionPortal() {
                             disabled={disabled || isSelected}
                             onClick={() => selectOptionMutation.mutate(o.id)}
                           >
-                            {isSelected ? "Selected" : "Choose this"}
+                            {isSelected ? "Approved" : "Approve this"}
                           </Button>
                         </td>
                       );

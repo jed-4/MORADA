@@ -14,8 +14,8 @@ import { readableFrame } from '../ui/ReadableColumn';
  * Everything the builder attached to one option, for a client choosing
  * between them — the phone twin of the web's ClientOptionDialog. Every photo
  * (swipe), the description, the spec table, the product link, and the one
- * action: "Select this option" (wording kept from the web: it's a pick, the
- * builder confirms it).
+ * action: "Approve this option". It takes the builder approving the same one
+ * as well.
  *
  * Documents (spec sheets, brochures) open in the in-app DocumentViewer,
  * fetched with the client's session — clientObjectAccess serves a client only
@@ -179,7 +179,7 @@ export default function ClientOptionSheet({
                 <View style={styles.chosenNote}>
                   <Ionicons name="checkmark-circle" size={18} color={theme.statusInfo} />
                   <Text style={[styles.chosenText, { color: theme.textSecondary }]}>
-                    This is your choice. Your builder will confirm it.
+                    You approved this. Your builder needs to approve it too.
                   </Text>
                 </View>
               ) : (
@@ -188,7 +188,7 @@ export default function ClientOptionSheet({
                   disabled={choosing}
                   style={({ pressed }) => [styles.choose, { backgroundColor: theme.primary, opacity: pressed || choosing ? 0.8 : 1 }]}
                 >
-                  {choosing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.chooseText}>Select this option</Text>}
+                  {choosing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.chooseText}>Approve this option</Text>}
                 </Pressable>
               )}
             </View>

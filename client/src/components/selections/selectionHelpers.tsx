@@ -10,7 +10,8 @@ import { Image as ImageIcon, Lock } from "lucide-react";
 import { format, differenceInCalendarDays } from "date-fns";
 import type { SelectionWithOptions, SelectionOption, OptionAttachment } from "@shared/schema";
 
-export type DerivedStatus = "open" | "submitted" | "approved" | "overdue" | "ordered" | "received";
+export type DerivedStatus =
+  | "draft" | "open" | "pending_client" | "pending_builder" | "approved" | "overdue" | "ordered" | "received";
 
 export const CATEGORY_DOT_COLOURS: Record<string, string> = {
   Tiles: "#7C5CBF",
@@ -95,12 +96,13 @@ export function getDerivedStatus(sel: SelectionWithOptions): DerivedStatus {
   if (sel.status === "approved" || sel.status === "completed" || sel.options?.some((o) => o.approvedAt)) {
     return "approved";
   }
+  if (sel.status === "draft") return "draft";
   // A client decision closes out the deadline. "Overdue" means we're still
-  // WAITING on a decision past the due date — never a decided selection.
-  if (sel.options?.some((o) => o.isSelectedByClient)) return "submitted";
+  // WAITING on the client past the due date — never a decided selection.
+  if (sel.status === "pending_builder") return "pending_builder";
   const isPastDue = sel.deadline && new Date(sel.deadline).getTime() < Date.now();
   if (isPastDue) return "overdue";
-  return "open";
+  return sel.status === "pending_client" ? "pending_client" : "open";
 }
 
 export function getSelectedOption(sel: SelectionWithOptions): SelectionOption | undefined {
@@ -129,7 +131,7 @@ export function formatVarianceCents(cents: number | null): { text: string; tone:
 // Relative deadline: "Overdue 3d" / "Due today" / "5d left" / date. Decided
 // selections show "Done" — the date stops mattering once the choice is made.
 export function getDeadlineMeta(deadline: Date | null | undefined, derived: DerivedStatus) {
-  // Decided (incl. submitted) — the countdown stops mattering
+  // Decided (incl. waiting on us) — the countdown stops mattering
   if (isDecided(derived)) {
     return { text: "Done", className: "text-muted-foreground/50" };
   }
@@ -144,12 +146,14 @@ export function getDeadlineMeta(deadline: Date | null | undefined, derived: Deri
 
 // A selection is "decided" once the client has chosen (or beyond)
 export function isDecided(derived: DerivedStatus): boolean {
-  return derived === "submitted" || derived === "approved" || derived === "ordered" || derived === "received";
+  return derived === "pending_builder" || derived === "approved" || derived === "ordered" || derived === "received";
 }
 
 export const STATUS_LABEL: Record<DerivedStatus, string> = {
+  draft: "Draft",
   open: "Open",
-  submitted: "Submitted",
+  pending_client: "Pending client",
+  pending_builder: "Pending builder",
   approved: "Approved",
   overdue: "Overdue",
   ordered: "Ordered",
@@ -158,9 +162,11 @@ export const STATUS_LABEL: Record<DerivedStatus, string> = {
 
 // House pill standard: Badge's compact status-* variants (BuildPro
 // table-restyle spec) rather than hand-rolled chips.
-const STATUS_BADGE_VARIANT: Record<DerivedStatus, "status-action" | "status-warning" | "status-success" | "status-danger" | "status-info"> = {
+const STATUS_BADGE_VARIANT: Record<DerivedStatus, "outline" | "status-action" | "status-warning" | "status-success" | "status-danger" | "status-info"> = {
+  draft: "outline",
   open: "status-action",
-  submitted: "status-warning",
+  pending_client: "status-info",
+  pending_builder: "status-warning",
   approved: "status-success",
   overdue: "status-danger",
   ordered: "status-info",

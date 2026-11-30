@@ -1874,7 +1874,10 @@ export const selections = pgTable("selections", {
   room: text("room"), // "Kitchen"
   description: text("description"),
   selectionType: text("selection_type").notNull().default("selection"), // "selection" or "design" - selections are project-specific, design are standard options
-  status: text("status").notNull().default("draft"), // "draft" | "pending" | "approved" | "selected"
+  // draft | open | pending_client | pending_builder | approved, then ordered |
+  // received. Moved ONLY by server/services/selectionSignoff.ts (and the PO
+  // routes) — see shared/selectionSignoff.ts for the rules.
+  status: text("status").notNull().default("draft"),
   deadline: timestamp("deadline"),
   allowance: integer("allowance"), // Budget allowance in cents
   // "PC" | "PS" | null. Mirrors selection_templates.allowance_type so /apply is
@@ -1901,12 +1904,35 @@ export const selections = pgTable("selections", {
   // On the project's public site QR page (migration 0138). On by default so
   // codes already up on site keep showing what they showed.
   showOnSite: boolean("show_on_site").notNull().default(true),
+  // The two live sign-offs (migration 0145). Plain ids, not foreign keys: the
+  // option table is declared below, and a signed option can't be deleted.
+  clientSignedOptionId: varchar("client_signed_option_id"),
+  clientSignedAt: timestamp("client_signed_at"),
+  clientSignedBy: text("client_signed_by"),
+  teamSignedOptionId: varchar("team_signed_option_id"),
+  teamSignedAt: timestamp("team_signed_at"),
+  teamSignedBy: text("team_signed_by"),
+  // The client has asked to change an option they signed. Cleared when the team
+  // accepts (back to open) or declines; the history keeps both.
+  changeRequestedAt: timestamp("change_requested_at"),
+  changeRequestedBy: text("change_requested_by"),
+  changeRequestReason: text("change_request_reason"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+// Sign-offs are written by the sign-off service, never from a request body.
 export const insertSelectionSchema = createInsertSchema(selections).omit({
   id: true,
+  clientSignedOptionId: true,
+  clientSignedAt: true,
+  clientSignedBy: true,
+  teamSignedOptionId: true,
+  teamSignedAt: true,
+  teamSignedBy: true,
+  changeRequestedAt: true,
+  changeRequestedBy: true,
+  changeRequestReason: true,
   createdAt: true,
   updatedAt: true,
 });
@@ -2006,6 +2032,29 @@ export const insertClientSelectionSchema = createInsertSchema(clientSelections).
 
 export type InsertClientSelection = z.infer<typeof insertClientSelectionSchema>;
 export type ClientSelection = typeof clientSelections.$inferSelect;
+
+// The permanent history of a selection (migration 0145). Append-only: a database
+// trigger refuses UPDATE, and nothing in the app edits a row. Ids are plain so a
+// deleted option or user doesn't rewrite what happened; names are snapshots.
+export const selectionEvents = pgTable("selection_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  selectionId: varchar("selection_id").notNull(),
+  type: text("type").notNull(),
+  side: text("side").notNull(), // "client" | "team" | "system"
+  via: text("via").notNull(), // "portal" | "link" | "app" | "on_behalf" | "migration"
+  actorId: varchar("actor_id"),
+  actorName: text("actor_name"),
+  optionId: varchar("option_id"),
+  optionName: text("option_name"),
+  priceCents: integer("price_cents"), // client price, inc GST. Never a cost.
+  note: text("note"),
+  changes: jsonb("changes"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({
+  selectionIdx: index("selection_events_selection_id_idx").on(t.selectionId, t.createdAt),
+}));
+export type SelectionEvent = typeof selectionEvents.$inferSelect;
 
 // Selection Comments (conversation thread on a selection, visible to team + client portal)
 export const selectionComments = pgTable("selection_comments", {

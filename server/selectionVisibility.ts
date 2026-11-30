@@ -24,6 +24,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import { optionClientPriceCents } from "@shared/selectionPricing";
+import { isFinalised, isVisibleToClient } from "@shared/selectionSignoff";
 
 // `./db` and `./middleware/auth` are imported lazily inside
 // computeSelectionViewer. Both open a database pool at module load, and the
@@ -209,10 +210,17 @@ function stripOptionMoney(option: any): any {
  * the line (what they pay, inc GST) when they may see one, and is otherwise
  * absent. Never the cost, the markup or the per-unit charge.
  */
-function clientOptionView(option: any, showPrice: boolean): any {
+function clientOptionView(option: any, showPrice: boolean, parent?: any): any {
   const out: any = {};
   for (const field of CLIENT_OPTION_FIELDS) {
     if (option[field] !== undefined) out[field] = option[field];
+  }
+  // Stored, `isSelectedByClient` is whichever side signed. To the client it must
+  // mean their own sign-off, or the team's pick would read as theirs and the
+  // installed app would not let them approve it.
+  if (parent && !isFinalised(String(parent.status ?? ""))) {
+    out.isSelectedByClient = !!parent.clientSignedOptionId && parent.clientSignedOptionId === option.id;
+    out.builderApproved = !!parent.teamSignedOptionId && parent.teamSignedOptionId === option.id;
   }
   const price = showPrice ? optionClientPriceCents(option) : null;
   if (price !== null) out.totalCost = price;
@@ -237,7 +245,7 @@ function redactForClient(selection: any, rolePricing: boolean): any {
   delete out.portalToken;
   if (!showPrice) delete out.allowance;
   if (options) {
-    out.options = options.map((option: any) => clientOptionView(option, showPrice));
+    out.options = options.map((option: any) => clientOptionView(option, showPrice, selection));
   }
   return out;
 }
@@ -489,14 +497,19 @@ export function applySelectionVisibility<T extends Record<string, any>>(
     .filter(Boolean);
 }
 
-/** Single-selection form, for GET /api/selections/:id. */
+/**
+ * Single-selection form, for GET /api/selections/:id. Null means this viewer
+ * may not know it exists: a client never sees a draft.
+ */
 export function applySelectionVisibilityToOne<T extends Record<string, any>>(
   selection: T,
   viewer: SelectionViewer,
 ): any {
   if (!selection) return selection;
 
-  if (viewer.isClient) return redactForClient(selection, viewer.canSeePricing);
+  if (viewer.isClient) {
+    return isVisibleToClient(selection) ? redactForClient(selection, viewer.canSeePricing) : null;
+  }
   if (viewer.canSeePending && viewer.canSeePricing) return selection;
 
   let out: any = { ...selection };
@@ -547,8 +560,9 @@ export function applyOptionVisibility(
   if (!Array.isArray(options)) return options;
 
   if (viewer.isClient) {
+    if (!isVisibleToClient(parentSelection)) return [];
     const showPrice = viewer.canSeePricing && parentSelection?.clientCanSeePrice === true;
-    return clientVisibleOptions(options).map((option) => clientOptionView(option, showPrice));
+    return clientVisibleOptions(options).map((option) => clientOptionView(option, showPrice, parentSelection));
   }
 
   let out = options;

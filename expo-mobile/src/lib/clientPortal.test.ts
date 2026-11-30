@@ -14,6 +14,7 @@ import {
   formatDaysChanged,
   groupVariations,
   buildSelectionGallery,
+  canClientAskForChange,
   canClientChoose,
   selectionFilterOf,
   diaryPhotoUrls,
@@ -191,12 +192,14 @@ check('gallery: filter, search, waiting first, "Everything else" last', () => {
   assert.strictEqual(selectionFilterOf(rows[2]), 'sent');
 });
 
-check('a client can choose until the builder confirms, unless changes are switched off', () => {
+check('a client can choose until they approve an option, then asks for a change', () => {
   const s = { id: '1', name: 'Tapware', status: 'pending', options: [{}] };
   assert.strictEqual(canClientChoose(s), true);
-  assert.strictEqual(canClientChoose({ ...s, options: [{ isSelectedByClient: true }] }), true);
+  assert.strictEqual(canClientChoose({ ...s, options: [{ isSelectedByClient: true }] }), false);
+  assert.strictEqual(canClientAskForChange(s), false);
+  assert.strictEqual(canClientAskForChange({ ...s, options: [{ isSelectedByClient: true }] }), true);
+  assert.strictEqual(canClientAskForChange({ ...s, status: 'ordered' }), false);
   assert.strictEqual(canClientChoose({ ...s, options: [{ approvedAt: '2026-01-01' }] }), false);
-  assert.strictEqual(canClientChoose({ ...s, clientCanChange: false }), false);
 });
 
 check('variations: waiting first, newest sent first, search by number', () => {
