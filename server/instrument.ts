@@ -7,6 +7,7 @@
 // Initialization is a no-op when SENTRY_DSN is unset, so local development
 // without a DSN runs cleanly.
 import * as Sentry from "@sentry/node";
+import { scrubPosition } from "./lib/scrubPosition";
 
 const dsn = process.env.SENTRY_DSN;
 
@@ -27,5 +28,19 @@ if (dsn) {
     tracesSampleRate: process.env.NODE_ENV === "production" ? 0.1 : 1.0,
     // Do not attach PII (cookies, request bodies, user IPs) by default.
     sendDefaultPii: false,
+    // sendDefaultPii does NOT do that on its own: the SDK still attaches up to
+    // 10 KB of each body, plus the session cookie and the request headers
+    // (the app's bearer token). Proved by sentry-no-request-data.test.ts.
+    integrations: [
+      Sentry.httpIntegration({ maxIncomingRequestBodySize: "none" }),
+      Sentry.requestDataIntegration({ include: { data: false, cookies: false, headers: false } }),
+    ],
+    // A phone's position must never reach Sentry (see scrubPosition).
+    beforeSend: (event) => scrubPosition(event),
+    beforeSendTransaction: (event) => scrubPosition(event),
+    // Console lines are dropped: the request logger prints responses and some
+    // routes print the body. They stay in the deployment logs.
+    beforeBreadcrumb: (crumb) =>
+      crumb.category === "console" ? null : scrubPosition(crumb),
   });
 }

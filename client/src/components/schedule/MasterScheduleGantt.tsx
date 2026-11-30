@@ -146,6 +146,27 @@ function darkenHex(hex: string, amount = 0.4): string {
   return `#${toHex(mix(r))}${toHex(mix(g))}${toHex(mix(b))}`;
 }
 
+/**
+ * The item rows an expanded project shows. Both panels take their rows from
+ * here, and both draw one placeholder row when there are none — a row on one
+ * side only pushes every project below it out of line.
+ */
+function useWindowItems(projectId: string, windowStart: Date, windowEnd: Date) {
+  const { data: allItems = [], isLoading } = useQuery<ScheduleItem[]>({
+    queryKey: ["/api/business-schedule/projects", projectId, "schedule-items"],
+    queryFn: async () => {
+      const res = await fetch(`/api/business-schedule/projects/${projectId}/schedule-items`, { credentials: "include" });
+      if (!res.ok) return [];
+      return res.json();
+    },
+  });
+  const items = allItems.filter((item) => {
+    if (!item.startDate || !item.endDate) return false;
+    return new Date(item.startDate) < windowEnd && new Date(item.endDate) >= windowStart;
+  });
+  return { items, isLoading };
+}
+
 function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, getPos, pixelsPerDay }: {
   projectId: string;
   project: MasterProject;
@@ -155,24 +176,13 @@ function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, 
   getPos: (d: Date) => number;
   pixelsPerDay: number;
 }) {
-  const { data: items = [] } = useQuery<ScheduleItem[]>({
-    queryKey: ["/api/business-schedule/projects", projectId, "schedule-items"],
-    queryFn: async () => {
-      const res = await fetch(`/api/business-schedule/projects/${projectId}/schedule-items`, { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
-    },
-  });
+  const { items } = useWindowItems(projectId, windowStart, windowEnd);
 
   const color = project.color || TYPE_COLORS_HEX.task;
 
   return (
     <>
-      {items.filter((item) => {
-        if (!item.startDate || !item.endDate) return false;
-        // Only show items that overlap the visible window (same filter as left panel)
-        return new Date(item.startDate) < windowEnd && new Date(item.endDate) >= windowStart;
-      }).map((item) => {
+      {items.map((item) => {
         const hasStart = !!item.startDate;
         const hasEnd = !!item.endDate;
         const isUnassigned = !item.assignedToColor && !item.assignedToName;
@@ -268,6 +278,9 @@ function ProjectItems({ projectId, project, windowStart, windowEnd, totalWidth, 
           </div>
         );
       })}
+      {items.length === 0 && (
+        <div style={{ height: ITEM_ROW_HEIGHT }} className="border-b border-border/10" aria-hidden="true" />
+      )}
     </>
   );
 }
@@ -278,20 +291,7 @@ function ProjectItemsLeft({ projectId, project, windowStart, windowEnd }: {
   windowStart: Date;
   windowEnd: Date;
 }) {
-  const { data: allItems = [] } = useQuery<ScheduleItem[]>({
-    queryKey: ["/api/business-schedule/projects", projectId, "schedule-items"],
-    queryFn: async () => {
-      const res = await fetch(`/api/business-schedule/projects/${projectId}/schedule-items`, { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
-    },
-  });
-
-  // Only show items that overlap the visible date window (same filter as right panel)
-  const items = allItems.filter((item) => {
-    if (!item.startDate || !item.endDate) return false;
-    return new Date(item.startDate) < windowEnd && new Date(item.endDate) >= windowStart;
-  });
+  const { items, isLoading } = useWindowItems(projectId, windowStart, windowEnd);
 
   const projectColor = project.color || TYPE_COLORS_HEX.task;
 
@@ -328,7 +328,7 @@ function ProjectItemsLeft({ projectId, project, windowStart, windowEnd }: {
       })}
       {items.length === 0 && (
         <div style={{ height: ITEM_ROW_HEIGHT }} className="flex items-center px-4 border-b border-border/10">
-          <span className="text-data text-muted-foreground/50 italic">No items in this window</span>
+          <span className="text-data text-muted-foreground/50 italic">{isLoading ? "Loading…" : "No items in this window"}</span>
         </div>
       )}
     </>
@@ -479,13 +479,15 @@ export default function MasterScheduleGantt({ className }: { className?: string 
     setWindowStart(addWeeks(startOfWeek(new Date(), { weekStartsOn: 1 }), -1));
   }, []);
 
+  // The arrows step one week whatever the zoom, so a 4w or 6w view slides
+  // along rather than jumping a whole page.
   const goPrev = useCallback(() => {
-    setWindowStart((s) => addWeeks(s, -windowWeeks));
-  }, [windowWeeks]);
+    setWindowStart((s) => addWeeks(s, -1));
+  }, []);
 
   const goNext = useCallback(() => {
-    setWindowStart((s) => addWeeks(s, windowWeeks));
-  }, [windowWeeks]);
+    setWindowStart((s) => addWeeks(s, 1));
+  }, []);
 
   const toggleExpanded = useCallback((id: string) => {
     setExpandedProjects((prev) => {
@@ -541,7 +543,7 @@ export default function MasterScheduleGantt({ className }: { className?: string 
       {/* Toolbar — date controls hard left, then filter, then other toggles */}
       <div className="h-10 flex items-center px-3 border-b border-border flex-shrink-0 gap-2">
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={goPrev}>
+          <Button variant="ghost" size="icon" onClick={goPrev} title="Back one week" aria-label="Back one week">
             <ChevronLeft className="w-4 h-4" />
           </Button>
           <button
@@ -553,7 +555,7 @@ export default function MasterScheduleGantt({ className }: { className?: string 
           <span className="text-xs font-medium px-1 min-w-[160px] text-center">
             {format(windowStart, "d MMM")} – {format(addDays(windowEnd, -1), "d MMM yyyy")}
           </span>
-          <Button variant="ghost" size="icon" onClick={goNext}>
+          <Button variant="ghost" size="icon" onClick={goNext} title="Forward one week" aria-label="Forward one week">
             <ChevronRight className="w-4 h-4" />
           </Button>
         </div>

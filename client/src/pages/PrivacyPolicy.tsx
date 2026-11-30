@@ -46,50 +46,69 @@ export default function PrivacyPolicy() {
               <li>Resend (transactional email)</li>
               <li>Anthropic (AI features and support chat)</li>
               <li>Crisp (support chat)</li>
-              <li>Sentry (error monitoring)</li>
+              <li>Sentry (error monitoring and session recordings on the website)</li>
               <li>Expo (delivering push notifications to the phone app)</li>
               <li>Apple (Sign in with Apple, push notifications and voice dictation on iPhone)</li>
             </ul>
           </section>
 
           <section>
+            <h2 className="text-xl font-semibold mb-3">Website session recordings</h2>
+            <p className="text-muted-foreground leading-relaxed">
+              To help us find and fix problems, Sentry records some visits to our website, including visits where an
+              error happens. A recording shows the pages you opened and what you clicked. The text on the page and
+              anything you type are hidden. Recordings are linked to your user ID and company while you&apos;re signed
+              in. The phone app is not recorded.
+            </p>
+          </section>
+
+          <section>
             <h2 className="text-xl font-semibold mb-3">The Morada phone app</h2>
             <p className="text-muted-foreground leading-relaxed mb-3">
-              The iPhone app uses the same account and data as the web app. It only asks for a permission when you use
-              the feature that needs it, and you can turn each one off at any time in your iPhone&apos;s Settings.
+              The iPhone app uses the same account and data as the web app. It asks to send notifications when you sign
+              in, and asks for other permissions when you use the feature that needs them. You can turn each one off at
+              any time in your iPhone&apos;s Settings.
             </p>
             <ul className="list-disc pl-6 text-muted-foreground space-y-2">
               <li>
                 <strong>Location.</strong> When you tap to set a job&apos;s site location, the app sends your current
-                position so it can be saved as that job&apos;s address. If you turn on Arrival alerts, the app watches for
-                you arriving at or leaving your company&apos;s job sites so it can ask whether you want to clock in or out.
-                It records only the job and the time of each arrival or departure, never your position or where else you
-                go. Only you and the people who approve your timesheets can see these records.
+                position, which is saved as that job&apos;s site location along with who set it. If you turn on Arrival
+                alerts, your iPhone watches for you arriving at or leaving your company&apos;s job sites so the app can
+                ask whether you want to clock in or out. To choose which sites to watch, the app sends us your
+                phone&apos;s last known position, accurate to about 11 metres. We use it to answer that request and do
+                not save it to your account. Unless your company has turned it off, we record the job and the time of
+                each arrival and departure, and keep those records for up to 12 months. In Morada, only you and the people who can
+                approve timesheets in your company can see them.
               </li>
               <li>
                 <strong>Camera and photos.</strong> Used only when you take or choose a photo to attach to a diary entry,
-                checklist, defect, receipt, delivery, note or message.
+                checklist, defect, receipt, delivery, selection, note or message. Some photos, including ones chosen
+                from your library, may contain the location where they were taken, and we store it as part of the
+                photo if so.
               </li>
               <li>
                 <strong>Microphone and speech recognition.</strong> Used only when you tap the mic button to dictate
                 text. Speech is turned into text by Apple&apos;s speech recognition, on the phone itself where your iPhone
-                supports it. No recording is kept.
+                supports it. Otherwise your speech may be sent to Apple to be turned into text. Morada does not receive
+                or keep a recording.
               </li>
               <li>
                 <strong>Face ID.</strong> If you turn on Require Face ID, your iPhone checks your face itself. Morada
                 never receives your face data.
               </li>
               <li>
-                <strong>Notifications.</strong> If you allow notifications, we store a device token so we can send you
-                alerts about your work. It is deleted when you sign out of that device or delete your account.
+                <strong>Notifications.</strong> If you allow notifications, we store a device token and your device&apos;s
+                name so we can send you alerts about your work. They are deleted when you sign out while online or
+                delete your account.
               </li>
               <li>
                 <strong>Sign in with Apple.</strong> If you choose it, Apple shares your name and an email address with
                 us, which may be a private relay address that forwards to you.
               </li>
               <li>
-                <strong>Crash reports.</strong> If the app crashes we receive a report through Sentry to help us fix it.
-                It does not include your name or email.
+                <strong>Crash and performance reports.</strong> We receive reports about crashes, errors, app starts and
+                speed through Sentry to help us fix problems. They include technical details such as your device type.
+                We don&apos;t add your name or email to them.
               </li>
             </ul>
             <p className="text-muted-foreground leading-relaxed mt-3">

@@ -27,6 +27,7 @@ export function BulkSelectionBar({
   onDelete,
   deleteNote,
   busy,
+  note,
   children,
 }: {
   count: number;
@@ -37,6 +38,12 @@ export function BulkSelectionBar({
   /** Extra line in the delete confirmation (e.g. which rows can't go). */
   deleteNote?: string;
   busy?: boolean;
+  /**
+   * What the last edit did ("Hrs per man set to 6"). Shown in the bar rather
+   * than as a toast: toasts pop up over this corner and covered the buttons,
+   * so a second edit on the same selection had to wait for the toast to go.
+   */
+  note?: string | null;
   children?: ReactNode;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -77,10 +84,13 @@ export function BulkSelectionBar({
           Delete
         </Button>
       )}
+      <span role="status" className="ml-auto text-xs text-muted-foreground" data-testid="bulk-note">
+        {note ? `✓ ${note}` : ""}
+      </span>
       <button
         type="button"
         onClick={onClear}
-        className="ml-auto flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground px-1.5 py-1 rounded hover-elevate"
+        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground px-1.5 py-1 rounded hover-elevate"
         title="Clear selection (Esc)"
         data-testid="bulk-clear"
       >

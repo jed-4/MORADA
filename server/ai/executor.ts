@@ -311,10 +311,10 @@ export async function executeTool(
           .limit(1);
         if (!proj.length) return { success: false, error: "Project not found" };
         // Get or create the default schedule
-        const schedules = await storage.getSchedulesByProject(input.project_id);
+        const mainSchedule = await storage.getMainSchedule(input.project_id);
         let scheduleId: string;
-        if (schedules.length) {
-          scheduleId = schedules[0].id;
+        if (mainSchedule) {
+          scheduleId = mainSchedule.id;
         } else {
           const newSchedule = await storage.createSchedule({
             projectId: input.project_id,

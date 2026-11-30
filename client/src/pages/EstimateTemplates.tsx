@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, useEffect, type ReactNode } from "react";
+import { useState, useRef, useMemo, useEffect, useCallback, type ReactNode } from "react";
 import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
 import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
 import { useLocation } from "wouter";
@@ -65,10 +65,13 @@ import {
   Clock,
   Columns3,
   X,
+  CopyPlus,
+  FolderInput,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 import { useTemplateCrud } from "@/components/templates/useTemplateCrud";
 import { format } from "date-fns";
 import * as XLSX from "xlsx";
@@ -108,14 +111,16 @@ function SortableGroupRow({ id, children }: { id: string; children: ReactNode })
  * drag — the rest of the row is click-to-edit cells, which a whole-row handle
  * would swallow.
  */
-function SortableItemRow({ id, className, style, children }: {
+function SortableItemRow({ id, className, style, select, children }: {
   id: string;
   className?: string;
   style?: React.CSSProperties;
+  /** Bulk-select box, drawn beside the grip in the first column. */
+  select?: { checked: boolean; anySelected: boolean; onClick: (e: React.MouseEvent) => void };
   children: (handle: ReactNode) => ReactNode;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
-  const handle = (
+  const grip = (
     <button
       type="button"
       ref={setActivatorNodeRef}
@@ -129,6 +134,19 @@ function SortableItemRow({ id, className, style, children }: {
       <GripVertical className="h-3.5 w-3.5" />
     </button>
   );
+  const handle = select ? (
+    <div className="flex items-center gap-1">
+      <Checkbox
+        checked={select.checked}
+        onClick={select.onClick}
+        className={`transition-opacity ${select.anySelected ? "" : "opacity-0 group-hover/sortrow:opacity-100 focus-visible:opacity-100"}`}
+        aria-label="Select row"
+        title="Select (Shift+click for a range)"
+        data-testid={`template-select-${id}`}
+      />
+      {grip}
+    </div>
+  ) : grip;
   return (
     <div
       ref={setNodeRef}
@@ -139,13 +157,79 @@ function SortableItemRow({ id, className, style, children }: {
         transition,
         position: "relative",
         zIndex: isDragging ? 10 : undefined,
-        background: isDragging ? "hsl(var(--card))" : undefined,
+        background: isDragging ? "hsl(var(--card))" : select?.checked ? "hsl(var(--primary) / 0.07)" : undefined,
         boxShadow: isDragging ? "0 2px 8px rgba(0,0,0,0.08)" : undefined,
       }}
       data-testid={`sortable-item-${id}`}
     >
       {children(handle)}
     </div>
+  );
+}
+
+/** Bulk bar button that opens a box to set one value on every selected row. */
+function TemplateBulkValue({ label, onApply, testId, numeric, allowEmpty }: {
+  label: string;
+  onApply: (v: string) => void;
+  testId: string;
+  numeric?: boolean;
+  /** An empty value is allowed and means "clear" (sub-heading). */
+  allowEmpty?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const trimmed = value.trim();
+  const valid = numeric
+    ? trimmed !== "" && Number.isFinite(Number(trimmed)) && Number(trimmed) >= 0
+    : allowEmpty || trimmed !== "";
+  const apply = () => {
+    if (!valid) return;
+    onApply(trimmed);
+    setOpen(false);
+    setValue("");
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="outline" className="h-7 text-xs" data-testid={testId}>{label}</Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-56 p-2">
+        <form className="flex items-center gap-1.5" onSubmit={e => { e.preventDefault(); apply(); }}>
+          <Input
+            autoFocus
+            inputMode={numeric ? "decimal" : undefined}
+            value={value}
+            onChange={e => setValue(e.target.value)}
+            placeholder={allowEmpty ? `${label} (blank clears)` : label}
+            className="h-7 text-sm"
+            data-testid={`${testId}-input`}
+          />
+          <Button type="submit" size="sm" className="h-7 text-xs" disabled={!valid} data-testid={`${testId}-apply`}>Set</Button>
+        </form>
+        {numeric && trimmed !== "" && !valid && (
+          <p className="text-[11px] text-destructive mt-1">Enter a number, 0 or more.</p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Bulk bar "Move to" menu over the template's other groups. */
+function TemplateBulkMove({ groups, onMove }: { groups: string[]; onMove: (group: string) => void }) {
+  if (groups.length === 0) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" variant="outline" className="h-7 text-xs gap-1" data-testid="tpl-bulk-move">
+          <FolderInput className="w-3 h-3" /> Move to
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-52 max-h-72 overflow-y-auto">
+        {groups.map(g => (
+          <DropdownMenuItem key={g} className="text-xs" onSelect={() => onMove(g)}>{g}</DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -519,7 +603,7 @@ export default function EstimateTemplates() {
     queryKey: ["/api/detail-field-defs"],
   });
   const detailsGridTemplate = useMemo(
-    () => ["16px", "1fr", "1fr", ...detailFieldDefs.map((d: any) => (d.type === "checkbox" ? "64px" : "140px")), "32px"].join(" "),
+    () => ["38px", "1fr", "1fr", ...detailFieldDefs.map((d: any) => (d.type === "checkbox" ? "64px" : "140px")), "32px"].join(" "),
     [detailFieldDefs],
   );
 
@@ -845,6 +929,103 @@ export default function EstimateTemplates() {
     if (from < 0 || to < 0) return;
     reorderLabourItemsMutation.mutate(arrayMove(ids, from, to).map((id, i) => ({ id, sortOrder: i })));
   };
+
+  // ── Bulk select (Details + Labour items) ──────────────────────────────────
+  // One selection for whichever list is on screen; changing tab, template or
+  // group clears it so the bar never acts on rows you can't see.
+  const [tplSel, setTplSel] = useState<Set<string>>(() => new Set());
+  const tplLastIdx = useRef<number | null>(null);
+  /** Result of the last bulk edit, shown in the bar until the selection changes. */
+  const [tplNote, setTplNote] = useState<string | null>(null);
+  useEffect(() => { setTplNote(null); }, [tplSel]);
+  const clearTplSel = useCallback(() => { setTplSel(new Set()); tplLastIdx.current = null; }, []);
+  useEffect(() => { clearTplSel(); }, [activeTab, selectedGroup, openLabourSet?.id, openDetailsSet?.id, clearTplSel]);
+  const tplVisibleIds = useMemo<string[]>(
+    () => activeTab === 'labour'
+      ? labourGroupTasks.map((t: any) => t.id)
+      : activeTab === 'enotes'
+        ? detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => t.id)
+        : [],
+    [activeTab, labourGroupTasks, detailsGroupItems],
+  );
+  const tplSelectedIds = useMemo(() => tplVisibleIds.filter(id => tplSel.has(id)), [tplVisibleIds, tplSel]);
+  const tplSelectProps = (idx: number) => ({
+    checked: tplSel.has(tplVisibleIds[idx]),
+    anySelected: tplSelectedIds.length > 0,
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault(); // we own the checked state, not Radix
+      e.stopPropagation();
+      const id = tplVisibleIds[idx];
+      setTplSel(prev => {
+        const next = new Set(prev);
+        const from = tplLastIdx.current;
+        if (e.shiftKey && from !== null && from !== idx) {
+          const [a, b] = from < idx ? [from, idx] : [idx, from];
+          for (let i = a; i <= b; i++) next.add(tplVisibleIds[i]);
+        } else if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      tplLastIdx.current = idx;
+    },
+  });
+  const toggleTplSelectAll = () => {
+    const state = selectAllState(tplSel, tplVisibleIds);
+    setTplSel(state === true ? new Set() : new Set(tplVisibleIds));
+  };
+  const tplSelectAllBox = (
+    <span className="flex items-center">
+      <Checkbox
+        checked={selectAllState(tplSel, tplVisibleIds)}
+        onClick={e => { e.preventDefault(); toggleTplSelectAll(); }}
+        aria-label="Select all rows in this group"
+        title="Select all"
+        data-testid="template-select-all"
+      />
+    </span>
+  );
+
+  type TplBulkBody = {
+    kind: "labour" | "details";
+    action: "update" | "delete" | "duplicate" | "move";
+    ids: string[];
+    changes?: { numMen?: number; hoursPerMan?: number; subHeading?: string | null };
+    target?: string;
+    /** Toast text only. */
+    label?: string;
+  };
+  const tplBulkMutation = useMutation({
+    mutationFn: ({ kind, action, ids, changes, target }: TplBulkBody) =>
+      kind === "labour"
+        ? apiRequest("/api/labour-task-templates/bulk-action", "POST", { action, ids, changes, categoryName: target })
+        : apiRequest("/api/enote-templates/bulk-action", "POST", { action, ids, groupName: target }),
+    onMutate: async (body) => {
+      if (body.kind !== "labour" || body.action !== "update" || !body.changes) return undefined;
+      await queryClient.cancelQueries({ queryKey: ["/api/labour-task-templates"] });
+      const ids = new Set(body.ids);
+      return patchLabourCaches(rows => rows.map(t => (ids.has(t.id) ? { ...t, ...body.changes } : t)));
+    },
+    onSuccess: (res: any, body) => {
+      const n = res?.count ?? body.ids.length;
+      const what = `${n} ${body.kind === "labour" ? "task" : "row"}${n === 1 ? "" : "s"}`;
+      if (body.action === "delete") toast({ title: `Deleted ${what}` });
+      else if (body.action === "duplicate") toast({ title: `Duplicated ${what}`, description: "The copies are at the bottom of this group." });
+      else if (body.action === "move") toast({ title: `Moved ${what} to ${body.target}` });
+      else setTplNote(body.label ?? `Updated ${what}`);
+      if (body.action !== "update") clearTplSel();
+    },
+    onError: (_e, body, ctx) => {
+      if (body.kind === "labour") restoreLabourCaches(ctx);
+      toast({ title: "Couldn't update the selected rows", description: "Nothing was changed. Try again.", variant: "destructive" });
+    },
+    onSettled: (_r, _e, body) => {
+      if (body.kind === "labour") invalidateLabourCaches();
+      else {
+        queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] });
+      }
+    },
+  });
 
   const labourSetCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -1815,8 +1996,8 @@ export default function EstimateTemplates() {
               <>
                 {/* Column headers */}
                 <div className="grid px-4 py-1.5 text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/30 border-b border-border/50 flex-shrink-0"
-                  style={{ gridTemplateColumns: "16px 1fr 90px 70px 80px 32px" }}>
-                  <span />
+                  style={{ gridTemplateColumns: "38px 1fr 90px 70px 80px 32px" }}>
+                  {tplSelectAllBox}
                   <span>Description</span>
                   <span>Sub-Heading</span>
                   <span className="text-center">No. Men</span>
@@ -1834,7 +2015,7 @@ export default function EstimateTemplates() {
                     // Group by subHeading to render separator rows
                     const rendered: ReactNode[] = [];
                     let lastSubHeading: string | null | undefined = undefined;
-                    items.forEach(t => {
+                    items.forEach((t, ti) => {
                       const sh = t.subHeading || "";
                       if (sh !== lastSubHeading) {
                         lastSubHeading = sh;
@@ -1872,8 +2053,8 @@ export default function EstimateTemplates() {
                         }
                       }
                       rendered.push(
-                        <SortableItemRow key={t.id} id={t.id} className="grid items-center border-b border-border/10 group/lrow min-h-[34px] pl-1 pr-4"
-                          style={{ gridTemplateColumns: "16px 1fr 90px 70px 80px 32px" }}>
+                        <SortableItemRow key={t.id} id={t.id} select={tplSelectProps(ti)} className="grid items-center border-b border-border/10 group/lrow min-h-[34px] pl-1 pr-4"
+                          style={{ gridTemplateColumns: "38px 1fr 90px 70px 80px 32px" }}>
                           {handle => (<>
                           {handle}
                           {/* Description */}
@@ -1952,7 +2133,31 @@ export default function EstimateTemplates() {
                     );
                   })()}
                 </div>
-                {/* Add row */}
+                {/* Selection bar — stands in for the add row while tasks are ticked */}
+                {tplSelectedIds.length > 0 ? (
+                  <BulkSelectionBar
+                    count={tplSelectedIds.length}
+                    noun="task"
+                    onClear={clearTplSel}
+                    busy={tplBulkMutation.isPending}
+                    note={tplNote}
+                    onDelete={() => tplBulkMutation.mutate({ kind: "labour", action: "delete", ids: tplSelectedIds })}
+                  >
+                    <TemplateBulkValue label="No. men" testId="tpl-bulk-num-men" numeric
+                      onApply={v => tplBulkMutation.mutate({ kind: "labour", action: "update", ids: tplSelectedIds, changes: { numMen: Number(v) }, label: `No. men set to ${v}` })} />
+                    <TemplateBulkValue label="Hrs / man" testId="tpl-bulk-hours" numeric
+                      onApply={v => tplBulkMutation.mutate({ kind: "labour", action: "update", ids: tplSelectedIds, changes: { hoursPerMan: Number(v) }, label: `Hrs per man set to ${v}` })} />
+                    <TemplateBulkValue label="Sub-heading" testId="tpl-bulk-subheading" allowEmpty
+                      onApply={v => tplBulkMutation.mutate({ kind: "labour", action: "update", ids: tplSelectedIds, changes: { subHeading: v || null }, label: v ? `Sub-heading set to ${v}` : "Sub-heading cleared" })} />
+                    <TemplateBulkMove groups={labourGroups.filter(g => g !== selectedGroup)}
+                      onMove={g => tplBulkMutation.mutate({ kind: "labour", action: "move", ids: tplSelectedIds, target: g })} />
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={tplBulkMutation.isPending}
+                      onClick={() => tplBulkMutation.mutate({ kind: "labour", action: "duplicate", ids: tplSelectedIds })}
+                      data-testid="tpl-bulk-duplicate">
+                      <CopyPlus className="w-3 h-3" /> Duplicate
+                    </Button>
+                  </BulkSelectionBar>
+                ) : (
                 <div className="flex items-center gap-2 px-4 py-2 border-t border-border/30 flex-shrink-0">
                   <Input placeholder="Description…" value={newLabourDesc} onChange={e => setNewLabourDesc(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter' && newLabourDesc.trim()) { addLabourTemplateMutation.mutate({ description: newLabourDesc.trim(), categoryName: selectedGroup, subHeading: newLabourSubHeading || undefined }); setNewLabourDesc(""); } }}
@@ -1967,6 +2172,7 @@ export default function EstimateTemplates() {
                     or paste from a spreadsheet
                   </span>
                 </div>
+                )}
               </>
             )}
           </div>
@@ -2161,7 +2367,7 @@ export default function EstimateTemplates() {
                 {/* Column headers */}
                 <div className="grid px-4 py-1.5 text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/30 border-b border-border/50 flex-shrink-0"
                   style={{ gridTemplateColumns: detailsGridTemplate }}>
-                  <span />
+                  {tplSelectAllBox}
                   <span>Category</span>
                   <span>Default Notes</span>
                   {/* The company's own columns, the same set the estimate's
@@ -2177,8 +2383,8 @@ export default function EstimateTemplates() {
                   )}
                   <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleDetailsItemDragEnd}>
                   <SortableContext items={detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
-                  {detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => (
-                    <SortableItemRow key={t.id} id={t.id} className="grid items-center border-b border-border/10 group/erow min-h-[34px] pl-1 pr-4"
+                  {detailsGroupItems.filter((t: any) => t.categoryName).map((t: any, ti: number) => (
+                    <SortableItemRow key={t.id} id={t.id} select={tplSelectProps(ti)} className="grid items-center border-b border-border/10 group/erow min-h-[34px] pl-1 pr-4"
                       style={{ gridTemplateColumns: detailsGridTemplate }}>
                       {handle => (<>
                       {handle}
@@ -2275,7 +2481,25 @@ export default function EstimateTemplates() {
                   </SortableContext>
                   </DndContext>
                 </div>
-                {/* Add row */}
+                {/* Selection bar — stands in for the add row while rows are ticked */}
+                {tplSelectedIds.length > 0 ? (
+                  <BulkSelectionBar
+                    count={tplSelectedIds.length}
+                    noun="row"
+                    onClear={clearTplSel}
+                    busy={tplBulkMutation.isPending}
+                    note={tplNote}
+                    onDelete={() => tplBulkMutation.mutate({ kind: "details", action: "delete", ids: tplSelectedIds })}
+                  >
+                    <TemplateBulkMove groups={detailsGroups.filter(g => g !== selectedGroup)}
+                      onMove={g => tplBulkMutation.mutate({ kind: "details", action: "move", ids: tplSelectedIds, target: g })} />
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={tplBulkMutation.isPending}
+                      onClick={() => tplBulkMutation.mutate({ kind: "details", action: "duplicate", ids: tplSelectedIds })}
+                      data-testid="tpl-bulk-duplicate">
+                      <CopyPlus className="w-3 h-3" /> Duplicate
+                    </Button>
+                  </BulkSelectionBar>
+                ) : (
                 <div className="flex items-center gap-2 px-4 py-2 border-t border-border/30 flex-shrink-0">
                   <Input placeholder="Category name…" value={newEnoteCategory} onChange={e => setNewEnoteCategory(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter' && newEnoteCategory.trim()) { addEnoteTemplateMutation.mutate({ groupName: selectedGroup, categoryName: newEnoteCategory.trim() }); setNewEnoteCategory(""); } }}
@@ -2321,6 +2545,7 @@ export default function EstimateTemplates() {
                     </PopoverContent>
                   </Popover>
                 </div>
+                )}
               </>
             )}
           </div>

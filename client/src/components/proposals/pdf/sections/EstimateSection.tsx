@@ -12,7 +12,7 @@ import { RichTextBlocks, SectionIntro } from "./RichTextBlocks";
 import { tintOnWhite } from "@/components/pdf/shared/pdfColor";
 import { PdfLineTable, type PdfTableColumn, type PdfTableGroup } from "@/components/pdf/shared/PdfLineTable";
 import { PdfTotalsCard } from "@/components/pdf/shared/PdfPrimitives";
-import { PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
+import { PDF_ACCENTS, PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { pdfHasText, pdfPlainText } from "@/components/pdf/shared/pdfText";
 import { resolveSectionTextStyle, type SectionTextStyle } from "../sectionTextStyle";
@@ -274,6 +274,18 @@ export function EstimateSection({
     const kind = String((item as { allowance?: string }).allowance ?? "None");
     return ALLOWANCE_TYPES.has(kind) ? kind : null;
   };
+  /**
+   * "Included" / "Excluded" as a chip, when no Amount column is printing it.
+   *
+   * The word used to exist only inside an amount cell, so on a layout with the
+   * amount columns off the builder's choice reached the client nowhere at all.
+   */
+  const isStatedLine = (item: EstimateItem) =>
+    item.shownAs === "included" || item.shownAs === "excluded";
+  const shownAsLabel = (item: EstimateItem): "Included" | "Excluded" | null => {
+    if (toggles.amountExTax || toggles.amountIncTax || !isStatedLine(item)) return null;
+    return item.shownAs === "included" ? "Included" : "Excluded";
+  };
   const formatQuantity = (qty: number) => qty.toFixed(2).replace(/\.?0+$/, "");
 
   // The stored priceIncTax is the PRE-margin line amount (line markup only).
@@ -429,7 +441,12 @@ export function EstimateSection({
     },
     itemCell: {
       flexDirection: "row",
-      alignItems: "center",
+      alignItems: "flex-start",
+    },
+    // Takes the slack, so the chips after it sit at the cell's right edge and a
+    // long name wraps beside them instead of pushing them off the page.
+    itemName: {
+      flex: 1,
     },
     allowancePricing: {
       marginTop: 2,
@@ -454,6 +471,21 @@ export function EstimateSection({
       color: resolvedColor,
       backgroundColor: tintOnWhite(resolvedColor, "1f"),
       borderRadius: 2,
+    },
+    statusTag: {
+      marginLeft: 5,
+      paddingHorizontal: 3,
+      paddingVertical: 1,
+      fontSize: 7,
+      borderRadius: 2,
+    },
+    includedTag: {
+      color: "#3F7D5C",
+      backgroundColor: PDF_ACCENTS.positiveWash,
+    },
+    excludedTag: {
+      color: "#8C4636",
+      backgroundColor: PDF_ACCENTS.negativeWash,
     },
     textRight: {
       textAlign: "right",
@@ -520,7 +552,10 @@ export function EstimateSection({
       value: (i) => amountCell(i, rowIncTaxClient(i)) });
 
   const visibleItems = (rows: EstimateItem[]) =>
-    rows.filter((i) => toggles.showZeroLines || rowAmount(i, preMarginIncTax) !== 0);
+    // A line marked Included or Excluded is a statement to the client, and an
+    // excluded one is usually $0 — dropping it as an empty row would lose the
+    // only place the document says so.
+    rows.filter((i) => toggles.showZeroLines || isStatedLine(i) || rowAmount(i, preMarginIncTax) !== 0);
 
   const groupTotal = (groupId: string): string => {
     const { incTax, exTax } = calculateGroupSubtotals(collectGroupMoneyItems(groupId));
@@ -627,12 +662,20 @@ export function EstimateSection({
 
   const renderRowText = (item: EstimateItem) => {
     const pricing = allowancePricingLine(item);
+    const status = shownAsLabel(item);
     return (
       <View>
         <View style={styles.itemCell}>
-          <Text>{item.name || "Untitled"}</Text>
+          <Text style={styles.itemName}>{item.name || "Untitled"}</Text>
           {toggles.showAllowanceType && allowanceLabel(item) ? (
             <Text style={styles.allowanceTag}>{allowanceLabel(item)}</Text>
+          ) : null}
+          {status ? (
+            <Text
+              style={[styles.statusTag, status === "Included" ? styles.includedTag : styles.excludedTag]}
+            >
+              {status}
+            </Text>
           ) : null}
         </View>
         {toggles.description && pdfHasText(item.description) ? (

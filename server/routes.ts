@@ -386,6 +386,7 @@ import { reflowLinkedTasks, scheduleDatesChanged, SCHEDULE_BOOKING_REFERENCE } f
 import { hasDependencyCycle, buildDependencyGraph, referencedTaskIds } from "./utils/scheduleRefs";
 import { scheduleDayString, scheduleDayUTC } from "@shared/scheduleDates";
 import { storedDay } from "@shared/scheduleTemplateDates";
+import { pickSchedule } from "@shared/schedulePick";
 import { z } from "zod";
 import { fromZodError } from "zod-validation-error";
 import { buildLegacyApplyRows, buildFlatApplyRows, optionFromRows } from "@shared/applyTemplate";
@@ -7164,12 +7165,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     (await storage.getSystemConfiguration(companyId).catch(() => undefined))?.timezone || "Australia/Sydney";
 
   // Ranked candidate fences + the company's geofence settings.
-  // Optional ?lat=&lng= (the phone's last known position) ranks by distance
+  // Optional lat/lng (the phone's last known position) ranks by distance
   // inside each group. The position is used for this response only — never stored.
-  app.get("/api/mobile/site-fences", requireAuth, async (req, res) => {
+  // POST takes it in the body, so it stays out of URLs; GET (?lat=&lng=) is for
+  // app builds up to 1.4.0.
+  const handleSiteFences = async (
+    req: any, res: any, companyId: string | null | undefined, rawPosition: { lat?: unknown; lng?: unknown },
+  ) => {
     try {
       const user = req.user as any;
-      const companyId = getSessionCompanyId(req);
       if (!user?.id || !companyId) return res.status(401).json({ error: "Unauthorized" });
       const userId = String(user.id);
       const settings = geofenceSettingsOf(await storage.getCompanySettings(companyId).catch(() => null));
@@ -7226,8 +7230,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         recentProjectIds = recent.map((r) => r.projectId).filter((id): id is string => !!id);
       }
 
-      const lat = Number(req.query.lat);
-      const lng = Number(req.query.lng);
+      const lat = Number(rawPosition.lat ?? NaN);
+      const lng = Number(rawPosition.lng ?? NaN);
       const position = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
         ? { lat, lng } : null;
 
@@ -7240,10 +7244,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.json({ settings, timezone, activeTimesheet: active, fences });
     } catch (error: any) {
-      console.error("[GET /api/mobile/site-fences]", error);
+      console.error("[/api/mobile/site-fences]", error);
       res.status(500).json({ error: "Failed to load site fences" });
     }
-  });
+  };
+  app.get("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.query));
+  app.post("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.body ?? {}));
 
   const handleSiteVisit = async (kind: "arrive" | "leave", req: any, res: any, companyId: string | null | undefined) => {
     try {
@@ -10938,6 +10946,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Drag-to-reorder of Details rows. Before /:categoryId, which would match it.
+  app.patch("/api/estimates/:id/enotes/reorder", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const updates = await ownedSortUpdates(
+        req.body?.updates, schema.estimateEnotes, schema.estimateEnotes.estimateId, req.params.id);
+      await bulkSetSortOrder(schema.estimateEnotes, updates);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("[enotes] reorder:", error);
+      res.status(500).json({ error: "Failed to reorder rows" });
+    }
+  });
+
   app.patch("/api/estimates/:id/enotes/:categoryId", requireAuth, async (req, res) => {
     try {
       const enote = await getOwnedEnote(req, res, req.params.categoryId, "Row not found");
@@ -11269,7 +11291,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedLabourEstimateCategory(req, res, req.params.catId))) return;
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourEstimateTasks, schema.labourEstimateTasks.categoryId, req.params.catId);
-      await storage.reorderLabourEstimateTasks(updates);
+      await bulkSetSortOrder(schema.labourEstimateTasks, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder tasks" });
@@ -11477,6 +11499,161 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("[enote-templates] reorder:", error);
       res.status(500).json({ error: "Failed to reorder templates" });
+    }
+  });
+
+  /**
+   * Bulk select on the Estimate Templates pages (Details + Labour). One
+   * request per action. Ids are filtered to the caller's company; a foreign id
+   * is ignored. Copies and moves stay in the row's own template (set).
+   */
+  const templateBulkIds = (body: any): string[] =>
+    Array.isArray(body?.ids)
+      ? body.ids.filter((x: unknown): x is string => typeof x === "string").slice(0, 2000)
+      : [];
+
+  /** Next free sortOrder at the bottom of one group of one template. */
+  const nextTemplateSort = async (table: any, groupCol: any, companyId: string, setId: string | null, group: string) => {
+    const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${table.sortOrder}), -1)` })
+      .from(table)
+      .where(and(
+        eq(table.companyId, companyId),
+        setId ? eq(table.templateSetId, setId) : isNull(table.templateSetId),
+        eq(groupCol, group),
+      ));
+    return Number(max) + 1;
+  };
+
+  // body: { action: "delete" | "duplicate" | "move", ids, groupName? }
+  app.post("/api/enote-templates/bulk-action", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const t = schema.enoteTemplates;
+      const raw = templateBulkIds(req.body);
+      if (raw.length === 0) return res.status(400).json({ error: "No rows selected" });
+      const rows = await db.select().from(t)
+        .where(and(eq(t.companyId, companyId), inArray(t.id, raw)))
+        .orderBy(asc(t.sortOrder));
+      if (rows.length === 0) return res.status(404).json({ error: "No matching rows" });
+      const ids = rows.map(r => r.id);
+      const action = String(req.body?.action ?? "");
+
+      if (action === "delete") {
+        await db.delete(t).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "duplicate" || action === "move") {
+        const target = action === "move" ? String(req.body?.groupName ?? "").trim() : null;
+        if (action === "move" && !target) return res.status(400).json({ error: "Group name required" });
+        // One template per selection in practice, but group by set anyway so
+        // a copy never lands in a different template from its original.
+        const bySet = new Map<string | null, typeof rows>();
+        rows.forEach(r => bySet.set(r.templateSetId ?? null, [...(bySet.get(r.templateSetId ?? null) ?? []), r]));
+        for (const [setId, setRows] of Array.from(bySet.entries())) {
+          const group = target ?? setRows[0].groupName;
+          let next = await nextTemplateSort(t, t.groupName, companyId, setId, group);
+          if (action === "duplicate") {
+            await db.insert(t).values(setRows.map(r => {
+              const { id: _id, sortOrder: _s, ...fields } = r as any;
+              return { ...fields, sortOrder: next++ };
+            }));
+          } else {
+            // A group's Required flag lives on its rows; take the target
+            // group's so the moved rows don't flip how the group reads.
+            const [peer] = await db.select({ isRequired: t.isRequired }).from(t)
+              .where(and(
+                eq(t.companyId, companyId),
+                setId ? eq(t.templateSetId, setId) : isNull(t.templateSetId),
+                eq(t.groupName, group),
+              )).limit(1);
+            const cases = sql.join(setRows.map(r => sql`when ${t.id} = ${r.id} then ${next++}::integer`), sql` `);
+            await db.update(t)
+              .set({
+                groupName: group,
+                sortOrder: sql`case ${cases} else ${t.sortOrder} end`,
+                ...(peer ? { isRequired: peer.isRequired } : {}),
+              })
+              .where(inArray(t.id, setRows.map(r => r.id)));
+          }
+        }
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[enote-templates] bulk-action:", error);
+      res.status(500).json({ error: "Failed to update the selected rows" });
+    }
+  });
+
+  // body: { action: "update" | "delete" | "duplicate" | "move", ids,
+  //         changes?: { numMen?, hoursPerMan?, subHeading? }, categoryName? }
+  app.post("/api/labour-task-templates/bulk-action", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const t = schema.labourTaskTemplates;
+      const raw = templateBulkIds(req.body);
+      if (raw.length === 0) return res.status(400).json({ error: "No tasks selected" });
+      const rows = await db.select().from(t)
+        .where(and(eq(t.companyId, companyId), inArray(t.id, raw)))
+        .orderBy(asc(t.sortOrder));
+      if (rows.length === 0) return res.status(404).json({ error: "No matching tasks" });
+      const ids = rows.map(r => r.id);
+      const action = String(req.body?.action ?? "");
+
+      if (action === "update") {
+        const c = req.body?.changes ?? {};
+        const set: Record<string, any> = {};
+        for (const k of ["numMen", "hoursPerMan"] as const) {
+          if (c[k] === undefined) continue;
+          const v = Number(c[k]);
+          if (!Number.isFinite(v) || v < 0) return res.status(400).json({ error: `${k} must be a number, 0 or more` });
+          set[k] = v;
+        }
+        if (c.subHeading !== undefined) {
+          if (c.subHeading !== null && typeof c.subHeading !== "string") return res.status(400).json({ error: "Bad sub-heading" });
+          set.subHeading = typeof c.subHeading === "string" && c.subHeading.trim() ? c.subHeading.trim() : null;
+        }
+        if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        await db.update(t).set(set).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "delete") {
+        await db.delete(t).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "duplicate" || action === "move") {
+        const target = action === "move" ? String(req.body?.categoryName ?? "").trim() : null;
+        if (action === "move" && !target) return res.status(400).json({ error: "Group name required" });
+        const bySet = new Map<string | null, typeof rows>();
+        rows.forEach(r => bySet.set(r.templateSetId ?? null, [...(bySet.get(r.templateSetId ?? null) ?? []), r]));
+        for (const [setId, setRows] of Array.from(bySet.entries())) {
+          const group = target ?? setRows[0].categoryName;
+          let next = await nextTemplateSort(t, t.categoryName, companyId, setId, group);
+          if (action === "duplicate") {
+            await db.insert(t).values(setRows.map(r => {
+              const { id: _id, sortOrder: _s, ...fields } = r as any;
+              return { ...fields, sortOrder: next++ };
+            }));
+          } else {
+            const cases = sql.join(setRows.map(r => sql`when ${t.id} = ${r.id} then ${next++}::integer`), sql` `);
+            await db.update(t)
+              .set({ categoryName: group, sortOrder: sql`case ${cases} else ${t.sortOrder} end` })
+              .where(inArray(t.id, setRows.map(r => r.id)));
+          }
+        }
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[labour-task-templates] bulk-action:", error);
+      res.status(500).json({ error: "Failed to update the selected tasks" });
     }
   });
 
@@ -48104,21 +48281,13 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         }
       }
 
+      // Same rule as storage.getMainSchedule, which the items endpoint below
+      // uses: the two must agree, or a project lists with dates but no bars.
+      const schedulesByProject: Record<string, any[]> = {};
+      for (const s of scheduleRows) (schedulesByProject[s.projectId] ??= []).push(s);
       const scheduleMap = new Map<string, any>();
-      for (const s of scheduleRows) {
-        const existing = scheduleMap.get(s.projectId);
-        if (!existing) {
-          scheduleMap.set(s.projectId, s);
-          continue;
-        }
-        const existingHasItems = itemBoundsMap.has(existing.id);
-        const candidateHasItems = itemBoundsMap.has(s.id);
-        // Prefer schedule with items; then prefer online; then keep existing.
-        if (candidateHasItems && !existingHasItems) {
-          scheduleMap.set(s.projectId, s);
-        } else if (candidateHasItems === existingHasItems && s.isOnline && !existing.isOnline) {
-          scheduleMap.set(s.projectId, s);
-        }
+      for (const [pid, rows] of Object.entries(schedulesByProject)) {
+        scheduleMap.set(pid, pickSchedule(rows, id => itemBoundsMap.has(id)));
       }
 
       // Resolve milestone item dates
@@ -48276,7 +48445,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       if (!project) return res.status(404).json({ error: "Project not found" });
 
       // Find the schedule for this project
-      const [schedule] = await db.select().from(schedules).where(eq(schedules.projectId, projectId));
+      const schedule = await storage.getMainSchedule(projectId);
       if (!schedule) return res.json([]);
 
       // Fetch all schedule items ordered by startDate, joining contact type so the

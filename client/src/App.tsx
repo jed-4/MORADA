@@ -449,7 +449,7 @@ function AuthWrapper() {
   useEffect(() => {
     if (!import.meta.env.VITE_SENTRY_DSN) return;
     if (user) {
-      Sentry.setUser({ id: user.id, email: user.email ?? undefined });
+      Sentry.setUser({ id: user.id }); // ID only: no email
       Sentry.setTag("company_id", user.companyId ?? undefined);
       Sentry.setTag("company", user.companyNickname ?? undefined);
     } else {

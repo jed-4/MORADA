@@ -132,6 +132,7 @@ import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
 import { deriveRfqStatus } from "@shared/rfqStatus";
+import { pickSchedule } from "@shared/schedulePick";
 import { DEFAULT_RFQ_REMINDER_TEMPLATES } from "@shared/schema";
 import { DEFAULT_PROPOSAL_REMINDER_TEMPLATES } from "@shared/proposalReminders";
 import { timesheetTotalExGstCents } from "@shared/money";
@@ -1314,6 +1315,7 @@ export interface IStorage {
   // Schedule CRUD
   getSchedule(projectId: string, category?: string): Promise<Schedule | undefined>;
   getSchedulesByProject(projectId: string): Promise<Schedule[]>;
+  getMainSchedule(projectId: string): Promise<Schedule | undefined>;
   getScheduleById(id: string): Promise<Schedule | undefined>;
   createSchedule(schedule: InsertSchedule): Promise<Schedule>;
   updateSchedule(id: string, schedule: Partial<InsertSchedule>): Promise<Schedule | undefined>;
@@ -13277,7 +13279,9 @@ export class DbStorage implements IStorage {
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
           customFields: e.customFields ?? {},
-          isRequired: e.required ?? false,
+          // Only a row ruled out is Not required (shared/detailTick): an
+          // untouched one (null) used to become a "no" on the next job.
+          isRequired: e.required !== false,
           sortOrder: i,
           templateSetId: templateSet.id,
         }));
@@ -23565,20 +23569,34 @@ export class DbStorage implements IStorage {
     try {
       const result = await db.select()
         .from(schema.schedules)
-        .where(and(eq(schema.schedules.projectId, projectId), eq(schema.schedules.scheduleCategory, category)))
-        .limit(1);
-      return result[0];
+        .where(and(eq(schema.schedules.projectId, projectId), eq(schema.schedules.scheduleCategory, category)));
+      return await this.pickFromSchedules(result);
     } catch (error) {
       console.error("Database error in getSchedule:", error);
       throw error;
     }
   }
 
+  /** The one schedule that stands for a project — see shared/schedulePick.ts. */
+  async getMainSchedule(projectId: string): Promise<Schedule | undefined> {
+    return await this.pickFromSchedules(await this.getSchedulesByProject(projectId));
+  }
+
+  private async pickFromSchedules(rows: Schedule[]): Promise<Schedule | undefined> {
+    if (rows.length <= 1) return rows[0];
+    const withItems = await db.selectDistinct({ id: schema.scheduleItems.scheduleId })
+      .from(schema.scheduleItems)
+      .where(inArray(schema.scheduleItems.scheduleId, rows.map(r => r.id)));
+    const ids = new Set(withItems.map(r => r.id));
+    return pickSchedule(rows, id => ids.has(id));
+  }
+
   async getSchedulesByProject(projectId: string): Promise<Schedule[]> {
     try {
       const result = await db.select()
         .from(schema.schedules)
-        .where(eq(schema.schedules.projectId, projectId));
+        .where(eq(schema.schedules.projectId, projectId))
+        .orderBy(asc(schema.schedules.createdAt), asc(schema.schedules.id));
       return result;
     } catch (error) {
       console.error("Database error in getSchedulesByProject:", error);

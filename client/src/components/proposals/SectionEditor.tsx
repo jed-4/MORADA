@@ -561,7 +561,12 @@ export function EstimateEditor({ content, setContent }: EstimateEditorProps) {
           )}
 
           <div className="flex items-center justify-between">
-            <Label htmlFor="toggle-showZeroLines" className="cursor-pointer">Show $0 lines</Label>
+            <div className="space-y-0.5">
+              <Label htmlFor="toggle-showZeroLines" className="cursor-pointer">Show $0 lines</Label>
+              <p className="text-xs text-muted-foreground">
+                Lines shown as Included or Excluded always print
+              </p>
+            </div>
             <Switch
               id="toggle-showZeroLines"
               checked={toggles.showZeroLines}
@@ -589,7 +594,7 @@ export function EstimateEditor({ content, setContent }: EstimateEditorProps) {
             <div className="space-y-0.5">
               <Label htmlFor="toggle-showAllowanceType" className="cursor-pointer">Mark PC / PS lines</Label>
               <p className="text-xs text-muted-foreground">
-                Tags prime cost and provisional sum lines, with a key below the table
+                Chips on the right of prime cost and provisional sum lines
               </p>
             </div>
             <Switch

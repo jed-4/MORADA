@@ -1,10 +1,14 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, type CSSProperties, type ReactNode } from "react";
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 import { useResizableColumns, fitWidthFromHandle } from "@/components/useResizableColumns";
 import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { useGridNavigation, type GridCoord } from "@/components/spreadsheet/useGridNavigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import type { DetailFieldDef } from "@shared/schema";
+import { detailProgress, detailTickFields, detailTickOf, type DetailTick } from "@shared/detailTick";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
@@ -41,7 +45,7 @@ import {
 } from "@/components/ui/select";
 import {
   CheckCircle2,
-  Circle,
+  GripVertical,
   MinusCircle,
   Plus,
   Trash2,
@@ -114,7 +118,8 @@ interface ColDef {
 const FALLBACK_COL_WIDTH = 120;
 
 const DEFAULT_COLUMNS: ColDef[] = [
-  { id: "required",       label: "Req?",            defaultWidth: 56,  minWidth: 44,  visible: true },
+  // One tick: soft = required, green = done, − = not required (shared/detailTick).
+  { id: "required",       label: "Done",            defaultWidth: 56,  minWidth: 48,  visible: true },
   { id: "brainstorm",     label: "Brainstorm Notes", defaultWidth: 180, minWidth: 80,  visible: true },
   { id: "rfi",            label: "RFI",              defaultWidth: 44,  minWidth: 40,  visible: true },
   { id: "rfq",            label: "RFQ",              defaultWidth: 44,  minWidth: 40,  visible: true },
@@ -122,7 +127,6 @@ const DEFAULT_COLUMNS: ColDef[] = [
   { id: "labour",         label: "Labour",           defaultWidth: 52,  minWidth: 44,  visible: true },
   { id: "estimatorNotes", label: "Estimator Notes",  defaultWidth: 180, minWidth: 80,  visible: true },
   { id: "status",         label: "Status",           defaultWidth: 120, minWidth: 90,  visible: true },
-  { id: "completed",      label: "Done",             defaultWidth: 52,  minWidth: 44,  visible: true },
 ];
 
 /**
@@ -719,23 +723,68 @@ interface Props {
 }
 
 /**
- * The Req? icon. A plain function, NOT a component declared inside
+ * A Details row that can be dragged within its category. Only the grip starts
+ * a drag: the rest of the row is cells you click to edit. Declared here, not
+ * inside EstimateEnotes, for the reason given on tickIcon below.
+ */
+function SortableDetailRow({ id, className, style, children }: {
+  id: string;
+  className: string;
+  style: CSSProperties;
+  children: (grip: ReactNode) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      className={className}
+      style={{
+        ...style,
+        transform: CSS.Translate.toString(transform),
+        transition,
+        position: "relative",
+        zIndex: isDragging ? 10 : undefined,
+        background: isDragging ? "hsl(var(--card))" : undefined,
+        boxShadow: isDragging ? "0 2px 8px rgba(0,0,0,0.08)" : undefined,
+      }}
+    >
+      {children(
+        <button
+          type="button"
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          aria-label="Drag to reorder"
+          title="Drag to reorder"
+          className="-ml-3 -mr-1.5 flex h-5 w-3 flex-shrink-0 items-center justify-center text-muted-foreground/40 opacity-0 transition-opacity hover:text-muted-foreground focus-visible:opacity-100 group-hover/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none"
+          data-testid={`details-drag-${id}`}
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>,
+      )}
+    </div>
+  );
+}
+
+/**
+ * The row's tick. A plain function, NOT a component declared inside
  * EstimateEnotes: a component defined in render is a new type every render, so
  * the mousedown that selects the cell remounted the icon, the press and the
  * release landed on different elements, and the browser never fired a click —
  * the tick could not be changed at all.
  */
-function requiredIcon(val: boolean | null) {
-  if (val === true) return <CheckCircle2 className="w-4 h-4 text-status-success cursor-pointer flex-shrink-0" />;
-  if (val === false) return <MinusCircle className="w-4 h-4 text-muted-foreground cursor-pointer flex-shrink-0" />;
-  return <Circle className="w-4 h-4 text-muted-foreground/40 cursor-pointer flex-shrink-0" />;
+function tickIcon(t: DetailTick) {
+  if (t === "completed") return <CheckCircle2 className="w-4 h-4 fill-status-success text-white flex-shrink-0" />;
+  if (t === "not_required") return <MinusCircle className="w-4 h-4 text-muted-foreground flex-shrink-0" />;
+  return <CheckCircle2 className="w-4 h-4 text-status-success/60 flex-shrink-0" />;
 }
 
-function requiredTitle(val: boolean | null) {
-  if (val === true) return "Required — click for Not required";
-  if (val === false) return "Not required — click to clear";
-  return "Not reviewed — click for Required";
-}
+/** What the tick is, and what clicking it does. */
+const TICK_TITLE: Record<DetailTick, string> = {
+  required: "Required — click when done",
+  completed: "Done — click to reopen",
+  not_required: "Not required — click to bring back",
+};
 
 export default function EstimateEnotes({ estimateId }: Props) {
   const { toast } = useToast();
@@ -750,6 +799,9 @@ export default function EstimateEnotes({ estimateId }: Props) {
   /** Rows ticked for the bulk bar. Only rows in the open category count. */
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const lastSelectedIdx = useRef<number | null>(null);
+  /** Result of the last bulk edit, shown in the bar until the selection changes. */
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
+  useEffect(() => { setBulkNote(null); }, [selected]);
   const newCatInputRef = useRef<HTMLInputElement>(null);
   const newItemInputRef = useRef<HTMLInputElement>(null);
 
@@ -1036,10 +1088,11 @@ export default function EstimateEnotes({ estimateId }: Props) {
     }
   };
 
-  const cycleRequired = (row: EnoteRow) => {
-    const next = row.required === null ? true : row.required === true ? false : null;
-    update(row.id, { required: next });
-  };
+  /** Required ⇄ done. Ruling a row out is the separate −, so a click too many
+   *  can't drop it from the job; clicking a ruled-out row brings it back. */
+  const setTick = (row: EnoteRow, t: DetailTick) => update(row.id, detailTickFields(t));
+  const onTickClick = (row: EnoteRow) =>
+    setTick(row, detailTickOf(row) === "required" ? "completed" : "required");
 
   // ── Derived data ───────────────────────────────────────────────────────────
   const categoryNames = useMemo(() => [...new Set(enotes.map(r => r.groupName))], [enotes]);
@@ -1055,12 +1108,68 @@ export default function EstimateEnotes({ estimateId }: Props) {
     update(row.id, { groupName });
     toast({ title: `Moved to ${groupName}` });
   }, [update, toast]);
-  const effectiveCategory = selectedCategory || categoryNames[0] || "";
+  /** Hide Not Required also drops categories with nothing left to show. */
+  const shownCategories = useMemo(() => {
+    if (!hideNotRequired) return categoryNames;
+    const live = new Set(enotes.filter(r => r.required !== false).map(r => r.groupName));
+    return categoryNames.filter(c => live.has(c));
+  }, [categoryNames, enotes, hideNotRequired]);
+  // The choice itself is kept, so turning the filter off returns to it. While
+  // it is hidden, show the next category down (or the last one). With every
+  // category hidden, stay put: the filter button lives in that pane.
+  const effectiveCategory = (() => {
+    const wanted = selectedCategory || categoryNames[0] || "";
+    if (shownCategories.length === 0 || shownCategories.includes(wanted)) return wanted;
+    const at = categoryNames.indexOf(wanted);
+    return shownCategories.find(c => categoryNames.indexOf(c) > at) ?? shownCategories[shownCategories.length - 1];
+  })();
 
   const categoryItems = useMemo(() => {
     const all = enotes.filter(r => r.groupName === effectiveCategory);
     return hideNotRequired ? all.filter(r => r.required !== false) : all;
   }, [enotes, effectiveCategory, hideNotRequired]);
+
+  // ── Drag to reorder ───────────────────────────────────────────────────────
+  // 6px before a drag starts, so a plain click on the grip does nothing.
+  const rowDragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const reorderMutation = useMutation({
+    mutationFn: ({ updates }: { updates: { id: string; sortOrder: number }[]; next: EnoteRow[] }) =>
+      apiRequest(`/api/estimates/${estimateId}/enotes/reorder`, "PATCH", { updates }),
+    onMutate: async ({ next }) => {
+      const key = ["/api/estimates", estimateId, "enotes"];
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<EnoteRow[]>(key);
+      queryClient.setQueryData<EnoteRow[]>(key, next);
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(["/api/estimates", estimateId, "enotes"], ctx.prev);
+      toast({ title: "Couldn't save the new order", variant: "destructive" });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/estimates", estimateId, "enotes"] }),
+  });
+  /**
+   * Categories have no order of their own — they show in the order their first
+   * row comes in the whole list. So the category's rows are shuffled among the
+   * SLOTS they already hold and the list renumbered from there: no category
+   * moves, rows hidden by the filter keep their place relative to the rest, and
+   * rows that shared a sortOrder stop doing so. Only changed rows are sent.
+   */
+  const handleRowDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    const slots = enotes.map((r, i) => (r.groupName === effectiveCategory ? i : -1)).filter(i => i >= 0);
+    const group = slots.map(i => enotes[i]);
+    const from = group.findIndex(r => r.id === active.id);
+    const to = group.findIndex(r => r.id === over.id);
+    if (from < 0 || to < 0) return;
+    const moved = arrayMove(group, from, to);
+    const list = enotes.slice();
+    slots.forEach((slot, i) => { list[slot] = moved[i]; });
+    const next = list.map((r, i) => (r.sortOrder === i ? r : { ...r, sortOrder: i }));
+    const updates = next.filter((r, i) => r !== list[i]).map(r => ({ id: r.id, sortOrder: r.sortOrder }));
+    lastSelectedIdx.current = null; // a Shift+click range would span the old order
+    if (updates.length > 0) reorderMutation.mutate({ updates, next });
+  };
 
   // ── Bulk selection ─────────────────────────────────────────────────────────
   // A selection belongs to the category on screen: switching category (or the
@@ -1133,7 +1242,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         toast({ title: `Moved ${rows(n)} to ${body.changes.groupName}` });
         clearSelection();
       } else {
-        toast({ title: body.label ? `${body.label} · ${rows(n)}` : `Updated ${rows(n)}` });
+        setBulkNote(body.label ?? `Updated ${rows(n)}`);
       }
     },
     onError: (_e, _b, ctx: any) => {
@@ -1167,6 +1276,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     if (categoryNames.includes(trimmed)) {
+      if (!shownCategories.includes(trimmed)) setHideNotRequired(false);
       setSelectedCategory(trimmed);
       setNewCategoryName("");
       return;
@@ -1251,21 +1361,38 @@ export default function EstimateEnotes({ estimateId }: Props) {
     }
 
     switch (colId) {
-      case "required":
+      case "required": {
+        const tick = detailTickOf(row);
         return (
-          <div className="flex justify-center">
+          <div className="flex items-center justify-center gap-0.5">
+            {/* Balances the − so the tick sits in the middle of the cell. */}
+            <span className="w-3.5 flex-shrink-0" />
             <button
               type="button"
-              onClick={() => cycleRequired(row)}
+              onClick={() => onTickClick(row)}
               className="flex items-center justify-center rounded-full"
-              title={requiredTitle(row.required)}
-              aria-label={requiredTitle(row.required)}
+              title={TICK_TITLE[tick]}
+              aria-label={TICK_TITLE[tick]}
+              data-tick={tick}
               data-testid={`button-required-${row.id}`}
             >
-              {requiredIcon(row.required)}
+              {tickIcon(tick)}
             </button>
+            {tick === "not_required" ? <span className="w-3.5 flex-shrink-0" /> : (
+              <button
+                type="button"
+                onClick={() => setTick(row, "not_required")}
+                className="flex w-3.5 flex-shrink-0 items-center justify-center rounded-full text-muted-foreground/50 opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/erow:opacity-100"
+                title="Mark not required"
+                aria-label="Mark not required"
+                data-testid={`button-not-required-${row.id}`}
+              >
+                <MinusCircle className="w-3 h-3" />
+              </button>
+            )}
           </div>
         );
+      }
       case "brainstorm":
         return (
           <div className="pl-2 py-0.5 overflow-hidden">
@@ -1340,12 +1467,6 @@ export default function EstimateEnotes({ estimateId }: Props) {
             />
           </div>
         );
-      case "completed":
-        return (
-          <div className="flex justify-center">
-            <Checkbox checked={row.completed} onCheckedChange={v => update(row.id, { completed: !!v })} />
-          </div>
-        );
       default:
         return null;
     }
@@ -1382,10 +1503,9 @@ export default function EstimateEnotes({ estimateId }: Props) {
           <div className="flex-1 overflow-y-auto">
             {categoryNames.length === 0 ? (
               <div className="px-3 py-4 text-xs text-muted-foreground italic">No categories yet</div>
-            ) : categoryNames.map(cat => {
+            ) : shownCategories.map(cat => {
               const catAll = enotes.filter(r => r.groupName === cat);
-              const done = catAll.filter(r => r.completed).length;
-              const reqCount = catAll.filter(r => r.required === true).length;
+              const { done, total } = detailProgress(catAll);
               const isSelected = effectiveCategory === cat;
               return (
                 <button
@@ -1397,17 +1517,26 @@ export default function EstimateEnotes({ estimateId }: Props) {
                 >
                   <span className="text-xs font-medium truncate w-full">{cat}</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-data text-muted-foreground">{done}/{catAll.length} done</span>
-                    {reqCount > 0 && (
-                      <span className="text-label px-1 rounded font-medium bg-status-success-bg text-status-success">
-                        {reqCount} req.
-                      </span>
-                    )}
+                    <span className={`text-data ${total > 0 && done === total ? "text-status-success" : "text-muted-foreground"}`}>
+                      {total === 0 && catAll.length > 0 ? "Not required" : `${done}/${total} done`}
+                    </span>
                   </div>
                 </button>
               );
             })}
           </div>
+
+          {shownCategories.length < categoryNames.length && (
+            <button
+              type="button"
+              onClick={() => setHideNotRequired(false)}
+              className="px-3 py-1.5 text-left text-data text-muted-foreground hover:text-foreground border-t border-border/50 flex-shrink-0"
+              title="Show not-required rows and categories"
+              data-testid="details-hidden-categories"
+            >
+              {categoryNames.length - shownCategories.length} not required, hidden · Show
+            </button>
+          )}
 
           {/* Add category input */}
           <div className="p-2 border-t border-border/50 flex-shrink-0 flex gap-1">
@@ -1449,7 +1578,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                       ? "bg-primary/10 border-primary/30 text-primary"
                       : "border-border/50 text-muted-foreground hover:text-foreground"
                   }`}
-                  title="Toggle hide not-required rows"
+                  title="Hide not-required rows, and categories with nothing else in them"
                 >
                   <EyeOff className="w-3 h-3" />
                   Hide Not Required
@@ -1529,7 +1658,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
                   {/* Dynamic visible columns */}
                   {visibleCols.map((col, idx) => {
-                    const isCenter = ["required", "rfi", "rfq", "labour", "completed"].includes(col.id);
+                    const isCenter = ["required", "rfi", "rfq", "labour"].includes(col.id);
                     return (
                       // Drag the header to move the column, the way the template
                       // grid and the labour sheet already work. The up/down
@@ -1581,18 +1710,24 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   <div className="flex items-center justify-center h-24 text-xs text-muted-foreground italic">
                     {hideNotRequired ? "All rows are hidden by the filter" : "No items in this category yet"}
                   </div>
-                ) : categoryItems.map((row, rowIdx) => {
+                ) : (
+                <DndContext sensors={rowDragSensors} collisionDetection={closestCenter} onDragEnd={handleRowDragEnd}>
+                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy}>
+                {categoryItems.map((row, rowIdx) => {
                   const attCount = effectiveCounts[row.id] ?? 0;
                   return (
-                    <div
+                    <SortableDetailRow
                       key={row.id}
+                      id={row.id}
                       className={`grid items-center px-3 border-b border-border/10 transition-colors group/erow ${
                         row.required === false ? "opacity-40" : ""
-                      } ${selected.has(row.id) ? "bg-primary/[0.07]" : row.completed ? "bg-status-success-bg/50" : ""}`}
+                      } ${selected.has(row.id) ? "bg-primary/[0.07]" : detailTickOf(row) === "completed" ? "bg-status-success-bg/50" : ""}`}
                       style={{ gridTemplateColumns: gridTemplate, minHeight: "34px", minWidth: gridMinWidth }}
                     >
+                      {grip => (<>
                       {/* Fixed: Item name + attachment badge */}
                       <div className="flex items-center gap-1.5 min-w-0">
+                        {grip}
                         <Checkbox
                           checked={selected.has(row.id)}
                           onClick={e => onSelectClick(e, rowIdx)}
@@ -1630,7 +1765,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                           looked odd around a checkbox); the focus outline on the
                           box itself is enough. */}
                       {visibleCols.map((col, colIdx) => {
-                        const isCheckboxCol = col.id === "rfi" || col.id === "rfq" || col.id === "labour" || col.id === "completed" || col.id === "required";
+                        const isCheckboxCol = col.id === "rfi" || col.id === "rfq" || col.id === "labour" || col.id === "required";
                         const active = nav.isActive(rowIdx, colIdx);
                         return (
                           <div
@@ -1729,9 +1864,13 @@ export default function EstimateEnotes({ estimateId }: Props) {
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
-                    </div>
+                      </>)}
+                    </SortableDetailRow>
                   );
                 })}
+                </SortableContext>
+                </DndContext>
+                )}
 
                 {/* Per-group add blank row button */}
                 {effectiveCategory && (
@@ -1756,6 +1895,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   noun="row"
                   onClear={clearSelection}
                   busy={bulkMutation.isPending}
+                  note={bulkNote}
                   onDelete={selectedCustomCount > 0
                     ? () => bulkMutation.mutate({ action: "delete", ids: selectedRows.map(r => r.id) })
                     : undefined}
@@ -1766,19 +1906,19 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button size="sm" variant="outline" className="h-7 text-xs gap-1" data-testid="bulk-required">
-                        <CheckCircle2 className="w-3 h-3" /> Required
+                        <CheckCircle2 className="w-3 h-3" /> Mark as
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-44">
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: true }, "Required")}>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-status-success" /> Required
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: false }, "Not required")}>
-                        <MinusCircle className="w-3.5 h-3.5 text-muted-foreground" /> Not required
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="text-xs gap-2" onSelect={() => bulkUpdate({ required: null }, "Not reviewed")}>
-                        <Circle className="w-3.5 h-3.5 text-muted-foreground/50" /> Not reviewed
-                      </DropdownMenuItem>
+                      {([
+                        ["required", "Required"],
+                        ["completed", "Done"],
+                        ["not_required", "Not required"],
+                      ] as const).map(([t, label]) => (
+                        <DropdownMenuItem key={t} className="text-xs gap-2" onSelect={() => bulkUpdate(detailTickFields(t), `Marked ${label.toLowerCase()}`)}>
+                          {tickIcon(t)} {label}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
 
@@ -1791,7 +1931,6 @@ export default function EstimateEnotes({ estimateId }: Props) {
                         ["rfiRequired", "RFI"],
                         ["rfqRequired", "RFQ"],
                         ["labourRequired", "Labour"],
-                        ["completed", "Completed"],
                       ] as const).map(([key, label]) => (
                         <DropdownMenuSub key={key}>
                           <DropdownMenuSubTrigger className="text-xs">{label}</DropdownMenuSubTrigger>
