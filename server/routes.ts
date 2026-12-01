@@ -5913,6 +5913,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return;
       const option = await storage.getFieldOption(req.params.id, companyId);
       if (!option) {
+        // Phone builds up to 22 ask for /api/field-options/defect.trade, a
+        // category key, and expect its list.
+        const category = await storage.getFieldCategoryWithOptions(req.params.id, companyId);
+        if (category) return res.json(category.options);
         return res.status(404).json({ error: "Field option not found" });
       }
       res.json(option);

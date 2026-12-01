@@ -95,14 +95,17 @@ export async function getHandoverList(params: {
     throw new DefectError(404, "Your builder hasn't shared the handover list yet");
   }
   const jobStages = parseHandoverJobStages(params.jobStagesRaw, DEFECT_JOB_STAGES as unknown as string[]);
-  const [rows, settings, company, signoffs] = await Promise.all([
+  const [rows, settings, company, signoffs, tradeCategory] = await Promise.all([
     db.select().from(defects)
       .where(and(eq(defects.projectId, project.id), eq(defects.companyId, params.companyId), inArray(defects.jobStage, jobStages)))
       .orderBy(asc(defects.number)),
     storage.getCompanySettings(params.companyId).catch(() => undefined) as Promise<any>,
     storage.getCompany(params.companyId).catch(() => undefined) as Promise<any>,
     listSignoffs(params.companyId, project.id),
+    storage.getFieldCategoryWithOptions("defect.trade", params.companyId).catch(() => undefined),
   ]);
+  // A trade is stored as its Field Settings key.
+  const tradeName = (key: string | null) => tradeCategory?.options.find((o) => o.key === key)?.name ?? key;
 
   const items = rows.map((d) => {
     const photos = ((Array.isArray(d.attachments) ? d.attachments : []) as Photo[])
@@ -118,7 +121,7 @@ export async function getHandoverList(params: {
       jobStage: d.jobStage,
       stage: (isDefectStage(d.stage) ? d.stage : "open") as DefectStage,
       priority: d.priority,
-      trade: params.forClient ? null : (d.assignedContactName || d.trade || null),
+      trade: params.forClient ? null : (d.assignedContactName || tradeName(d.trade) || null),
       dueDate: d.dueDate?.toISOString() ?? null,
       closedAt: d.closedAt?.toISOString() ?? null,
       before: before.slice(0, 2).map((p) => handoverPhotoUrl(project.id, d.id, p.i)),
