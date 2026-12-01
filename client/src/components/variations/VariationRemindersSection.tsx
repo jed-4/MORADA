@@ -105,7 +105,7 @@ export function VariationRemindersSection({
                 : !portalSentAt
                 ? "Switch this on now and reminders start counting once you send the variation."
                 : enabled
-                ? `Sending to ${recipients.map((r) => r.email).join(", ") || "nobody — no recipient was recorded when it was sent"}.`
+                ? `Sending to ${recipients.map((r) => r.email).join(", ") || "nobody — no one was emailed when it was last sent"}.`
                 : "Nothing is sent automatically while this is off."}
             </p>
           </div>

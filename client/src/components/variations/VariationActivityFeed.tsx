@@ -82,7 +82,7 @@ export function VariationActivityFeed({
           label: "Sent",
           detail: (
             <span className="flex items-center gap-1.5 flex-wrap">
-              {to || "client"}
+              {to || "Client portal, no email"}
               {s.hasPdf && (
                 <a
                   href={`/api/variations/${variationId}/sends/${s.id}/pdf`}
