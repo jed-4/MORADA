@@ -1,11 +1,31 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import { apiRequest, apiFetch, loadSession, saveSession, clearSession, getSessionId, setUnauthorizedHandler } from '../services/api';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { AppState } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
+import { apiRequest, apiFetch, ApiError, loadSession, saveSession, clearSession, getSessionId, setUnauthorizedHandler } from '../services/api';
 import { registerForPushNotifications, unregisterPushNotifications } from '../services/pushNotifications';
 import { startSyncService, stopSyncService } from '../services/syncService';
 import { connectSocket, disconnectSocket } from '../services/socket';
 import { clearCachedSelections } from '../services/selectionsOffline';
 import { clearWidgets } from '../services/widgetSnapshot';
 import { endClockActivityOnLogout } from '../services/liveActivity';
+import { clearCache } from '../services/cache';
+import { saveSessionUser, loadSessionUser, clearSessionUser } from '../services/sessionUser';
+import { forgetLocalOwner, setActiveUserId, switchLocalOwner } from '../services/localOwner';
+import { adoptUntaggedActions, removeActionsOf, syncQueue } from '../services/offlineQueue';
+import { writeActiveTimesheet } from '../services/activeTimesheet';
+import { clearUnsentMessages } from '../lib/unsentMessages';
+
+/** Opening the app: how long to wait for the server when the user is stored. */
+const LAUNCH_WAIT_MS = 3000;
+/** Signed in from the stored copy: how often to try for a fresh one. */
+const RECHECK_MS = 30_000;
+/** Signing out: how long unsent changes get to go first. */
+const LOGOUT_DRAIN_MS = 6000;
+
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** The server says this session is over (anything else is a bad connection). */
+const isSessionOver = (err: unknown) => err instanceof ApiError && (err.status === 401 || err.status === 403);
 
 interface User {
   id: string;
@@ -46,49 +66,117 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const refreshUser = useCallback(async () => {
-    try {
-      const userData = await apiFetch<User>('/api/auth/user');
-      setUser(userData);
-    } catch {
-      setUser(null);
+  // There is a session, but the server hasn't confirmed the user this launch.
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const signedInRef = useRef<string | null>(null);
+
+  /** Sign this person in with the current session. `fresh` = straight from the server. */
+  const enter = useCallback(async (userData: User, sid: string, fresh: boolean) => {
+    if (signedInRef.current !== userData.id) {
+      clearCache();
+      // Whose local data this is, before any screen can show or send it.
+      await switchLocalOwner(userData.id).catch(e => console.warn('Local owner:', e));
+      await adoptUntaggedActions(userData.id).catch(e => console.warn('Queue owner:', e));
+    }
+    if (getSessionId() !== sid) return; // signed out meanwhile
+    if (!fresh && signedInRef.current) return; // the server's answer came first
+    signedInRef.current = userData.id;
+    setActiveUserId(userData.id);
+    setUser(userData);
+    setNeedsRefresh(!fresh);
+    startSyncService();
+    connectSocket();
+    if (fresh) {
+      saveSessionUser(sid, userData);
+      registerForPushNotifications();
     }
   }, []);
+
+  /** Back to the login screen, with nothing of this person's left to see. */
+  const endSession = useCallback(async () => {
+    signedInRef.current = null;
+    setActiveUserId(null);
+    stopSyncService();
+    disconnectSocket();
+    clearCache();
+    clearUnsentMessages();
+    clearWidgets();
+    endClockActivityOnLogout();
+    setNeedsRefresh(false);
+    setUser(null);
+    await Promise.all([clearSession(), clearSessionUser()]);
+  }, []);
+
+  // Only the server saying the session is over signs anyone out. With no
+  // signal the person stays in and this is tried again (see below).
+  const refreshUser = useCallback(async () => {
+    const sid = getSessionId();
+    if (!sid) return;
+    try {
+      const userData = await apiFetch<User>('/api/auth/user');
+      if (getSessionId() === sid) await enter(userData, sid, true);
+    } catch (err) {
+      if (getSessionId() !== sid) return;
+      if (isSessionOver(err)) await endSession();
+      else setNeedsRefresh(true);
+    }
+  }, [enter, endSession]);
 
   useEffect(() => {
     const init = async () => {
       await loadSession();
-      if (getSessionId()) {
-        try {
-          const userData = await apiFetch<User>('/api/auth/user');
-          setUser(userData);
-          registerForPushNotifications();
-          startSyncService();
-          connectSocket();
-        } catch {
-          await clearSession();
-          setUser(null);
+      const sid = getSessionId();
+      if (sid) {
+        const stored = await loadSessionUser<User>(sid);
+        const fresh = refreshUser();
+        if (stored) {
+          // Bad signal: open with the stored copy, the fresh one follows.
+          await Promise.race([fresh, wait(LAUNCH_WAIT_MS)]);
+          if (getSessionId() === sid && !signedInRef.current) await enter(stored, sid, false);
+        } else {
+          await fresh;
         }
       }
       setIsLoading(false);
     };
     init();
-  }, []);
+  }, [enter, refreshUser]);
+
+  // Not confirmed yet: try again when signal returns, the app comes to the
+  // front, or after a while (a server restart looks like neither). With no
+  // stored user this is also what gets the login screen out of the way.
+  useEffect(() => {
+    if (!needsRefresh) return;
+    let busy = false;
+    const retry = async () => {
+      if (busy) return;
+      busy = true;
+      await refreshUser();
+      busy = false;
+    };
+    let wasOnline: boolean | null = null;
+    const offNet = NetInfo.addEventListener(state => {
+      const online = !!(state.isConnected && state.isInternetReachable !== false);
+      if (online && wasOnline === false) retry();
+      wasOnline = online;
+    });
+    const appState = AppState.addEventListener('change', state => { if (state === 'active') retry(); });
+    const timer = setInterval(retry, RECHECK_MS);
+    return () => {
+      offNet();
+      appState.remove();
+      clearInterval(timer);
+    };
+  }, [needsRefresh, refreshUser]);
 
   // Expired/revoked session (401 on an authenticated request): clear local
   // state so the navigator returns to the login screen, instead of every
-  // screen failing individually with generic errors.
+  // screen failing individually with generic errors. Unsent changes stay in
+  // the offline queue under this person's name.
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      clearSession();
-      stopSyncService();
-      disconnectSocket();
-      clearWidgets();
-      endClockActivityOnLogout();
-      setUser(null);
-    });
+    setUnauthorizedHandler(() => { endSession(); });
     return () => setUnauthorizedHandler(null);
-  }, []);
+  }, [endSession]);
 
   const login = async (email: string, password: string) => {
     try {
@@ -102,10 +190,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       await saveSession(data.sessionId);
       const userData = await apiFetch<User>('/api/auth/user');
-      setUser(userData);
-      registerForPushNotifications();
-      startSyncService();
-      connectSocket();
+      await enter(userData, data.sessionId, true);
       return { success: true };
     } catch (error: any) {
       return { success: false, error: error.message || 'Network error. Check your connection.' };
@@ -116,10 +201,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await saveSession(sid);
       const userData = await apiFetch<User>('/api/auth/user');
-      setUser(userData);
-      registerForPushNotifications();
-      startSyncService();
-      connectSocket();
+      await enter(userData, sid, true);
       return { success: true };
     } catch (error: any) {
       await clearSession();
@@ -129,21 +211,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     stopSyncService();
+    setNeedsRefresh(false);
+    // Last chance for unsent changes. Anything left waits for this person's
+    // next sign-in; nobody else can send or see it.
+    await Promise.race([syncQueue(), wait(LOGOUT_DRAIN_MS)]).catch(() => {});
+    setActiveUserId(null); // a drain still running stops after its current step
     disconnectSocket();
     // Unregister this device first, while the session is still valid.
     await unregisterPushNotifications();
     try {
       await apiRequest('/api/auth/logout', 'POST');
     } catch {}
-    await clearSession();
     // The selections spec sheet is cached to disk so it works with no signal —
     // drop it on the way out so a shared site phone can't serve it to whoever
     // logs in next.
     await clearCachedSelections();
-    // Home Screen widgets + Lock Screen timer: nothing of yours left behind.
-    clearWidgets();
-    endClockActivityOnLogout();
-    setUser(null);
+    await endSession();
   };
 
   // Permanently deletes the signed-in person's account (App Store guideline
@@ -153,13 +236,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // device's push tokens and every session, so only local state is left.
   const deleteAccount = async () => {
     await apiRequest('/api/auth/delete-account', 'POST', { confirm: true });
-    stopSyncService();
-    disconnectSocket();
-    await clearSession();
+    const id = signedInRef.current;
     await clearCachedSelections();
-    clearWidgets();
-    endClockActivityOnLogout();
-    setUser(null);
+    await endSession();
+    if (id) {
+      // The account is gone: its unsent changes can never be sent.
+      await Promise.all([removeActionsOf(id), forgetLocalOwner(id), writeActiveTimesheet(id, null)]).catch(() => {});
+    }
   };
 
   return (

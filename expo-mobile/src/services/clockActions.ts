@@ -1,17 +1,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { apiFetch, apiRequest, ApiError } from './api';
+import { apiFetch, apiRequest, canSendLater } from './api';
 import { addToQueue, isOnline } from './offlineQueue';
 
 /**
- * Clock in / out from outside TimesheetsScreen (the "Clock in" button on an
- * arrival notification). Same rules as TimesheetsScreen.handleClockIn/Out:
+ * Clock in / out: the Timesheets buttons, and the "Clock in" button on an
+ * arrival notification.
  *  - the time is the tap (`clientTime`), even when it is sent later
- *  - offline, or the request fails to reach the server → offline queue
- *  - the server says no (4xx) → thrown, so the caller can say why
+ *  - offline, the request fails to reach the server, or the session ran out
+ *    → offline queue
+ *  - the server says no → thrown, so the caller can say why
  */
 export type ClockResult = 'sent' | 'queued';
-
-const isNetworkFailure = (err: unknown) => !(err instanceof ApiError);
 
 export async function clockInNow(args: { projectId: string | null; costCodeId: string; clientTime?: string }): Promise<ClockResult> {
   const payload = { projectId: args.projectId, costCodeId: args.costCodeId, clientTime: args.clientTime ?? new Date().toISOString() };
@@ -24,7 +23,7 @@ export async function clockInNow(args: { projectId: string | null; costCodeId: s
     await apiRequest('/api/timesheets/clock-in', 'POST', payload);
     return 'sent';
   } catch (err) {
-    if (!isNetworkFailure(err)) throw err;
+    if (!canSendLater(err)) throw err;
     await addToQueue({ type: 'clock-in', payload });
     return 'queued';
   }
@@ -40,7 +39,7 @@ export async function clockOutNow(args: { timesheetId: string; clientTime?: stri
     await apiRequest('/api/timesheets/clock-out', 'POST', payload);
     return 'sent';
   } catch (err) {
-    if (!isNetworkFailure(err)) throw err;
+    if (!canSendLater(err)) throw err;
     await addToQueue({ type: 'clock-out', payload });
     return 'queued';
   }

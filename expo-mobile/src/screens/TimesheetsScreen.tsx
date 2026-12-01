@@ -20,9 +20,13 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
 import { useAuth } from '../contexts/AuthContext';
-import { apiFetch, apiRequest, API_BASE_URL } from '../services/api';
+import { apiFetch, apiRequest, canSendLater } from '../services/api';
 import { getCached, setCached } from '../services/cache';
-import { addToQueue, syncQueue, getQueueCount, isOnline, getQueue, clearFailedActions, getFailedActions, retryFailedActions, addSyncListener } from '../services/offlineQueue';
+import { addToQueue, syncQueue, getQueueCount, isOnline, getQueue, clearFailedActions, getFailedActions, retryFailedActions, addSyncListener, type QueuedAction } from '../services/offlineQueue';
+import { TIMESHEET_TYPES, isTimesheetType } from '../services/queueMerge';
+import { clockInNow, clockOutNow } from '../services/clockActions';
+import { readActiveTimesheet, writeActiveTimesheet } from '../services/activeTimesheet';
+import { calendarDayOf, fromLocalDateStr, localNoonISO, relativeDay, toLocalDateStr } from '../lib/dates';
 import { useTheme, useColors, lightTheme, darkTheme, MAX_FONT_SCALE, metrics, size, space, tabular, type } from '../theme';
 import { Check, Pencil, Trash2 } from 'lucide-react-native';
 import {
@@ -56,6 +60,13 @@ interface Timesheet {
   clockInTime: string | null;
   createdAt: string;
   costCodeId: string | null;
+  /** Only on rows from the list. */
+  costCodeSplits?: CostCodeSplit[];
+}
+
+interface CostCodeSplit {
+  id: string;
+  costCodeId: string | null;
 }
 
 interface Project {
@@ -78,10 +89,6 @@ function formatTime12h(time24: string): string {
   return `${displayH}:${m.toString().padStart(2, '0')} ${period}`;
 }
 
-function toLocalDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function getWeekBounds(offset: number) {
   const now = new Date();
   const day = now.getDay();
@@ -101,7 +108,7 @@ function formatShortDate(date: Date): string {
 }
 
 function formatDayDate(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = fromLocalDateStr(calendarDayOf(dateStr));
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   return `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]}`;
@@ -195,6 +202,27 @@ function getSortedProjectItems(projects: Project[]): { id: string; label: string
   }
   return items;
 }
+
+/** A timesheet change that couldn't be sent, in plain words. */
+function describeFailed(a: QueuedAction): string {
+  const p = a.payload || {};
+  const time = (iso: string) => {
+    const d = new Date(iso);
+    return `${relativeDay(d)} ${formatTime12h(d.toTimeString().slice(0, 5))}`;
+  };
+  switch (a.type) {
+    case 'clock-in': return `Clock in, ${time(p.clientTime ?? a.createdAt)}`;
+    case 'clock-out': return `Clock out, ${time(p.clientTime ?? a.createdAt)}`;
+    case 'log-hours':
+      return p._timesheetId
+        ? `Cost code for ${relativeDay(calendarDayOf(p.date))}'s hours`
+        : `${parseFloat(p.duration || '0')} hours logged for ${relativeDay(calendarDayOf(p.date))}`;
+    case 'delete-timesheet': return 'Deleting a timesheet';
+    default: return 'A timesheet edit';
+  }
+}
+
+const splitNote = (n: number) => `Split across ${n} cost codes. Edit the split on the web.`;
 
 function calculateDuration(start: string, end: string, breakDur: string): string {
   const [startH, startM] = start.split(':').map(Number);
@@ -376,7 +404,7 @@ function WeeklyTimeGrid({
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       {/* Week navigation */}
-      <View style={[gridStyles.weekNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <CornerSafe style={[gridStyles.weekNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <TouchableOpacity hitSlop={8} onPress={() => setWeekOffset(w => w - 1)} style={gridStyles.weekArrow}>
           <Ionicons name="chevron-back" size={20} color={colors.text} />
         </TouchableOpacity>
@@ -391,7 +419,7 @@ function WeeklyTimeGrid({
         <TouchableOpacity hitSlop={8} onPress={() => setWeekOffset(w => w + 1)} style={gridStyles.weekArrow}>
           <Ionicons name="chevron-forward" size={20} color={colors.text} />
         </TouchableOpacity>
-      </View>
+      </CornerSafe>
 
       {/* Untimed entries strip — grouped by day column */}
       {untimedEntries.length > 0 && (
@@ -402,7 +430,7 @@ function WeeklyTimeGrid({
           <View style={{ flex: 1, flexDirection: 'row' }}>
             {weekDates.map((date, dayIdx) => {
               const dateStr = toLocalDateStr(date);
-              const dayEntries = untimedEntries.filter(ts => toLocalDateStr(new Date(ts.date)) === dateStr);
+              const dayEntries = untimedEntries.filter(ts => calendarDayOf(ts.date) === dateStr);
               return (
                 <View key={dayIdx} style={[gridStyles.untimedDayCell, { width: dayWidth }]}>
                   {dayEntries.map(ts => (
@@ -471,7 +499,7 @@ function WeeklyTimeGrid({
             const dateStr = toLocalDateStr(date);
             const isToday = dateStr === today;
             const colEntries = timedEntries.filter(ts => {
-              return toLocalDateStr(new Date(ts.date)) === dateStr;
+              return calendarDayOf(ts.date) === dateStr;
             });
 
             return (
@@ -695,9 +723,13 @@ export default function TimesheetsScreen() {
   const [selectedTimesheet, setSelectedTimesheet] = useState<Timesheet | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Editing an entry split across several cost codes: how many. Its times and
+  // cost code are read-only here, so the split is never disturbed.
+  const [splitCount, setSplitCount] = useState(0);
+  const isSplit = splitCount > 1;
 
   const [formProjectId, setFormProjectId] = useState('');
-  const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formDate, setFormDate] = useState(() => toLocalDateStr(new Date()));
   const [formStartTime, setFormStartTime] = useState('07:00');
   const [formEndTime, setFormEndTime] = useState('15:30');
   const [formBreakDuration, setFormBreakDuration] = useState('0');
@@ -741,38 +773,61 @@ export default function TimesheetsScreen() {
     inputBg: theme.background,
   }), [theme]);
 
+  const userId = user?.id;
+  const hasDataRef = useRef(false);
+  /** The server has told us what's running (or that nothing is). */
+  const activeKnownRef = useRef(false);
+
+  /** Queued clock-outs still to send: that timesheet is no longer running. */
+  const hasQueuedClockOut = async (timesheetId: string) =>
+    (await getQueue()).some(a => a.type === 'clock-out' && a.status !== 'failed' && a.payload?.timesheetId === timesheetId);
+
+  // A request that fails leaves what is on screen (and what is remembered)
+  // alone, and is never cached as "nothing".
   const fetchData = useCallback(async () => {
     try {
       const cachedProjects = getCached<Project[]>('projects');
       const cachedCostCodes = getCached<CostCode[]>('costCodes-timesheets');
 
-      const fetchProjects = cachedProjects
-        ? Promise.resolve(cachedProjects)
-        : apiFetch<Project[]>('/api/projects').catch(() => []);
-      const fetchCostCodes = cachedCostCodes
-        ? Promise.resolve(cachedCostCodes)
-        : apiFetch<CostCode[]>('/api/cost-codes?timesheets=true').catch(() => []);
-
       const [ts, prj, cc, active] = await Promise.all([
-        apiFetch<Timesheet[]>('/api/timesheets').catch(() => []),
-        fetchProjects,
-        fetchCostCodes,
-        apiFetch<Timesheet | null>('/api/timesheets/active').catch(() => null),
+        apiFetch<Timesheet[]>('/api/timesheets').catch(() => null),
+        cachedProjects ?? apiFetch<Project[]>('/api/projects').catch(() => null),
+        cachedCostCodes ?? apiFetch<CostCode[]>('/api/cost-codes?timesheets=true').catch(() => null),
+        apiFetch<Timesheet | null>('/api/timesheets/active').catch(() => undefined),
       ]);
-      setTimesheets(ts || []);
-      setProjects(prj || []);
-      setCostCodes(cc || []);
-      setActiveTimesheet(active || null);
-      if (!cachedProjects) setCached('projects', prj || []);
-      if (!cachedCostCodes) setCached('costCodes-timesheets', cc || []);
+      if (ts) setTimesheets(ts);
+      if (prj) setProjects(prj);
+      if (cc) setCostCodes(cc);
+      if (active !== undefined) {
+        activeKnownRef.current = true;
+        const running = active && !(await hasQueuedClockOut(active.id)) ? active : null;
+        setActiveTimesheet(running);
+        writeActiveTimesheet(userId, running);
+      }
+      if (prj && !cachedProjects) setCached('projects', prj);
+      if (cc && !cachedCostCodes) setCached('costCodes-timesheets', cc);
     } catch (e) {
       console.error('Failed to fetch timesheet data:', e);
     } finally {
+      hasDataRef.current = true;
       setLoading(false);
     }
-  }, []);
+  }, [userId]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // Dead spot: offer Clock out from what this phone remembers, without
+  // waiting for the requests to give up.
+  useEffect(() => {
+    let alive = true;
+    readActiveTimesheet<Timesheet>(userId).then(async ts => {
+      if (!ts || (await hasQueuedClockOut(ts.id))) return;
+      if (!alive || activeKnownRef.current) return;
+      setActiveTimesheet(prev => prev ?? ts);
+      if (!hasDataRef.current) setTimeout(() => { if (alive) setLoading(false); }, 1500);
+    });
+    return () => { alive = false; };
+  }, [userId]);
 
   useEffect(() => {
     const unsubscribeNet = NetInfo.addEventListener(state => {
@@ -821,27 +876,56 @@ export default function TimesheetsScreen() {
         await fetchData();
       }
       if (failed > 0) {
-        const failedActions = await getFailedActions();
-        const firstError = failedActions.map(a => a.error).find(Boolean);
-        Alert.alert(
-          'Sync Issue',
-          `${failedActions.length} action(s) could not be synced.${firstError ? `\n\n${firstError}` : ''}`,
-          [
-            {
-              text: 'Discard',
-              style: 'destructive',
-              onPress: () => {
-                clearFailedActions().then(() => getQueueCount().then(setPendingQueueCount));
+        const all = await getFailedActions();
+        // Only the timesheet ones are this screen's to throw away.
+        const failedActions = all.filter(a => isTimesheetType(a.type));
+        const others = all.length - failedActions.length;
+        const firstError = (failedActions.length ? failedActions : all).map(a => a.error).find(Boolean);
+        const retry = {
+          text: 'Retry',
+          onPress: () => {
+            retryFailedActions().then(() => handleSync());
+          },
+        };
+        if (failedActions.length === 0) {
+          Alert.alert(
+            'Sync Issue',
+            `${others} other change(s) could not be synced.${firstError ? `\n\n${firstError}` : ''}`,
+            [{ text: 'OK', style: 'cancel' }, retry],
+          );
+        } else {
+          const list = failedActions.map(a => `• ${describeFailed(a)}`).join('\n');
+          Alert.alert(
+            'Sync Issue',
+            `These timesheet changes could not be synced:\n${list}${firstError ? `\n\n${firstError}` : ''}`,
+            [
+              {
+                text: 'Discard',
+                style: 'destructive',
+                onPress: () => {
+                  Alert.alert(
+                    'Discard these timesheet changes?',
+                    `${list}\n\nThey will be deleted from this phone and never sent.${others ? ' Your other unsent changes are kept.' : ''}`,
+                    [
+                      { text: 'Keep', style: 'cancel' },
+                      {
+                        text: 'Discard',
+                        style: 'destructive',
+                        onPress: () => {
+                          clearFailedActions(TIMESHEET_TYPES).then(() => {
+                            getQueueCount().then(setPendingQueueCount);
+                            fetchData();
+                          });
+                        },
+                      },
+                    ],
+                  );
+                },
               },
-            },
-            {
-              text: 'Retry',
-              onPress: () => {
-                retryFailedActions().then(() => handleSync());
-              },
-            },
-          ],
-        );
+              retry,
+            ],
+          );
+        }
       }
     } catch {
     } finally {
@@ -876,57 +960,23 @@ export default function TimesheetsScreen() {
       clockInTime: clientTime,
       projectId: resolvedClockInProjectId,
     });
-    let networkError = false;
     try {
-      const online = await isOnline();
-      if (!online) {
-        await addToQueue({
-          type: 'clock-in',
-          payload: { projectId: resolvedClockInProjectId, costCodeId: clockInCostCodeId, clientTime },
-        });
-        markClockedIn();
-        Alert.alert('Saved Offline', 'Your clock-in has been queued and will sync when you have a connection.');
-        setClockInProjectId('');
-        setClockInCostCodeId('');
-        return;
-      }
-
-      let res: Response;
-      try {
-        res = await apiRequest('/api/timesheets/clock-in', 'POST', { projectId: resolvedClockInProjectId, costCodeId: clockInCostCodeId, clientTime });
-      } catch {
-        networkError = true;
-        throw new Error('Network error');
-      }
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const msg = (errData as any).error || (errData as any).message || `Server error (${res.status})`;
-        throw new Error(msg);
-      }
-      // Clocked in/out: confirm with a tap you can feel without looking.
-      haptic.success();
+      const result = await clockInNow({ projectId: resolvedClockInProjectId, costCodeId: clockInCostCodeId, clientTime });
       markClockedIn();
-      // Arriving on site: re-rank the fences around the new clock state.
-      refreshSiteFences().catch(() => {});
-
-      await fetchData();
+      if (result === 'queued') {
+        Alert.alert('Saved Offline', 'Your clock-in has been queued and will sync when you have a connection.');
+      } else {
+        // Clocked in/out: confirm with a tap you can feel without looking.
+        haptic.success();
+        // Arriving on site: re-rank the fences around the new clock state.
+        refreshSiteFences().catch(() => {});
+        await fetchData();
+      }
       setClockInProjectId('');
       setClockInCostCodeId('');
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'An unknown error occurred';
-      if (networkError) {
-        await addToQueue({
-          type: 'clock-in',
-          payload: { projectId: resolvedClockInProjectId, costCodeId: clockInCostCodeId, clientTime },
-        });
-        markClockedIn();
-        Alert.alert('Saved Offline', 'Clock-in saved and will sync when connection is restored.');
-        setClockInProjectId('');
-        setClockInCostCodeId('');
-      } else {
-        Alert.alert('Clock-in Failed', msg);
-      }
+      // The server said no: what was picked stays picked.
+      Alert.alert('Clock-in Failed', e instanceof Error ? e.message : 'An unknown error occurred');
     } finally {
       setClockingIn(false);
     }
@@ -937,51 +987,22 @@ export default function TimesheetsScreen() {
     setClockingOut(true);
     // Clock-out time = this tap (see handleClockIn).
     const clientTime = new Date().toISOString();
-    let networkError = false;
     try {
-      const online = await isOnline();
-      if (!online) {
-        await addToQueue({
-          type: 'clock-out',
-          payload: { timesheetId: activeTimesheet.id, clientTime },
-        });
-        clockedOutOnThisPhone();
-        Alert.alert('Saved Offline', 'Your clock-out has been queued and will sync when you have a connection.');
-        return;
-      }
-
-      let res: Response;
-      try {
-        res = await apiRequest('/api/timesheets/clock-out', 'POST', { timesheetId: activeTimesheet.id, clientTime });
-      } catch {
-        networkError = true;
-        throw new Error('Network error');
-      }
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const msg = (errData as any).error || (errData as any).message || `Server error (${res.status})`;
-        throw new Error(msg);
-      }
-      // Clocked in/out: confirm with a tap you can feel without looking.
-      haptic.success();
+      const result = await clockOutNow({ timesheetId: activeTimesheet.id, clientTime });
       clockedOutOnThisPhone();
-      // Arriving on site: re-rank the fences around the new clock state.
-      refreshSiteFences().catch(() => {});
-
-      await fetchData();
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'An unknown error occurred';
-      if (networkError) {
-        await addToQueue({
-          type: 'clock-out',
-          payload: { timesheetId: activeTimesheet.id, clientTime },
-        });
-        clockedOutOnThisPhone();
-        Alert.alert('Saved Offline', 'Clock-out saved and will sync when connection is restored.');
+      setActiveTimesheet(null);
+      writeActiveTimesheet(userId, null);
+      if (result === 'queued') {
+        Alert.alert('Saved Offline', 'Your clock-out has been queued and will sync when you have a connection.');
       } else {
-        Alert.alert('Clock-out Failed', msg);
+        // Clocked in/out: confirm with a tap you can feel without looking.
+        haptic.success();
+        // Arriving on site: re-rank the fences around the new clock state.
+        refreshSiteFences().catch(() => {});
+        await fetchData();
       }
+    } catch (e: unknown) {
+      Alert.alert('Clock-out Failed', e instanceof Error ? e.message : 'An unknown error occurred');
     } finally {
       setClockingOut(false);
     }
@@ -989,7 +1010,7 @@ export default function TimesheetsScreen() {
 
   const resetForm = () => {
     setFormProjectId('');
-    setFormDate(new Date().toISOString().split('T')[0]);
+    setFormDate(toLocalDateStr(new Date()));
     setFormStartTime('07:00');
     setFormEndTime('15:30');
     setFormBreakDuration('0');
@@ -999,6 +1020,7 @@ export default function TimesheetsScreen() {
     setFormDescription('');
     setIsEditMode(false);
     setEditingId(null);
+    setSplitCount(0);
   };
 
   const openLogSheet = () => {
@@ -1040,7 +1062,7 @@ export default function TimesheetsScreen() {
     setEditingId(ts.id);
     setFormProjectId(ts.projectId ?? BUSINESS_ID);
     // Use local date (not UTC) so Australian timezone doesn't shift the date back a day
-    setFormDate(toLocalDateStr(new Date(ts.date)));
+    setFormDate(calendarDayOf(ts.date));
     setFormStartTime(ts.startTime || '07:00');
     setFormEndTime(ts.endTime || '15:30');
     setFormBreakDuration(ts.breakDuration || '0');
@@ -1048,50 +1070,58 @@ export default function TimesheetsScreen() {
     setFormHourlyRate(ts.hourlyRate || '');
     setFormDescription(ts.description || '');
 
+    let splits = ts.costCodeSplits ?? [];
     try {
-      const existingCostCodes = await apiFetch<any[]>(`/api/timesheets/${ts.id}/cost-codes`);
-      if (existingCostCodes && existingCostCodes.length > 0) {
-        setFormCostCodeId(existingCostCodes[0].costCodeId || '');
-      } else {
-        setFormCostCodeId(ts.costCodeId || '');
-      }
+      splits = (await apiFetch<CostCodeSplit[]>(`/api/timesheets/${ts.id}/cost-codes`)) ?? [];
     } catch {
-      setFormCostCodeId(ts.costCodeId || '');
+      // What came with the list. The save checks again before touching any.
     }
+    setSplitCount(splits.length);
+    setFormCostCodeId(splits[0]?.costCodeId || ts.costCodeId || '');
 
     // Delay opening the edit modal so the detail modal's close animation finishes first
     setTimeout(() => setShowLogSheet(true), 350);
   };
+
+  // `total` is a dollars decimal string (numeric 10,2), matching the server
+  // (routes.ts PATCH /api/timesheets computes (duration * rate).toFixed(2))
+  // and the web TimesheetDialog.
+  const costCodeBody = (duration: string) => ({
+    costCodeId: formCostCodeId,
+    duration,
+    hourlyRate: formHourlyRate || '0',
+    total: (parseFloat(duration) * parseFloat(formHourlyRate || '0')).toFixed(2),
+  });
+  const postCostCode = (timesheetId: string, duration: string) =>
+    apiRequest(`/api/timesheets/${timesheetId}/cost-codes`, 'POST', costCodeBody(duration));
 
   const handleSubmitTimesheet = async () => {
     if (!formProjectId) {
       Alert.alert('Missing Project', 'Please select a project or Business (Overhead).');
       return;
     }
-    if (!formCostCodeId) {
+    if (!formCostCodeId && !isSplit) {
       Alert.alert('Missing Cost Code', 'Please select a cost code.');
       return;
     }
 
     setSubmitting(true);
     const resolvedProjectId = formProjectId === BUSINESS_ID ? null : formProjectId;
+    const duration = calculateDuration(formStartTime, formEndTime, formBreakDuration);
+    const body: any = {
+      projectId: resolvedProjectId,
+      date: localNoonISO(formDate),
+      startTime: formStartTime,
+      endTime: formEndTime,
+      duration: duration || '0',
+      breakDuration: formBreakDuration || '0',
+      breakStartTime: parseFloat(formBreakDuration) > 0 ? formBreakStartTime : null,
+      hourlyRate: formHourlyRate !== '' ? formHourlyRate : null,
+      description: formDescription,
+      costCodeId: formCostCodeId,
+      status: 'submitted',
+    };
     try {
-      const duration = calculateDuration(formStartTime, formEndTime, formBreakDuration);
-
-      const body: any = {
-        projectId: resolvedProjectId,
-        date: new Date(formDate).toISOString(),
-        startTime: formStartTime,
-        endTime: formEndTime,
-        duration: duration || '0',
-        breakDuration: formBreakDuration || '0',
-        breakStartTime: parseFloat(formBreakDuration) > 0 ? formBreakStartTime : null,
-        hourlyRate: formHourlyRate !== '' ? formHourlyRate : null,
-        description: formDescription,
-        costCodeId: formCostCodeId,
-        status: 'submitted',
-      };
-
       const online = await isOnline();
 
       if (!online && !isEditMode) {
@@ -1103,37 +1133,57 @@ export default function TimesheetsScreen() {
       }
 
       if (isEditMode && editingId) {
-        await apiRequest(`/api/timesheets/${editingId}`, 'PATCH', body);
-        if (formCostCodeId) {
-          // Replace the cost-code splits with the form's single split. Create
-          // the new row FIRST, then delete the old ones — the previous
-          // delete-then-create order lost every split when the create failed
-          // partway through. `total` is a dollars decimal string (numeric 10,2),
-          // matching the server (routes.ts PATCH /api/timesheets computes
-          // (duration * rate).toFixed(2)) and the web TimesheetDialog.
-          const existing = await apiFetch<any[]>(`/api/timesheets/${editingId}/cost-codes`).catch(() => [] as any[]);
-          const createRes = await apiRequest(`/api/timesheets/${editingId}/cost-codes`, 'POST', {
-            costCodeId: formCostCodeId,
-            duration,
-            hourlyRate: formHourlyRate || '0',
-            total: (parseFloat(duration) * parseFloat(formHourlyRate || '0')).toFixed(2),
-          });
-          const createdSplit = await createRes.json().catch(() => null);
-          for (const cc of (existing || [])) {
-            if (createdSplit?.id && cc.id === createdSplit.id) continue;
-            await apiRequest(`/api/timesheets/cost-codes/${cc.id}`, 'DELETE', {});
+        // What it is split into now. Read first: if this fails nothing is saved.
+        const existing = (await apiFetch<CostCodeSplit[]>(`/api/timesheets/${editingId}/cost-codes`)) ?? [];
+        if (existing.length > 1) {
+          const before = timesheets.find(t => t.id === editingId);
+          if (!isSplit && before && (
+            formStartTime !== (before.startTime || '07:00') ||
+            formEndTime !== (before.endTime || '15:30') ||
+            !existing.some(s => s.costCodeId === formCostCodeId)
+          )) {
+            // Found out only now (the split didn't load when the form opened).
+            setSplitCount(existing.length);
+            setFormStartTime(before.startTime || '07:00');
+            setFormEndTime(before.endTime || '15:30');
+            setFormCostCodeId(existing[0].costCodeId || '');
+            Alert.alert('Not Saved', `${splitNote(existing.length)} Your changes to the times and cost code were undone; save again to keep the rest.`);
+            return;
           }
+          // Split across cost codes: its times and cost codes are left as they are.
+          const breakChanged = !before || (parseFloat(before.breakDuration || '0') !== parseFloat(formBreakDuration || '0'));
+          delete body.costCodeId;
+          delete body.startTime;
+          delete body.endTime;
+          if (!breakChanged) delete body.duration;
+          await apiRequest(`/api/timesheets/${editingId}`, 'PATCH', body);
+        } else {
+          await apiRequest(`/api/timesheets/${editingId}`, 'PATCH', body);
+          // One row: change it in place, so there is never a moment with two or none.
+          const [row] = existing;
+          if (row) await apiRequest(`/api/timesheets/cost-codes/${row.id}`, 'PATCH', costCodeBody(duration));
+          else await postCostCode(editingId, duration);
         }
       } else {
         const res = await apiRequest('/api/timesheets', 'POST', body);
-        const created = await res.json();
-        if (formCostCodeId && created.id) {
-          await apiRequest(`/api/timesheets/${created.id}/cost-codes`, 'POST', {
-            costCodeId: formCostCodeId,
-            duration,
-            hourlyRate: formHourlyRate || '0',
-            total: (parseFloat(duration) * parseFloat(formHourlyRate || '0')).toFixed(2),
-          });
+        const created = await res.json().catch(() => null);
+        if (created?.id) {
+          try {
+            await postCostCode(created.id, duration);
+          } catch (err) {
+            // The hours ARE on the server: never send them again.
+            if (canSendLater(err)) {
+              await addToQueue({ type: 'log-hours', payload: { ...body, _timesheetId: created.id } });
+              Alert.alert('Hours Saved', 'The cost code will sync when you have a connection.');
+            } else {
+              // From here the form edits that entry.
+              setIsEditMode(true);
+              setEditingId(created.id);
+              Alert.alert('Cost Code Not Saved', `Your hours were saved, but not their cost code. ${err instanceof Error ? err.message : ''}`.trim());
+              fetchData();
+              return;
+            }
+          }
         }
       }
 
@@ -1142,24 +1192,8 @@ export default function TimesheetsScreen() {
       resetForm();
       await fetchData();
     } catch (e: any) {
-      if (!isEditMode) {
-        const duration = calculateDuration(formStartTime, formEndTime, formBreakDuration);
-        await addToQueue({
-          type: 'log-hours',
-          payload: {
-            projectId: resolvedProjectId,
-            date: new Date(formDate).toISOString(),
-            startTime: formStartTime,
-            endTime: formEndTime,
-            duration: duration || '0',
-            breakDuration: formBreakDuration || '0',
-            breakStartTime: parseFloat(formBreakDuration) > 0 ? formBreakStartTime : null,
-            hourlyRate: formHourlyRate !== '' ? formHourlyRate : null,
-            description: formDescription,
-            costCodeId: formCostCodeId,
-            status: 'submitted',
-          },
-        });
+      if (!isEditMode && canSendLater(e)) {
+        await addToQueue({ type: 'log-hours', payload: body });
         Alert.alert('Saved Offline', 'Timesheet saved and will sync when connection is restored.');
         setShowLogSheet(false);
         resetForm();
@@ -1168,7 +1202,7 @@ export default function TimesheetsScreen() {
         // the list reflects exactly what was persisted — the PATCH may have
         // succeeded even if a later cost-code step failed.
         const msg = e instanceof Error && e.message ? e.message : 'Could not save timesheet. Please try again.';
-        Alert.alert('Update Failed', msg);
+        Alert.alert(isEditMode ? 'Update Failed' : 'Not Saved', msg);
         fetchData();
       }
     } finally {
@@ -1206,7 +1240,7 @@ export default function TimesheetsScreen() {
       // Compare using local calendar dates to avoid UTC timezone boundary mismatches.
       // A timesheet created Sunday evening AEST must not fall into the previous week
       // just because its UTC timestamp crosses midnight into Saturday/Sunday UTC.
-      const localDateStr = toLocalDateStr(new Date(ts.date));
+      const localDateStr = calendarDayOf(ts.date);
       return localDateStr >= weekStartStr && localDateStr <= weekEndStr;
     })
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
@@ -1673,8 +1707,8 @@ export default function TimesheetsScreen() {
                     setShowDatePicker(true);
                   }}
                 />
-                <PropertyRow key="start" form label="Start" value={formatTime12h(formStartTime)} onPress={() => setShowTimePicker('start')} />
-                <PropertyRow key="end" form label="End" value={formatTime12h(formEndTime)} onPress={() => setShowTimePicker('end')} />
+                <PropertyRow key="start" form={!isSplit} label="Start" value={formatTime12h(formStartTime)} onPress={isSplit ? undefined : () => setShowTimePicker('start')} />
+                <PropertyRow key="end" form={!isSplit} label="End" value={formatTime12h(formEndTime)} onPress={isSplit ? undefined : () => setShowTimePicker('end')} />
                 <PropertyRow
                   key="break"
                   form
@@ -1687,13 +1721,14 @@ export default function TimesheetsScreen() {
                 ) : null}
                 <PropertyRow
                   key="costCode"
-                  form
+                  form={!isSplit}
                   label="Cost code"
-                  value={formCostCodeId ? getCostCodeName(formCostCodeId) || 'Selected' : undefined}
+                  value={isSplit ? `${splitCount} cost codes` : formCostCodeId ? getCostCodeName(formCostCodeId) || 'Selected' : undefined}
                   placeholder="Choose"
-                  onPress={() => setShowCostCodePicker(true)}
+                  onPress={isSplit ? undefined : () => setShowCostCodePicker(true)}
                 />
               </Card>
+              {isSplit ? <Text style={[type.meta, { color: k.muted }]}>{splitNote(splitCount)}</Text> : null}
               <Text style={[type.meta, tabular, { color: k.muted }]}>
                 {`${calculateDuration(formStartTime, formEndTime, formBreakDuration)} hours`}
               </Text>

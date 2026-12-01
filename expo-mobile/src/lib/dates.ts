@@ -27,6 +27,26 @@ export function dateStrOf(value: string | Date | null | undefined): string {
   return toLocalDateStr(d);
 }
 
+/**
+ * Calendar day of a value the server keeps as UTC midnight of that day
+ * (timesheet dates). Anything else is read as a moment, in local time.
+ */
+export function calendarDayOf(value: string | null | undefined): string {
+  if (!value) return '';
+  const utcMidnight = /^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?Z$/.exec(value);
+  return utcMidnight ? utcMidnight[1] : dateStrOf(value);
+}
+
+/**
+ * A local calendar day as a moment to send: local noon, so the server lands on
+ * the same day whichever time zone the company is in.
+ */
+export function localNoonISO(day: string): string {
+  const d = fromLocalDateStr(day);
+  d.setHours(12, 0, 0, 0);
+  return d.toISOString();
+}
+
 /** Parse a YYYY-MM-DD string as LOCAL midnight (new Date('YYYY-MM-DD') is UTC). */
 export function fromLocalDateStr(s: string): Date {
   const [y, m, d] = s.split('-').map(Number);

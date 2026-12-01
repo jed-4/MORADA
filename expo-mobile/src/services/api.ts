@@ -9,6 +9,7 @@ import {
   type FileSystemUploadOptions,
   type FileSystemUploadResult,
 } from 'expo-file-system/legacy';
+import { isPermanentStatus } from './queueMerge';
 
 export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://buildpro4.replit.app';
 
@@ -34,13 +35,20 @@ export class ApiError extends Error {
   }
 }
 
-/** True when the error is a server rejection (4xx) that retrying won't fix. */
+/**
+ * True when the error is a server rejection (4xx) that retrying won't fix.
+ * An expired session (401, or 403 with no session) is not one: the same
+ * request works once the person signs in again.
+ */
 export const isPermanentError = (err: unknown): boolean =>
-  err instanceof ApiError &&
-  err.status >= 400 &&
-  err.status < 500 &&
-  err.status !== 408 &&
-  err.status !== 429;
+  err instanceof ApiError && isPermanentStatus(err.status, sessionId != null);
+
+/** The request didn't reach the server, or no answer came back. */
+export const isNetworkFailure = (err: unknown): boolean => !(err instanceof ApiError);
+
+/** Worth keeping to send later: no signal, or the session ran out. */
+export const canSendLater = (err: unknown): boolean =>
+  isNetworkFailure(err) || (err instanceof ApiError && err.status === 401);
 
 export const loadSession = async () => {
   try {
@@ -89,8 +97,11 @@ export const apiRequest = async (
     'X-Client': 'mobile',
   };
 
-  if (sessionId) {
-    headers['X-Session-ID'] = sessionId;
+  // The session this request goes out with: if someone else has signed in by
+  // the time it answers, its 401 is not about them.
+  const sentSession = sessionId;
+  if (sentSession) {
+    headers['X-Session-ID'] = sentSession;
   }
 
   const controller = new AbortController();
@@ -125,7 +136,8 @@ export const apiRequest = async (
 
     if (
       response.status === 401 &&
-      sessionId &&
+      sentSession &&
+      sentSession === sessionId &&
       !path.startsWith('/api/auth/')
     ) {
       onUnauthorized?.();
@@ -277,7 +289,8 @@ export class FileNotFoundError extends Error {}
 export const downloadToCache = async (pathOrUrl: string, fileName: string): Promise<string> => {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE_URL}${pathOrUrl}`;
   const headers: Record<string, string> = { 'X-Client': 'mobile' };
-  if (sessionId && url.startsWith(API_BASE_URL)) headers['X-Session-ID'] = sessionId;
+  const sentSession = sessionId;
+  if (sentSession && url.startsWith(API_BASE_URL)) headers['X-Session-ID'] = sentSession;
 
   const dir = `${cacheDirectory}documents/`;
   await makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
@@ -290,7 +303,7 @@ export const downloadToCache = async (pathOrUrl: string, fileName: string): Prom
   const result = await downloadAsync(url, `${folder}${safeName}`, { headers });
   if (result.status === 404) throw new FileNotFoundError('This document is no longer available.');
   if (result.status === 401) {
-    onUnauthorized?.();
+    if (sentSession && sentSession === sessionId) onUnauthorized?.();
     throw new Error('Your session has expired. Please sign in again.');
   }
   if (result.status < 200 || result.status >= 300) {
