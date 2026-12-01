@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { createContext, useContext, useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -61,6 +61,14 @@ import { type Estimate, type EstimateSummary, type Project, type FieldCategoryWi
 import { StatusBadge } from "@/components/StatusBadge";
 import { resolveStatusChip } from "@/lib/statusChip";
 import { getRevLabel } from "@/lib/estimateRevisions";
+
+/**
+ * Every listed estimate's totals, read once by EstimatesView. A cell or card
+ * takes its own from here — asking for each one separately cost a request per
+ * estimate, each loading all of that estimate's lines.
+ */
+const NO_SUMMARIES: Record<string, EstimateSummary> = {};
+const EstimateSummariesContext = createContext(NO_SUMMARIES);
 
 /** Single status-badge renderer shared by the list view and the kanban cards. */
 function renderEstimateStatusBadge(estimate: Estimate, statuses: FieldOption[]) {
@@ -205,6 +213,22 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       }
       return response.json();
     },
+  });
+
+  // Under "/api/estimates", so whatever refreshes the list refreshes these.
+  const { data: summaries = NO_SUMMARIES } = useQuery<Record<string, EstimateSummary>>({
+    queryKey: ["/api/estimates", "summaries", projectId ?? "all"],
+    queryFn: async () => {
+      const response = await fetch(
+        projectId ? `/api/estimates/summaries?projectId=${projectId}` : `/api/estimates/summaries`,
+        { credentials: "include" },
+      );
+      if (!response.ok) {
+        throw new Error(`${response.status}: ${response.statusText}`);
+      }
+      return response.json();
+    },
+    staleTime: 0,
   });
 
   // Include archived projects: an estimate outlives its project being
@@ -553,11 +577,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   }, [estimateStatuses, visibleEstimates]);
 
   const EstimateTotalCell = ({ estimateId }: { estimateId: string }) => {
-    const { data: summary } = useQuery<EstimateSummary>({
-      queryKey: ["/api/estimates", estimateId, "summary"],
-      enabled: !!estimateId,
-      staleTime: 0,
-    });
+    const summary = useContext(EstimateSummariesContext)[estimateId];
     return (
       <span className="text-xs font-semibold tabular-nums" data-testid={`text-estimate-total-${estimateId}`}>
         {summary ? formatCurrency(summary.total) : "Loading..."}
@@ -639,6 +659,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
 
 
   return (
+    <EstimateSummariesContext.Provider value={summaries}>
     <div className="flex flex-col h-full" data-testid="estimates-page">
       {/* Breadcrumb — omitted when embedded; the project shell has its own. */}
       {!embedded && (
@@ -957,6 +978,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
         )}
       </div>
     </div>
+    </EstimateSummariesContext.Provider>
   );
 }
 
@@ -1054,12 +1076,7 @@ function SortableEstimateCard({ estimate, projects, returnPath, revisionCount }:
     opacity: isDragging ? 0 : 1,
   };
 
-  // Fetch summary for this estimate
-  const { data: summary } = useQuery<EstimateSummary>({
-    queryKey: ["/api/estimates", estimate.id, "summary"],
-    enabled: !!estimate.id,
-    staleTime: 0,
-  });
+  const summary = useContext(EstimateSummariesContext)[estimate.id];
 
   const handleEstimateClick = (e: React.MouseEvent) => {
     if (isDragging) {

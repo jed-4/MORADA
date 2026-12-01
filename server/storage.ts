@@ -246,6 +246,17 @@ export type ChecklistItemCounts = {
   byGroup: Record<string, { total: number; completed: number }>;
 };
 
+/** All that totalling an estimate reads off a line (EstimateItemSummaryInput). */
+export const estimatePricingColumns = {
+  unitCostExTax: schema.estimateItems.unitCostExTax,
+  unitCostIncTax: schema.estimateItems.unitCostIncTax,
+  quantity: schema.estimateItems.quantity,
+  markupPercent: schema.estimateItems.markupPercent,
+  wastagePercent: schema.estimateItems.wastagePercent,
+  priceIncTax: schema.estimateItems.priceIncTax,
+  taxAmount: schema.estimateItems.taxAmount,
+};
+
 export interface IStorage {
   // User operations
   getUser(id: string): Promise<User | undefined>;
@@ -9425,30 +9436,28 @@ export class DbStorage implements IStorage {
   async getTasksByUser(userId: string, companyId: string): Promise<Task[]> {
     // Get all tasks in this company that are assigned to this user
     // Check both assigneeId (legacy single user) and assigneeIds (multiple users)
-    const allCompanyTasks = await db.select()
-      .from(schema.notes)
-      .where(
-        and(
-          eq(schema.notes.type, "task"),
-          eq(schema.notes.companyId, companyId)
+    const [assignedTasks, companyProjects] = await Promise.all([
+      db.select()
+        .from(schema.notes)
+        .where(
+          and(
+            eq(schema.notes.type, "task"),
+            eq(schema.notes.companyId, companyId),
+            or(
+              eq(schema.notes.assigneeId, userId),
+              arrayContains(schema.notes.assigneeIds, [userId])
+            )
+          )
         )
-      )
-      .orderBy(desc(schema.notes.createdAt));
-    
-    // Get valid project IDs for this company
-    const projectIds = new Set(
-      (await db.select({ id: schema.projects.id })
+        .orderBy(desc(schema.notes.createdAt)),
+      // Get valid project IDs for this company
+      db.select({ id: schema.projects.id })
         .from(schema.projects)
-        .where(eq(schema.projects.companyId, companyId))
-      ).map(p => p.id)
-    );
-    
-    const filteredTasks = allCompanyTasks.filter(task => {
-      // Check if user is assigned via the legacy single field or the assigneeIds array
-      const isAssignedLegacy = task.assigneeId === userId;
-      const isAssignedArray = Array.isArray(task.assigneeIds) && task.assigneeIds.includes(userId);
-      if (!isAssignedLegacy && !isAssignedArray) return false;
-      
+        .where(eq(schema.projects.companyId, companyId)),
+    ]);
+    const projectIds = new Set(companyProjects.map(p => p.id));
+
+    const filteredTasks = assignedTasks.filter(task => {
       // Business-level tasks - always include if assigned
       if (task.taskContextType === "business") return true;
       if (!task.taskContextType && !task.projectId) return true; // Legacy business task
@@ -14606,8 +14615,12 @@ export class DbStorage implements IStorage {
     subtotalWithMarkup: number;
   }> {
     try {
-      const items = await this.getEstimateItems(estimateId);
-      const estimate = await this.getEstimate(estimateId);
+      const [items, estimate] = await Promise.all([
+        db.select(estimatePricingColumns).from(schema.estimateItems)
+          .where(eq(schema.estimateItems.estimateId, estimateId))
+          .orderBy(schema.estimateItems.order),
+        this.getEstimate(estimateId),
+      ]);
       return computeEstimateSummary(items, {
         projectMarkupPercent: estimate?.projectMarkupPercent,
         taxRate: estimate?.taxRate,
