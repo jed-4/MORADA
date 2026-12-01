@@ -166,6 +166,10 @@ export function formatHHmmInTz(d: Date, tz: string): string {
   }
 }
 
+/** Calendar day (YYYY-MM-DD) of a diary entry in the company's timezone. */
+const diaryDay = (timezone = "Australia/Sydney") =>
+  sql<string>`to_char((${schema.siteDiaryEntries.entryDateTime} AT TIME ZONE 'UTC') AT TIME ZONE ${timezone}::text, 'YYYY-MM-DD')`;
+
 export function calendarDateMidnightUtcInTz(d: Date, tz: string): Date {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -1191,8 +1195,8 @@ export interface IStorage {
 
   // Site Diary Entries CRUD (project-specific)
   getSiteDiaryEntries(projectId: string): Promise<schema.SiteDiaryEntry[]>;
-  getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]>;
-  getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>>;
+  getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]>;
+  getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>>;
   getSiteDiaryEntry(id: string): Promise<schema.SiteDiaryEntry | undefined>;
   createSiteDiaryEntry(entry: schema.InsertSiteDiaryEntry): Promise<schema.SiteDiaryEntry>;
   updateSiteDiaryEntry(id: string, entry: Partial<schema.InsertSiteDiaryEntry>): Promise<schema.SiteDiaryEntry | undefined>;
@@ -6586,7 +6590,7 @@ export class MemStorage implements IStorage {
       .map(e => structuredClone(e));
   }
 
-  async getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]> {
+  async getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]> {
     const companyProjects = Array.from(this.projects.values()).filter(p => p.companyId === companyId);
     const projectIds = new Set(companyProjects.map(p => p.id));
     let entries = Array.from(this.siteDiaryEntries.values()).filter(e => projectIds.has(e.projectId));
@@ -6599,7 +6603,7 @@ export class MemStorage implements IStorage {
     return entries.sort((a, b) => b.entryDateTime.getTime() - a.entryDateTime.getTime()).map(e => structuredClone(e));
   }
 
-  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>> {
+  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>> {
     const companyProjects = Array.from(this.projects.values()).filter(p => p.companyId === companyId);
     const projectIds = new Set(companyProjects.map(p => p.id));
     const entries = Array.from(this.siteDiaryEntries.values()).filter(e => projectIds.has(e.projectId));
@@ -21850,11 +21854,11 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]> {
+  async getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]> {
     try {
       const conditions = [eq(schema.projects.companyId, companyId)];
       if (date) {
-        conditions.push(sql`DATE(${schema.siteDiaryEntries.entryDateTime}) = ${date}` as any);
+        conditions.push(sql`${diaryDay(timezone)} = ${date}` as any);
       }
       const rows = await db.select({
         entry: schema.siteDiaryEntries,
@@ -21870,7 +21874,7 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>> {
+  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>> {
     try {
       const startDate = `${year}-${month.toString().padStart(2, '0')}-01`;
       const endMonth = month === 12 ? 1 : month + 1;
@@ -21878,17 +21882,17 @@ export class DbStorage implements IStorage {
       const endDate = `${endYear}-${endMonth.toString().padStart(2, '0')}-01`;
 
       const rows = await db.select({
-        dateStr: sql<string>`DATE(${schema.siteDiaryEntries.entryDateTime})`.as('date_str'),
+        dateStr: diaryDay(timezone).as('date_str'),
         count: sql<number>`COUNT(*)`.as('count'),
       })
         .from(schema.siteDiaryEntries)
         .innerJoin(schema.projects, eq(schema.siteDiaryEntries.projectId, schema.projects.id))
         .where(and(
           eq(schema.projects.companyId, companyId),
-          sql`${schema.siteDiaryEntries.entryDateTime} >= ${startDate}::date`,
-          sql`${schema.siteDiaryEntries.entryDateTime} < ${endDate}::date`,
+          sql`${diaryDay(timezone)} >= ${startDate}`,
+          sql`${diaryDay(timezone)} < ${endDate}`,
         ))
-        .groupBy(sql`DATE(${schema.siteDiaryEntries.entryDateTime})`);
+        .groupBy(sql`1`);
 
       const counts: Record<string, number> = {};
       rows.forEach(r => {
@@ -23476,12 +23480,19 @@ export class DbStorage implements IStorage {
    * `at` = when the clock-in button was pressed (resolved by server/clockTime);
    * defaults to now for callers that don't send it.
    */
-  async clockIn(projectId: string | null, userId: string, costCodeId?: string, at?: Date): Promise<Timesheet> {
+  async clockIn(projectId: string | null, userId: string, costCodeId?: string, at?: Date, id?: string): Promise<Timesheet> {
     try {
       // First, clock out any existing active timesheet — at the same moment,
       // so switching jobs leaves no gap and no overlap.
       const activeTimesheet = await this.getActiveTimesheet(userId);
-      if (activeTimesheet) {
+      // The same clock-in, sent twice at once: it is already running.
+      if (id && activeTimesheet?.id === id) return activeTimesheet;
+      // A late one (sent from the phone's offline queue after a newer clock-in):
+      // the newer one is what they are on. This one ended when that started.
+      const newerStart = at && activeTimesheet?.clockInTime && new Date(activeTimesheet.clockInTime) > at
+        ? new Date(activeTimesheet.clockInTime)
+        : null;
+      if (activeTimesheet && !newerStart) {
         await this.clockOut(activeTimesheet.id, userId, 0, at);
       }
 
@@ -23494,6 +23505,7 @@ export class DbStorage implements IStorage {
 
       const newTimesheet = await db.insert(schema.timesheets)
         .values({
+          ...(id ? { id } : {}),
           projectId,
           userId,
           date: dateInTz,
@@ -23511,6 +23523,7 @@ export class DbStorage implements IStorage {
         })
         .returning();
       
+      if (newerStart) return (await this.clockOut(newTimesheet[0].id, userId, 0, newerStart)) ?? newTimesheet[0];
       return newTimesheet[0];
     } catch (error) {
       console.error("Database error in clockIn:", error);
