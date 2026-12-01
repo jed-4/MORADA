@@ -295,7 +295,7 @@ export async function loadDefectRefs(projectId: string): Promise<DefectRefs> {
   const cached = await readRefs(projectId);
   const [locations, trades, users] = await Promise.all([
     apiFetch<ProjectLocation[]>(`/api/projects/${projectId}/locations`).catch(() => null),
-    apiFetch<TradeOption[]>('/api/field-options/defect.trade').catch(() => null),
+    apiFetch<TradeOption[]>('/api/field-options?categoryKey=defect.trade').catch(() => null),
     apiFetch<TeamUser[]>('/api/users/assignable').catch(() => null),
   ]);
   const refs: DefectRefs = {

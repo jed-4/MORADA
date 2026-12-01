@@ -50,6 +50,7 @@ import {
   type DefectStage,
   type DefectView,
 } from "@shared/defects";
+import { ImageLightbox } from "@/components/ImageLightbox";
 import { DefectFormDialog } from "@/components/defects/DefectFormDialog";
 import { DefectBoardView } from "@/components/defects/DefectBoardView";
 import { DefectDrawer } from "@/components/defects/DefectDrawer";
@@ -515,6 +516,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
           <DefectListTable
             defects={filteredDefects}
             priorityOptions={priorityOptions}
+            tradeOptions={tradeOptions}
             showProject={!projectId}
             onOpen={setOpenDefect}
           />
@@ -704,23 +706,43 @@ function StatCard({ label, value, variant, testId, onClick }: StatCardProps) {
   );
 }
 
-const GRID = "grid-cols-[64px_minmax(220px,2fr)_110px_80px_110px_120px_110px_130px_80px_50px_36px]";
+const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_110px_120px_110px_130px_80px_50px_36px]";
+
+/** What can be shown as a picture. Older photos carry no type, so only a type
+ *  that says otherwise rules one out. */
+const defectPhotos = (defect: DefectView) =>
+  (defect.attachments ?? []).filter((a) => !a.type || a.type.startsWith("image"));
 
 function DefectListTable({
   defects,
   priorityOptions,
+  tradeOptions,
   showProject,
   onOpen,
 }: {
   defects: DefectView[];
   priorityOptions: Array<{ key: string; name: string }>;
+  tradeOptions: Array<{ value: string; label: string }>;
   showProject: boolean;
   onOpen: (defect: DefectView) => void;
 }) {
+  const [viewer, setViewer] = useState<{ defectId: string; index: number } | null>(null);
+  const viewed = viewer ? defects.find((d) => d.id === viewer.defectId) : undefined;
+  const viewedPhotos = useMemo(
+    () => (viewed ? defectPhotos(viewed).map((p) => ({ src: p.url, alt: p.name || viewed.title })) : []),
+    [viewed],
+  );
+
   return (
     <div className="w-full">
+      <ImageLightbox
+        images={viewedPhotos}
+        index={viewer?.index ?? null}
+        onIndexChange={(i) => setViewer((v) => (v && i !== null ? { ...v, index: i } : null))}
+      />
       <div className={`h-[34px] bg-muted/30 grid ${GRID} items-center px-6 gap-3 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border sticky top-0 z-10`}>
         <div>Ref</div>
+        <div>Photo</div>
         <div>Defect</div>
         <div>Stage</div>
         <div>Priority</div>
@@ -736,6 +758,7 @@ function DefectListTable({
       {defects.map((defect, idx) => {
         const age = ageInDays(defect.dateIdentified);
         const done = defect.stage === "fixed" || defect.stage === "closed";
+        const photos = defectPhotos(defect);
         return (
           <div
             key={defect.id}
@@ -746,6 +769,29 @@ function DefectListTable({
             data-testid={`defect-row-${defect.id}`}
           >
             <div className="text-[11px] font-semibold text-muted-foreground">{defect.ref}</div>
+
+            <div>
+              {photos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setViewer({ defectId: defect.id, index: 0 });
+                  }}
+                  className="relative block h-9 w-9 rounded border border-border overflow-hidden bg-muted hover-elevate"
+                  title={photos.length > 1 ? `View ${photos.length} photos` : "View photo"}
+                  aria-label={photos.length > 1 ? `View ${photos.length} photos` : "View photo"}
+                  data-testid={`defect-photo-${defect.id}`}
+                >
+                  <img src={photos[0].url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  {photos.length > 1 && (
+                    <span className="absolute bottom-0 right-0 rounded-tl bg-black/60 text-white text-[9px] font-semibold leading-none px-1 py-0.5">
+                      {photos.length}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
 
             <div className="min-w-0">
               <div className="text-[12px] font-medium text-foreground truncate">{defect.title}</div>
@@ -774,7 +820,9 @@ function DefectListTable({
 
             <div className="text-[11px] text-muted-foreground truncate">{defect.ownerName || "—"}</div>
 
-            <div className="text-[11px] text-muted-foreground truncate">{defect.trade || "—"}</div>
+            <div className="text-[11px] text-muted-foreground truncate">
+              {defect.trade ? tradeOptions.find((o) => o.value === defect.trade)?.label ?? defect.trade : "—"}
+            </div>
 
             <div className="text-[11px] text-muted-foreground truncate flex items-center gap-1">
               {defect.location ? (
