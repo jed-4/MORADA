@@ -16,11 +16,13 @@ import {
   Segmented, SheetHeader, StatusDot, TasksHeader, Thumb, TodayMarker, UnderlineTabs, UnreadBadge,
 } from '../../components/kit';
 
+import { PickerSheet } from '../../components/defects/PickerSheet';
+
 /**
  * Design review only (DESIGN_PREVIEW). Every shared component with neutral
  * sample text. No real data, and nothing here saves anything.
  */
-export default function DesignPreviewScreen() {
+export default function DesignPreviewScreen({ onBack }: { onBack?: () => void }) {
   const c = useColors();
   const navigation = useNavigation();
   const [tab, setTab] = useState<'list' | 'gantt' | 'calendar'>('list');
@@ -30,6 +32,7 @@ export default function DesignPreviewScreen() {
   const [checked, setChecked] = useState(false);
   const [done, setDone] = useState(true);
   const [comment, setComment] = useState('');
+  const [picker, setPicker] = useState(false);
   const noop = () => {};
   const sample = { name: 'Sample project', color: null, id: 'preview' };
 
@@ -43,10 +46,13 @@ export default function DesignPreviewScreen() {
         <PageHeader
           title="Components"
           project={sample}
-          onBack={() => navigation.goBack()}
+          onBack={onBack ?? (() => navigation.goBack())}
           actions={[{ icon: Search, label: 'Search', onPress: noop }, { icon: SlidersHorizontal, label: 'Filter', onPress: noop }, { icon: Bell, label: 'Alerts', onPress: noop }]}
         />
 
+        <FilterChips chips={[{ key: 'all', label: 'All', count: 9 }, { key: 'open', label: 'Open', count: 4 }, { key: 'closed', label: 'Closed', count: 5 }]} value={chip} onChange={setChip} />
+        <ListRow title="Open a page sheet" onPress={() => setPicker(true)} chevron />
+        <PickerSheet visible={picker} title="Page sheet" options={[{ value: 'a', label: 'One' }]} onSelect={() => setPicker(false)} onClose={() => setPicker(false)} />
         <Label>Root title</Label>
         <RootTitle title="Projects" count={12} actions={[{ icon: Search, label: 'Search', onPress: noop }]} />
         <Label>Tasks header</Label>

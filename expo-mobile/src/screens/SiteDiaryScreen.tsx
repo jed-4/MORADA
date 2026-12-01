@@ -16,6 +16,7 @@ import {
   Switch,
   Pressable,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookOpen, Camera, Check, ChevronDown, Cloud, CloudLightning, CloudOff, CloudRain, CloudSun, Ellipsis, Pencil, Search, Snowflake, Sun, Wind, X, type LucideIcon } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -1188,7 +1189,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
       const entry = selectedEntry;
       return (
         <ScrollView contentContainerStyle={[dd.contentDuo, { paddingTop: insets.top + metrics.schedule.top, paddingBottom: FAB_CLEARANCE + space.screenBottom }]}>
-          <View style={dd.duoHeader}>
+          <CornerSafe style={dd.duoHeader}>
             {titleBlock}
             <Pressable onPress={() => openEditModal(entry)} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Edit entry">
               <Pencil size={DY.duoEditIcon} color={k.icon} strokeWidth={metrics.iconStroke} />
@@ -1199,7 +1200,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
             <Pressable onPress={closeDetail} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Close entry">
               <X size={DY.duoMoreIcon} color={k.icon} strokeWidth={metrics.iconStroke} />
             </Pressable>
-          </View>
+          </CornerSafe>
           {pendingBadge}
           <View style={dd.duoCols}>
             <View style={dd.flex}>{blocks}</View>

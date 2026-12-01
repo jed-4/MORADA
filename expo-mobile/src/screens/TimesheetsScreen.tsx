@@ -15,6 +15,7 @@ import {
   FlatList,
   useWindowDimensions,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
@@ -1366,7 +1367,7 @@ export default function TimesheetsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
-      <View style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border, paddingTop: insets.top + 8 }]}>
+      <CornerSafe style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border, paddingTop: insets.top + 8 }]}>
         {/* Timesheets is only ever opened across stacks (More panel, a
             dashboard card, a timesheet notification), so it is usually its
             stack's only route — BackButton falls through to the tab you came from. */}
@@ -1390,7 +1391,7 @@ export default function TimesheetsScreen() {
             <Ionicons name="calendar" size={18} color={viewMode === 'calendar' ? '#fff' : colors.secondary} />
           </TouchableOpacity>
         </View>
-      </View>
+      </CornerSafe>
 
       {/* Offline itself is shown by the app-wide bar (OfflineBanner). */}
       {pendingQueueCount > 0 && networkOnline && (

@@ -77,7 +77,7 @@ export default function ClientOptionSheet({
         >
           <View style={styles.grabRow}>
             <View style={[styles.grabber, { backgroundColor: theme.borderStrong }]} />
-            <Pressable onPress={onClose} hitSlop={12} style={styles.close} accessibilityLabel="Close">
+            <Pressable onPress={onClose} hitSlop={12} style={[styles.close, { right: insets.right + 14 }]} accessibilityLabel="Close">
               <Ionicons name="close" size={24} color={theme.textSecondary} />
             </Pressable>
           </View>

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { CornerSafe } from './CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, MAX_FONT_SCALE } from '../../theme';
@@ -30,7 +31,7 @@ export function PageHeader({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.bar, { paddingTop: insets.top + 6, backgroundColor: theme.card, borderBottomColor: theme.border }]}>
+    <CornerSafe style={[styles.bar, { paddingTop: insets.top + 6, backgroundColor: theme.card, borderBottomColor: theme.border }]}>
       <Pressable
         onPress={onBack ?? (() => goBackOrHome(navigation))}
         hitSlop={10}
@@ -51,7 +52,7 @@ export function PageHeader({
         ) : null}
       </View>
       {right ? <View style={styles.right}>{right}</View> : null}
-    </View>
+    </CornerSafe>
   );
 }
 

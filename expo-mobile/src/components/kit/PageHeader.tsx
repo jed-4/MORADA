@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, Text, View, ActivityIndicator } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { ChevronDown, ChevronLeft, type LucideIcon } from 'lucide-react-native';
 import { metrics, size, tabular, type, useColors } from '../../theme';
 import { ProjectSquare } from './ProjectSquare';
@@ -74,7 +75,7 @@ export function PageHeader({
 }) {
   const c = useColors();
   return (
-    <View
+    <CornerSafe
       style={{
         minHeight: metrics.pageHeader.height,
         paddingVertical: metrics.pageHeader.padY,
@@ -108,7 +109,7 @@ export function PageHeader({
       <View style={{ flex: 1 }} />
       <Actions actions={actions} iconSize={size.icon.header} />
       {right ? <View style={{ marginLeft: actions?.length ? metrics.pageHeader.actionGap : 0 }}>{right}</View> : null}
-    </View>
+    </CornerSafe>
   );
 }
 
@@ -117,7 +118,7 @@ export function TasksHeader({ title, project, onBack, actions }: { title: string
   const c = useColors();
   return (
     // back · column (title / project) · actions
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: metrics.pageHeader.gap }}>
+    <CornerSafe style={{ flexDirection: 'row', alignItems: 'center', gap: metrics.pageHeader.gap }}>
       <Back onBack={onBack} iconSize={metrics.pageHeader.backTasks} />
       <View style={{ flex: 1, gap: metrics.pageHeader.tasksTitleGap }}>
         <Text accessibilityRole="header" numberOfLines={2} style={[type.title, { color: c.text }]}>
@@ -126,18 +127,18 @@ export function TasksHeader({ title, project, onBack, actions }: { title: string
         {project ? <ProjectLine project={project} square="taskHeader" textStyle={type.meta} /> : null}
       </View>
       <Actions actions={actions} iconSize={size.icon.header} />
-    </View>
+    </CornerSafe>
   );
 }
 
 /** Detail screens: back on the left, icons on the right; the title is its own block below. */
 export function DetailHeader({ onBack, actions }: { onBack?: () => void; actions?: HeaderAction[] }) {
   return (
-    <View style={{ minHeight: metrics.pageHeader.height, flexDirection: 'row', alignItems: 'center' }}>
+    <CornerSafe style={{ minHeight: metrics.pageHeader.height, flexDirection: 'row', alignItems: 'center' }}>
       <Back onBack={onBack} iconSize={metrics.pageHeader.back} />
       <View style={{ flex: 1 }} />
       <Actions actions={actions} iconSize={size.icon.header} />
-    </View>
+    </CornerSafe>
   );
 }
 
@@ -158,7 +159,7 @@ export function RootTitle({
 }) {
   const c = useColors();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+    <CornerSafe style={{ flexDirection: 'row', alignItems: 'center' }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: metrics.pageHeader.projectGap, flex: 1 }}>
         <Text accessibilityRole="header" style={[type.display, { color: c.text }]}>
           {title}
@@ -168,7 +169,7 @@ export function RootTitle({
         ) : null}
       </View>
       <Actions actions={accentActions ? actions?.map((a) => ({ ...a, active: true })) : actions} iconSize={metrics.pageHeader.rootAction} />
-    </View>
+    </CornerSafe>
   );
 }
 
@@ -198,7 +199,7 @@ export function SheetHeader({
 }) {
   const c = useColors();
   return (
-    <View style={{ minHeight: metrics.sheetHeader.height, flexDirection: 'row', alignItems: 'center' }}>
+    <CornerSafe style={{ minHeight: metrics.sheetHeader.height, flexDirection: 'row', alignItems: 'center' }}>
       <View style={{ width: metrics.sheetHeader.sideWidth }}>
         {onCancel ? (
           <Pressable onPress={onCancel} hitSlop={metrics.hitSlop} accessibilityRole="button">
@@ -224,6 +225,6 @@ export function SheetHeader({
             )
           ) : null)}
       </View>
-    </View>
+    </CornerSafe>
   );
 }

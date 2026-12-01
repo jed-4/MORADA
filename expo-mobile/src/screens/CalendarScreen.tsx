@@ -10,6 +10,7 @@ import {
   NativeSyntheticEvent,
   NativeScrollEvent,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest } from '../services/api';
@@ -1024,7 +1025,7 @@ export default function CalendarScreen({ navigation }: Props) {
 
   return (
     <View style={[styles.container, { backgroundColor: k.bg }]}>
-      <View style={[cx.top, { paddingTop: insets.top + metrics.calendar.top }]}>
+      <CornerSafe style={[cx.top, { paddingTop: insets.top + metrics.calendar.top }]}>
         {/* Month · ‹ › · Today · filter */}
         <View style={cx.headRow}>
           {showBack ? (
@@ -1062,7 +1063,7 @@ export default function CalendarScreen({ navigation }: Props) {
           </View>
         </View>
         <Segmented options={VIEW_MODES} value={viewMode} onChange={handleViewModeChange} />
-      </View>
+      </CornerSafe>
 
       <View style={cx.body}>
         {loading ? renderSkeleton() : (

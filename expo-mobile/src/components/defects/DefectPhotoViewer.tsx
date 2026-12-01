@@ -58,7 +58,7 @@ export function DefectPhotoViewer({
         <Pressable
           onPress={onClose}
           hitSlop={8}
-          style={[styles.close, { top: insets.top + 8 }]}
+          style={[styles.close, { top: insets.top + 8, right: insets.right + 12 }]}
           accessibilityRole="button"
           accessibilityLabel="Close photo"
         >

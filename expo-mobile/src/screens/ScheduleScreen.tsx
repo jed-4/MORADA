@@ -15,6 +15,7 @@ import {
   FlatList,
   Pressable,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest } from '../services/api';
@@ -1828,7 +1829,7 @@ const colors = {
         : null;
 
   const header = (
-    <View style={[ss.top, { paddingTop: insets.top + sc.top, gap: viewMode === 'list' ? sc.gapList : sc.gapOther }, isWide && { paddingHorizontal: S.duoPadX }]}>
+    <CornerSafe style={[ss.top, { paddingTop: insets.top + sc.top, gap: viewMode === 'list' ? sc.gapList : sc.gapOther }, isWide && { paddingHorizontal: S.duoPadX }]}>
       <PageHeader
         title="Schedule"
         project={headerProject}
@@ -1853,7 +1854,7 @@ const colors = {
         nav={viewMode === 'list' ? undefined : { onPrev: navPrev, onToday: navToday, onNext: navNext }}
       />
       {showGanttMenu && viewMode === 'gantt' && (
-        <View style={ss.ganttMenu}>
+        <View style={[ss.ganttMenu, { right: Math.max(insets.right, space.screenX) }]}>
           <Card variant="list">
             <ListRow
               lead={<Checkbox checked={showNamesCol} />}
@@ -1880,7 +1881,7 @@ const colors = {
           </Card>
         </View>
       )}
-    </View>
+    </CornerSafe>
   );
 
   if (loading && projects.length === 0) {

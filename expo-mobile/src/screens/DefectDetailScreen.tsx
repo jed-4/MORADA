@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -501,7 +502,7 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       {/* Header: back · "D-12 · project" · watch · edit */}
-      <View style={[styles.topBar, { paddingTop: topPad }]}>
+      <CornerSafe style={[styles.topBar, { paddingTop: topPad }]}>
         {!embedded ? (
           <Pressable onPress={goBack} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Back">
             <ChevronLeft size={metrics.pageHeader.back} color={k.accent} strokeWidth={metrics.iconStroke} />
@@ -527,7 +528,7 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
             <Pencil size={size.icon.header} color={k.icon} strokeWidth={metrics.iconStroke} />
           </Pressable>
         ) : null}
-      </View>
+      </CornerSafe>
 
       <ScrollView
         {...kb.scrollProps}

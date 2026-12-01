@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { Ellipsis, Pencil } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TaskComments from '../TaskComments';
@@ -272,7 +273,7 @@ export function TaskDetailPane({ onEdit, onDelete, metaLine, ...detail }: TaskDe
   return (
     <View style={styles.pane}>
       {/* D03: muted context line · Edit · More (Delete lives in More). */}
-      <View
+      <CornerSafe
         style={[
           styles.paneHeader,
           // Room for TwoPane's floating back button when held after a fold:
@@ -290,7 +291,7 @@ export function TaskDetailPane({ onEdit, onDelete, metaLine, ...detail }: TaskDe
         <Pressable onPress={more} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="More task actions">
           <Ellipsis size={size.icon.header} color={k.icon} strokeWidth={metrics.iconStroke} />
         </Pressable>
-      </View>
+      </CornerSafe>
       <ScrollView
         style={styles.pane}
         contentContainerStyle={styles.paneContent}

@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect, useCallback, useRef, useLayoutEffect, type ReactNode } from 'react';
 import { View, Text, StyleSheet, ScrollView, RefreshControl, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import * as ImagePicker from 'expo-image-picker';
 import {
   BookOpen, Calendar, Camera, ChevronLeft, ClipboardList, Clock, FileText, Hammer, Layers, ListChecks, MapPin, Package,
@@ -453,7 +454,7 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
 
   // ── Nav bar ──────────────────────────────────────────────────────────────
   const navBar = embedded ? null : (
-    <View style={[styles.nav, { paddingTop: insets.top + pd.navPad.top }]}>
+    <CornerSafe style={[styles.nav, { paddingTop: insets.top + pd.navPad.top }]}>
       <Pressable
         onPress={() => navigation.goBack()}
         hitSlop={metrics.hitSlop}
@@ -473,7 +474,7 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
       >
         <Ellipsis size={metrics.pageHeader.back} color={c.icon} strokeWidth={metrics.iconStroke} />
       </Pressable>
-    </View>
+    </CornerSafe>
   );
 
   if (loading) {
@@ -788,7 +789,7 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
           {isWide && project.jobNumber ? (
             <Text style={[type.meta, tabular, { color: c.muted }]}>{`#${project.jobNumber}`}</Text>
           ) : null}
-          <View style={styles.titleRow}>
+          <CornerSafe style={styles.titleRow}>
             <ProjectSquare color={project.color} fallbackKey={project.id} size="card" />
             <Text style={[type.title, { color: c.text, flex: 1 }]} numberOfLines={2}>
               {project.name}
@@ -805,7 +806,7 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
                 <Ellipsis size={metrics.pageHeader.back} color={c.icon} strokeWidth={metrics.iconStroke} />
               </Pressable>
             ) : null}
-          </View>
+          </CornerSafe>
           {(metaLine || typeof progress === 'number') ? (
             <View style={styles.metaBlock}>
               {metaLine ? <Text style={[type.body, { color: c.muted }]}>{metaLine}</Text> : null}

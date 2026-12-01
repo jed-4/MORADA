@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Pressable,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import Animated, {
   FadeInDown,
   LinearTransition,
@@ -591,7 +592,7 @@ export default function DashboardScreen({ navigation }: Props) {
 
   // Greeting header. It scrolls away with the content (design rule: no sticky headers).
   const greetingHeader = (
-    <View style={styles.header}>
+    <CornerSafe style={styles.header}>
       <View style={styles.headerLeft}>
         <Text style={[type.metaMedium, { color: c.mutedStrong }]} numberOfLines={1}>
           {contextLine}
@@ -623,7 +624,7 @@ export default function DashboardScreen({ navigation }: Props) {
           <Avatar name={fullDisplayName} size={isWide ? 'duo' : 'row'} />
         </Pressable>
       </View>
-    </View>
+    </CornerSafe>
   );
 
   // Workspace sections, laid out as one column on a phone or two on the Duo (D01).
@@ -866,7 +867,7 @@ export default function DashboardScreen({ navigation }: Props) {
         <Pressable style={styles.userMenuBackdrop} onPress={() => setShowUserMenu(false)} />
       )}
       {showUserMenu && (
-        <View style={[styles.userMenuDropdown, { top: insets.top + metrics.workspace.menuTop }]}>
+        <View style={[styles.userMenuDropdown, { top: insets.top + metrics.workspace.menuTop, right: Math.max(insets.right, space.screenX) }]}>
           <Card variant="list">
             <ListRow
               lead={<Building size={ws.menuIcon} color={c.icon} strokeWidth={metrics.iconStroke} />}

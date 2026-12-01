@@ -1,4 +1,5 @@
 import { Pressable, ScrollView, Text } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { metrics, radii, size, tabular, type, useColors } from '../../theme';
 
 export interface Chip<K extends string> {
@@ -11,6 +12,8 @@ export interface Chip<K extends string> {
 export function FilterChips<K extends string>({ chips, value, onChange }: { chips: Chip<K>[]; value: K; onChange: (key: K) => void }) {
   const c = useColors();
   return (
+    // Beside the Duo's corner icons the strip is shorter, so the last chip can scroll clear.
+    <CornerSafe>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: metrics.filterChip.gap }}>
       {chips.map((ch) => {
         const active = ch.key === value;
@@ -38,5 +41,6 @@ export function FilterChips<K extends string>({ chips, value, onChange }: { chip
         );
       })}
     </ScrollView>
+    </CornerSafe>
   );
 }

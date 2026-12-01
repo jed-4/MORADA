@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CornerSafe } from './ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import { WebView } from 'react-native-webview';
 import * as Sharing from 'expo-sharing';
@@ -116,7 +117,7 @@ export default function DocumentViewer({
 
   const content = (
       <View style={[styles.container, { backgroundColor: theme.background }, (fullScreen || inPanel) && { paddingTop: insets.top }]}>
-        <View style={[styles.bar, { borderBottomColor: theme.border, backgroundColor: theme.card }]}>
+        <CornerSafe style={[styles.bar, { borderBottomColor: theme.border, backgroundColor: theme.card }]}>
           <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="Close">
             <Text style={[styles.action, { color: theme.primary }]}>Done</Text>
           </Pressable>
@@ -129,7 +130,7 @@ export default function DocumentViewer({
           <Pressable onPress={share} disabled={!localUri} hitSlop={10} accessibilityLabel="Share or save">
             <Ionicons name="share-outline" size={22} color={localUri ? theme.primary : theme.textMuted} />
           </Pressable>
-        </View>
+        </CornerSafe>
 
         {error ? (
           <View style={styles.center}>

@@ -159,7 +159,7 @@ export function DiaryPhotoViewer({
         <TouchableOpacity
           onPress={onClose}
           hitSlop={12}
-          style={[styles.close, { top: insets.top + 8 }]}
+          style={[styles.close, { top: insets.top + 8, right: insets.right + 16 }]}
           accessibilityLabel="Close photo"
         >
           <Ionicons name="close" size={22} color="#FFFFFF" />

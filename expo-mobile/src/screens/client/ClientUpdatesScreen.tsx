@@ -126,7 +126,7 @@ export default function ClientUpdatesScreen() {
       <Modal visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
         <Pressable style={styles.viewer} onPress={() => setViewer(null)}>
           {viewer && <Image source={getAuthedImageSource(viewer)} style={styles.viewerImage} resizeMode="contain" />}
-          <Pressable onPress={() => setViewer(null)} hitSlop={12} style={[styles.viewerClose, { top: insets.top + 12 }]}>
+          <Pressable onPress={() => setViewer(null)} hitSlop={12} style={[styles.viewerClose, { top: insets.top + 12, right: insets.right + 16 }]}>
             <Ionicons name="close" size={26} color={palette.onAccent} />
           </Pressable>
         </Pressable>

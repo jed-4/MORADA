@@ -9,6 +9,7 @@ import {
   Switch,
   ActivityIndicator,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiFetch, apiRequest } from '../services/api';
@@ -203,12 +204,12 @@ const colors = {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
-      <View style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border, paddingTop: insets.top + 12 }]}>
+      <CornerSafe style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border, paddingTop: insets.top + 12 }]}>
         <Text style={[styles.headerTitle, { color: colors.text }]}>Customize Home</Text>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.closeBtn} activeOpacity={0.7}>
           <Ionicons name="close" size={24} color={colors.secondary} />
         </TouchableOpacity>
-      </View>
+      </CornerSafe>
 
       {/* readableFrame: no-op on a phone; on the Duo unfolded keeps the toggle
           rows from stretching across the whole screen. */}

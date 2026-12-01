@@ -28,7 +28,7 @@ export function ImageViewerModal({
         <Pressable
           onPress={onClose}
           hitSlop={12}
-          style={[styles.closeBtn, { top: insets.top + 12 }]}
+          style={[styles.closeBtn, { top: insets.top + 12, right: insets.right + 16 }]}
         >
           <Ionicons name="close" size={26} color="#FFFFFF" />
         </Pressable>

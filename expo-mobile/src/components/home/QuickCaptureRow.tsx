@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { Briefcase, Camera, Check, ChevronDown, Clock, Hammer, Receipt, type LucideIcon } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -163,7 +164,7 @@ export function QuickCaptureRow({
   const w = metrics.workspace;
   const { isWide } = useLayout();
   return (
-    <View style={[{ gap: w.captureGap }, style]}>
+    <CornerSafe style={[{ gap: w.captureGap }, style]}>
       <View style={styles.labelRow}>
         <Text style={[type.metaSemi, { color: c.muted }]}>Quick capture</Text>
         <View style={{ flex: 1 }} />
@@ -217,7 +218,7 @@ export function QuickCaptureRow({
           )}
         </View>
       </Sheet>
-    </View>
+    </CornerSafe>
   );
 }
 

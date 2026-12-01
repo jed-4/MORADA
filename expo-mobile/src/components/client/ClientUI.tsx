@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, CloudOff } from 'lucide-react-native';
@@ -57,7 +58,7 @@ export function ClientHeader({
   const c = useColors();
   const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.header, { paddingTop: insets.top + metrics.schedule.top + space.inline, backgroundColor: c.bg }]}>
+    <CornerSafe style={[styles.header, { paddingTop: insets.top + metrics.schedule.top + space.inline, backgroundColor: c.bg }]}>
       {onBack ? (
         <Pressable onPress={onBack} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Back">
           <ChevronLeft size={metrics.pageHeader.back} color={c.accent} strokeWidth={metrics.iconStroke} />
@@ -70,7 +71,7 @@ export function ClientHeader({
         {subtitle ? <Text style={[type.meta, { color: c.muted }]} numberOfLines={1}>{subtitle}</Text> : null}
       </View>
       {right}
-    </View>
+    </CornerSafe>
   );
 }
 

@@ -1,4 +1,5 @@
 import { Pressable, Text, View } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { metrics, radii, size, type, useColors } from '../../theme';
 
@@ -22,7 +23,7 @@ export function UnderlineTabs<K extends string>({
 }) {
   const c = useColors();
   return (
-    <View
+    <CornerSafe
       accessibilityRole="tablist"
       style={{ flexDirection: 'row', alignItems: 'flex-end', gap: metrics.underlineTabs.gap, borderBottomWidth: size.border, borderBottomColor: c.border, minHeight: metrics.underlineTabs.height }}
     >
@@ -61,6 +62,6 @@ export function UnderlineTabs<K extends string>({
           </Pressable>
         </View>
       ) : null}
-    </View>
+    </CornerSafe>
   );
 }

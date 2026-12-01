@@ -12,6 +12,7 @@ import {
   SectionList,
   Platform,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -674,7 +675,7 @@ const colors = {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
-      <View
+      <CornerSafe
         style={[styles.header, { backgroundColor: colors.accent + '30', borderBottomColor: colors.accent + '50', paddingTop: insets.top + 12 }]}
       >
         <TouchableOpacity
@@ -707,7 +708,7 @@ const colors = {
             )}
           </TouchableOpacity>
         </View>
-      </View>
+      </CornerSafe>
 
       <ScrollView
         horizontal

@@ -16,6 +16,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import type React from 'react';
 import {
   Camera, CircleCheck, Ellipsis, ExternalLink, FileText, MessageSquare, Share2, TriangleExclamationPoint,
@@ -453,7 +454,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
       >
         {duo ? (
           // D05 header: "Room · Selection" · Post to project chat · Share · More
-          <View style={styles.duoHeader}>
+          <CornerSafe style={styles.duoHeader}>
             <Text style={[type.meta, styles.flex, { color: c.muted }]} numberOfLines={1}>
               {[selection.room, selection.name].filter(Boolean).join(' · ')}
             </Text>
@@ -476,7 +477,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
                 <Ellipsis size={size.icon.header} color={c.icon} strokeWidth={metrics.iconStroke} />
               </Pressable>
             ) : null}
-          </View>
+          </CornerSafe>
         ) : (
           <DetailHeader
             onBack={embedded ? undefined : () => navigation.goBack()}
@@ -812,7 +813,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
           <TouchableOpacity
             onPress={() => setViewerIndex(null)}
             hitSlop={12}
-            style={[styles.zoomClose, { top: insets.top + 8 }]}
+            style={[styles.zoomClose, { top: insets.top + 8, right: insets.right + 14 }]}
             accessibilityLabel="Close photo"
           >
             <Ionicons name="close" size={22} color="#FFFFFF" />

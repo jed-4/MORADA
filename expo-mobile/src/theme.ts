@@ -479,6 +479,10 @@ export const metrics = {
     radius: { header: 3, taskHeader: 3, row: 4, rail: 4, card: 5 },
     opacity: 0.9,
   },
+  // iPhone Duo: camera, clock and Wi-Fi stacked in the top-right corner.
+  // bottom = how far down they reach (folded, the deepest); edge = the usual
+  // screen gutter. See components/ui/CornerSafe.
+  cornerIcons: { bottom: 156, edge: 16 },
   pageHeader: { height: 28, padY: 2, gap: 4, tasksTitleGap: 3, projectPadLeft: 8, projectGap: 6, actionGap: 18, back: 22, backTasks: 24, rootAction: 22 },
   sheetHeader: { height: 44, sideWidth: 70 },
   underlineTabs: { height: 27, gap: 20, underlineGap: 7, navGap: 14, navIcon: 16 },

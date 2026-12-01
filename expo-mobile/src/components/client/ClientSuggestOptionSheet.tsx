@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme, fontSize, fontWeight, radius, fonts, size } from '../../theme';
@@ -108,7 +109,7 @@ export default function ClientSuggestOptionSheet({
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <KeyboardAvoidingView style={[styles.container, { backgroundColor: theme.background }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[styles.bar, { borderBottomColor: theme.border }]}>
+        <CornerSafe style={[styles.bar, { borderBottomColor: theme.border }]}>
           <Pressable onPress={onClose} hitSlop={10}>
             <Text style={[styles.barAction, { color: theme.textSecondary }]}>Cancel</Text>
           </Pressable>
@@ -120,7 +121,7 @@ export default function ClientSuggestOptionSheet({
               <Text style={[styles.barAction, { color: ready ? theme.primary : theme.textMuted, fontFamily: fonts.semibold }]}>Send</Text>
             )}
           </Pressable>
-        </View>
+        </CornerSafe>
 
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Text style={[styles.intro, { color: theme.textSecondary }]}>

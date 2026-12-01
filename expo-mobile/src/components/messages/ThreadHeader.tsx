@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { CornerSafe } from '../ui/CornerSafe';
 import { ChevronLeft, Hash, type LucideIcon } from 'lucide-react-native';
 import { ClientBadge } from './ClientBadge';
 import { PresenceDot } from './PresenceDot';
@@ -67,7 +68,7 @@ export function ThreadHeader({
   const title = formatThreadTitle(channelName, isDm).replace(/^#/, '');
   if (wide) {
     return (
-      <View style={[styles.wideHeader, { paddingTop: paddingTop + M.duoHeaderPadY, borderBottomColor: c.border }]}>
+      <CornerSafe style={[styles.wideHeader, { paddingTop: paddingTop + M.duoHeaderPadY, borderBottomColor: c.border }]}>
         {onBack ? (
           <Pressable onPress={onBack} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Back">
             <ChevronLeft size={metrics.pageHeader.back} color={c.accent} strokeWidth={metrics.iconStroke} />
@@ -101,11 +102,11 @@ export function ThreadHeader({
             <a.icon size={M.duoActionIcon} color={c.accent} strokeWidth={metrics.iconStroke} />
           </Pressable>
         ))}
-      </View>
+      </CornerSafe>
     );
   }
   return (
-    <View style={[styles.header, { paddingTop, borderBottomColor: c.border }]}>
+    <CornerSafe style={[styles.header, { paddingTop, borderBottomColor: c.border }]}>
       {onBack ? (
         <Pressable onPress={onBack} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Back">
           <ChevronLeft size={metrics.pageHeader.back} color={c.accent} strokeWidth={metrics.iconStroke} />
@@ -127,7 +128,7 @@ export function ThreadHeader({
         {title}
       </Text>
       {isClientFacing && !isDm ? <ClientBadge /> : null}
-    </View>
+    </CornerSafe>
   );
 }
 
