@@ -5,7 +5,7 @@ import * as Sentry from "@sentry/node";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { registerDailyReportRoutes } from "./dailyReport";
-import { setupVite, serveStatic, serveBuiltAssets, log } from "./vite";
+import { setupVite, serveStatic, log } from "./vite";
 import { startReminderProcessor } from "./utils/reminderProcessor";
 import { startScheduledMessageProcessor } from "./utils/scheduledMessageProcessor";
 import { startGmailBillPoller } from "./services/gmailBillPoller";
@@ -13,6 +13,7 @@ import { healContactNames } from "./utils/healContactNames";
 import { ensureReferralTables, processReferralCredits } from "./referrals";
 import { storage } from "./storage";
 import { setEstimateTotalIntegrityReporter } from "@shared/pricing";
+import { serveBuiltAssets } from "./vite";
 import path from "path";
 import fs from "fs";
 
