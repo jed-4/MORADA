@@ -4,7 +4,7 @@
  *   npx tsx server/__tests__/notes-and-pay-privacy.test.ts
  */
 import assert from "node:assert/strict";
-import { canSeeNote, changesPrivacy, isNoteOwner } from "../noteAccess";
+import { canSeeNote, changesPrivacy, isNoteOwner, letsOthersIn } from "../noteAccess";
 import { stripAllocationPay, stripTimesheetPay, stripTimesheetRateOnly } from "../timesheetPay";
 import { MENTION_SQL_PATTERN, stripMentionMarkup } from "../utils/mentions";
 import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
@@ -53,6 +53,17 @@ test("privacy changes are only crossings to or from private", () => {
   assert.equal(changesPrivacy(priv({ visibility: "team_only" }), "everyone"), false);
   assert.equal(changesPrivacy(priv(), undefined), false);
   assert.equal(isNoteOwner({ id: 7 }, priv({ ownerId: "7" })), true);
+});
+
+test("letting someone new into a private note is spotted, resending the same people isn't", () => {
+  const note = priv({ assigneeIds: ["x"], content: "@[Yan](userId:y)" });
+  assert.equal(letsOthersIn(note, { assigneeIds: ["x", "z"] }), true);
+  assert.equal(letsOthersIn(note, { assigneeId: "z" }), true);
+  assert.equal(letsOthersIn(note, { contentHtml: "<p>@[Zed](userId:z)</p>" }), true);
+  assert.equal(letsOthersIn(note, { content: "@[Zed](userId:z)" }), true);
+  assert.equal(letsOthersIn(note, { assigneeIds: ["x", "owner"], content: "@[Yan](userId:y) more" }), false);
+  assert.equal(letsOthersIn(note, { assigneeIds: [] }), false);
+  assert.equal(letsOthersIn(priv({ visibility: "team_only" }), { assigneeIds: ["z"] }), false);
 });
 
 console.log("timesheet pay");

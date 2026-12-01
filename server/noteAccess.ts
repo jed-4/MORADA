@@ -43,3 +43,22 @@ export function changesPrivacy(note: NoteRow, nextVisibility: string | null | un
   if (note.type === "task" || nextVisibility == null) return false;
   return (note.visibility === "private") !== (nextVisibility === "private");
 }
+
+/**
+ * The edits that let people into a private note (assigning or @mentioning
+ * them) are the owner's too, or whoever they shared it with could share it on.
+ */
+export function letsOthersIn(
+  note: NoteRow,
+  patch: Pick<NoteRow, "assigneeId" | "assigneeIds" | "content" | "contentHtml">,
+): boolean {
+  if (note.type === "task" || note.visibility !== "private") return false;
+  const named = (n: typeof patch) => [
+    ...(n.assigneeId ? [n.assigneeId] : []),
+    ...(n.assigneeIds ?? []),
+    ...parseMentionUserIds(n.contentHtml),
+    ...parseMentionUserIds(n.content),
+  ];
+  const already = new Set([...named(note), note.ownerId]);
+  return named(patch).some((id) => !already.has(id));
+}

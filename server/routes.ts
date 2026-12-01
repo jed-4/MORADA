@@ -448,7 +448,7 @@ import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
 import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
 import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
-import { canSeeNote, changesPrivacy, isNoteOwner } from "./noteAccess";
+import { canSeeNote, changesPrivacy, isNoteOwner, letsOthersIn } from "./noteAccess";
 import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
 import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
 import { saveChecklistChange } from "./services/taskChecklist";
@@ -3214,6 +3214,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         delete validationResult.data.ownerId;
         delete validationResult.data.ownerName;
         if (currentNote.visibility === "private") delete validationResult.data.type;
+        if (letsOthersIn(currentNote, validationResult.data as Partial<schema.Note>)) {
+          return res.status(403).json({ error: "Only the person who wrote this private note can add people to it" });
+        }
       }
 
       // Check if trying to pin a note
@@ -38734,7 +38737,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       delete body.id;
       const madeByRequest = async () => (requestedId ? storage.getTimesheet(requestedId) : undefined);
       const made = await madeByRequest();
-      if (made) return res.json({ ...made, replayed: true });
+      if (made) return res.json({ ...(await timesheetForCaller(req.user, made)), replayed: true });
       if (requestedId) body.id = requestedId;
       if (body.date) {
         const normalised = await normaliseTimesheetDate(body.date, (req.user as any)?.companyId);
@@ -38784,7 +38787,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } catch (err) {
         const raced = isIdClash(err, "timesheets") ? await madeByRequest() : undefined;
         if (!raced) throw err;
-        return res.json({ ...raced, replayed: true });
+        return res.json({ ...(await timesheetForCaller(req.user, raced)), replayed: true });
       }
 
       const actorId = reqDbUser?.id || reqUser?.id;
