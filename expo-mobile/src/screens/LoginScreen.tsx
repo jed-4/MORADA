@@ -3,6 +3,7 @@ import {
   View,
   Text,
   Image,
+  ScrollView,
   TextInput,
   TouchableOpacity,
   StyleSheet,
@@ -56,7 +57,7 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
       width: '100%',
       maxWidth: AUTH_MAX_WIDTH,
       alignSelf: 'center',
-      flex: 1,
+      flexGrow: 1,
       justifyContent: 'center',
       padding: 24,
     },
@@ -261,7 +262,8 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <View style={styles.inner}>
+      {/* Scrolls when the screen is short (the Duo, either way up). */}
+      <ScrollView contentContainerStyle={styles.inner} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <Image
             source={require('../../assets/icon.png')}
@@ -367,7 +369,7 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
             </TouchableOpacity>
           ) : null}
         </View>
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
