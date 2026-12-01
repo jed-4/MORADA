@@ -1,4 +1,5 @@
 import type { TakeoffPlanPage } from "@shared/schema";
+import { isLineTakeoffType } from "@shared/takeoffTypes";
 
 export type Point = { x: number; y: number };
 
@@ -65,8 +66,8 @@ export function entriesForPage(entries: Shape[], pageId: string | null | undefin
  * The item's quantity across every page.
  *
  * Count is the number of markers. Everything else sums the per-shape
- * quantities, then applies a height if the item has one (a wall run measured
- * as a line: metres x height = m²).
+ * quantities. A vertical wall then multiplies by its height (metres x height =
+ * m²) and has no figure until it is given one.
  */
 export function totalQuantity(
   entries: Shape[],
@@ -75,7 +76,9 @@ export function totalQuantity(
 ): number {
   if (type === "count") return entries.reduce((n, e) => n + e.points.length, 0);
   const base = entries.reduce((sum, e) => sum + (Number(e.qty) || 0), 0);
-  const scaled = type === "linear" && heightMm ? base * (heightMm / 1000) : base;
+  // Linear with a height is how a wall was stored before it had its own type.
+  const isWall = type === "wall" || (type === "linear" && !!heightMm);
+  const scaled = isWall ? base * ((heightMm ?? 0) / 1000) : base;
   return Math.round(scaled * 100) / 100;
 }
 
@@ -181,7 +184,8 @@ export function computeQuantity(
     }
     return { quantity: Math.round(totalM2 * 100) / 100, unit: "m²" };
   }
-  if (type === "linear" || type === "dimension") {
+  // A wall's marks are lengths; its height is applied in totalQuantity.
+  if (isLineTakeoffType(type) || type === "dimension") {
     let totalM = 0;
     for (const s of shapes) {
       totalM += (polylineLength(toPx(s)) * mmPerPx) / 1000;
@@ -192,7 +196,7 @@ export function computeQuantity(
 }
 
 export function defaultUnitForType(type: string): string {
-  if (type === "area") return "m²";
+  if (type === "area" || type === "wall") return "m²";
   if (type === "linear") return "lm";
   if (type === "count") return "each";
   return "";
@@ -250,6 +254,7 @@ export function distanceToPolyline(p: Point, pts: Point[]): number {
 const UNITS_BY_TYPE: Record<string, string[] | null> = {
   area: ["m²", "ft²"],
   linear: ["lm", "m", "ft"],
+  wall: ["m²"],
   count: ["each", "pcs"],
   manual: null,
 };

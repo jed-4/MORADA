@@ -364,6 +364,7 @@ import {
   readTakeoffTemplates,
   updateTakeoffTemplateSchema,
 } from "@shared/takeoffTemplates";
+import { takeoffMarksSurvive } from "@shared/takeoffTypes";
 import { computeEstimateItemPrice, resolveEstimateStoredPrice, resolveUnitCostBasis } from "@shared/pricing";
 import {
   resolveFormulaOnWrite, syncItemRefs, lineTakeoffFormulas, repriceLinesForMeasurement, getMeasurementUsage,
@@ -14768,9 +14769,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!cat || cat.projectId !== req.params.projectId) return res.status(403).json({ error: "Invalid category" });
         }
         // A type change can't keep marks measured as the old type: a polygon's
-        // area is not a length. The edit form clears them and says so; any
-        // other caller has to do the same, explicitly.
-        if (parsed.data.measurementType && parsed.data.measurementType !== existing.measurementType) {
+        // area is not a length (linear and wall both are, so those can swap).
+        // The edit form clears them and says so; any other caller has to do the
+        // same, explicitly.
+        if (parsed.data.measurementType && !takeoffMarksSurvive(existing.measurementType, parsed.data.measurementType)) {
           const hadMarks = Array.isArray(existing.geometry) && (existing.geometry as unknown[]).length > 0;
           const clears = Array.isArray(parsed.data.geometry) && (parsed.data.geometry as unknown[]).length === 0;
           if (hadMarks && !clears) {

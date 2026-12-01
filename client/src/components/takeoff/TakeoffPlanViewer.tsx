@@ -16,6 +16,7 @@ import {
 import type {
   TakeoffPlan, TakeoffPlanPage, TakeoffMeasurement, TakeoffCategory, TakeoffMarkup,
 } from "@shared/schema";
+import { isLineTakeoffType, takeoffMarksSurvive, takeoffTypeLabel } from "@shared/takeoffTypes";
 import TakeoffDrawingCanvas, { type DrawMode } from "./TakeoffDrawingCanvas";
 import TakeoffScaleModal from "./TakeoffScaleModal";
 import TakeoffMeasurementFormModal, {
@@ -29,7 +30,7 @@ import TakeoffColorPicker, { MARKUP_COLORS } from "./TakeoffColorPicker";
 import {
   computeQuantity, defaultUnitForType, pixelsToFractions,
   pointInPolygon, distanceToPolyline,
-  normalizeEntries, entriesForPage, totalQuantity, unitForLinear,
+  normalizeEntries, entriesForPage, totalQuantity,
   unitForType, polygonSelfIntersects,
   type Point, type Shape,
 } from "./useTakeoffGeometry";
@@ -42,6 +43,9 @@ interface Props {
 }
 
 const STANDARD_SCALES = [10, 20, 50, 100, 200];
+
+/** The canvas tool that draws a type: a wall is traced with the line tool. */
+const drawModeFor = (type: string): DrawMode => (isLineTakeoffType(type) ? "linear" : (type as DrawMode));
 
 export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClose }: Props) {
   const { toast } = useToast();
@@ -510,12 +514,13 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
          on being an area and drawing as a filled polygon. Which is the shape
          of the complaint: lineal metres rendering as an infilled square. */
       const nextType = data.measurementType ?? editingMeasurement.measurementType;
-      /* Switching between Area and Linear is allowed after drawing (the form
-         says so and warns first), but the marks were measured as the OLD type
-         and can't be re-read as the new one — a polygon's area is not a
-         length. They are cleared, and the item is redrawn. */
-      const typeChanged = nextType !== editingMeasurement.measurementType;
-      const keptEntries = typeChanged ? [] : entries;
+      /* Switching between Area and Linear/Vertical wall is allowed after
+         drawing (the form says so and warns first), but the marks were measured
+         as the OLD type and can't be re-read as the new one — a polygon's area
+         is not a length. They are cleared, and the item is redrawn. Linear and
+         Vertical wall are both lengths, so swapping those keeps the marks. */
+      const clearsMarks = !takeoffMarksSurvive(editingMeasurement.measurementType, nextType);
+      const keptEntries = clearsMarks ? [] : entries;
       await updateMeasurement.mutateAsync({
         id: editingMeasurement.id,
         data: {
@@ -523,7 +528,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
           categoryId: data.categoryId,
           color: data.color,
           measurementType: nextType,
-          ...(typeChanged && entries.length > 0 ? { geometry: [] as any } : {}),
+          ...(clearsMarks && entries.length > 0 ? { geometry: [] as any } : {}),
           multiplier: data.multiplier,
           wastePercent: data.wastePercent,
           heightMm: data.heightMm,
@@ -532,18 +537,11 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
             nextType,
             data.heightMm,
           ),
-          /* A height on a linear item wins, the same rule finishGeometry
-             already persists when you draw: giving a run a wall height turns
-             it into an area, and the quantity above is recomputed as m². The
-             edit path kept whatever the form held — normally "lm" — so adding
-             a height through Edit left the figure in m² labelled lm. */
           // Always a unit that fits the type, so a type change can never
           // again leave an area labelled "lm" (or the reverse).
           unit: unitForType(
             nextType,
-            nextType === "linear"
-              ? unitForLinear(data.heightMm, data.unit === "__blank__" ? "" : data.unit)
-              : data.unit === "__blank__" ? "" : data.unit,
+            data.unit === "__blank__" ? "" : data.unit,
             data.heightMm,
           ),
           fillPattern: data.fillPattern,
@@ -554,8 +552,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       setEditingMeasurement(null);
       setCreateOpen(false);
       setStatusMessage(
-        typeChanged && entries.length > 0
-          ? `${data.name} is now ${nextType} — its old marks were cleared, so draw it again`
+        clearsMarks && entries.length > 0
+          ? `${data.name} is now ${takeoffTypeLabel(nextType)} — its old marks were cleared, so draw it again`
           : `Updated ${data.name}`,
       );
       return;
@@ -585,7 +583,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
     }
     setMarkupMode(null);
     setActiveMeasurementId(created.id);
-    setDrawMode(data.measurementType as DrawMode);
+    setDrawMode(drawModeFor(data.measurementType));
     setStatusMessage(
       data.measurementType === "count"
         ? `Drawing ${data.name} — click to drop markers, click another row or tool to finish`
@@ -658,7 +656,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
     setMarkupMode(null);
     setSelection(null);
     setActiveMeasurementId(m.id);
-    setDrawMode(m.measurementType as DrawMode);
+    setDrawMode(drawModeFor(m.measurementType));
     setStatusMessage(
       m.measurementType === "count"
         ? `Drawing ${m.name} — click to drop markers, click another row or tool to finish`
@@ -668,12 +666,10 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
 
   /**
    * The unit an item reports once it has been measured. A user-chosen unit
-   * (ft², "pcs") is kept; a height on a linear item wins, because it has
-   * turned a run into an area.
+   * (ft², "pcs") is kept as long as it fits the type.
    */
   const unitFor = (m: TakeoffMeasurement, type: MeasurementType): string => {
     const heightMm = (m as { heightMm?: number | null }).heightMm ?? null;
-    if (type === "linear") return unitForType(type, unitForLinear(heightMm, m.unit || "lm"), heightMm);
     return unitForType(type, m.unit || defaultUnitForType(type), heightMm);
   };
 
@@ -784,7 +780,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         }
         const pts = entry.points.map((pp) => ({ x: pp.x * finalRenderWidth, y: pp.y * finalRenderHeight }));
         if (m.measurementType === "area" && pts.length >= 3 && pointInPolygon(p, pts)) return { measurement: m, index };
-        if (m.measurementType === "linear" && pts.length >= 2 && distanceToPolyline(p, pts) <= tolerance) return { measurement: m, index };
+        if (isLineTakeoffType(m.measurementType) && pts.length >= 2 && distanceToPolyline(p, pts) <= tolerance) return { measurement: m, index };
       }
     }
     return null;
@@ -1284,7 +1280,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                   pageId={currentPageData?.id ?? null}
                   highlightedId={highlightedId}
                   onAreaComplete={(pts) => finishGeometry(pts, "area")}
-                  onLinearComplete={(pts) => finishGeometry(pts, "linear")}
+                  onLinearComplete={(pts) =>
+                    finishGeometry(pts, activeMeasurement?.measurementType === "wall" ? "wall" : "linear")}
                   onCountClick={async (p) => {
                     if (!activeMeasurement) return;
                     await finishGeometry([p], "count");
@@ -1405,7 +1402,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         <span data-testid="status-message">{statusMessage}</span>
         {activeMeasurement && (
           <span className="ml-3 opacity-80">
-            Drawing: <span className="font-medium">{activeMeasurement.name}</span> ({activeMeasurement.measurementType})
+            Drawing: <span className="font-medium">{activeMeasurement.name}</span> ({takeoffTypeLabel(activeMeasurement.measurementType)})
           </span>
         )}
         {markupMode && (

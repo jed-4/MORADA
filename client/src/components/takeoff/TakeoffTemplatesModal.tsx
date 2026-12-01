@@ -16,16 +16,17 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Trash2 } from "lucide-react";
 import type { TakeoffMeasurement, TakeoffCategory } from "@shared/schema";
-import { unitForType } from "./useTakeoffGeometry";
+import { defaultUnitForType, unitForType } from "./useTakeoffGeometry";
+import { takeoffTypeLabel } from "@shared/takeoffTypes";
 
 export type TemplateItem = {
   name: string;
-  measurementType: "area" | "linear" | "count" | "manual";
+  measurementType: "area" | "linear" | "wall" | "count" | "manual";
   color: string;
   categoryName: string | null;
   multiplier: number;
   wastePercent: number;
-  /** Wall height in mm for a linear item, or null/absent for a plain run. */
+  /** Height in mm of a vertical wall; null/absent otherwise, or when set per job. */
   heightMm?: number | null;
   /**
    * How the item is DRAWN. These were missing, so a template restored an item's
@@ -160,7 +161,7 @@ export function SaveTemplateModal({ open, onOpenChange, measurements, categories
                   />
                   <span className="h-3 w-3 rounded-full" style={{ backgroundColor: m.color }} />
                   <span className="text-sm flex-1 truncate">{m.name}</span>
-                  <span className="text-xs text-muted-foreground">{m.measurementType}</span>
+                  <span className="text-xs text-muted-foreground">{takeoffTypeLabel(m.measurementType)}</span>
                 </label>
               ))
             )}
@@ -259,11 +260,7 @@ export function LoadTemplateModal({ open, onOpenChange, projectId, plans, catego
           // "lm") would otherwise recreate the mismatch on every project.
           unit: unitForType(
             item.measurementType,
-            item.unit ??
-              (item.measurementType === "area" || (item.measurementType === "linear" && item.heightMm)
-                ? "m²"
-                : item.measurementType === "linear" ? "lm"
-                : item.measurementType === "count" ? "each" : ""),
+            item.unit ?? defaultUnitForType(item.measurementType),
             item.heightMm ?? null,
           ),
           heightMm: item.heightMm ?? null,
@@ -341,7 +338,7 @@ export function LoadTemplateModal({ open, onOpenChange, projectId, plans, catego
                 <div key={i} className="flex items-center gap-2 py-1">
                   <span className="h-3 w-3 rounded-full" style={{ backgroundColor: it.color }} />
                   <span className="text-sm flex-1 truncate">{it.name}</span>
-                  <span className="text-xs text-muted-foreground">{it.measurementType}</span>
+                  <span className="text-xs text-muted-foreground">{takeoffTypeLabel(it.measurementType)}</span>
                 </div>
               ))
             ) : (
