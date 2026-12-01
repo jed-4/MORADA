@@ -9,7 +9,10 @@ import { usePolling } from '../lib/usePolling';
 import { haptic } from '../lib/haptics';
 import MorePanel, { type MorePanelHandle } from '../components/MorePanel';
 import { apiFetch } from '../services/api';
-import { navigationRef, navigateFromPush } from './navigationRef';
+import { navigationRef, navigateFromPush, navigateMain } from './navigationRef';
+import { clearHandledResponse, takeLaunchResponse, takeLaunchUrl } from './launchIntents';
+import { moreStackRouter, useKeepOpenedPage } from './moreStack';
+import { screenIds } from './screenIds';
 import { setAppBadgeCount } from '../services/pushNotifications';
 import { handleNotificationAction, registerNotificationCategories } from '../services/notificationActions';
 import { refreshSiteFences } from '../services/siteGeofence';
@@ -126,31 +129,53 @@ const popToTopOnRepress = ({ navigation, route }: any) => ({
   },
 });
 
+/** A mounted tab's own stack, even before it has been handed to the parent. */
+function liveStackOf(tabKey: string): { key?: string; index?: number; routes: { name: string }[] } | undefined {
+  const find = (state: any): any => {
+    for (const r of state?.routes ?? []) {
+      if (r.key === tabKey) return r;
+      const hit = find(r.state);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return navigationRef.isReady() ? find(navigationRef.getRootState())?.state : undefined;
+}
+
 /**
  * The Projects button always goes to the projects list (Jed, Dec 1), from
  * wherever you are: deep in a job, or coming back from another tab. Unsaved
  * forms still ask first (usePreventRemove sees these actions). On the unfolded
  * Duo, ProjectsScreen also listens and closes the open job.
+ *
+ * preventDefault: the native stack pops to top by itself a frame after a press
+ * on the tab you're on, so an unsaved form asked twice. That also stops the
+ * bar switching tabs, so we do it.
  */
 const projectsTabPress = ({ navigation, route }: any) => ({
   tabPress: (e: any) => {
-    const tab = navigation.getState().routes.find((r: any) => r.key === route.key);
-    const nested = tab?.state as { key?: string; index?: number; routes: { name: string }[] } | undefined;
+    e.preventDefault();
     const root = TAB_ROOTS.Projects;
-    if (!nested?.key) {
-      // No live stack to pop: never opened, restored at launch but not shown
-      // yet, or still on the single page it was opened with.
-      e.preventDefault();
-      navigation.navigate('Projects', { state: { index: 0, routes: [{ name: root }] } });
-      return;
+    const nested = liveStackOf(route.key);
+    if (nested?.key) {
+      if (nested.routes[nested.index ?? nested.routes.length - 1]?.name !== root) {
+        // popToTop, not popTo: popTo looks for the sending screen inside the
+        // target stack, and this listener's screen is the tab itself.
+        const toList = nested.routes[0]?.name === root
+          ? StackActions.popToTop()
+          : CommonActions.reset({ index: 0, routes: [{ name: root }] });
+        navigation.dispatch({ ...toList, target: nested.key });
+      }
+    } else {
+      // Not mounted: restored at launch but not shown yet (nothing to guard),
+      // or never opened.
+      const saved = navigation.getState().routes.find((r: any) => r.key === route.key)?.state;
+      if (saved || route.params?.screen || route.params?.state) {
+        navigation.navigate('Projects', { state: { index: 0, routes: [{ name: root }] } });
+        return;
+      }
     }
-    if (nested.routes[nested.index ?? nested.routes.length - 1]?.name === root) return;
-    // popToTop, not popTo: popTo looks for the sending screen inside the
-    // target stack, and this listener's screen is the tab itself.
-    const toList = nested.routes[0]?.name === root
-      ? StackActions.popToTop()
-      : CommonActions.reset({ index: 0, routes: [{ name: root }] });
-    navigation.dispatch({ ...toList, target: nested.key });
+    if (!navigation.isFocused()) navigation.navigate('Projects', route.params);
   },
 });
 
@@ -206,54 +231,62 @@ function ProjectsStack() {
       <Stack.Screen name="ProjectsList" component={ProjectsScreen} options={{ headerShown: false }} />
       <Stack.Screen
         name="ProjectDetail"
+        getId={screenIds.ProjectDetail}
         component={ProjectDetailScreen}
         options={({ route }: any) => ({ title: route.params?.projectName || 'Project' })}
       />
       <Stack.Screen
         name="ClientDetail"
+        getId={screenIds.ClientDetail}
         component={ClientDetailScreen}
         options={({ route }: any) => ({ headerShown: true, title: route.params?.contactName || 'Client' })}
       />
       <Stack.Screen
         name="SiteDiary"
+        getId={screenIds.SiteDiary}
         component={SiteDiaryScreen}
         options={projectPageOptions('Site Diary')}
       />
-      <Stack.Screen name="Checklists" component={ChecklistsScreen} options={projectPageOptions('Checklists')} />
-      <Stack.Screen name="Schedule" component={ScheduleScreen} options={projectPageOptions('Schedule')} />
-      <Stack.Screen name="Scope" component={ScopeScreen} options={projectPageOptions('Scope')} />
-      <Stack.Screen name="Selections" component={SelectionsScreen} options={{ headerShown: false }} />
-      <Stack.Screen name="SelectionDetail" component={SelectionDetailScreen} options={{ headerShown: false }} />
-      <Stack.Screen name="Notes" component={NotesListScreen} options={projectPageOptions('Notes')} />
-      <Stack.Screen name="NoteEditor" component={NoteEditorScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="Checklists" getId={screenIds.Checklists} component={ChecklistsScreen} options={projectPageOptions('Checklists')} />
+      <Stack.Screen name="Schedule" getId={screenIds.Schedule} component={ScheduleScreen} options={projectPageOptions('Schedule')} />
+      <Stack.Screen name="Scope" getId={screenIds.Scope} component={ScopeScreen} options={projectPageOptions('Scope')} />
+      <Stack.Screen name="Selections" getId={screenIds.Selections} component={SelectionsScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="SelectionDetail" getId={screenIds.SelectionDetail} component={SelectionDetailScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="Notes" getId={screenIds.Notes} component={NotesListScreen} options={projectPageOptions('Notes')} />
+      <Stack.Screen name="NoteEditor" getId={screenIds.NoteEditor} component={NoteEditorScreen} options={{ headerShown: false }} />
       <Stack.Screen
         name="ProjectTasks"
+        getId={screenIds.ProjectTasks}
         component={ProjectTasksScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen
         name="ReceiptCapture"
+        getId={screenIds.ReceiptCapture}
         component={ReceiptCaptureScreen}
         options={projectPageOptions('Capture Receipt')}
       />
       <Stack.Screen
         name="LabourHours"
+        getId={screenIds.LabourHours}
         component={LabourHoursScreen}
         options={{ headerShown: false }}
       />
-      <Stack.Screen name="LabourCodeDetail" component={LabourCodeDetailScreen} options={{ headerShown: false }} />
-      <Stack.Screen name="DefectsList" component={DefectsListScreen} options={{ headerShown: false }} />
-      <Stack.Screen name="DefectDetail" component={DefectDetailScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="LabourCodeDetail" getId={screenIds.LabourCodeDetail} component={LabourCodeDetailScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="DefectsList" getId={screenIds.DefectsList} component={DefectsListScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="DefectDetail" getId={screenIds.DefectDetail} component={DefectDetailScreen} options={{ headerShown: false }} />
       <Stack.Screen
         name="DefectCapture"
+        getId={screenIds.DefectCapture}
         component={DefectCaptureScreen}
         // Revamp v1: a full-screen form over the tab bar (design P12 Add).
         options={{ headerShown: false, presentation: 'fullScreenModal' }}
       />
       {/* Deliveries: params { projectId, projectName? } / { projectId, poId, poNumber? } */}
-      <Stack.Screen name="DeliveriesList" component={DeliveriesListScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="DeliveriesList" getId={screenIds.DeliveriesList} component={DeliveriesListScreen} options={{ headerShown: false }} />
       <Stack.Screen
         name="DeliveryCheckIn"
+        getId={screenIds.DeliveryCheckIn}
         component={DeliveryCheckInScreen}
         options={({ route }: any) => ({ headerShown: true, title: route.params?.poNumber || 'Check in delivery' })}
       />
@@ -269,7 +302,7 @@ function MessagesStack() {
       screenOptions={stackScreenOptions(theme, false)}
     >
       <Stack.Screen name="MessagesList" component={MessagesScreen} />
-      <Stack.Screen name="MessageThread" component={MessageThreadScreen} />
+      <Stack.Screen name="MessageThread" getId={screenIds.MessageThread} component={MessageThreadScreen} />
     </Stack.Navigator>
   );
 }
@@ -283,24 +316,27 @@ function moreHeader(title: string) {
   return { headerShown: true, title };
 }
 
-function MoreStack() {
+function MoreStack({ navigation, route }: { navigation: any; route: any }) {
   const theme = useTheme();
+  useKeepOpenedPage({ navigation, route });
 
   return (
     <Stack.Navigator
       // The More tab press is intercepted to toggle MorePanel, so this stack is
       // only entered via navigate('More', { screen }); Settings is a safety net.
       initialRouteName="Settings"
+      // Opening a page replaces the last one instead of piling up (moreStack.ts).
+      UNSTABLE_router={moreStackRouter}
       screenOptions={stackScreenOptions(theme, false)}
     >
       <Stack.Screen name="SiteDiaryList" component={SiteDiaryListScreen} />
-      <Stack.Screen name="Schedule" component={ScheduleScreen} options={moreHeader('Schedule')} />
-      <Stack.Screen name="Checklists" component={ChecklistsScreen} options={moreHeader('Checklists')} />
+      <Stack.Screen name="Schedule" getId={screenIds.Schedule} component={ScheduleScreen} options={moreHeader('Schedule')} />
+      <Stack.Screen name="Checklists" getId={screenIds.Checklists} component={ChecklistsScreen} options={moreHeader('Checklists')} />
       <Stack.Screen name="Tasks" component={TasksScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Timesheets" component={TimesheetsScreen} options={{ headerShown: false }} />
       <Stack.Screen name="MyCalendar" component={CalendarScreen} options={{ headerShown: false }} />
-      <Stack.Screen name="Notes" component={NotesListScreen} options={moreHeader('Notes')} />
-      <Stack.Screen name="NoteEditor" component={NoteEditorScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="Notes" getId={screenIds.Notes} component={NotesListScreen} options={moreHeader('Notes')} />
+      <Stack.Screen name="NoteEditor" getId={screenIds.NoteEditor} component={NoteEditorScreen} options={{ headerShown: false }} />
       <Stack.Screen name="SelectionsProjects" component={SelectionsProjectsScreen} options={{ headerShown: false }} />
       {/* My defects: the same list in cross-project mode (/api/defects/mine). */}
       <Stack.Screen
@@ -309,7 +345,7 @@ function MoreStack() {
         initialParams={{ mine: true }}
         options={{ headerShown: false }}
       />
-      <Stack.Screen name="DefectDetail" component={DefectDetailScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="DefectDetail" getId={screenIds.DefectDetail} component={DefectDetailScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Settings" component={SettingsScreen} options={{ headerShown: false }} />
       {DESIGN_PREVIEW ? (
         <Stack.Screen name="DesignPreview" component={DesignPreviewScreen} options={{ headerShown: false }} />
@@ -348,11 +384,9 @@ function MainTabs() {
     });
     // Action buttons (Clock in, Approve, Reply…) are handled first; a plain
     // tap, or an action nothing claims, routes to the screen as before.
-    const navigate = (name: string, params?: any) => {
-      if (navigationRef.isReady()) (navigationRef.navigate as (n: string, p?: any) => void)(name, params);
-    };
     const routeResponse = (response: Notifications.NotificationResponse) => {
-      handleNotificationAction(response, navigate)
+      clearHandledResponse();
+      handleNotificationAction(response, navigateMain)
         .catch(() => false)
         .then((handled) => {
           if (!handled) navigateFromPush(response?.notification?.request?.content?.data as any);
@@ -364,7 +398,8 @@ function MainTabs() {
     });
 
     // Cold start: app launched by tapping a notification banner (or one of its buttons).
-    Notifications.getLastNotificationResponseAsync().then((response) => {
+    // Once per launch: this mounts again on every sign-in.
+    takeLaunchResponse().then((response) => {
       if (response && !cancelled) {
         setTimeout(() => routeResponse(response), 400);
       }
@@ -390,11 +425,9 @@ function MainTabs() {
   // every return to the foreground.
   useEffect(() => {
     let cancelled = false;
-    Linking.getInitialURL()
-      .then((url) => {
-        if (url && !cancelled) setTimeout(() => navigateFromDeepLink(url), 400);
-      })
-      .catch(() => {});
+    takeLaunchUrl().then((url) => {
+      if (url && !cancelled) setTimeout(() => navigateFromDeepLink(url), 400);
+    });
     const urlSub = Linking.addEventListener('url', ({ url }) => navigateFromDeepLink(url));
     const stopWidgetSync = startWidgetSync();
     return () => {

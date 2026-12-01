@@ -14,7 +14,8 @@ import {
 // list card + create chips; no colour per item).
 
 export type MoreAction =
-  | { type: 'more-screen'; screen: string; params?: Record<string, unknown> }
+  // A function is called at tap time, for params that must be new each time.
+  | { type: 'more-screen'; screen: string; params?: Record<string, unknown> | (() => Record<string, unknown>) }
   | { type: 'tab'; tab: string }
   | { type: 'sheet'; sheet: 'new-task' };
 
@@ -42,8 +43,9 @@ export const createItems: MoreTile[] = [
   { id: 'new-task', label: 'New task', icon: SquareCheck, action: { type: 'sheet', sheet: 'new-task' } },
   // NoteEditor without a noteId opens a blank editor that auto-creates the
   // note on first save (POST /api/notes) — so this is a true "new note" flow.
-  { id: 'new-note', label: 'New note', icon: FileText, action: { type: 'more-screen', screen: 'NoteEditor' } },
-  { id: 'new-diary', label: 'Diary entry', icon: BookOpen, action: { type: 'more-screen', screen: 'SiteDiaryList', params: { openCreate: true } } },
+  // newNoteKey makes each one its own page (navigation/screenIds.ts).
+  { id: 'new-note', label: 'New note', icon: FileText, action: { type: 'more-screen', screen: 'NoteEditor', params: () => ({ newNoteKey: Date.now() }) } },
+  { id: 'new-diary', label: 'Diary entry', icon: BookOpen, action: { type: 'more-screen', screen: 'SiteDiaryList', params: () => ({ openCreate: Date.now() }) } },
 ];
 
 // Settings, Help & feedback and Sign out sit in their own card at the foot of

@@ -28,6 +28,10 @@ import { isDocumentScannerAvailable, isPhotoMarkupAvailable, persistPhoto, scanD
 import { useLayout } from '../lib/useLayout';
 import { haptic } from '../lib/haptics';
 import { isPdfUri } from '../lib/shareIntake';
+import { usePreventRemove } from '@react-navigation/native';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { confirmDiscard, useDirtyGuard } from '../lib/useDirtyGuard';
+import { leaveToList } from '../navigation/back';
 
 interface CostCode {
   id: string;
@@ -87,6 +91,28 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
   const [costCodes, setCostCodes] = useState<CostCode[]>([]);
   const [costCodePickerOpen, setCostCodePickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // Sent, or queued to send: nothing left to lose.
+  const [finished, setFinished] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const headerHeight = useHeaderHeight();
+
+  // Back, the Projects button and the edge swipe ask before dropping a receipt.
+  // (Pages shared in are added after the first render, so they count.)
+  const dirty = useDirtyGuard({
+    pages: photos.items.map(p => p.uri), amount, description, supplierName, costCodeId, paidByMe,
+  });
+  // Leaves on the next render, once the guard below is off (it reads state at
+  // render, not a ref).
+  useEffect(() => {
+    if (leaving) leaveToList(navigation, 'ProjectsList');
+  }, [leaving, navigation]);
+  usePreventRemove(dirty.isDirty && !finished && !leaving, ({ data }) => {
+    confirmDiscard(
+      () => navigation.dispatch(data.action),
+      "This receipt hasn't been submitted. Leave without it?",
+      'Discard this receipt?',
+    );
+  });
 
   useEffect(() => {
     navigation.setOptions({ title: 'Capture Receipt' });
@@ -220,9 +246,10 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
       sentRef.current = payload;
       await sendReceipt(payload);
 
+      setFinished(true);
       haptic.success();
       Alert.alert('Receipt Submitted', 'Your receipt has been submitted successfully.', [
-        { text: 'OK', onPress: () => navigation.goBack() },
+        { text: 'OK', onPress: () => setLeaving(true) },
       ]);
     } catch (err: any) {
       const cause = err instanceof PhotoUploadError ? err.cause : err;
@@ -262,9 +289,10 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
       })));
       await addToQueue({ type: 'create-receipt', payload: { ...base, photos: queuedPhotos } });
       photos.markQueued();
+      setFinished(true);
       haptic.success();
       Alert.alert('Saved', "Your receipt will send by itself when you're back online.", [
-        { text: 'OK', onPress: () => navigation.goBack() },
+        { text: 'OK', onPress: () => setLeaving(true) },
       ]);
     } catch (e: any) {
       haptic.error();
@@ -505,6 +533,9 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      // The form starts below the native header; without this its bottom
+      // (Submit) sat that far behind the keyboard.
+      keyboardVerticalOffset={headerHeight}
     >
       <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, readableFrame]} keyboardShouldPersistTaps="handled">
 

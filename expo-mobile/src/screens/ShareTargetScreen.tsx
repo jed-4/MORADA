@@ -115,7 +115,8 @@ export default function ShareTargetScreen({ navigation, route }: Props) {
         break;
       case 'note':
         screen = 'NoteEditor';
-        params = { projectId: project.id, sharedImageUris: files.images };
+        // A fresh key: the photos must land in a new editor, never one already open.
+        params = { projectId: project.id, sharedImageUris: files.images, newNoteKey: Date.now() };
         break;
       case 'receipt':
         screen = 'ReceiptCapture';
@@ -126,9 +127,9 @@ export default function ShareTargetScreen({ navigation, route }: Props) {
         params = { ...base, sharedUris: files.images.slice(0, MAX_DEFECT_PHOTOS) };
         break;
     }
-    // Main is below this modal in the root stack, so navigating to it closes
-    // the modal and opens the screen in the Projects tab.
-    navigation.navigate('Main', { screen: 'Projects', params: { screen, params, initial: false } });
+    // Main is below this modal in the root stack. `pop` goes back to it, which
+    // closes the modal; without it a second copy of the app opened on top.
+    navigation.navigate('Main', { screen: 'Projects', params: { screen, params, initial: false } }, { pop: true });
   };
 
   const destinations: Array<{

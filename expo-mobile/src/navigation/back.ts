@@ -9,6 +9,8 @@
 // the tab you came from. If even that history is empty (a cold start straight
 // into a screen), we fall back to the home tab rather than doing nothing.
 
+import { StackActions } from '@react-navigation/native';
+
 // Loose on purpose: stack, tab and container navigation objects all qualify.
 type Nav = any;
 
@@ -38,10 +40,25 @@ export function goBackOrHome(navigation: Nav) {
 export function leaveToList(navigation: Nav, listRoute: string) {
   const state = navigation.getState?.();
   if (state?.type === 'stack' && state.routes.length <= 1) {
-    navigation.replace(listRoute);
+    navigation.dispatch({ ...StackActions.replace(listRoute), target: state.key });
     return;
   }
-  navigation.goBack();
+  removeThisPage(navigation);
+}
+
+/**
+ * Remove the page that calls this, wherever you are by now. goBack() pops
+ * whatever is in front, so a save or load that finished after you had moved on
+ * kicked you out of the next page. Does nothing once the page is gone.
+ * Pass the page's OWN navigation prop: it stamps the action with its page.
+ */
+export function removeThisPage(navigation: Nav) {
+  const state = navigation.getState?.();
+  if (state?.type !== 'stack' || (state.routes.length <= 1 && navigation.isFocused())) {
+    navigation.goBack();
+    return;
+  }
+  navigation.dispatch({ ...StackActions.pop(), target: state.key });
 }
 
 /**

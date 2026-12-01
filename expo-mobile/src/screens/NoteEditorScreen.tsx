@@ -26,6 +26,7 @@ import type { TextInputInstance } from 'react-native';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { usePreventRemove } from '@react-navigation/native';
 import { confirmDiscard } from '../lib/useDirtyGuard';
+import { goBackOrHome, removeThisPage } from '../navigation/back';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
 type Props = {
   navigation: any;
@@ -454,8 +455,19 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
     }
   }, [noteId]);
 
+  // A load that failed while you were elsewhere is tried again when you come
+  // back (the editor stays on its spinner: an empty one could overwrite the note).
+  const loadFailedRef = useRef(false);
+  useEffect(
+    () => navigation.addListener('focus', () => {
+      if (noteId && loadFailedRef.current) loadNote(noteId);
+    }),
+    [navigation, noteId],
+  );
+
   const loadNote = async (id: string) => {
     setLoadingNote(true);
+    loadFailedRef.current = false;
     // Fresh load: assume modellable until we inspect the HTML, and clear any
     // prior "user edited" state so a pristine open never rewrites contentHtml.
     hasUnmodellableHtmlRef.current = false;
@@ -480,11 +492,13 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
       } else {
         setBlocks([defaultBlock()]);
       }
-    } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to load note.');
-      navigation.goBack();
-    } finally {
       setLoadingNote(false);
+    } catch (err) {
+      loadFailedRef.current = true;
+      // Gone, or looking at something else by now: don't kick you out of that.
+      if (!navigation.isFocused()) return;
+      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to load note.');
+      goBackOrHome(navigation);
     }
   };
 
@@ -1090,6 +1104,11 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
   if (loadingNote) {
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]}>
+        <View style={[styles.topBar, { borderBottomColor: colors.border }]}>
+          <TouchableOpacity onPress={() => goBackOrHome(navigation)} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Back">
+            <ChevronLeft size={metrics.pageHeader.back} color={k.accent} strokeWidth={metrics.iconStroke} />
+          </TouchableOpacity>
+        </View>
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={colors.accent} />
         </View>
@@ -1172,7 +1191,7 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
                   onPress: async () => {
                     try {
                       await apiRequest(`/api/notes/${savedNoteId}/archive`, 'POST');
-                      navigation.goBack();
+                      removeThisPage(navigation);
                     } catch (err) {
                       Alert.alert('Error', err instanceof Error ? err.message : 'Failed to archive note.');
                     }
@@ -1196,7 +1215,7 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
                               saveTimerRef.current = null;
                             }
                             skipSaveOnLeaveRef.current = true;
-                            navigation.goBack();
+                            removeThisPage(navigation);
                           } catch (err) {
                             Alert.alert('Error', err instanceof Error ? err.message : 'Failed to delete note.');
                           }

@@ -104,7 +104,7 @@ const MorePanel = forwardRef<MorePanelHandle, MorePanelProps>(function MorePanel
     const action = tile.action;
     switch (action.type) {
       case 'more-screen':
-        goToMoreScreen(action.screen, action.params);
+        goToMoreScreen(action.screen, typeof action.params === 'function' ? action.params() : action.params);
         break;
       case 'tab':
         sheetRef.current?.dismiss();

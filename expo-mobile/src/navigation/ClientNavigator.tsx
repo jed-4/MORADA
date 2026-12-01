@@ -11,6 +11,8 @@ import { usePolling } from '../lib/usePolling';
 import { apiFetch } from '../services/api';
 import { setAppBadgeCount } from '../services/pushNotifications';
 import { navigateClientFromPush } from './navigationRef';
+import { clearHandledResponse, takeLaunchResponse, takeLaunchUrl } from './launchIntents';
+import { screenIds } from './screenIds';
 import { PORTAL_KEYS } from '../lib/clientPortal';
 import { useTheme, fontSize, fontWeight, fonts } from '../theme';
 import { TabBar } from '../components/kit';
@@ -150,14 +152,18 @@ function useClientNotifications() {
     });
     const responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
       navigateClientFromPush(response?.notification?.request?.content?.data as any);
+      clearHandledResponse();
       syncBadge().catch(() => {});
     });
     // Cold start: the app was opened by tapping a notification.
-    Notifications.getLastNotificationResponseAsync().then((response) => {
-      if (response && !cancelled) {
-        setTimeout(() => navigateClientFromPush(response.notification?.request?.content?.data as any), 400);
-      }
+    takeLaunchResponse().then((response) => {
+      if (!response || cancelled) return;
+      clearHandledResponse();
+      setTimeout(() => navigateClientFromPush(response.notification?.request?.content?.data as any), 400);
     });
+    // Builder links do nothing here; don't leave this launch's for the next
+    // person to sign in.
+    takeLaunchUrl();
     return () => {
       cancelled = true;
       receivedSub.remove();
@@ -174,10 +180,10 @@ export default function ClientNavigator() {
         <Stack.Screen name="ClientRoot" component={ClientRoot} />
         <Stack.Screen name="ClientAccount" component={ClientAccountScreen} />
         <Stack.Screen name="ClientUpdates" component={ClientUpdatesScreen} />
-        <Stack.Screen name="ClientSelectionDetail" component={ClientSelectionDetailScreen} />
-        <Stack.Screen name="ClientVariationDetail" component={ClientVariationDetailScreen} />
-        <Stack.Screen name="ClientInvoiceDetail" component={ClientInvoiceDetailScreen} />
-        <Stack.Screen name="ClientMessageThread" component={MessageThreadScreen as any} />
+        <Stack.Screen name="ClientSelectionDetail" getId={screenIds.ClientSelectionDetail} component={ClientSelectionDetailScreen} />
+        <Stack.Screen name="ClientVariationDetail" getId={screenIds.ClientVariationDetail} component={ClientVariationDetailScreen} />
+        <Stack.Screen name="ClientInvoiceDetail" getId={screenIds.ClientInvoiceDetail} component={ClientInvoiceDetailScreen} />
+        <Stack.Screen name="ClientMessageThread" getId={screenIds.MessageThread} component={MessageThreadScreen as any} />
       </Stack.Navigator>
     </ClientProjectProvider>
   );

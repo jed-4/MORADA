@@ -58,6 +58,35 @@ check('params of pages themselves are kept', () => {
   assert.deepEqual(projectsOf(out).state.routes[1].params, { projectId: 'p' });
 });
 
+const tabs = (more: any) => ({ index: 0, routes: [{ name: 'Main', state: { index: 1, routes: [{ name: 'Workspace' }, { name: 'More', ...more }] } }] });
+const moreOf = (s: any) => s.routes[0].state.routes[1];
+
+check('the share modal and a second copy of the app are dropped, keeping the one in front', () => {
+  const out: any = cleanRestoredState({ index: 2, routes: [{ name: 'Main', key: 'a' }, { name: 'ShareTarget' }, { name: 'Main', key: 'b' }] });
+  assert.deepEqual(out, { index: 0, routes: [{ name: 'Main', key: 'b' }] });
+});
+
+check('closed on the share modal: reopens on the app behind it', () => {
+  const out: any = cleanRestoredState({ index: 1, routes: [{ name: 'Main', key: 'a' }, { name: 'ShareTarget' }] });
+  assert.deepEqual(out, { index: 0, routes: [{ name: 'Main', key: 'a' }] });
+});
+
+check('only the share modal saved: the app opens fresh', () => {
+  assert.deepEqual(cleanRestoredState({ index: 0, routes: [{ name: 'ShareTarget' }] }), { index: 0, routes: [{ name: 'Main' }] });
+});
+
+check('More reopens on its front page only', () => {
+  const out = cleanRestoredState(tabs({ state: { index: 2, routes: [{ name: 'Timesheets' }, { name: 'Tasks' }, { name: 'Notes', params: { x: 1 } }] } }));
+  assert.deepEqual(moreOf(out).state, { index: 0, routes: [{ name: 'Notes', params: { x: 1 } }] });
+});
+
+check('More > Diary entry does not open the form again at launch', () => {
+  const live = cleanRestoredState(tabs({ state: { index: 0, routes: [{ name: 'SiteDiaryList', params: { openCreate: 5 } }] } }));
+  assert.equal(moreOf(live).state.routes[0].params, undefined);
+  const unshown = cleanRestoredState(tabs({ params: { screen: 'SiteDiaryList', params: { openCreate: 5 } } }));
+  assert.deepEqual(moreOf(unshown).params, { screen: 'SiteDiaryList', params: undefined });
+});
+
 check('an empty or missing state passes through', () => {
   assert.equal(cleanRestoredState(undefined), undefined);
 });

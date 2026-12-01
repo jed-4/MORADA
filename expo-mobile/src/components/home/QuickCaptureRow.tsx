@@ -12,6 +12,7 @@ import { useLayout } from '../../lib/useLayout';
 import { usePersistedState } from '../../lib/usePersistedState';
 import { usePermission } from '../../lib/usePermission';
 import { haptic } from '../../lib/haptics';
+import { useAppLockedNow } from '../../lib/appLock';
 
 // "Quick capture" on the home screen: big one-tap buttons for the things a
 // crew grabs their phone for on site.
@@ -134,17 +135,27 @@ export function QuickCaptureRow({
   // navigation/deepLinkRouting.ts) lands here with { quickCapture: 'diary',
   // quickCaptureAt }: run the same Photo-to-diary flow as the button. A
   // request older than a minute is a restored param from a relaunch — ignored.
+  // Behind the Face ID cover it waits for the unlock (the camera would open on
+  // top of it); the minute still counts from the tap.
   const route = useRoute<any>();
   const captureAt: number | undefined = route.params?.quickCapture === 'diary' ? route.params?.quickCaptureAt : undefined;
   const handledCaptureAt = useRef<number | null>(null);
+  const locked = useAppLockedNow();
   useEffect(() => {
-    if (!captureAt || !canDiary || handledCaptureAt.current === captureAt) return;
-    handledCaptureAt.current = captureAt;
-    if (Date.now() - captureAt > 60_000) return;
-    // Let the home screen settle before the camera / project picker opens.
-    setTimeout(() => start('diary'), 500);
+    if (!captureAt || !canDiary || locked || handledCaptureAt.current === captureAt) return;
+    if (Date.now() - captureAt > 60_000) {
+      handledCaptureAt.current = captureAt;
+      return;
+    }
+    // Let the home screen settle before the camera / project picker opens. If
+    // the cover goes up meanwhile this is dropped, and runs after the unlock.
+    const timer = setTimeout(() => {
+      handledCaptureAt.current = captureAt;
+      start('diary');
+    }, 500);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [captureAt, canDiary]);
+  }, [captureAt, canDiary, locked]);
 
   const buttons: Array<{ key: string; icon: LucideIcon; label: string; a11y: string; onPress: () => void }> = [
     ...(canDiary ? [{ key: 'diary', icon: Camera, label: 'Photo', a11y: 'Photo to diary', onPress: () => start('diary') }] : []),

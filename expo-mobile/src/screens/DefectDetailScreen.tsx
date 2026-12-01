@@ -28,6 +28,7 @@ import {
 import { haptic } from '../lib/haptics';
 import { usePermission } from '../lib/usePermission';
 import { useReturnToTwoPane } from '../lib/twoPane';
+import { removeThisPage } from '../navigation/back';
 import { useTwoPaneDetail } from '../components/ui/TwoPane';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { Skeleton } from '../components/ui/Skeleton';
@@ -458,11 +459,21 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
 
   if (loading && !defect) {
     return (
-      <View style={[styles.screen, styles.loading, { backgroundColor: k.bg, paddingTop: topPad + space.screenBottom }]}>
-        <Skeleton width="40%" height={14} />
-        <Skeleton width="80%" height={22} />
-        <Skeleton height={200} borderRadius={16} />
-        <Skeleton height={120} borderRadius={16} />
+      <View style={[styles.screen, { backgroundColor: k.bg }]}>
+        {/* A slow load (no signal) must not be a dead end. */}
+        {!embedded ? (
+          <CornerSafe style={[styles.topBar, { paddingTop: topPad }]}>
+            <Pressable onPress={goBack} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel="Back">
+              <ChevronLeft size={metrics.pageHeader.back} color={k.accent} strokeWidth={metrics.iconStroke} />
+            </Pressable>
+          </CornerSafe>
+        ) : null}
+        <View style={[styles.loading, { paddingTop: embedded ? topPad + space.screenBottom : space.screenBottom }]}>
+          <Skeleton width="40%" height={14} />
+          <Skeleton width="80%" height={22} />
+          <Skeleton height={200} borderRadius={16} />
+          <Skeleton height={120} borderRadius={16} />
+        </View>
       </View>
     );
   }
@@ -705,7 +716,8 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
           setEditing(false);
           onChanged?.(null);
           toast.success(`${defectRef(defect)} deleted`);
-          if (!embedded) goBack();
+          // The defect is gone: close this page, not whatever is in front by now.
+          if (!embedded) (navigation.canGoBack() ? removeThisPage(navigation) : goBack());
         }}
       />
 
