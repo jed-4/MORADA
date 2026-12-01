@@ -429,6 +429,7 @@ export default function DashboardScreen({ navigation }: Props) {
       tabNav.navigate('Messages', {
         screen: 'MessageThread',
         params: { channelId, channelName },
+        initial: false,
       });
     } else {
       tabNav.navigate('Messages');
@@ -773,6 +774,7 @@ export default function DashboardScreen({ navigation }: Props) {
                       onPress={() => tabNav.navigate('Projects', {
                         screen: 'ProjectDetail',
                         params: { projectId: p.id, projectName: p.name },
+                        initial: false,
                       })}
                     />
                   ))}

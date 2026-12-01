@@ -22,6 +22,7 @@ import type { RouteProp } from '@react-navigation/native';
 import { metrics, radii, size, space, type, useColors } from '../theme';
 import { EmptyState, SaveActionBar, SheetHeader } from '../components/kit';
 import { haptic } from '../lib/haptics';
+import { leaveToList } from '../navigation/back';
 import { useDirtyGuard, confirmDiscard } from '../lib/useDirtyGuard';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
 import { usePersistedState } from '../lib/usePersistedState';
@@ -200,7 +201,7 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
   // Done saves first, then leaves on the next render — once the guard below
   // has been switched off (it reads `leaving` at render, not a ref).
   useEffect(() => {
-    if (leaving) navigation.goBack();
+    if (leaving) leaveToList(navigation, 'ProjectsList');
   }, [leaving, navigation]);
   usePreventRemove(dirty.isDirty && !leaving, ({ data }) => {
     confirmDiscard(
@@ -298,7 +299,7 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
       <SheetHeader
         title="New defect"
         project={project}
-        onCancel={() => navigation.goBack()}
+        onCancel={() => leaveToList(navigation, 'ProjectsList')}
         onDone={finish}
         doneDisabled={saving}
       />

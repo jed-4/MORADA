@@ -109,7 +109,7 @@ export default function ProjectsScreen({ navigation, route }: Props) {
   const insets = useSafeAreaInsets();
   const c = useColors();
   // Phone: a tap pushes the project. Duo unfolded: it opens on the right.
-  const { selectedId, open, isWide, paneProps } = useTwoPaneSelection({
+  const { selectedId, open, close, isWide, paneProps } = useTwoPaneSelection({
     navigation,
     route,
     detailRoute: 'ProjectDetail',
@@ -120,6 +120,12 @@ export default function ProjectsScreen({ navigation, route }: Props) {
       return { projectId: id, projectName: p?.name, progress: p?.progress ?? null };
     },
   });
+
+  // The Projects button shows the full list, so close the job open beside it.
+  useEffect(
+    () => navigation.getParent()?.addListener('tabPress' as never, close as never),
+    [navigation, close],
+  );
 
   const fetchProjects = useCallback(async () => {
     try {

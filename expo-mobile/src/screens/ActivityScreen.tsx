@@ -91,7 +91,7 @@ export default function ActivityScreen({ navigation }: { navigation: NativeStack
   const openProject = (projectId: string) => {
     haptic.light();
     const tabNav = navigation.getParent<NativeStackNavigationProp<any>>() ?? navigation;
-    tabNav.navigate('Projects', { screen: 'ProjectDetail', params: { projectId, projectName: names[projectId]?.name } });
+    tabNav.navigate('Projects', { screen: 'ProjectDetail', params: { projectId, projectName: names[projectId]?.name }, initial: false });
   };
 
   return (

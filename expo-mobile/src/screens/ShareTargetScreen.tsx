@@ -128,7 +128,7 @@ export default function ShareTargetScreen({ navigation, route }: Props) {
     }
     // Main is below this modal in the root stack, so navigating to it closes
     // the modal and opens the screen in the Projects tab.
-    navigation.navigate('Main', { screen: 'Projects', params: { screen, params } });
+    navigation.navigate('Main', { screen: 'Projects', params: { screen, params, initial: false } });
   };
 
   const destinations: Array<{

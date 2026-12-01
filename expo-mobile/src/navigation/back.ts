@@ -31,6 +31,20 @@ export function goBackOrHome(navigation: Nav) {
 }
 
 /**
+ * Leave a form that has finished. Normally goBack(); but when the form is its
+ * stack's only page, goBack() would switch TABS and leave the finished form
+ * sitting there — swap it for the stack's own list instead.
+ */
+export function leaveToList(navigation: Nav, listRoute: string) {
+  const state = navigation.getState?.();
+  if (state?.type === 'stack' && state.routes.length <= 1) {
+    navigation.replace(listRoute);
+    return;
+  }
+  navigation.goBack();
+}
+
+/**
  * True when this screen sits in a stack (so it should offer a back control),
  * false when it is mounted directly as a tab (the Calendar tab, which is the
  * same component as More > My Calendar).

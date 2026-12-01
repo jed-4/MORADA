@@ -70,7 +70,9 @@ export function QuickCaptureRow({
 
   const tabNav = navigation.getParent<NativeStackNavigationProp<any>>() ?? navigation;
   const openInProjects = useCallback(
-    (screen: string, params: Record<string, unknown>) => tabNav.navigate('Projects', { screen, params }),
+    // initial: false keeps the projects list underneath, so there is always
+    // somewhere to go back to (without it the form was the tab's only page).
+    (screen: string, params: Record<string, unknown>) => tabNav.navigate('Projects', { screen, params, initial: false }),
     [tabNav],
   );
 

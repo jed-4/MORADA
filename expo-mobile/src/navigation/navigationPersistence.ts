@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import type { NavigationState } from '@react-navigation/native';
+import { cleanRestoredState } from './restoredState';
 
 /**
  * "Remember where you were": the app reopens on the same tab, project and
@@ -12,6 +13,7 @@ import type { NavigationState } from '@react-navigation/native';
  * - Keyed by app version: a new build may rename screens, and restoring a
  *   route that no longer exists would break navigation.
  * - Forgotten after MAX_AGE_MS so a phone picked up next week starts fresh.
+ * - Repaired first (restoredState.ts), so a saved state can never trap you.
  * - A push-notification tap still wins: it navigates after launch.
  */
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -37,7 +39,7 @@ export function useRestoredNavigationState(userId: string | undefined, authLoadi
       .then((raw) => {
         if (cancelled || !raw) return;
         const saved = JSON.parse(raw) as { savedAt: number; state: NavigationState };
-        if (saved?.state && Date.now() - saved.savedAt < MAX_AGE_MS) setInitialState(saved.state);
+        if (saved?.state && Date.now() - saved.savedAt < MAX_AGE_MS) setInitialState(cleanRestoredState(saved.state));
       })
       .catch(() => {})
       .finally(() => {

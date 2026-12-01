@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { NavigationContainer, StackActions } from '@react-navigation/native';
+import { CommonActions, NavigationContainer, StackActions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,6 +22,7 @@ import OfflineFrame from '../components/ui/OfflineBanner';
 import { navigationIntegration } from '../lib/sentry';
 import { useOrientationPolicy } from '../lib/orientation';
 import { useRestoredNavigationState } from './navigationPersistence';
+import { TAB_ROOTS } from './restoredState';
 import { useShareIntentRouting } from './useShareIntentRouting';
 import type { NavigationState } from '@react-navigation/native';
 import { navigateFromDeepLink } from './deepLinks';
@@ -122,6 +123,34 @@ const popToTopOnRepress = ({ navigation, route }: any) => ({
     if (navigation.isFocused() && nestedState?.key && (nestedState.index ?? 0) > 0) {
       navigation.dispatch({ ...StackActions.popToTop(), target: nestedState.key });
     }
+  },
+});
+
+/**
+ * The Projects button always goes to the projects list (Jed, Dec 1), from
+ * wherever you are: deep in a job, or coming back from another tab. Unsaved
+ * forms still ask first (usePreventRemove sees these actions). On the unfolded
+ * Duo, ProjectsScreen also listens and closes the open job.
+ */
+const projectsTabPress = ({ navigation, route }: any) => ({
+  tabPress: (e: any) => {
+    const tab = navigation.getState().routes.find((r: any) => r.key === route.key);
+    const nested = tab?.state as { key?: string; index?: number; routes: { name: string }[] } | undefined;
+    const root = TAB_ROOTS.Projects;
+    if (!nested?.key) {
+      // No live stack to pop: never opened, restored at launch but not shown
+      // yet, or still on the single page it was opened with.
+      e.preventDefault();
+      navigation.navigate('Projects', { state: { index: 0, routes: [{ name: root }] } });
+      return;
+    }
+    if (nested.routes[nested.index ?? nested.routes.length - 1]?.name === root) return;
+    // popToTop, not popTo: popTo looks for the sending screen inside the
+    // target stack, and this listener's screen is the tab itself.
+    const toList = nested.routes[0]?.name === root
+      ? StackActions.popToTop()
+      : CommonActions.reset({ index: 0, routes: [{ name: root }] });
+    navigation.dispatch({ ...toList, target: nested.key });
   },
 });
 
@@ -399,7 +428,7 @@ function MainTabs() {
         <Tab.Screen
           name="Projects"
           component={ProjectsStack}
-          listeners={popToTopOnRepress}
+          listeners={projectsTabPress}
         />
         <Tab.Screen
           name="Messages"

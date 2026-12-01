@@ -190,9 +190,19 @@ export default function ChecklistsScreen({ navigation, route }: Props) {
   // open checklist first instead of leaving Checklists. Android's hardware
   // back is caught by the BackHandler above before navigation sees it, so the
   // two never both fire.
-  usePreventRemove(!isWide && !!expandedId, () => {
+  // The Projects button means "take me to the list", so that one closes the
+  // checklist and then carries on.
+  const leaveWithRef = useRef<any>(null);
+  usePreventRemove(!isWide && !!expandedId, ({ data }) => {
+    if (data.action.type === 'POP_TO' || data.action.type === 'POP_TO_TOP' || data.action.type === 'RESET') leaveWithRef.current = data.action;
     setExpandedId(null);
   });
+  useEffect(() => {
+    if (expandedId || !leaveWithRef.current) return;
+    const action = leaveWithRef.current;
+    leaveWithRef.current = null;
+    navigation.dispatch(action);
+  }, [expandedId, navigation]);
 
   const theme = useTheme();
 const colors = {
