@@ -7,7 +7,8 @@ import express from "express";
 import { createServer, type Server } from "http";
 import * as Sentry from "@sentry/node";
 import { sentryEnabled } from "./instrument";
-import { storage, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
+import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
+import { summariseEstimates } from "./lib/estimateSummaries";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
 import {
@@ -3987,12 +3988,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tasks = tasks.filter((task: any) => canSeeTask(user, task));
 
         if (!isAdmin) {
-          const userAccess = await storage.getUserProjectAccess(userId);
+          const [userAccess, ownedProjects] = await Promise.all([
+            storage.getUserProjectAccess(userId),
+            storage.getProjects(userId),
+          ]);
           const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-          const allProjects = await storage.getProjects();
-          const ownedProjectIds = new Set(
-            allProjects.filter(p => p.ownerId === userId).map(p => p.id)
-          );
+          const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
           tasks = tasks.filter((task: any) => {
             // Legacy format: filter by projectId field
             if (task.projectId) {
@@ -4054,12 +4055,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let projectNameMap = new Map<string, string>();
       if (projectIds.length > 0) {
-        const allProjects = await storage.getProjects();
-        projectNameMap = new Map(
-          allProjects
-            .filter((p: any) => projectIds.includes(p.id))
-            .map((p: any) => [p.id, p.name as string]),
-        );
+        const named = await db.select({ id: projectsTable.id, name: projectsTable.name })
+          .from(projectsTable)
+          .where(and(eq(projectsTable.isActive, true), inArray(projectsTable.id, projectIds)));
+        projectNameMap = new Map(named.map((p) => [p.id, p.name]));
       }
 
       const enriched = tasks.map((t: any) => {
@@ -7991,6 +7990,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Totals for a whole list of estimates, by estimate id: two reads however many
+  // estimates there are. The list used to ask for /:id/summary once per row.
+  // Must stay above /api/estimates/:id.
+  app.get("/api/estimates/summaries", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      const projectId = req.query.projectId as string | undefined;
+      if (projectId && !(await enforceProjectCompany(req, res, projectId))) return;
+      const scope = and(
+        eq(projectsTable.companyId, companyId),
+        projectId ? eq(schema.estimates.projectId, projectId) : undefined,
+      );
+      const [estimates, lines] = await Promise.all([
+        db.select({
+          id: schema.estimates.id,
+          projectMarkupPercent: schema.estimates.projectMarkupPercent,
+          taxRate: schema.estimates.taxRate,
+        })
+          .from(schema.estimates)
+          .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+          .where(scope),
+        db.select({ estimateId: schema.estimateItems.estimateId, ...estimatePricingColumns })
+          .from(schema.estimateItems)
+          .innerJoin(schema.estimates, eq(schema.estimateItems.estimateId, schema.estimates.id))
+          .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+          .where(scope)
+          .orderBy(schema.estimateItems.order),
+      ]);
+      res.json(summariseEstimates({ estimates, lines }));
+    } catch (error) {
+      console.error("Failed to calculate estimate summaries:", error);
+      res.status(500).json({ error: "Failed to calculate estimate summaries" });
+    }
+  });
+
   // Cross-tenant ownership guards. Each loads a record by id and verifies it
   // belongs to the caller's company, returning the record (or true) when owned
   // and sending a 404 otherwise — 404 rather than 403 so the existence of
@@ -8072,10 +8109,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     req: any, res: any, estimateId: string, notFound = "Estimate not found",
   ): Promise<any | null> => {
     if (!estimateId) { res.status(404).json({ error: notFound }); return null; }
-    const estimate = await storage.getEstimate(estimateId);
-    if (!estimate) { res.status(404).json({ error: notFound }); return null; }
-    if (!(await enforceProjectCompany(req, res, (estimate as any).projectId, notFound))) return null;
-    return estimate;
+    // Estimate and its project's company in one read: this guards every
+    // estimate route, and two reads was a round trip on each of them. A failed
+    // read is a 404, as it is for storage.getEstimate.
+    const [row] = await db.select({ estimate: schema.estimates, companyId: projectsTable.companyId })
+      .from(schema.estimates)
+      .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+      .where(eq(schema.estimates.id, estimateId))
+      .limit(1)
+      .catch((error) => { console.error("Database error in getOwnedEstimate:", error); return []; });
+    const companyId = req.user?.companyId;
+    if (!row || !companyId || row.companyId !== companyId) {
+      res.status(404).json({ error: notFound }); return null;
+    }
+    return row.estimate;
   };
 
   const getOwnedEstimateItem = async (
@@ -39936,20 +39983,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
                       user.roleName?.toLowerCase()?.includes('general manager');
       
       if (!isAdmin) {
-        const userAccess = await storage.getUserProjectAccess(String(user.id));
+        const [userAccess, ownedProjects] = await Promise.all([
+          storage.getUserProjectAccess(String(user.id)),
+          storage.getProjects(String(user.id)),
+        ]);
         const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-        const allProjects = await storage.getProjects();
-        const ownedProjectIds = new Set(
-          allProjects.filter(p => p.ownerId === String(user.id)).map(p => p.id)
-        );
+        const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
         items = items.filter((item: any) =>
           accessibleProjectIds.has(item.projectId) || ownedProjectIds.has(item.projectId)
         );
       }
-      
+
       res.json(items);
     } catch (error: any) {
-      res.status(500).json({ 
+      res.status(500).json({
         error: "Failed to fetch all schedule items",
         details: error.message 
       });
