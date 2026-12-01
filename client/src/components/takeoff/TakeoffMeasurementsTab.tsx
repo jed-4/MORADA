@@ -23,6 +23,7 @@ import type { TakeoffMeasurement, TakeoffCategory, TakeoffPlan } from "@shared/s
 import TakeoffColorPicker from "./TakeoffColorPicker";
 import { SaveTemplateModal, LoadTemplateModal } from "./TakeoffTemplatesModal";
 import { unitForType } from "./useTakeoffGeometry";
+import { takeoffTypeLabel } from "@shared/takeoffTypes";
 
 /** The unit a row shows: its own if it fits what the item measures, else the honest one. */
 const shownUnit = (m: TakeoffMeasurement) =>
@@ -291,7 +292,7 @@ function SortableTabRow({
         )}
         <div className="text-xs text-muted-foreground truncate">{planName}</div>
       </div>
-      <Badge variant="outline" className="text-xs">{m.measurementType}</Badge>
+      <Badge variant="outline" className="text-xs whitespace-nowrap">{takeoffTypeLabel(m.measurementType)}</Badge>
       <div className="flex items-center gap-1">
         <span className="text-[10px] text-muted-foreground">×</span>
         {/* A multiplier is fractional by nature (×1.5, ×0.75) — the one thing

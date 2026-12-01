@@ -8,7 +8,11 @@
  * Run: npx tsx client/src/components/takeoff/__tests__/takeoff-type-unit.test.ts
  */
 import assert from "node:assert/strict";
-import { polygonSelfIntersects, unitFitsType, unitForType } from "../useTakeoffGeometry";
+import {
+  computeQuantity, polygonSelfIntersects, totalQuantity, unitFitsType, unitForType,
+} from "../useTakeoffGeometry";
+import { resolveTakeoffType, takeoffMarksSurvive, withTakeoffType } from "../../../../../shared/takeoffTypes";
+import { readTakeoffTemplates } from "../../../../../shared/takeoffTemplates";
 
 let passed = 0;
 let failed = 0;
@@ -36,6 +40,46 @@ test("a linear item without a height is lm, not m²", () => {
 test("a linear item WITH a height is m², whatever it was labelled", () => {
   assert.equal(unitForType("linear", "lm", 2400), "m²");
   assert.equal(unitFitsType("linear", "m²", 2400), true);
+});
+
+test("a vertical wall is its run × its height, always in m²", () => {
+  const marks = [
+    { pageId: "a", points: [], qty: 5 },
+    { pageId: "b", points: [], qty: 3.5 },
+  ];
+  assert.equal(totalQuantity(marks, "wall", 2400), 20.4);
+  assert.equal(totalQuantity(marks, "wall", null), 0); // no height, no figure
+  assert.equal(unitForType("wall", "lm", 2400), "m²");
+  assert.equal(unitForType("wall", "m²", null), "m²");
+});
+
+test("a wall's own marks are measured as lengths", () => {
+  const page = { isScaled: true, scaleRatio: 100 } as any;
+  const line = [{ x: 0, y: 0 }, { x: 0.5, y: 0 }];
+  assert.deepEqual(
+    computeQuantity([line], "wall", page, 1000, 700, 420),
+    computeQuantity([line], "linear", page, 1000, 700, 420),
+  );
+});
+
+test("a linear item with a height from before walls reads as a wall", () => {
+  assert.equal(resolveTakeoffType("linear", 2700), "wall");
+  assert.equal(resolveTakeoffType("linear", null), "linear");
+  assert.equal(resolveTakeoffType("area", 2700), "area");
+  const old = { measurementType: "linear", heightMm: 2700, quantity: 27 };
+  assert.deepEqual(withTakeoffType(old), { ...old, measurementType: "wall" });
+  // ...with the same quantity as it had.
+  const marks = [{ pageId: "a", points: [], qty: 10 }];
+  assert.equal(totalQuantity(marks, "linear", 2700), totalQuantity(marks, "wall", 2700));
+  const [t] = readTakeoffTemplates([{ id: "1", name: "T", items: [old, null, { measurementType: "linear" }] }]);
+  assert.deepEqual(t.items.map((i: any) => i?.measurementType), ["wall", undefined, "linear"]);
+});
+
+test("linear and wall swap without losing marks; area does not", () => {
+  assert.equal(takeoffMarksSurvive("linear", "wall"), true);
+  assert.equal(takeoffMarksSurvive("wall", "linear"), true);
+  assert.equal(takeoffMarksSurvive("area", "wall"), false);
+  assert.equal(takeoffMarksSurvive("count", "count"), true);
 });
 
 test("manual items keep any unit, including none", () => {

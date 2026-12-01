@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withTakeoffType } from "./takeoffTypes";
 
 /**
  * Company-wide take-off templates.
@@ -21,7 +22,7 @@ export const takeoffTemplateItemSchema = z.object({
   categoryName: z.string().nullable().optional(),
   multiplier: z.number(),
   wastePercent: z.number(),
-  /** Wall height in mm for a linear item measured as a run; null for a plain run. */
+  /** Height in mm of a vertical wall; null when it is set on each job. */
   heightMm: z.number().nullable().optional(),
   /**
    * How the item is DRAWN. Optional because templates saved before #307 carry
@@ -77,7 +78,9 @@ export function readTakeoffTemplates(stored: unknown): TakeoffTemplate[] {
     return [{
       id,
       name,
-      items: Array.isArray(items) ? (items as TakeoffTemplateItem[]) : [],
+      items: Array.isArray(items)
+        ? (items as TakeoffTemplateItem[]).map((i) => (i && typeof i === "object" ? withTakeoffType(i) : i))
+        : [],
     }];
   });
 }

@@ -642,7 +642,9 @@ export const notes: any = pgTable("notes", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  companyTypeIdx: index("notes_company_id_type_idx").on(t.companyId, t.type),
+}));
 
 export const insertNoteSchema = createInsertSchema(notes).omit({
   id: true,
@@ -1194,7 +1196,9 @@ export const estimates = pgTable("estimates", {
   contractedById: varchar("contracted_by_id").references(() => users.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectIdx: index("estimates_project_id_idx").on(t.projectId),
+}));
 
 export const insertEstimateSchema = createInsertSchema(estimates).omit({
   id: true,
@@ -1280,7 +1284,13 @@ export const estimateItems = pgTable("estimate_items", {
   order: integer("order").notNull().default(0), // For sorting within groups
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_items_estimate_id_idx").on(t.estimateId),
+  parentItemIdx: index("estimate_items_parent_item_id_idx").on(t.parentItemId),
+  groupIdx: index("estimate_items_group_id_idx").on(t.groupId),
+  costCategoryIdx: index("estimate_items_cost_category_id_idx").on(t.costCategoryId),
+  assemblyIdx: index("estimate_items_assembly_id_idx").on(t.assemblyId),
+}));
 
 export const insertEstimateItemSchema = createInsertSchema(estimateItems).omit({
   id: true,
@@ -1331,7 +1341,9 @@ export const estimateGroups = pgTable("estimate_groups", {
   status: text("status").notNull().default("not_started"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_groups_estimate_id_idx").on(t.estimateId),
+}));
 
 export const ESTIMATE_GROUP_STATUSES = ["not_started", "in_progress", "complete"] as const;
 export type EstimateGroupStatus = typeof ESTIMATE_GROUP_STATUSES[number];
@@ -4535,7 +4547,9 @@ export const schedules = pgTable("schedules", {
   editSnapshot: json("edit_snapshot"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectIdx: index("schedules_project_id_idx").on(t.projectId),
+}));
 
 export const insertScheduleSchema = createInsertSchema(schedules).omit({
   id: true,
@@ -4666,7 +4680,10 @@ export const scheduleItems = pgTable("schedule_items", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  scheduleIdx: index("schedule_items_schedule_id_idx").on(t.scheduleId),
+  parentItemIdx: index("schedule_items_parent_item_id_idx").on(t.parentItemId),
+}));
 
 export const insertScheduleItemSchema = createInsertSchema(scheduleItems).omit({
   id: true,
@@ -7016,6 +7033,7 @@ export const purchaseOrders = pgTable("purchase_orders", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
+  sourceEstimateIdx: index("purchase_orders_source_estimate_id_idx").on(table.sourceEstimateId),
   companyIdx: index("purchase_orders_company_idx").on(table.companyId),
   projectIdx: index("purchase_orders_project_idx").on(table.projectId),
   statusIdx: index("purchase_orders_status_idx").on(table.status),
@@ -7079,7 +7097,9 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  purchaseOrderIdx: index("purchase_order_items_purchase_order_id_idx").on(t.purchaseOrderId),
+}));
 
 export const insertPurchaseOrderItemSchema = createInsertSchema(purchaseOrderItems).omit({
   id: true,
@@ -8384,7 +8404,9 @@ export const estimateEnotes = pgTable("estimate_enotes", {
   revisitReason: text("revisit_reason"),
   isCustom: boolean("is_custom").notNull().default(false),
   status: text("status"),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_enotes_estimate_id_idx").on(t.estimateId),
+}));
 
 export const insertEstimateEnoteSchema = createInsertSchema(estimateEnotes).omit({ id: true });
 export type InsertEstimateEnote = z.infer<typeof insertEstimateEnoteSchema>;
@@ -9438,9 +9460,9 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
   geometry: json("geometry").notNull().default([]),
   quantity: doublePrecision("quantity").notNull().default(0),
   unit: text("unit").notNull().default("m²"),
-  // Wall height in MILLIMETRES for a linear item measured as a run (wall
-  // linings, tiles): length x height = m². Null means no height, so the item
-  // stays in lm. See migration 0087.
+  // Height in MILLIMETRES of a vertical wall ("wall"): length x height = m².
+  // Rows from before that type existed are "linear" with a height, and are
+  // read as walls (shared/takeoffTypes). See migration 0087.
   heightMm: doublePrecision("height_mm"),
   multiplier: doublePrecision("multiplier").notNull().default(1),
   wastePercent: doublePrecision("waste_percent").notNull().default(0),
