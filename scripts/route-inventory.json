@@ -694,6 +694,7 @@
     "server/routes.ts GET /api/variations/:id/client-document",
     "server/routes.ts GET /api/variations/:id/client-view",
     "server/routes.ts GET /api/variations/:id/items",
+    "server/routes.ts GET /api/variations/:id/portal-clients",
     "server/routes.ts GET /api/variations/:id/reminders",
     "server/routes.ts GET /api/variations/:id/sends",
     "server/routes.ts GET /api/variations/:id/sends/:sendId/pdf",

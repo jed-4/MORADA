@@ -41,8 +41,7 @@ import { google } from "googleapis";
 import { randomBytes, randomUUID } from "crypto";
 import { format, startOfISOWeek, startOfMonth, addDays, addMonths, subDays, subMonths, getISOWeek } from "date-fns";
 import { setupAuth, isAuthenticated, sessionMiddleware, ensureLegacySessionFields } from "./auth";
-import { buildClientVariationDocument } from "./clientVariationDocument";
-import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed } from "./siteBoard";
+import { buildClientVariationDocument } from "./clientVariationDocument";import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed } from "./siteBoard";
 import { resolveSiteSelectionFields } from "@shared/siteBoard";
 import {
   DefectError,
@@ -351,7 +350,7 @@ import {
   projectClientVariation,
   projectClientVariationItems,
 } from "./clientProjections";
-import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY } from "@shared/clientPortalPermissions";
+import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY, PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { isFullyClaimedPercent, ClaimOverBillingError, findWorsenedOverClaims } from "@shared/invoiceClaims";
 import { PENDING_VARIATION_STATUSES, isApprovedVariationStatus, frozenContractTotalFrom } from "@shared/projectMetrics";
 import { matchSupplier } from "@shared/supplierMatcher";
@@ -22986,6 +22985,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     entityId: string;
     /** Never notify the person who just acted. */
     exceptUserId?: string | null;
+    /** Narrow it further, e.g. to the clients whose role shows this section. */
+    onlyUserIds?: string[];
   }): Promise<void> => {
     try {
       if (!input.companyId) return;
@@ -22994,6 +22995,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       for (const client of clients) {
         if (!client.id || client.id === input.exceptUserId) continue;
+        if (input.onlyUserIds && !input.onlyUserIds.includes(client.id)) continue;
         if ((client as any).isActive === false) continue;
         // Only clients actually granted this project — a company can have
         // several clients, one per job.
@@ -27016,6 +27018,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
   };
 
+  /** Record that the client opened a variation, by the emailed link or signed in
+   *  to the portal. Fire-and-forget: a tracking write must never fail the page
+   *  load. isSeen keeps the builder's list column honest. */
+  const recordVariationClientView = (variation: any, latestSend: any) => {
+    if (!variation.portalViewedAt) {
+      storage
+        .updateVariation(variation.id, { portalViewedAt: new Date(), isSeen: true } as any)
+        .catch((err) => console.error("[portal] failed to record variation view:", err));
+    }
+    if (latestSend) {
+      const now = new Date();
+      db.update(schema.variationSends)
+        .set({
+          firstViewedAt: latestSend.firstViewedAt ?? now,
+          lastViewedAt: now,
+          viewCount: (latestSend.viewCount ?? 0) + 1,
+        })
+        .where(eq(schema.variationSends.id, latestSend.id))
+        .catch((err: unknown) => console.error("[portal] failed to record send view:", err));
+    }
+  };
+
+  /** The clients who will see this project's variations when they sign in, by
+   *  the same rules clientAccessGate enforces. */
+  const variationPortalClients = async (projectId: string, companyId: string) => {
+    const clients = await storage.getUsersByCompanyWithRoles(companyId, "client" as any);
+    const checked = await Promise.all(clients.map(async (client) => {
+      const access = await storage.getUserProjectAccess(client.id);
+      if (!access.some((a) => a.projectId === projectId)) return null;
+      const [canView, canSign] = await Promise.all([
+        storage.checkUserPermission(client.id, PORTAL_KEYS.variations, "view"),
+        storage.checkUserPermission(client.id, PORTAL_KEYS.variations, "approve"),
+      ]);
+      return canView ? { id: client.id, name: clientDisplayName(client), canSign } : null;
+    }));
+    return checked.filter((c): c is NonNullable<typeof c> => c !== null);
+  };
+
+  app.get("/api/variations/:id/portal-clients", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(400).json({ error: "No company context" });
+      res.json(await variationPortalClients(variation.projectId, companyId));
+    } catch (error) {
+      console.error("Error listing portal clients:", error);
+      res.status(500).json({ error: "Failed to load the project's clients" });
+    }
+  });
+
   /** The client's own view of a variation, opened from the link they were
    *  emailed. */
   app.get("/api/portal/variation/:token", async (req, res) => {
@@ -27050,24 +27103,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // even when the rest is frozen.
       payload.variation = { ...payload.variation, ...projectPortalVariation(variation) };
 
-      // Record the view. Fire-and-forget: a tracking write must never fail the
-      // page load. isSeen keeps the builder's list column honest.
-      if (!(variation as any).portalViewedAt) {
-        storage
-          .updateVariation(variation.id, { portalViewedAt: new Date(), isSeen: true } as any)
-          .catch((err) => console.error("[portal] failed to record variation view:", err));
-      }
-      if (latestSend) {
-        const now = new Date();
-        db.update(variationSends)
-          .set({
-            firstViewedAt: (latestSend as any).firstViewedAt ?? now,
-            lastViewedAt: now,
-            viewCount: ((latestSend as any).viewCount ?? 0) + 1,
-          })
-          .where(eq(variationSends.id, (latestSend as any).id))
-          .catch((err: unknown) => console.error("[portal] failed to record send view:", err));
-      }
+      recordVariationClientView(variation, latestSend);
 
       res.json(payload);
     } catch (error) {
@@ -27360,7 +27396,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await clientOwnsProject(variation.projectId, client.companyId))) {
         return res.status(404).json({ error: "Variation not found" });
       }
-      const payload = await buildVariationPortalPayload(variation);
+      const [payload, [latestSend]] = await Promise.all([
+        buildVariationPortalPayload(variation),
+        db.select().from(schema.variationSends)
+          .where(eq(schema.variationSends.variationId, variation.id))
+          .orderBy(desc(schema.variationSends.sentAt))
+          .limit(1),
+      ]);
+      recordVariationClientView(variation, latestSend);
       // `document` is for the phone app, which can't run the web's document
       // model itself — the same model, over the same client-safe payload.
       res.json({ ...payload, document: buildClientVariationDocument(payload) });
@@ -27585,12 +27628,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         pdfBase64?: string;
         pdfFilename?: string;
       };
+      // Goes out for approval in the client portal, with nothing emailed.
+      const portalOnly = req.body?.portalOnly === true;
 
-      if (!to || !subject || !body) return res.status(400).json({ error: "to, subject, and body are required" });
+      if (portalOnly) {
+        // Asks for a decision, so there has to be one left to make.
+        if (!["draft", "action", "pending"].includes(variation.status) || (variation as any).clientSignedDate) {
+          return res.status(409).json({ error: "This variation has already been decided, so there is nothing for the client to approve." });
+        }
+      } else if (!to || !subject || !body) {
+        return res.status(400).json({ error: "to, subject, and body are required" });
+      }
 
-      // Ensure portal token exists
+      // Ensure portal token exists. Only the emailed link needs one: a client
+      // signed in to the portal is authorised by their session.
       let token = (variation as any).portalToken;
-      if (!token) {
+      if (!token && !portalOnly) {
         token = randomUUID();
         await storage.updateVariation(variation.id, { portalToken: token } as any);
         (variation as any).portalToken = token;
@@ -27629,9 +27682,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           variationId: variation.id,
           companyId,
           sentById: userId,
-          sentTo: [{ email: to }],
-          subject,
-          body,
+          // Nobody was emailed, so there is no address and nobody to chase.
+          sentTo: portalOnly ? [] : [{ email: to }],
+          subject: portalOnly ? null : subject,
+          body: portalOnly ? null : body,
           contentSnapshot: {
             version: VARIATION_SNAPSHOT_VERSION,
             capturedAt: new Date().toISOString(),
@@ -27640,6 +27694,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
           sentPdfPath,
         } as any)
         .returning();
+
+      if (portalOnly) {
+        // "pending" is what makes it visible in the portal (clientProjections).
+        await storage.updateVariation(variation.id, { portalSentAt: new Date(), status: "pending" } as any);
+        const clients = await variationPortalClients(variation.projectId, companyId).catch((err: any) => {
+          console.error("[variation-send] could not list portal clients:", err?.message);
+          return [];
+        });
+        // The bell in their portal, never an email.
+        await notifyProjectClients({
+          projectId: variation.projectId,
+          companyId,
+          type: "variation_sent_to_portal",
+          title: "A variation needs your approval",
+          message: [variation.variationNumber, variation.name].filter(Boolean).join(" — "),
+          link: `/projects/${variation.projectId}/variations/${variation.id}`,
+          entityType: "variation",
+          entityId: variation.id,
+          exceptUserId: userId,
+          onlyUserIds: clients.map((c) => c.id),
+        });
+        return res.json({
+          success: true,
+          status: "pending",
+          sendId: (sendRow as any)?.id ?? null,
+          archived: !!sentPdfPath,
+          emailed: false,
+        });
+      }
 
       const attachments = pdfBase64 ? [{
         filename: pdfFilename || `variation-${(variation as any).variationNumber || variation.id}.pdf`,
@@ -27813,7 +27896,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const template = await svc.getVariationReminderTemplate(req.params.templateId, companyId);
       if (!template) return res.status(404).json({ error: "Reminder not found" });
       const recipients = await svc.variationRecipients(variation.id);
-      if (recipients.length === 0) return res.status(409).json({ error: "This variation hasn't been sent to anyone yet." });
+      if (recipients.length === 0) return res.status(409).json({ error: (variation as any).portalSentAt
+        ? "This variation was last sent to the client portal without an email, so there's no address to send a reminder to."
+        : "This variation hasn't been sent to anyone yet." });
       const results = [];
       for (const recipient of recipients) {
         results.push(await svc.sendVariationReminder({ variation, template, recipient, companyId, force: true }));
