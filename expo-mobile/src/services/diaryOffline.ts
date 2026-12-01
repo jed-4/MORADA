@@ -24,10 +24,21 @@ export async function saveOfflineDiaryEntries(storageKey: string, entries: any[]
   }
 }
 
+// One change at a time: the queue removes sent entries while the screens save.
+let changing: Promise<unknown> = Promise.resolve();
+
+/** Change what is stored NOW, never a copy read earlier (a sent entry would come back). */
+export function changeOfflineDiaryEntries<T = any>(storageKey: string, change: (entries: T[]) => T[]): Promise<T[]> {
+  const run = changing.then(async () => {
+    const entries = await getOfflineDiaryEntries(storageKey);
+    const next = change(entries);
+    await saveOfflineDiaryEntries(storageKey, next);
+    return next;
+  });
+  changing = run.catch(() => {});
+  return run;
+}
+
 export async function removeOfflineDiaryEntry(storageKey: string, entryId: string): Promise<void> {
-  const entries = await getOfflineDiaryEntries(storageKey);
-  const remaining = entries.filter((e) => e?.id !== entryId);
-  if (remaining.length !== entries.length) {
-    await saveOfflineDiaryEntries(storageKey, remaining);
-  }
+  await changeOfflineDiaryEntries(storageKey, (entries) => entries.filter((e) => e?.id !== entryId));
 }

@@ -26,11 +26,14 @@ import { apiFetch, apiRequest, isPermanentError } from '../services/api';
 import { isOnline, addToQueue, getQueue, saveQueue, syncQueue, addSyncListener, serverIdOfSentEntry } from '../services/offlineQueue';
 import {
   getOfflineDiaryEntries,
-  saveOfflineDiaryEntries,
+  changeOfflineDiaryEntries,
   removeOfflineDiaryEntry,
   DIARY_PROJECT_OFFLINE_KEY,
 } from '../services/diaryOffline';
-import { localDayISOString } from '../lib/dates';
+import * as Crypto from 'expo-crypto';
+import { postDiaryEntry } from '../services/diarySend';
+import type { SaveRequest } from '../services/saveRequest';
+import { momentISO } from '../lib/dates';
 import { plural } from '../lib/format';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
@@ -219,6 +222,9 @@ function isAutoTitle(title: string, tplName?: string | null): boolean {
   return /\b\d{2}\/\d{2}$/.test(title.trim()) && (!tplName || title.includes(tplName));
 }
 
+/** Names an entry on this phone, and its create request on the server. */
+const newOfflineId = () => `_offline_${Crypto.randomUUID()}`;
+
 export default function SiteDiaryScreen({ navigation, route }: Props) {
   const { projectId, projectName, projectColor } = route.params as { projectId: string; projectName: string; projectColor?: string | null };
   const k = useColors();
@@ -252,7 +258,9 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
   const [activeTemplate, setActiveTemplate] = useState<SiteDiaryTemplate | null>(null);
 
   const [formTitle, setFormTitle] = useState('');
-  const [formDateTime, setFormDateTime] = useState(localDayISOString());
+  /** This entry's create request, once tried. */
+  const saveRequest = useRef<SaveRequest | null>(null);
+  const [formDateTime, setFormDateTime] = useState(momentISO());
   const [formFieldValues, setFormFieldValues] = useState<Record<string, any>>({});
   const [formOverallPhotos, setFormOverallPhotos] = useState<string[]>([]);
 
@@ -317,9 +325,8 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
     setOfflineEntries(await getOfflineDiaryEntries(offlineKey));
   }, [offlineKey]);
 
-  const saveOfflineEntries = useCallback(async (items: SiteDiaryEntry[]) => {
-    await saveOfflineDiaryEntries(offlineKey, items);
-    setOfflineEntries(items);
+  const saveOfflineEntries = useCallback(async (change: (items: SiteDiaryEntry[]) => SiteDiaryEntry[]) => {
+    setOfflineEntries(await changeOfflineDiaryEntries<SiteDiaryEntry>(offlineKey, change));
   }, [offlineKey]);
 
   const fetchData = useCallback(async () => {
@@ -384,6 +391,8 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
             weather: entry.weather,
             _offlineId: entry.id,
             _storageKey: offlineKey,
+            // If it was sent after all, what's on the server stands.
+            _request: { clientRequestId: entry.id, sentAs: 'keep' },
           },
         });
       }
@@ -413,8 +422,9 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
   }, [fetchData, loadOfflineEntries]);
 
   const resetForm = () => {
+    saveRequest.current = null;
     setFormTitle('');
-    setFormDateTime(localDayISOString());
+    setFormDateTime(momentISO());
     setFormFieldValues({});
     setFormOverallPhotos([]);
     setIsEditMode(false);
@@ -515,6 +525,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
   }, [showEntryModal, attachCaptured]);
 
   const openEditModal = (entry: SiteDiaryEntry) => {
+    saveRequest.current = null;
     setIsEditMode(true);
     setSelectedEntry(entry);
     setFormTitle(entry.title);
@@ -669,7 +680,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
     const payload: any = {
       projectId,
       title: formTitle.trim(),
-      entryDateTime: formDateTime,
+      entryDateTime: momentISO(formDateTime),
       fieldValues,
       overallPhotos: formOverallPhotos,
     };
@@ -686,7 +697,13 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
       a => a.type === 'create-diary-entry' && a.payload?._offlineId === offlineId,
     );
     if (!action) return false;
-    action.payload = { ...payload, _offlineId: offlineId, _storageKey: offlineKey };
+    action.payload = {
+      ...payload,
+      _offlineId: offlineId,
+      _storageKey: offlineKey,
+      // An earlier version may already have gone out under this request.
+      _request: { clientRequestId: action.payload?._request?.clientRequestId ?? offlineId, sentAs: 'mixed' },
+    };
     action.status = 'pending';
     action.retryCount = 0;
     action.error = undefined;
@@ -733,12 +750,11 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
         const payload = await payloadForQueue(formPayload);
         const updatedInQueue = await updateQueuedCreate(selectedEntry.id, payload);
         if (updatedInQueue) {
-          const updated = offlineEntries.map(e =>
+          await saveOfflineEntries(items => items.map(e =>
             e.id === selectedEntry.id
               ? { ...e, ...payload, updatedAt: new Date().toISOString() }
               : e,
-          );
-          await saveOfflineEntries(updated);
+          ));
           setShowEntryModal(false);
           resetForm();
           syncQueue().then(() => {
@@ -767,7 +783,12 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
         // This save started from any edit still waiting; sending that later would undo it.
         await dropQueuedDiaryEdits(serverId);
       } else {
-        await apiRequest('/api/site-diary-entries', 'POST', body);
+        // One id for every try at this entry, so a lost answer can't make two.
+        // (An entry that was waiting may have gone out already, as it was.)
+        saveRequest.current ??= isEditMode && selectedEntry
+          ? { clientRequestId: selectedEntry.id, sentAs: 'mixed' }
+          : { clientRequestId: newOfflineId() };
+        await postDiaryEntry(body, saveRequest.current);
         if (isEditMode && selectedEntry?.id.startsWith('_offline_')) {
           await removeOfflineDiaryEntry(offlineKey, selectedEntry.id);
           await loadOfflineEntries();
@@ -835,7 +856,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
       const isOfflineEdit = !!(isEditMode && selectedEntry?.id.startsWith('_offline_'));
       const entryId = isOfflineEdit
         ? selectedEntry!.id
-        : `_offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        : saveRequest.current?.clientRequestId ?? newOfflineId();
 
       const offlineEntry: SiteDiaryEntry = {
         id: entryId,
@@ -851,10 +872,9 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
         updatedAt: new Date().toISOString(),
       };
 
-      const updated = isOfflineEdit
-        ? offlineEntries.map(e => (e.id === entryId ? offlineEntry : e))
-        : [...offlineEntries, offlineEntry];
-      await saveOfflineEntries(updated);
+      await saveOfflineEntries(items => (isOfflineEdit
+        ? items.map(e => (e.id === entryId ? offlineEntry : e))
+        : [...items, offlineEntry]));
 
       // Keep the queued create in step with the local copy.
       const updatedInQueue = isOfflineEdit && (await updateQueuedCreate(entryId, payload));
@@ -866,7 +886,12 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
       } else if (!updatedInQueue) {
         await addToQueue({
           type: 'create-diary-entry',
-          payload: { ...payload, _offlineId: entryId, _storageKey: offlineKey },
+          payload: {
+            ...payload,
+            _offlineId: entryId,
+            _storageKey: offlineKey,
+            ...(saveRequest.current ? { _request: saveRequest.current } : {}),
+          },
         });
       }
       Alert.alert('Saved Offline', 'Your diary entry has been saved locally and will sync when you have a connection.');
@@ -893,8 +918,7 @@ export default function SiteDiaryScreen({ navigation, route }: Props) {
                   a => !(a.type === 'create-diary-entry' && a.payload?._offlineId === entry.id),
                 ),
               );
-              const updated = offlineEntries.filter(e => e.id !== entry.id);
-              await saveOfflineEntries(updated);
+              await saveOfflineEntries(items => items.filter(e => e.id !== entry.id));
             } else {
               const online = await isOnline();
               if (online) {

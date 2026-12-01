@@ -17,7 +17,9 @@ import { BottomActionBar } from '../components/form/BottomActionBar';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { apiFetch, uploadFileFromUri, isPermanentError } from '../services/api';
+import * as Crypto from 'expo-crypto';
 import { addToQueue, sendReceipt, type ReceiptPayload } from '../services/offlineQueue';
+import { requestIdFor } from '../services/saveRequest';
 import { useTheme } from '../theme';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { UploadProgress } from '../components/photo/UploadProgress';
@@ -197,6 +199,11 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
 
   const selectedCostCode = costCodes.find(c => c.id === costCodeId);
 
+  // One id for every try at this receipt; a changed amount is a new one.
+  const requestRef = useRef<{ key: string; id: string } | null>(null);
+  const requestIdForBill = ({ billDate, ...bill }: Record<string, any>) =>
+    requestIdFor(requestRef, bill, () => Crypto.randomUUID());
+
   const handleSubmit = async () => {
     // Normalise comma decimal separators (e.g. "12,50" → "12.50")
     const amountNum = parseFloat(amount.replace(',', '.'));
@@ -241,7 +248,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
       // Resume a bill an earlier attempt already created; otherwise start one.
       const payload: ReceiptPayload = sentRef.current?.billId
         ? sentRef.current
-        : { bill, label, photos: [] };
+        : { bill, label, photos: [], clientRequestId: requestIdForBill(bill) };
       payload.photos = photos.snapshot().map((p, i) => ({ uri: p.uri, objectPath: objectPaths[i] }));
       sentRef.current = payload;
       await sendReceipt(payload);
@@ -281,7 +288,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
     try {
       const base: ReceiptPayload = sentRef.current?.billId
         ? sentRef.current
-        : { bill, label, photos: [] };
+        : { bill, label, photos: [], clientRequestId: requestIdForBill(bill) };
       // Cache files can be cleared while the app is closed; keep a copy.
       const queuedPhotos = await Promise.all(photos.snapshot().map(async p => ({
         uri: p.objectPath ? p.uri : await persistPhoto(p.uri),

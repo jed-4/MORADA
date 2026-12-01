@@ -23,10 +23,13 @@ import NetInfo from '@react-native-community/netinfo';
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest, canSendLater } from '../services/api';
 import { getCached, setCached } from '../services/cache';
-import { addToQueue, syncQueue, getQueueCount, isOnline, getQueue, clearFailedActions, getFailedActions, retryFailedActions, addSyncListener, type QueuedAction } from '../services/offlineQueue';
+import { addToQueue, syncQueue, getQueueCount, isOnline, clearFailedActions, getFailedActions, retryFailedActions, addSyncListener, type QueuedAction } from '../services/offlineQueue';
 import { TIMESHEET_TYPES, isTimesheetType } from '../services/queueMerge';
 import { clockInNow, clockOutNow } from '../services/clockActions';
-import { readActiveTimesheet, writeActiveTimesheet } from '../services/activeTimesheet';
+import * as Crypto from 'expo-crypto';
+import { writeActiveTimesheet } from '../services/activeTimesheet';
+import { currentTimesheet } from '../services/currentTimesheet';
+import { requestIdFor } from '../services/saveRequest';
 import { calendarDayOf, fromLocalDateStr, localNoonISO, relativeDay, toLocalDateStr } from '../lib/dates';
 import { useTheme, useColors, lightTheme, darkTheme, MAX_FONT_SCALE, metrics, size, space, tabular, type } from '../theme';
 import { Check, Pencil, Trash2 } from 'lucide-react-native';
@@ -704,7 +707,7 @@ export default function TimesheetsScreen() {
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [costCodes, setCostCodes] = useState<CostCode[]>([]);
-  const [activeTimesheet, setActiveTimesheet] = useState<Timesheet | null>(null);
+  const [activeTimesheet, setActiveTimesheet] = useState<Pick<Timesheet, 'id' | 'projectId' | 'clockInTime'> | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
@@ -780,10 +783,6 @@ export default function TimesheetsScreen() {
   /** The server has told us what's running (or that nothing is). */
   const activeKnownRef = useRef(false);
 
-  /** Queued clock-outs still to send: that timesheet is no longer running. */
-  const hasQueuedClockOut = async (timesheetId: string) =>
-    (await getQueue()).some(a => a.type === 'clock-out' && a.status !== 'failed' && a.payload?.timesheetId === timesheetId);
-
   // A request that fails leaves what is on screen (and what is remembered)
   // alone, and is never cached as "nothing".
   const fetchData = useCallback(async () => {
@@ -802,10 +801,10 @@ export default function TimesheetsScreen() {
       if (cc) setCostCodes(cc);
       if (active !== undefined) {
         activeKnownRef.current = true;
-        const running = active && !(await hasQueuedClockOut(active.id)) ? active : null;
-        setActiveTimesheet(running);
-        writeActiveTimesheet(userId, running);
+        await writeActiveTimesheet(userId, active);
       }
+      // Clocked in or out here with no signal counts, sent or not.
+      setActiveTimesheet(await currentTimesheet<Timesheet>(userId, active));
       if (prj && !cachedProjects) setCached('projects', prj);
       if (cc && !cachedCostCodes) setCached('costCodes-timesheets', cc);
     } catch (e) {
@@ -830,9 +829,8 @@ export default function TimesheetsScreen() {
   // waiting for the requests to give up.
   useEffect(() => {
     let alive = true;
-    readActiveTimesheet<Timesheet>(userId).then(async ts => {
-      if (!ts || (await hasQueuedClockOut(ts.id))) return;
-      if (!alive || activeKnownRef.current) return;
+    currentTimesheet<Timesheet>(userId, undefined).then(ts => {
+      if (!ts || !alive || activeKnownRef.current) return;
       setActiveTimesheet(prev => prev ?? ts);
       if (!hasDataRef.current) setTimeout(() => { if (alive) setLoading(false); }, 1500);
     });
@@ -974,6 +972,7 @@ export default function TimesheetsScreen() {
       const result = await clockInNow({ projectId: resolvedClockInProjectId, costCodeId: clockInCostCodeId, clientTime });
       markClockedIn();
       if (result === 'queued') {
+        setActiveTimesheet(await currentTimesheet<Timesheet>(userId, undefined));
         Alert.alert('Saved Offline', 'Your clock-in has been queued and will sync when you have a connection.');
       } else {
         // Clocked in/out: confirm with a tap you can feel without looking.
@@ -998,10 +997,9 @@ export default function TimesheetsScreen() {
     // Clock-out time = this tap (see handleClockIn).
     const clientTime = new Date().toISOString();
     try {
-      const result = await clockOutNow({ timesheetId: activeTimesheet.id, clientTime });
+      const result = await clockOutNow({ timesheetId: activeTimesheet.id, clockInTime: activeTimesheet.clockInTime, clientTime });
       clockedOutOnThisPhone();
       setActiveTimesheet(null);
-      writeActiveTimesheet(userId, null);
       if (result === 'queued') {
         Alert.alert('Saved Offline', 'Your clock-out has been queued and will sync when you have a connection.');
       } else {
@@ -1018,7 +1016,9 @@ export default function TimesheetsScreen() {
     }
   };
 
+  const logRequest = useRef<{ key: string; id: string } | null>(null);
   const resetForm = () => {
+    logRequest.current = null;
     setFormProjectId('');
     setFormDate(toLocalDateStr(new Date()));
     setFormStartTime('07:00');
@@ -1131,6 +1131,8 @@ export default function TimesheetsScreen() {
       costCodeId: formCostCodeId,
       status: 'submitted',
     };
+    // New hours: one id for every try, so a lost answer can't log them twice.
+    if (!isEditMode) body.clientRequestId = requestIdFor(logRequest, body, () => Crypto.randomUUID());
     try {
       const online = await isOnline();
 

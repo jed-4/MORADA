@@ -16,9 +16,77 @@ export interface QueueItem {
 export const isVisibleTo = (action: { userId?: string }, userId: string | null | undefined): boolean =>
   !action.userId || action.userId === userId;
 
-/** The next action to send: in order, this person's, not failed, not tried yet in this drain. */
+// ── Clocked in with no signal ──
+// Until its clock-in is sent there is no timesheet to clock out of, so the
+// clock-out names the queued clock-in instead; it waits for it, and takes the
+// real id once the server has given one.
+
+const QUEUED_CLOCK = 'queued:';
+export const isQueuedClockId = (timesheetId: unknown): boolean =>
+  typeof timesheetId === 'string' && timesheetId.startsWith(QUEUED_CLOCK);
+
+/** The stand-in timesheet id of a queued clock-in. */
+export const queuedClockId = (clockIn: { id: string; payload: any }): string =>
+  `${QUEUED_CLOCK}${clockIn.payload?.clientRequestId ?? clockIn.id}`;
+
+/** A clock-in not sent yet, as far as "what am I clocked in on" goes. */
+export interface QueuedClockIn {
+  id: string;
+  projectId: string | null;
+  costCodeId: string | null;
+  clockInTime: string;
+}
+
+/** `active` after every clock-in and clock-out still waiting to send. */
+export function activeFromQueue<A extends { id: string }>(
+  queue: Array<QueueItem & { createdAt?: string }>,
+  active: A | null,
+): A | QueuedClockIn | null {
+  let now: A | QueuedClockIn | null = active;
+  for (const a of queue) {
+    if (a.status === 'failed') continue;
+    if (a.type === 'clock-in') {
+      // Clocking in ends whatever was running, as it does on the server.
+      now = {
+        id: queuedClockId(a),
+        projectId: a.payload?.projectId ?? null,
+        costCodeId: a.payload?.costCodeId ?? null,
+        clockInTime: a.payload?.clientTime ?? a.createdAt ?? new Date().toISOString(),
+      };
+    } else if (a.type === 'clock-out' && now && a.payload?.timesheetId === now.id) {
+      now = null;
+    }
+  }
+  return now;
+}
+
+const isClockAction = (a: QueueItem) => a.type === 'clock-in' || a.type === 'clock-out';
+/** A clock-in or clock-out still to send (one that failed for good isn't). */
+export const hasClockWaiting = (queue: QueueItem[]): boolean =>
+  queue.some(a => isClockAction(a) && a.status !== 'failed');
+const isClockOutOf = (a: QueueItem, clockIn: QueueItem) =>
+  a.type === 'clock-out' && a.payload?.timesheetId === queuedClockId(clockIn);
+
+/**
+ * The next action to send: in order, this person's, not failed, not tried yet
+ * in this drain. Clock-ins and clock-outs never overtake one another: one that
+ * has to be retried holds back those after it.
+ */
 export function nextToSend<T extends QueueItem>(queue: T[], userId: string, tried: ReadonlySet<string>): T | undefined {
-  return queue.find(a => a.status !== 'failed' && !tried.has(a.id) && isVisibleTo(a, userId));
+  const mine = queue.filter(a => isVisibleTo(a, userId));
+  let clockHeld = false;
+  for (const a of mine) {
+    if (a.status === 'failed') continue;
+    if (tried.has(a.id)) {
+      if (isClockAction(a)) clockHeld = true;
+      continue;
+    }
+    if (isClockAction(a) && clockHeld) continue;
+    // Its clock-in was refused: nothing to clock out of unless that is retried.
+    if (a.type === 'clock-out' && mine.some(b => b.type === 'clock-in' && isClockOutOf(a, b))) continue;
+    return a;
+  }
+  return undefined;
 }
 
 /** What a caller was handed by getQueue(): id → the action as JSON. */
@@ -87,10 +155,10 @@ export function applyOutcome<T extends QueueItem>(queue: T[], id: string, o: Sen
       replacement = null;
     } else if (stored.type === 'create-diary-entry' && o.createdId) {
       // The entry is on the server as it was; what was typed since follows as an edit.
-      const { _offlineId, _storageKey, ...payload } = stored.payload || {};
+      const { _offlineId, _storageKey, _request, ...payload } = stored.payload || {};
       replacement = { ...stored, type: 'edit-diary-entry', payload: { ...payload, id: o.createdId }, status: 'pending', retryCount: 0, error: undefined };
     } else if (REPEATABLE.has(stored.type) || stored.type === 'create-diary-entry') {
-      // (A create with no id back: a second copy beats losing the edit.)
+      // (A create with no id back: sent again under the same request id.)
       replacement = { ...stored, status: 'pending', retryCount: 0, error: undefined };
     } else {
       replacement = null;
@@ -105,7 +173,16 @@ export function applyOutcome<T extends QueueItem>(queue: T[], id: string, o: Sen
       ? { ...stored, retryCount, status: 'failed', error: 'Max retries exceeded' }
       : { ...stored, retryCount, status: 'pending' };
   }
-  return queue.flatMap(a => (a.id !== id ? [a] : replacement ? [replacement] : []));
+  const gaveUp = replacement?.status === 'failed';
+  return queue.flatMap(a => {
+    if (a.id === id) return replacement ? [replacement] : [];
+    if (stored.type === 'clock-in' && isClockOutOf(a, stored)) {
+      // Its clock-out: now there is a timesheet to name, or never will be.
+      if (o.result === 'success' && o.createdId) return [{ ...a, payload: { ...a.payload, timesheetId: o.createdId } }];
+      if (gaveUp) return [{ ...a, status: 'failed' as const, error: replacement!.error }];
+    }
+    return [a];
+  });
 }
 
 /** Queue types the Timesheets screen owns. */

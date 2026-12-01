@@ -8,7 +8,7 @@ import { deletePersistedPhoto } from '../../lib/photos';
 
 /** Queue bookkeeping that isn't part of the entry itself. */
 function entryFieldsOf(payload: any): Record<string, any> {
-  const { id, _offlineId, _storageKey, _persistedPhotos, _photoGalleryFields, localPhotos, ...fields } = payload ?? {};
+  const { id, _offlineId, _storageKey, _persistedPhotos, _photoGalleryFields, _request, localPhotos, ...fields } = payload ?? {};
   return fields;
 }
 

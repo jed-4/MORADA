@@ -6,9 +6,13 @@ import { refreshWidgetSnapshot } from './widgetSnapshot';
 import { removeOfflineDiaryEntry } from './diaryOffline';
 import { getActiveUserId, getOwnerId, removeStashedDiaryEntry } from './localOwner';
 import {
-  applyOutcome, isVisibleTo, mergeSavedQueue, nextToSend, snapshotOf, withoutFailed,
+  applyOutcome, isQueuedClockId, isVisibleTo, mergeSavedQueue, nextToSend, queuedClockId, snapshotOf, withoutFailed,
   type QueueSnapshot, type SendResult,
 } from './queueMerge';
+import { postDiaryEntry } from './diarySend';
+import type { SaveRequest } from './saveRequest';
+import { forgetActiveTimesheet, writeActiveTimesheet } from './activeTimesheet';
+import { momentISO } from '../lib/dates';
 import { withPhotoObjectsPreserved } from '../components/diary/diaryPhotoPath';
 import { deletePersistedPhoto } from '../lib/photos';
 import { storeDeliveryPO, type DeliveryPayload } from '../lib/deliveries';
@@ -38,6 +42,8 @@ export interface QueuedAction {
 export interface ReceiptPayload {
   /** POST /api/bills body, without objectPath. */
   bill: Record<string, any>;
+  /** Made once on the phone: the server makes one bill however often it is sent. */
+  clientRequestId?: string;
   /** One per page, in order. Local URIs should come from persistPhoto(). */
   photos: Array<{ uri: string; objectPath?: string }>;
   /** Set once the bill exists on the server. */
@@ -82,6 +88,7 @@ export const sendReceipt = async (
     const first = inlineFirst ? payload.photos[0]?.objectPath : undefined;
     const res = await apiRequest('/api/bills', 'POST', {
       ...payload.bill,
+      ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
       ...(first ? { objectPath: first } : {}),
     });
     const created = await res.json().catch(() => null);
@@ -447,6 +454,30 @@ const deletePersistedPhotos = async (uris: unknown): Promise<void> => {
   await Promise.all(uris.filter((u): u is string => typeof u === 'string').map(deletePersistedPhoto));
 };
 
+/** An entry queued by an older version holds a local time with no time zone. */
+const zonedEntry = (entry: any): any =>
+  typeof entry?.entryDateTime === 'string' ? { ...entry, entryDateTime: momentISO(entry.entryDateTime) } : entry;
+
+/** Clock-ins sent since the app opened: stand-in id → the server's timesheet id. */
+const sentClockIns = new Map<string, string>();
+
+/** The server's id for a clock-in that was still waiting when you saw it. */
+export const sentClockInId = (timesheetId: string): string | undefined => sentClockIns.get(timesheetId);
+
+/** The timesheet a queued clock-out ends; undefined when there is none. */
+const clockOutTarget = async (payload: any): Promise<string | undefined> => {
+  if (!isQueuedClockId(payload.timesheetId)) return payload.timesheetId;
+  const sent = sentClockIns.get(payload.timesheetId);
+  if (sent) return sent;
+  // Its clock-in went, but the app closed before noting the id: it is the one
+  // that started at that moment.
+  const res = await apiRequest('/api/timesheets/active');
+  const active = await res.json().catch(() => null);
+  const same = active?.id && payload.clockInTime
+    && Math.abs(new Date(active.clockInTime).getTime() - new Date(payload.clockInTime).getTime()) < 1000;
+  return same ? active.id : undefined;
+};
+
 /** The drain's view of the action it is sending. */
 interface Sending {
   userId: string;
@@ -467,20 +498,29 @@ const processAction = async (action: QueuedAction, sending: Sending): Promise<Pr
   try {
     switch (action.type) {
       case 'clock-in': {
-        await apiRequest('/api/timesheets/clock-in', 'POST', {
+        const res = await apiRequest('/api/timesheets/clock-in', 'POST', {
           projectId: action.payload.projectId,
           costCodeId: action.payload.costCodeId,
           // When the button was pressed — not when signal came back.
           clientTime: action.payload.clientTime ?? action.createdAt,
+          clientRequestId: action.payload.clientRequestId ?? action.id,
         });
-        return { result: 'success' };
+        const created = await res.json().catch(() => null);
+        if (created?.id && created.isActive !== false) await writeActiveTimesheet(action.userId, created);
+        return { result: 'success', createdId: created?.id };
       }
       case 'clock-out': {
+        const timesheetId = await clockOutTarget(action.payload);
+        if (!timesheetId) {
+          action.error = "The clock-in this belongs to wasn't found. Please enter these hours by hand.";
+          return { result: 'permanent' };
+        }
         await apiRequest('/api/timesheets/clock-out', 'POST', {
-          timesheetId: action.payload.timesheetId,
+          timesheetId,
           clientTime: action.payload.clientTime ?? action.createdAt,
           ...(action.payload.breakDuration != null ? { breakDuration: action.payload.breakDuration } : {}),
         });
+        await forgetActiveTimesheet(action.userId, timesheetId);
         return { result: 'success' };
       }
       case 'log-hours': {
@@ -496,7 +536,7 @@ const processAction = async (action: QueuedAction, sending: Sending): Promise<Pr
           }
         } else {
           const { _timesheetId, ...entry } = action.payload;
-          const res = await apiRequest('/api/timesheets', 'POST', entry);
+          const res = await apiRequest('/api/timesheets', 'POST', { clientRequestId: action.id, ...entry });
           const created = await res.json().catch(() => null);
           if (!created?.id) return { result: 'success' };
           action.payload._timesheetId = created.id;
@@ -524,10 +564,13 @@ const processAction = async (action: QueuedAction, sending: Sending): Promise<Pr
         // Photos go up one by one, each saved the moment it's on the server,
         // so a retry after a dropped signal only sends the rest.
         await uploadDiaryAssetsInPlace(action.payload, checkpoint);
-        const { localPhotos, _offlineId, _storageKey, _persistedPhotos, ...entryData } = action.payload;
-        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(entryData));
-        const res = await apiRequest('/api/site-diary-entries', 'POST', uploaded);
-        const created = await res.json().catch(() => null);
+        const { localPhotos, _offlineId, _storageKey, _persistedPhotos, _request, ...entryData } = action.payload;
+        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(zonedEntry(entryData)));
+        const request: SaveRequest = _request ?? { clientRequestId: _offlineId ?? action.id };
+        const created = await postDiaryEntry(uploaded, request, () => {
+          action.payload._request = request;
+          return checkpoint();
+        });
         // Entry is on the server — drop the local offline copy it mirrored.
         if (_offlineId && _storageKey) {
           await removeOfflineDiaryEntry(_storageKey, _offlineId);
@@ -537,8 +580,8 @@ const processAction = async (action: QueuedAction, sending: Sending): Promise<Pr
       }
       case 'edit-diary-entry': {
         await uploadDiaryAssetsInPlace(action.payload, checkpoint);
-        const { id, _offlineId, _storageKey, _persistedPhotos, ...data } = action.payload;
-        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(data));
+        const { id, _offlineId, _storageKey, _persistedPhotos, _request, ...data } = action.payload;
+        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(zonedEntry(data)));
         await apiRequest(`/api/site-diary-entries/${id}`, 'PATCH', uploaded);
         if (_offlineId && _storageKey) {
           await removeOfflineDiaryEntry(_storageKey, _offlineId);
@@ -561,6 +604,7 @@ const processAction = async (action: QueuedAction, sending: Sending): Promise<Pr
       }
       case 'create-receipt': {
         const payload = action.payload as ReceiptPayload;
+        payload.clientRequestId ??= action.id;
         await sendReceipt(payload, checkpoint);
         // Sent: the permanent copies made for the queue can go.
         return { result: 'success', photos: payload.photos.map(p => p.uri) };
@@ -682,6 +726,11 @@ const doSyncQueue = async (uid: string): Promise<{ synced: number; failed: numbe
     const sending: Sending = { userId: uid, known: JSON.stringify(action.payload) };
     const { result, createdId, photos } = await processAction(action, sending);
     if (result === 'pause') break;
+
+    // Before the queue lets go of it, so a clock-out made right now finds one or the other.
+    if (result === 'success' && action.type === 'clock-in' && createdId) {
+      sentClockIns.set(queuedClockId(action), createdId);
+    }
 
     // Saved straight away: the app being killed later in the drain can't send
     // this one again.

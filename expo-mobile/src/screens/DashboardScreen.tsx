@@ -22,8 +22,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest, ApiError } from '../services/api';
 import { fetchCached, getCached, setCached, clearCache } from '../services/cache';
-import { addToQueue, getQueue, isOnline } from '../services/offlineQueue';
+import { addSyncListener, addToQueue, isOnline } from '../services/offlineQueue';
 import { clockOutNow } from '../services/clockActions';
+import { writeActiveTimesheet } from '../services/activeTimesheet';
+import { currentTimesheet } from '../services/currentTimesheet';
 import { defaultStatusKey, doneStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
 import { Sheet, type SheetRef } from '../components/ui/Sheet';
 import { useToast } from '../components/ui/Toast';
@@ -131,7 +133,7 @@ interface ScheduleItem {
 
 interface ActiveTimesheet {
   id: string;
-  projectId: string;
+  projectId: string | null;
   clockInTime: string;
   projectName?: string;
   costCodeId?: string | null;
@@ -204,17 +206,6 @@ function formatDateLabel(dateStr: string): string {
   return d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-
-/**
- * A clock-out made with no signal is still in the offline queue: the server
- * thinks the person is clocked in, but they aren't.
- */
-async function unlessClockOutQueued(ts: ActiveTimesheet | null | undefined): Promise<ActiveTimesheet | null> {
-  if (!ts) return null;
-  const queue = await getQueue();
-  const queued = queue.some(a => a.type === 'clock-out' && a.status !== 'failed' && a.payload?.timesheetId === ts.id);
-  return queued ? null : ts;
-}
 
 const BREAK_OPTIONS = [0, 15, 30, 45, 60, 90, 120];
 
@@ -338,7 +329,7 @@ export default function DashboardScreen({ navigation }: Props) {
       setCompanySettings(data.companySettings || null);
       setTasks(data.tasks || []);
       setUnreadCount(data.unreadCount || 0);
-      setActiveTimesheet(await unlessClockOutQueued(data.activeTimesheet));
+      setActiveTimesheet(await currentTimesheet(user?.id, data.activeTimesheet ?? null));
       const taskOptions = Array.isArray(taskStatusData) ? taskStatusData : taskStatusData?.options;
       if (Array.isArray(taskOptions)) setTaskStatusOptions(taskOptions);
       setRecentActivities(data.activities || []);
@@ -382,19 +373,30 @@ export default function DashboardScreen({ navigation }: Props) {
     };
   }, [activeTimesheet]);
 
+  // Lightweight re-sync of the clock-in state: clocking in/out on Timesheets,
+  // or a queued one being sent, must show here without a full dashboard fetch.
+  const refreshActive = useCallback(() => {
+    apiFetch<ActiveTimesheet | null>('/api/timesheets/active')
+      .then(async ts => {
+        const active = ts && ts.id ? ts : null;
+        await writeActiveTimesheet(user?.id, active);
+        return currentTimesheet<ActiveTimesheet>(user?.id, active);
+      })
+      // No signal: what this phone remembers, and anything clocked since.
+      .catch(() => currentTimesheet<ActiveTimesheet>(user?.id, undefined))
+      .then(setActiveTimesheet);
+  }, [user?.id]);
+  useEffect(() => addSyncListener(refreshActive), [refreshActive]);
+
   useFocusEffect(
     useCallback(() => {
       apiFetch<{ count: number }>('/api/notifications/unread-count')
         .then(data => setUnreadCount(data?.count ?? 0))
         .catch(() => {});
-      // Lightweight re-sync of the clock-in state — clocking in/out from the
-      // Timesheets screen must be reflected here without a full dashboard fetch.
-      apiFetch<ActiveTimesheet | null>('/api/timesheets/active')
-        .then(async ts => setActiveTimesheet(await unlessClockOutQueued(ts && ts.id ? ts : null)))
-        .catch(() => {});
+      refreshActive();
       // Reading a thread in Messages should clear the mentions card on return.
       fetchMentions();
-    }, [fetchMentions])
+    }, [fetchMentions, refreshActive])
   );
 
   const onRefresh = useCallback(async () => {
@@ -510,7 +512,7 @@ export default function DashboardScreen({ navigation }: Props) {
     const timesheetId = activeTimesheet.id;
     const clientTime = new Date().toISOString(); // the tap, not when it lands
     try {
-      const result = await clockOutNow({ timesheetId, clientTime, breakDuration: breakMinutes });
+      const result = await clockOutNow({ timesheetId, clockInTime: activeTimesheet.clockInTime, clientTime, breakDuration: breakMinutes });
       setActiveTimesheet(null);
       clockedOutOnThisPhone();
       clockOutSheetRef.current?.dismiss();
@@ -541,7 +543,7 @@ export default function DashboardScreen({ navigation }: Props) {
   const incompleteTasks = todayTasks.filter(t => !isComplete(t.status));
   const completedTasks = todayTasks.filter(t => isComplete(t.status));
 
-  const getProjectName = (pid?: string, known?: string | null) => {
+  const getProjectName = (pid?: string | null, known?: string | null) => {
     if (!pid) return 'No project';
     const p = projects.find(pr => pr.id === pid);
     if (!p) return known || 'Project';

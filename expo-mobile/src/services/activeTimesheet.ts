@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// The timesheet this person is clocked in on, remembered so Timesheets still
-// offers Clock out in a dead spot. Per person: never shown to anyone else.
+// The timesheet this person is clocked in on, remembered so Clock out is still
+// offered in a dead spot. Per person: never shown to anyone else.
 
 const keyFor = (userId: string) => `morada_active_timesheet:${userId}`;
 
@@ -24,4 +24,10 @@ export async function writeActiveTimesheet(userId: string | undefined, ts: { id:
   } catch {
     // Best effort.
   }
+}
+
+/** Clocked out of this one: stop remembering it (a later clock-in is left alone). */
+export async function forgetActiveTimesheet(userId: string | undefined, timesheetId: string): Promise<void> {
+  const ts = await readActiveTimesheet(userId);
+  if (ts?.id === timesheetId) await writeActiveTimesheet(userId, null);
 }
