@@ -13,6 +13,7 @@ import { healContactNames } from "./utils/healContactNames";
 import { ensureReferralTables, processReferralCredits } from "./referrals";
 import { storage } from "./storage";
 import { setEstimateTotalIntegrityReporter } from "@shared/pricing";
+import { serveBuiltAssets } from "./vite";
 import path from "path";
 import fs from "fs";
 
@@ -249,6 +250,9 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Before registerRoutes, which mounts the session: see serveBuiltAssets.
+  if (app.get("env") !== "development") serveBuiltAssets(app);
+
   const server = await registerRoutes(app);
   // After registerRoutes so these sit behind the same session, auth and
   // client-access gate; before the error handler and the /api 404 below.
