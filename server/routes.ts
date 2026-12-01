@@ -19,6 +19,8 @@ import {
 } from "./services/allowanceUsage";
 import { describeAllowanceUse, isFinalisedAllowance } from "@shared/allowanceUsage";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
+import { requestRecordId, isIdClash } from "./requestIds";
+import { diaryMoment, safeTimezone } from "./diaryTime";
 import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, gstSplit, formatCents } from "@shared/money";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
@@ -23862,6 +23864,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return /bill_number/i.test(haystack);
   };
 
+  /** Object paths already attached to a bill (older rows hold plain strings). */
+  const billAttachmentPaths = (bill: { attachmentUrls?: unknown }): string[] =>
+    (Array.isArray(bill.attachmentUrls) ? bill.attachmentUrls : [])
+      .map((a: any) => (typeof a === "string" ? a : a?.objectPath))
+      .filter((p: unknown): p is string => typeof p === "string");
+
   const createBillRetryingNumber = async (data: any, companyId: string | null | undefined) => {
     try {
       return await storage.createBill(data);
@@ -23901,6 +23909,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!billData.companyId) {
         return res.status(400).json({ error: "No company associated with current user" });
       }
+      // The phone repeats clientRequestId when it retries a receipt: a repeat
+      // gets the bill it already made (and its photo, if that step was missed).
+      const requestedId = requestRecordId("bill", currentUser.id, req.body?.clientRequestId);
+      const inlinePhoto = (bill: schema.Bill): string | null => {
+        const path = req.body?.objectPath;
+        return bill.billType === "receipt" && typeof path === "string" && path ? path : null;
+      };
+      const replay = async (): Promise<boolean> => {
+        const made = requestedId ? await storage.getBillById(requestedId) : undefined;
+        if (!made || made.companyId !== billData.companyId) return false;
+        const path = inlinePhoto(made);
+        const has = path && billAttachmentPaths(made).includes(path);
+        const current = path && !has ? await storage.appendBillAttachment(made.id, {
+          objectPath: path,
+          filename: path.split("/").pop() || "receipt.jpg",
+          mimeType: "image/jpeg",
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: currentUser.id,
+          source: "manual",
+        }) : made;
+        res.json({ ...current, replayed: true });
+        return true;
+      };
+      if (await replay()) return;
+
       const requestedBillNumber = billData.billNumber;
       billData.billNumber = await storage.getNextBillNumber(billData.companyId);
 
@@ -23922,7 +23955,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Still retried: getNextBillNumber reads the max and adds one with no
       // lock, so two simultaneous creates can still be handed the same number.
-      const bill = await createBillRetryingNumber(validationResult.data, billData.companyId);
+      let bill: schema.Bill;
+      try {
+        bill = await createBillRetryingNumber(
+          requestedId ? { ...validationResult.data, id: requestedId } : validationResult.data,
+          billData.companyId,
+        );
+      } catch (err) {
+        if (isIdClash(err, "bills") && (await replay())) return;
+        throw err;
+      }
       if (requestedBillNumber && requestedBillNumber !== bill.billNumber) {
         console.log(
           `[bills/create] client asked for ${requestedBillNumber}; assigned ${bill.billNumber}`,
@@ -24378,6 +24420,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // owned through bills.companyId instead of being refused outright.
       const bill = await getOwnedBill(req, res, req.params.id);
       if (!bill) return;
+      // A retry whose first attempt landed: each upload has its own path, so
+      // the same path again is the same page.
+      if (billAttachmentPaths(bill).includes(objectPath)) {
+        return res.json({ bill, replayed: true });
+      }
       const userId = (req as any).user?.id;
 
       const allowedSources = ["manual", "ai_reader", "email", "xero"] as const;
@@ -34442,7 +34489,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Company not found" });
       }
       const date = req.query.date as string | undefined;
-      const entries = await storage.getSiteDiaryEntriesByCompany(companyId, date);
+      const entries = await storage.getSiteDiaryEntriesByCompany(companyId, date, safeTimezone((await storage.getSystemConfiguration(companyId))?.timezone));
       res.json(entries);
     } catch (error: any) {
       res.status(500).json({ 
@@ -34463,7 +34510,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isNaN(year) || isNaN(month) || month < 1 || month > 12) {
         return res.status(400).json({ error: "Valid year and month (1-12) are required" });
       }
-      const counts = await storage.getSiteDiaryEntryCountsByMonth(companyId, year, month);
+      const counts = await storage.getSiteDiaryEntryCountsByMonth(companyId, year, month, safeTimezone((await storage.getSystemConfiguration(companyId))?.timezone));
       res.json(counts);
     } catch (error: any) {
       res.status(500).json({ 
@@ -34500,9 +34547,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // The body with a zoneless entryDateTime (older phones) read as company time.
+  const withDiaryMoment = async (req: any): Promise<any> => {
+    const body = req.body;
+    const raw = body?.entryDateTime;
+    if (typeof raw !== "string" || diaryMoment(raw, null) === raw) return body;
+    const cfg = await storage.getSystemConfiguration(req.user?.companyId);
+    return { ...body, entryDateTime: diaryMoment(raw, cfg?.timezone) };
+  };
+
   app.post("/api/site-diary-entries", async (req, res) => {
     try {
-      const validationResult = insertSiteDiaryEntrySchema.safeParse(req.body);
+      const validationResult = insertSiteDiaryEntrySchema.safeParse(await withDiaryMoment(req));
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -34519,7 +34575,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Verify the project exists AND belongs to the caller's company.
       if (!(await enforceProjectCompany(req, res, validationResult.data.projectId, "Project not found"))) return;
 
-      const entry = await storage.createSiteDiaryEntry(validationResult.data);
+      // The phone repeats clientRequestId when it retries: a repeat gets the
+      // entry it already made. `replayed` tells it so.
+      const requestedId = requestRecordId("site-diary-entry", (req.user as any)?.id, req.body?.clientRequestId);
+      const replay = async () => {
+        const made = requestedId ? await storage.getSiteDiaryEntry(requestedId) : undefined;
+        if (!made) return false;
+        if (!(await enforceProjectCompany(req, res, made.projectId, "Project not found"))) return true;
+        res.json({ ...made, replayed: true });
+        return true;
+      };
+      if (await replay()) return;
+
+      let entry: schema.SiteDiaryEntry;
+      try {
+        entry = await storage.createSiteDiaryEntry({
+          ...validationResult.data,
+          ...(requestedId ? { id: requestedId } : {}),
+        } as any);
+      } catch (err) {
+        if (isIdClash(err, "site_diary_entries") && (await replay())) return;
+        throw err;
+      }
 
       // Log activity
       try {
@@ -34566,7 +34643,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/site-diary-entries/:id", async (req, res) => {
     try {
-      const validationResult = insertSiteDiaryEntrySchema.partial().safeParse(req.body);
+      const validationResult = insertSiteDiaryEntrySchema.partial().safeParse(await withDiaryMoment(req));
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -34582,13 +34659,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // Verify project exists if being updated
-      if (validationResult.data.projectId) {
-        const project = await storage.getProject(validationResult.data.projectId);
-        if (!project) {
-          return res.status(400).json({ error: "Project not found" });
-        }
-      }
+      // A new project must be one of the caller's company's.
+      if (validationResult.data.projectId
+        && !(await enforceProjectCompany(req, res, validationResult.data.projectId, "Project not found"))) return;
 
       const owned = await getOwnedSiteDiaryEntry(req, res, req.params.id, "Entry not found");
       if (!owned) return;
@@ -38419,10 +38492,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .from(schema.costCodes).where(eq(schema.costCodes.id, costCodeId)).limit(1);
         if (!cc || cc.companyId !== (req.user as any).companyId) return res.status(400).json({ error: "Invalid cost code" });
       }
+      // A repeat of a clock-in that already landed gets that timesheet back.
+      // Before anything else: it may have been clocked out, or someone may have
+      // clocked in again, since.
+      const requestedId = requestRecordId("clock-in", user.id, req.body?.clientRequestId);
+      const made = requestedId ? await storage.getTimesheet(requestedId) : undefined;
+      if (made && made.userId === user.id) return res.json({ ...made, replayed: true });
       // When the button was pressed (the phone may send this later from its
       // offline queue). See server/clockTime.ts.
       const at = resolveClockTime(req.body?.clientTime);
-      const timesheet = await storage.clockIn(resolvedProjectId, user.id, costCodeId, at);
+      let timesheet;
+      try {
+        timesheet = await storage.clockIn(resolvedProjectId, user.id, costCodeId, at, requestedId ?? undefined);
+      } catch (err) {
+        const raced = requestedId && isIdClash(err, "timesheets") ? await storage.getTimesheet(requestedId) : undefined;
+        if (!raced || raced.userId !== user.id) throw err;
+        return res.json({ ...raced, replayed: true });
+      }
       res.status(201).json(timesheet);
     } catch (error) {
       if (error instanceof StaleClientTimeError) return res.status(400).json({ error: error.message });
@@ -38512,6 +38598,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const body = { ...req.body };
       for (const field of TIMESHEET_PROTECTED_FIELDS) delete body[field];
+      // The phone repeats clientRequestId when it retries: a repeat gets the
+      // entry it already made.
+      const requestedId = requestRecordId("timesheet", (req.user as any)?.id, body.clientRequestId);
+      delete body.clientRequestId;
+      delete body.id;
+      const madeByRequest = async () => (requestedId ? storage.getTimesheet(requestedId) : undefined);
+      const made = await madeByRequest();
+      if (made) return res.json({ ...made, replayed: true });
+      if (requestedId) body.id = requestedId;
       if (body.date) {
         const normalised = await normaliseTimesheetDate(body.date, (req.user as any)?.companyId);
         if (!normalised) {
@@ -38554,7 +38649,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       // hourly_rate is NOT NULL in DB — treat missing/empty as 0 rather than null
       if (body.hourlyRate === "" || body.hourlyRate === null || body.hourlyRate === undefined) body.hourlyRate = "0";
-      const timesheet = await storage.createTimesheet(body);
+      let timesheet;
+      try {
+        timesheet = await storage.createTimesheet(body);
+      } catch (err) {
+        const raced = isIdClash(err, "timesheets") ? await madeByRequest() : undefined;
+        if (!raced) throw err;
+        return res.json({ ...raced, replayed: true });
+      }
 
       const actorId = reqDbUser?.id || reqUser?.id;
       const companyId = reqDbUser?.companyId || reqUser?.companyId;
