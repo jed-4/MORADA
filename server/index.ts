@@ -6,6 +6,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { registerDailyReportRoutes } from "./dailyReport";
 import { setupVite, serveStatic, log } from "./vite";
+import { gzipJson, requestLogger } from "./lib/apiResponse";
 import { startReminderProcessor } from "./utils/reminderProcessor";
 import { startScheduledMessageProcessor } from "./utils/scheduledMessageProcessor";
 import { startGmailBillPoller } from "./services/gmailBillPoller";
@@ -13,6 +14,7 @@ import { healContactNames } from "./utils/healContactNames";
 import { ensureReferralTables, processReferralCredits } from "./referrals";
 import { storage } from "./storage";
 import { setEstimateTotalIntegrityReporter } from "@shared/pricing";
+import { serveBuiltAssets } from "./vite";
 import path from "path";
 import fs from "fs";
 
@@ -218,37 +220,13 @@ if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET) {
 
 // Note: Replit Auth session setup is done in registerRoutes via setupAuth()
 
-app.use((req, res, next) => {
-  const start = Date.now();
-  const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      log(logLine);
-    }
-  });
-
-  next();
-});
+app.use('/api', gzipJson);
+app.use(requestLogger(log));
 
 (async () => {
+  // Before registerRoutes, which mounts the session: see serveBuiltAssets.
+  if (app.get("env") !== "development") serveBuiltAssets(app);
+
   const server = await registerRoutes(app);
   // After registerRoutes so these sit behind the same session, auth and
   // client-access gate; before the error handler and the /api 404 below.

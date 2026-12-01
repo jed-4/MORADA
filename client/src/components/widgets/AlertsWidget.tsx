@@ -31,7 +31,7 @@ export default function AlertsWidget({ widget, onUpdate, isConfiguring, onCloseC
   useEffect(() => {
     setEditingTitle(widget.title);
   }, [widget.title]);
-  const { metrics, isLoading: metricsLoading, isError: metricsError, formatCurrency } = useProjectMetrics();
+  const { metrics, isLoading: metricsLoading, isError: metricsError, labourCostHidden, formatCurrency } = useProjectMetrics();
 
   // Fetch tasks to check for overdue. Keyed under ["/api/tasks"] so the
   // app-wide task-mutation invalidations refresh this widget too.
@@ -171,7 +171,7 @@ export default function AlertsWidget({ widget, onUpdate, isConfiguring, onCloseC
   }
 
   // WIP alert (underbilling or overbilling)
-  if (Math.abs(metrics.wip) > metrics.revisedContractPrice * 0.1) {
+  if (!labourCostHidden && Math.abs(metrics.wip) > metrics.revisedContractPrice * 0.1) {
     alerts.push({
       id: "wip-alert",
       type: "warning",

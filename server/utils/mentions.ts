@@ -25,6 +25,13 @@ export function stripMentionMarkup(text: string | null | undefined): string {
 }
 
 /**
+ * The same markup as a Postgres pattern, for searching what people actually
+ * see: `regexp_replace(content, MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT, 'g')`.
+ */
+export const MENTION_SQL_PATTERN = "@\\[([^\\]]+)\\]\\(userId:[^)]+\\)";
+export const MENTION_SQL_REPLACEMENT = "@\\1";
+
+/**
  * Build a short, single-line preview of message/note content suitable for a
  * push notification body. Strips mention markup and basic HTML tags, collapses
  * whitespace, and truncates.

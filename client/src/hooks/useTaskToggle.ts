@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTaskDone } from "@/hooks/useTaskDone";
-import { saveTask } from "@/lib/taskSaver";
-import { completedTaskStatus, openTaskStatus } from "@shared/taskStatus";
+import { setTaskDone } from "@/lib/taskSaver";
 import { useToast } from "@/hooks/use-toast";
 
 /**
@@ -69,7 +68,6 @@ export function useTaskToggle(options?: UseTaskToggleOptions) {
   const toggleTask = useCallback(
     (task: TaskLike) => {
       const wasDone = isDone(task.status);
-      const nextStatus = wasDone ? openTaskStatus(statusOptions) : completedTaskStatus(statusOptions);
 
       if (wasDone) {
         // Un-completing: the row stays either way, so drop it out of the
@@ -93,7 +91,7 @@ export function useTaskToggle(options?: UseTaskToggleOptions) {
         );
       }
 
-      saveTask(task.id, { status: nextStatus }).catch((error: any) => {
+      setTaskDone(task.id, !wasDone, statusOptions).catch((error: any) => {
         stopLingering(task.id);
         toast({ title: "Couldn't update the task", description: error?.message, variant: "destructive" });
       });

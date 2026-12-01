@@ -120,16 +120,18 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { PasswordUtils } from "./utils/auth";
-import { generateRecurringTaskInstances, getRecurringTaskKey, generateNextRecurringInstance } from "./utils/recurringTasks";
+import { alreadyHasNext, generateRecurringTaskInstances, getNextWeekDate, getRecurringTaskKey, generateNextRecurringInstance, monthlyDay, nextStandardDueDate, nextStandardTask } from "./utils/recurringTasks";
 import { db } from "./db";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
+import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
 import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
+import { withTakeoffType } from "@shared/takeoffTypes";
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
 import { deriveRfqStatus } from "@shared/rfqStatus";
 import { pickSchedule } from "@shared/schedulePick";
@@ -164,6 +166,10 @@ export function formatHHmmInTz(d: Date, tz: string): string {
     return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
   }
 }
+
+/** Calendar day (YYYY-MM-DD) of a diary entry in the company's timezone. */
+const diaryDay = (timezone = "Australia/Sydney") =>
+  sql<string>`to_char((${schema.siteDiaryEntries.entryDateTime} AT TIME ZONE 'UTC') AT TIME ZONE ${timezone}::text, 'YYYY-MM-DD')`;
 
 export function calendarDateMidnightUtcInTz(d: Date, tz: string): Date {
   try {
@@ -239,6 +245,17 @@ export type ClientInvoiceChildren = {
 export type ChecklistItemCounts = {
   byInstance: Record<string, { total: number; completed: number }>;
   byGroup: Record<string, { total: number; completed: number }>;
+};
+
+/** All that totalling an estimate reads off a line (EstimateItemSummaryInput). */
+export const estimatePricingColumns = {
+  unitCostExTax: schema.estimateItems.unitCostExTax,
+  unitCostIncTax: schema.estimateItems.unitCostIncTax,
+  quantity: schema.estimateItems.quantity,
+  markupPercent: schema.estimateItems.markupPercent,
+  wastagePercent: schema.estimateItems.wastagePercent,
+  priceIncTax: schema.estimateItems.priceIncTax,
+  taxAmount: schema.estimateItems.taxAmount,
 };
 
 export interface IStorage {
@@ -1175,7 +1192,7 @@ export interface IStorage {
   reorderProposalPaymentMilestones(proposalId: string, orderedIds: string[]): Promise<ProposalPaymentMilestone[]>;
 
   // Activity Feed CRUD
-  getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number }): Promise<schema.Activity[]>;
+  getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number; visibleTo?: { userId: string; projectIds: string[] } }): Promise<schema.Activity[]>;
   createActivity(activity: schema.InsertActivity): Promise<schema.Activity>;
   updateActivity(id: string, activity: Partial<schema.InsertActivity & { pinned?: boolean; pinnedAt?: Date; pinnedBy?: string }>): Promise<schema.Activity | undefined>;
 
@@ -1190,8 +1207,8 @@ export interface IStorage {
 
   // Site Diary Entries CRUD (project-specific)
   getSiteDiaryEntries(projectId: string): Promise<schema.SiteDiaryEntry[]>;
-  getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]>;
-  getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>>;
+  getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]>;
+  getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>>;
   getSiteDiaryEntry(id: string): Promise<schema.SiteDiaryEntry | undefined>;
   createSiteDiaryEntry(entry: schema.InsertSiteDiaryEntry): Promise<schema.SiteDiaryEntry>;
   updateSiteDiaryEntry(id: string, entry: Partial<schema.InsertSiteDiaryEntry>): Promise<schema.SiteDiaryEntry | undefined>;
@@ -1455,7 +1472,7 @@ export interface IStorage {
   clearAndRegenerateTemplateTask(templateId: string, companyId: string): Promise<{ deleted: number; generated: number }>;
   syncTemplateToTasks(templateId: string, companyId: string): Promise<{ synced: number }>;
   createNextRecurringTask(completedTask: Task, companyId: string): Promise<Task | null>;
-  createNextStandardRecurringTask(completedTask: Task, companyId: string): Promise<Task | null>;
+  createNextStandardRecurringTask(completedTask: Task, companyId: string, openStatus?: string): Promise<Task | null>;
 
   // Systems Library - Workflow Templates
   getWorkflowTemplates(companyId: string, isActive?: boolean): Promise<WorkflowTemplate[]>;
@@ -6585,7 +6602,7 @@ export class MemStorage implements IStorage {
       .map(e => structuredClone(e));
   }
 
-  async getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]> {
+  async getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]> {
     const companyProjects = Array.from(this.projects.values()).filter(p => p.companyId === companyId);
     const projectIds = new Set(companyProjects.map(p => p.id));
     let entries = Array.from(this.siteDiaryEntries.values()).filter(e => projectIds.has(e.projectId));
@@ -6598,7 +6615,7 @@ export class MemStorage implements IStorage {
     return entries.sort((a, b) => b.entryDateTime.getTime() - a.entryDateTime.getTime()).map(e => structuredClone(e));
   }
 
-  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>> {
+  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>> {
     const companyProjects = Array.from(this.projects.values()).filter(p => p.companyId === companyId);
     const projectIds = new Set(companyProjects.map(p => p.id));
     const entries = Array.from(this.siteDiaryEntries.values()).filter(e => projectIds.has(e.projectId));
@@ -9420,30 +9437,28 @@ export class DbStorage implements IStorage {
   async getTasksByUser(userId: string, companyId: string): Promise<Task[]> {
     // Get all tasks in this company that are assigned to this user
     // Check both assigneeId (legacy single user) and assigneeIds (multiple users)
-    const allCompanyTasks = await db.select()
-      .from(schema.notes)
-      .where(
-        and(
-          eq(schema.notes.type, "task"),
-          eq(schema.notes.companyId, companyId)
+    const [assignedTasks, companyProjects] = await Promise.all([
+      db.select()
+        .from(schema.notes)
+        .where(
+          and(
+            eq(schema.notes.type, "task"),
+            eq(schema.notes.companyId, companyId),
+            or(
+              eq(schema.notes.assigneeId, userId),
+              arrayContains(schema.notes.assigneeIds, [userId])
+            )
+          )
         )
-      )
-      .orderBy(desc(schema.notes.createdAt));
-    
-    // Get valid project IDs for this company
-    const projectIds = new Set(
-      (await db.select({ id: schema.projects.id })
+        .orderBy(desc(schema.notes.createdAt)),
+      // Get valid project IDs for this company
+      db.select({ id: schema.projects.id })
         .from(schema.projects)
-        .where(eq(schema.projects.companyId, companyId))
-      ).map(p => p.id)
-    );
-    
-    const filteredTasks = allCompanyTasks.filter(task => {
-      // Check if user is assigned via the legacy single field or the assigneeIds array
-      const isAssignedLegacy = task.assigneeId === userId;
-      const isAssignedArray = Array.isArray(task.assigneeIds) && task.assigneeIds.includes(userId);
-      if (!isAssignedLegacy && !isAssignedArray) return false;
-      
+        .where(eq(schema.projects.companyId, companyId)),
+    ]);
+    const projectIds = new Set(companyProjects.map(p => p.id));
+
+    const filteredTasks = assignedTasks.filter(task => {
       // Business-level tasks - always include if assigned
       if (task.taskContextType === "business") return true;
       if (!task.taskContextType && !task.projectId) return true; // Legacy business task
@@ -12354,7 +12369,12 @@ export class DbStorage implements IStorage {
     try {
       const [row] = await db.select().from(schema.estimateEnotes).where(eq(schema.estimateEnotes.id, id));
       if (!row) return { success: false, reason: "not_found" };
-      if (!row.isCustom) return { success: false, reason: "not_custom" };
+      // An empty list is reseeded with the standard checklist on the next read
+      // (getEstimateEnotes), so deleting the last row would bring back the lot.
+      const [other] = await db.select({ id: schema.estimateEnotes.id }).from(schema.estimateEnotes)
+        .where(and(eq(schema.estimateEnotes.estimateId, row.estimateId), ne(schema.estimateEnotes.id, id)))
+        .limit(1);
+      if (!other) return { success: false, reason: "last_row" };
       await db.delete(schema.estimateEnotes).where(eq(schema.estimateEnotes.id, id));
       return { success: true };
     } catch (error) {
@@ -13279,9 +13299,9 @@ export class DbStorage implements IStorage {
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
           customFields: e.customFields ?? {},
-          // Only a row ruled out is Not required (shared/detailTick): an
-          // untouched one (null) used to become a "no" on the next job.
-          isRequired: e.required !== false,
+          // Kept for the record only: applying a template never marks a row
+          // required (see applyEnoteTemplateSetToEstimate).
+          isRequired: e.required === true,
           sortOrder: i,
           templateSetId: templateSet.id,
         }));
@@ -13342,7 +13362,9 @@ export class DbStorage implements IStorage {
         // The company's own Details columns carry across, so a job starts with
         // whatever the template set on each row (migration 0100).
         customFields: t.customFields ?? {},
-        required: t.isRequired,
+        // Every row starts not required on the job and is clicked into it
+        // (shared/detailTick), whatever the template's old flag says.
+        required: null,
         sortOrder: i,
         completed: false,
         status: "pending",
@@ -14594,8 +14616,12 @@ export class DbStorage implements IStorage {
     subtotalWithMarkup: number;
   }> {
     try {
-      const items = await this.getEstimateItems(estimateId);
-      const estimate = await this.getEstimate(estimateId);
+      const [items, estimate] = await Promise.all([
+        db.select(estimatePricingColumns).from(schema.estimateItems)
+          .where(eq(schema.estimateItems.estimateId, estimateId))
+          .orderBy(schema.estimateItems.order),
+        this.getEstimate(estimateId),
+      ]);
       return computeEstimateSummary(items, {
         projectMarkupPercent: estimate?.projectMarkupPercent,
         taxRate: estimate?.taxRate,
@@ -21645,11 +21671,19 @@ export class DbStorage implements IStorage {
   }
 
   // Activity Feed CRUD
-  async getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number }): Promise<schema.Activity[]> {
+  async getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number; visibleTo?: { userId: string; projectIds: string[] } }): Promise<schema.Activity[]> {
     try {
-      const { projectId, userId, companyId, limit = 50 } = options;
+      const { projectId, userId, companyId, limit = 50, visibleTo } = options;
       const conditions: any[] = [];
-      
+
+      // In SQL rather than afterwards, so `limit` counts rows they can see.
+      if (visibleTo) {
+        const own = eq(schema.activities.userId, visibleTo.userId);
+        conditions.push(visibleTo.projectIds.length > 0
+          ? or(own, inArray(schema.activities.projectId, visibleTo.projectIds))
+          : own);
+      }
+
       if (projectId) {
         conditions.push(eq(schema.activities.projectId, projectId));
       }
@@ -21842,11 +21876,11 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getSiteDiaryEntriesByCompany(companyId: string, date?: string): Promise<schema.SiteDiaryEntry[]> {
+  async getSiteDiaryEntriesByCompany(companyId: string, date?: string, timezone?: string): Promise<schema.SiteDiaryEntry[]> {
     try {
       const conditions = [eq(schema.projects.companyId, companyId)];
       if (date) {
-        conditions.push(sql`DATE(${schema.siteDiaryEntries.entryDateTime}) = ${date}` as any);
+        conditions.push(sql`${diaryDay(timezone)} = ${date}` as any);
       }
       const rows = await db.select({
         entry: schema.siteDiaryEntries,
@@ -21862,7 +21896,7 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number): Promise<Record<string, number>> {
+  async getSiteDiaryEntryCountsByMonth(companyId: string, year: number, month: number, timezone?: string): Promise<Record<string, number>> {
     try {
       const startDate = `${year}-${month.toString().padStart(2, '0')}-01`;
       const endMonth = month === 12 ? 1 : month + 1;
@@ -21870,17 +21904,17 @@ export class DbStorage implements IStorage {
       const endDate = `${endYear}-${endMonth.toString().padStart(2, '0')}-01`;
 
       const rows = await db.select({
-        dateStr: sql<string>`DATE(${schema.siteDiaryEntries.entryDateTime})`.as('date_str'),
+        dateStr: diaryDay(timezone).as('date_str'),
         count: sql<number>`COUNT(*)`.as('count'),
       })
         .from(schema.siteDiaryEntries)
         .innerJoin(schema.projects, eq(schema.siteDiaryEntries.projectId, schema.projects.id))
         .where(and(
           eq(schema.projects.companyId, companyId),
-          sql`${schema.siteDiaryEntries.entryDateTime} >= ${startDate}::date`,
-          sql`${schema.siteDiaryEntries.entryDateTime} < ${endDate}::date`,
+          sql`${diaryDay(timezone)} >= ${startDate}`,
+          sql`${diaryDay(timezone)} < ${endDate}`,
         ))
-        .groupBy(sql`DATE(${schema.siteDiaryEntries.entryDateTime})`);
+        .groupBy(sql`1`);
 
       const counts: Record<string, number> = {};
       rows.forEach(r => {
@@ -23468,12 +23502,19 @@ export class DbStorage implements IStorage {
    * `at` = when the clock-in button was pressed (resolved by server/clockTime);
    * defaults to now for callers that don't send it.
    */
-  async clockIn(projectId: string | null, userId: string, costCodeId?: string, at?: Date): Promise<Timesheet> {
+  async clockIn(projectId: string | null, userId: string, costCodeId?: string, at?: Date, id?: string): Promise<Timesheet> {
     try {
       // First, clock out any existing active timesheet — at the same moment,
       // so switching jobs leaves no gap and no overlap.
       const activeTimesheet = await this.getActiveTimesheet(userId);
-      if (activeTimesheet) {
+      // The same clock-in, sent twice at once: it is already running.
+      if (id && activeTimesheet?.id === id) return activeTimesheet;
+      // A late one (sent from the phone's offline queue after a newer clock-in):
+      // the newer one is what they are on. This one ended when that started.
+      const newerStart = at && activeTimesheet?.clockInTime && new Date(activeTimesheet.clockInTime) > at
+        ? new Date(activeTimesheet.clockInTime)
+        : null;
+      if (activeTimesheet && !newerStart) {
         await this.clockOut(activeTimesheet.id, userId, 0, at);
       }
 
@@ -23486,6 +23527,7 @@ export class DbStorage implements IStorage {
 
       const newTimesheet = await db.insert(schema.timesheets)
         .values({
+          ...(id ? { id } : {}),
           projectId,
           userId,
           date: dateInTz,
@@ -23503,6 +23545,7 @@ export class DbStorage implements IStorage {
         })
         .returning();
       
+      if (newerStart) return (await this.clockOut(newTimesheet[0].id, userId, 0, newerStart)) ?? newTimesheet[0];
       return newTimesheet[0];
     } catch (error) {
       console.error("Database error in clockIn:", error);
@@ -25973,12 +26016,13 @@ export class DbStorage implements IStorage {
       const template = await this.getTaskTemplate(completedTask.templateId, companyId);
       if (!template || !template.isRecurringTemplate) return null;
       
-      // Calculate next week's due date (7 days later)
-      const currentDueDate = typeof completedTask.dueDate === 'string' 
-        ? new Date(completedTask.dueDate) 
-        : completedTask.dueDate;
-      const nextDueDate = new Date(currentDueDate);
-      nextDueDate.setDate(nextDueDate.getDate() + 7);
+      // From the date it was scheduled for, not where it may have been moved to.
+      const currentDueDate = new Date(completedTask.occurrenceDate || completedTask.dueDate);
+      // A monthly template was rolled forward a WEEK here.
+      const nextDueDate = monthlyDay(template as any) !== null
+        ? generateNextRecurringInstance(template as any, currentDueDate)?.dueDate
+        : getNextWeekDate(currentDueDate);
+      if (!nextDueDate) return null;
       
       // Clone assignee from completed task (preserves per-user assignment)
       const assigneeId = completedTask.assigneeId;
@@ -26036,7 +26080,13 @@ export class DbStorage implements IStorage {
         occurrenceDate: nextDueDate, // Store original scheduled date for duplicate prevention
         companyId: companyId,
         checklist: taskChecklist,
-      };
+        assigneeIds: completedTask.assigneeIds ?? [],
+        assigneeNames: completedTask.assigneeNames as any,
+        isPrivate: !!completedTask.isPrivate,
+        projectId: completedTask.projectId,
+        taskContextType: completedTask.taskContextType as any,
+        taskContextId: completedTask.taskContextId as any,
+      } as any;
       
       const [newTask] = await db.insert(schema.notes).values(taskData).returning();
       return newTask as Task;
@@ -26051,123 +26101,23 @@ export class DbStorage implements IStorage {
    * This handles daily/weekly/monthly recurrence for standard tasks (not template-based)
    * Respects includeSaturday/includeSunday for daily recurrence
    */
-  async createNextStandardRecurringTask(completedTask: Task, companyId: string): Promise<Task | null> {
+  async createNextStandardRecurringTask(completedTask: Task, companyId: string, openStatus = "todo"): Promise<Task | null> {
     try {
-      if (!completedTask.isRecurring || !completedTask.recurringType || !completedTask.dueDate) {
-        return null;
-      }
+      const nextDueDate = nextStandardDueDate(completedTask);
+      if (!nextDueDate) return null;
 
-      const currentDueDate = typeof completedTask.dueDate === 'string' 
-        ? new Date(completedTask.dueDate) 
-        : completedTask.dueDate;
-      
-      let nextDueDate = new Date(currentDueDate);
-      
-      // Calculate next due date based on recurring type
-      switch (completedTask.recurringType) {
-        case 'daily':
-          nextDueDate.setDate(nextDueDate.getDate() + 1);
-          // Skip days based on includeSaturday/includeSunday settings
-          const includeSaturday = (completedTask as any).includeSaturday;
-          const includeSunday = (completedTask as any).includeSunday;
-          // Skip Saturday (6) if not included, skip Sunday (0) if not included
-          while (
-            (nextDueDate.getDay() === 6 && !includeSaturday) ||
-            (nextDueDate.getDay() === 0 && !includeSunday)
-          ) {
-            nextDueDate.setDate(nextDueDate.getDate() + 1);
-          }
-          break;
-        case 'weekly':
-          // For weekly, find the next occurrence based on recurringDays
-          const recurringDays = (completedTask.recurringDays as number[]) || [];
-          if (recurringDays.length === 0) {
-            // Default to same day next week
-            nextDueDate.setDate(nextDueDate.getDate() + 7);
-          } else {
-            // Find the next scheduled day by checking each day from tomorrow
-            let found = false;
-            for (let i = 1; i <= 7 && !found; i++) {
-              const checkDate = new Date(currentDueDate);
-              checkDate.setDate(currentDueDate.getDate() + i);
-              if (recurringDays.includes(checkDate.getDay())) {
-                nextDueDate = checkDate;
-                found = true;
-              }
-            }
-            if (!found) {
-              // Fallback to next week same day
-              nextDueDate = new Date(currentDueDate);
-              nextDueDate.setDate(nextDueDate.getDate() + 7);
-            }
-          }
-          break;
-        case 'monthly':
-          nextDueDate.setMonth(nextDueDate.getMonth() + 1);
-          break;
-        default:
-          return null;
-      }
-
-      // Check if task already exists for this date using original task ID as the recurrence source
-      // Normalize to date-only string to avoid timezone issues
-      const dateStr = `${nextDueDate.getFullYear()}-${String(nextDueDate.getMonth() + 1).padStart(2, '0')}-${String(nextDueDate.getDate()).padStart(2, '0')}`;
-      
-      // Use a recurrence key based on the original task's ID + title + recurring config
-      // This ensures we don't create duplicates for the same recurring task series
-      const recurrenceKey = `${completedTask.id}-${completedTask.recurringType}`;
-      
-      const existingTasks = await db.select().from(schema.notes).where(
+      const series = await db.select().from(schema.notes).where(
         and(
           eq(schema.notes.companyId, companyId),
           eq(schema.notes.type, "task"),
           eq(schema.notes.isRecurring, true)
         )
       );
+      if (alreadyHasNext(completedTask, nextDueDate, series)) return null;
 
-      // Check if a task from the same recurrence series exists for this date
-      const exists = existingTasks.some(t => {
-        if (!t.dueDate) return false;
-        const taskDate = new Date(t.dueDate);
-        const taskDateStr = `${taskDate.getFullYear()}-${String(taskDate.getMonth() + 1).padStart(2, '0')}-${String(taskDate.getDate()).padStart(2, '0')}`;
-        // Match by title and recurring config to identify same series
-        const sameTitle = t.title === completedTask.title;
-        const sameRecurringType = t.recurringType === completedTask.recurringType;
-        return taskDateStr === dateStr && sameTitle && sameRecurringType;
-      });
-
-      if (exists) return null;
-
-      // Clone the task with new due date and reset status
-      const taskData: InsertNote = {
-        title: completedTask.title,
-        content: completedTask.content || "",
-        author: "System",
-        type: "task",
-        priority: completedTask.priority as any,
-        status: "todo",
-        assigneeId: completedTask.assigneeId,
-        assigneeName: completedTask.assigneeName,
-        dueDate: nextDueDate,
-        startTime: completedTask.startTime,
-        endTime: completedTask.endTime,
-        tags: completedTask.tags || [],
-        labels: completedTask.labels || [],
-        category: completedTask.category,
-        projectId: completedTask.projectId,
-        companyId: companyId,
-        isRecurring: true,
-        recurringType: completedTask.recurringType,
-        recurringDays: completedTask.recurringDays,
-        includeSaturday: (completedTask as any).includeSaturday,
-        includeSunday: (completedTask as any).includeSunday,
-        taskContextType: completedTask.taskContextType as any,
-        taskContextId: completedTask.taskContextId,
-        scope: completedTask.scope as any,
-      };
-
-      const [newTask] = await db.insert(schema.notes).values(taskData).returning();
-      console.log(`[createNextStandardRecurringTask] Created next instance for "${completedTask.title}" on ${dateStr}`);
+      const [newTask] = await db.insert(schema.notes)
+        .values({ ...nextStandardTask(completedTask, nextDueDate, openStatus), companyId } as any)
+        .returning();
       return newTask as Task;
     } catch (error) {
       console.error("Database error in createNextStandardRecurringTask:", error);
@@ -26607,11 +26557,14 @@ export class DbStorage implements IStorage {
    * person is a MEMBER of, in their company, not archived; deleted messages
    * and thread replies are left out (replies don't show in the channel view).
    * LIKE wildcards in the words are escaped so "50%" means fifty percent.
+   * A mention is matched as the "@Name" people see, not its stored markup —
+   * otherwise "userId" or a fragment of an id matches every mention.
    */
   async searchMessagesForUser(userId: string, companyId: string, words: string[], limit: number): Promise<any[]> {
     try {
       const escapeLike = (w: string) => w.replace(/[\\%_]/g, (ch) => "\\" + ch);
-      const wordConds = words.map((w) => sql`${schema.messages.content} ILIKE ${"%" + escapeLike(w) + "%"}`);
+      const visibleText = sql`regexp_replace(${schema.messages.content}, ${MENTION_SQL_PATTERN}::text, ${MENTION_SQL_REPLACEMENT}::text, 'g')`;
+      const wordConds = words.map((w) => sql`${visibleText} ILIKE ${"%" + escapeLike(w) + "%"}`);
       return await db
         .select({
           id: schema.messages.id,
@@ -30900,7 +30853,7 @@ export class DbStorage implements IStorage {
     const [row] = await db.select().from(schema.takeoffMeasurements)
       .where(and(eq(schema.takeoffMeasurements.id, id), eq(schema.takeoffMeasurements.companyId, companyId)))
       .limit(1);
-    return row;
+    return row && withTakeoffType(row);
   }
 
   async getTakeoffCategory(id: string, companyId: string): Promise<schema.TakeoffCategory | undefined> {
@@ -30935,15 +30888,17 @@ export class DbStorage implements IStorage {
   }
 
   async getTakeoffMeasurements(projectId: string, companyId: string): Promise<schema.TakeoffMeasurement[]> {
-    return await db.select().from(schema.takeoffMeasurements)
+    const rows = await db.select().from(schema.takeoffMeasurements)
       .where(and(eq(schema.takeoffMeasurements.projectId, projectId), eq(schema.takeoffMeasurements.companyId, companyId)))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
+    return rows.map(withTakeoffType);
   }
 
   async getTakeoffMeasurementsByPage(pageId: string): Promise<schema.TakeoffMeasurement[]> {
-    return await db.select().from(schema.takeoffMeasurements)
+    const rows = await db.select().from(schema.takeoffMeasurements)
       .where(eq(schema.takeoffMeasurements.pageId, pageId))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
+    return rows.map(withTakeoffType);
   }
 
   async createTakeoffMeasurement(data: schema.InsertTakeoffMeasurement): Promise<schema.TakeoffMeasurement> {

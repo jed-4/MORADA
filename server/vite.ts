@@ -5,6 +5,7 @@ import { createServer as createViteServer, createLogger } from "vite";
 import { type Server } from "http";
 import viteConfig from "../vite.config";
 import { nanoid } from "nanoid";
+import { builtAssets } from "./lib/builtAssets";
 
 const viteLogger = createLogger();
 
@@ -66,6 +67,16 @@ export async function setupVite(app: Express, server: Server) {
   });
 }
 
+/**
+ * The built JS/CSS. Mounted ABOVE the session, unlike serveStatic: the session
+ * reads and re-saves a row in the database on every request and puts a Set-Cookie
+ * on the response, and a response every cache may keep for a year must not carry
+ * anyone's cookie. These files are public and the same for everybody.
+ */
+export function serveBuiltAssets(app: Express) {
+  app.use("/assets", builtAssets(path.resolve(import.meta.dirname, "public", "assets")));
+}
+
 export function serveStatic(app: Express) {
   const distPath = path.resolve(import.meta.dirname, "public");
 
@@ -75,8 +86,8 @@ export function serveStatic(app: Express) {
     );
   }
 
-  // Serve hashed asset bundles with long cache; force revalidation on the SPA
-  // entry document so back/forward + bfcache restores always pick up new app
+  // Hashed bundles never reach here (serveBuiltAssets). Force revalidation on the
+  // SPA entry document so back/forward + bfcache restores always pick up new app
   // shells after a deploy.
   app.use(express.static(distPath, {
     setHeaders: (res, filePath) => {

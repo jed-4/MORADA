@@ -126,7 +126,8 @@ interface VariationItemRow {
 
 interface TimesheetRow {
   id: string;
-  total: string | number | null;
+  /** Absent when this user may not see pay. */
+  total?: string | number | null;
 }
 
 export function useProjectMetrics() {
@@ -261,6 +262,10 @@ export function useProjectMetrics() {
 
   const isLoading = estimatesLoading || itemsLoading || billsLoading || variationsLoading || invoicesLoading || invoiceVariationsLoading || variationItemsLoading || timesheetsLoading;
   const isError = estimatesError || itemsError || billsError || variationsError || invoicesError || invoiceVariationsError || variationItemsError || timesheetsError;
+
+  // Someone who may see neither the budget nor pay gets no labour dollars, so
+  // anything built on actual costs is unknown to them rather than lower.
+  const labourCostHidden = !actualCostsData && approvedTimesheets.some((ts) => ts.total === undefined);
 
   // Calculate metrics
   const calculateMetrics = (): ProjectMetricsData => {
@@ -477,7 +482,7 @@ export function useProjectMetrics() {
     // is incurred when the bill is received, not when it is paid. Counting
     // paid bills only was why the dashboard read ~$4.6k under the Budget page.
     const approvedLabourExGst = approvedTimesheets.reduce(
-      (sum, ts) => sum + timesheetTotalExGstCents(ts), 0) / 100;
+      (sum, ts) => sum + timesheetTotalExGstCents({ total: ts.total }), 0) / 100;
     const fallbackBillsExGst = bills.reduce((sum, b) => {
       const exGst = b.subtotal || 0;
       return sum + ((b as any).billType === 'credit' ? -exGst : exGst);
@@ -697,6 +702,8 @@ export function useProjectMetrics() {
     metricsList: getMetricsList(),
     isLoading,
     isError,
+    /** True when labour cost is hidden from this user: cost-based figures are unknown. */
+    labourCostHidden,
     /** False when the user's role lacks Progress Claims: invoice figures are blank, not zero. */
     canViewInvoices,
     formatCurrency,

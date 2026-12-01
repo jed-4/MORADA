@@ -290,7 +290,7 @@ export async function executeTool(
         if (!input.task_id) return { success: false, error: "task_id is required" };
         // Verify ownership
         const taskRows = await db.select().from(schema.notes)
-          .where(and(eq(schema.notes.id, input.task_id), eq(schema.notes.companyId, companyId)))
+          .where(and(eq(schema.notes.id, input.task_id), eq(schema.notes.companyId, companyId), eq(schema.notes.type, "task")))
           .limit(1);
         if (!taskRows.length) return { success: false, error: "Task not found" };
         const updates: Record<string, any> = {};

@@ -102,12 +102,18 @@ import { SetReminderDialog, PendingReminderData } from "@/components/SetReminder
 import { DriveFilePicker } from "@/components/DriveFilePicker";
 import { Switch } from "@/components/ui/switch";
 import { logActivity } from "@/lib/activityLogger";
-import { saveTask, useTaskSaving, type TaskPatch } from "@/lib/taskSaver";
+import {
+  likelyOpenStatus,
+  rememberOpenStatus,
+  saveChecklist,
+  saveTask,
+  setTaskDone,
+  useTaskSaving,
+  type TaskPatch,
+} from "@/lib/taskSaver";
 import {
   completedTaskStatus,
   isTaskStatusDone,
-  openTaskStatus,
-  statusAfterChecklistChange,
 } from "@shared/taskStatus";
 
 const taskFormSchema = z.object({
@@ -568,11 +574,19 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   // One status, shown by both the tick box and the Status dropdown.
   const isCompleted = !!task && isTaskStatusDone(form.watch("status"), statusOptions);
 
+  const showSaveError = (error: any) => {
+    toast({ title: "Couldn't save that change", description: error?.message, variant: "destructive" });
+  };
+
   const persist = (patch: TaskPatch) => {
     if (!task) return;
-    saveTask(task.id, patch).catch((error: any) => {
-      toast({ title: "Couldn't save that change", description: error?.message, variant: "destructive" });
-    });
+    saveTask(task.id, patch).catch(showSaveError);
+  };
+
+  const handleDoneChange = (done: boolean) => {
+    if (!task) return;
+    form.setValue("status", done ? completedTaskStatus(statusOptions) : likelyOpenStatus(task.id, statusOptions));
+    setTaskDone(task.id, done, statusOptions).catch(showSaveError);
   };
 
   /**
@@ -598,9 +612,9 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     const next = change(previous);
     setChecklistItems(next);
     if (!task) return;
-    const status = statusAfterChecklistChange(previous, next, form.getValues("status"), statusOptions);
-    if (status) setFields({ status }, { checklist: next, status });
-    else persist({ checklist: next });
+    const { saved, status } = saveChecklist(task.id, previous, next, form.getValues("status"), statusOptions);
+    if (status) form.setValue("status", status);
+    saved.catch(showSaveError);
   };
 
   const handleDescriptionChange = (html: string) => {
@@ -905,7 +919,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     if (!previous || previous.text === newText) return;
     changeChecklist(items => items.map(item => (item.id === itemId ? { ...item, text: newText } : item)));
     // Record the change in the project activity feed
-    if (task?.projectId) {
+    // Not for a private task: the feed is the whole project's.
+    if (task?.projectId && !task.isPrivate) {
       const actorName = user ? getUserDisplayName(user as any) : "Someone";
       logActivity({
         projectId: task.projectId,
@@ -1051,9 +1066,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
               <div className="flex items-center gap-2">
                 <Checkbox
                   checked={isCompleted}
-                  onCheckedChange={(checked) => setFields({
-                    status: checked ? completedTaskStatus(statusOptions) : openTaskStatus(statusOptions),
-                  })}
+                  onCheckedChange={(checked) => handleDoneChange(!!checked)}
                   className="h-5 w-5"
                   data-testid="checkbox-complete-task"
                 />
@@ -1687,7 +1700,11 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 </label>
                 <Select
                   value={form.watch("status")}
-                  onValueChange={(value) => value && setFields({ status: value })}
+                  onValueChange={(value) => {
+                    if (!value) return;
+                    if (task) rememberOpenStatus(task.id, form.getValues("status"), statusOptions);
+                    setFields({ status: value });
+                  }}
                 >
                   <SelectTrigger className="h-9" data-testid="select-status">
                     <SelectValue />
@@ -1917,7 +1934,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                         data-testid="switch-private-task"
                       />
                       <span className="text-xs text-muted-foreground">
-                        {form.watch("isPrivate") ? "Only assigned users can see this task" : "Visible to all team members"}
+                        {form.watch("isPrivate") ? "Only the people assigned, whoever created it and admins can see this task" : "Visible to all team members"}
                       </span>
                     </div>
                   </div>
