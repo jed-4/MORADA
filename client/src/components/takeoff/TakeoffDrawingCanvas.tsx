@@ -1,3 +1,4 @@
+import { isLineTakeoffType } from "@shared/takeoffTypes";
 import { useEffect, useRef, useState } from "react";
 import type { TakeoffMeasurement } from "@shared/schema";
 import { normalizeEntries, type Point } from "./useTakeoffGeometry";
@@ -236,7 +237,7 @@ export default function TakeoffDrawingCanvas({
               </g>
             );
           }
-          if (m.measurementType === "linear") {
+          if (isLineTakeoffType(m.measurementType)) {
             return (
               <g key={m.id}>
                 {shapes.map((shape, idx) => {

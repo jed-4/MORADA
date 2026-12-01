@@ -134,7 +134,7 @@ const COLUMNS: ResizableColumn[] = [
   { key: "color", defaultWidth: 56, fixed: true },
   { key: "name", defaultWidth: 240, flex: true },
   { key: "category", defaultWidth: 150 },
-  { key: "measurementType", defaultWidth: 110 },
+  { key: "measurementType", defaultWidth: 150 },
   { key: "unit", defaultWidth: 90 },
   { key: "heightMm", defaultWidth: 100 },
   { key: "fillPattern", defaultWidth: 130 },
@@ -157,7 +157,7 @@ const COLUMN_LABELS: Record<string, string> = {
 };
 
 function defaultUnitFor(type: string): string {
-  if (type === "area") return "m²";
+  if (type === "area" || type === "wall") return "m²";
   if (type === "linear") return "lm";
   if (type === "count") return "each";
   return "";
@@ -417,8 +417,8 @@ export default function TakeoffTemplateDetail() {
               update(index, {
                 measurementType,
                 unit: allowed.includes(item.unit ?? "") ? item.unit : defaultUnitFor(measurementType),
-                // A wall height only means anything on a linear run.
-                heightMm: measurementType === "linear" ? item.heightMm ?? null : null,
+                // A height only means anything on a vertical wall.
+                heightMm: measurementType === "wall" ? item.heightMm ?? null : null,
               });
             }}
           >
@@ -457,17 +457,18 @@ export default function TakeoffTemplateDetail() {
         );
 
       case "heightMm":
-        // Wall height turns a run into an area, so it only applies to linear.
+        // Only a vertical wall has a height. Blank is allowed here: it is then
+        // set on each job.
         // The cell stays present but empty, because the column is shared: a
         // row that dropped out of the grid would take its alignment with it.
-        return item.measurementType === "linear" ? (
+        return item.measurementType === "wall" ? (
           <Input
             type="number"
             value={item.heightMm ?? ""}
             onChange={(e) =>
-              update(index, { heightMm: e.target.value === "" ? null : Number(e.target.value) })
+              update(index, { heightMm: Number(e.target.value) > 0 ? Number(e.target.value) : null })
             }
-            placeholder="Height mm"
+            placeholder="Per job"
             className="h-8 w-full"
             data-testid={`input-height-${index}`}
           />

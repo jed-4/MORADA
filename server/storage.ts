@@ -130,6 +130,7 @@ import * as schema from "@shared/schema";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
+import { withTakeoffType } from "@shared/takeoffTypes";
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
 import { deriveRfqStatus } from "@shared/rfqStatus";
 import { pickSchedule } from "@shared/schedulePick";
@@ -30814,7 +30815,7 @@ export class DbStorage implements IStorage {
     const [row] = await db.select().from(schema.takeoffMeasurements)
       .where(and(eq(schema.takeoffMeasurements.id, id), eq(schema.takeoffMeasurements.companyId, companyId)))
       .limit(1);
-    return row;
+    return row && withTakeoffType(row);
   }
 
   async getTakeoffCategory(id: string, companyId: string): Promise<schema.TakeoffCategory | undefined> {
@@ -30849,15 +30850,17 @@ export class DbStorage implements IStorage {
   }
 
   async getTakeoffMeasurements(projectId: string, companyId: string): Promise<schema.TakeoffMeasurement[]> {
-    return await db.select().from(schema.takeoffMeasurements)
+    const rows = await db.select().from(schema.takeoffMeasurements)
       .where(and(eq(schema.takeoffMeasurements.projectId, projectId), eq(schema.takeoffMeasurements.companyId, companyId)))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
+    return rows.map(withTakeoffType);
   }
 
   async getTakeoffMeasurementsByPage(pageId: string): Promise<schema.TakeoffMeasurement[]> {
-    return await db.select().from(schema.takeoffMeasurements)
+    const rows = await db.select().from(schema.takeoffMeasurements)
       .where(eq(schema.takeoffMeasurements.pageId, pageId))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
+    return rows.map(withTakeoffType);
   }
 
   async createTakeoffMeasurement(data: schema.InsertTakeoffMeasurement): Promise<schema.TakeoffMeasurement> {
