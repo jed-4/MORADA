@@ -448,6 +448,9 @@ import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
 import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
 import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
+import { canSeeNote, changesPrivacy, isNoteOwner, letsOthersIn } from "./noteAccess";
+import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
+import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
 import { saveChecklistChange } from "./services/taskChecklist";
 import { initializeSocketManager, emitTaskCreated, emitTaskUpdated, emitTaskDeleted, emitNotification, emitReactionUpdated, emitMessagesRead, getIO, getConnectedUserIdsForCompany } from "./socketManager";
 import { dispatchChatMessageNotifications } from "./utils/chatNotifications";
@@ -3058,8 +3061,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
 
   // Tasks live in the notes table, so a note route given a task's id reaches it.
-  const isHiddenTask = (req: Request, note: any): boolean =>
-    note?.type === "task" && !canSeeTask(req.user as any, note);
+  // A private note is for its owner and whoever they assigned or mentioned.
+  const isHiddenNote = (req: Request, note: any): boolean =>
+    note?.type === "task"
+      ? !canSeeTask(req.user as any, note)
+      : !canSeeNote(req.user as any, note);
 
   // Notes API Routes
   app.get("/api/notes", async (req, res) => {
@@ -3091,7 +3097,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      res.json(notes);
+      res.json(notes.filter(n => canSeeNote(user, n)));
     } catch (error) {
       console.error("[Notes API] Error fetching notes:", error);
       res.status(500).json({ error: "Failed to fetch notes" });
@@ -3108,7 +3114,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenTask(req, note)) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       res.json(note);
@@ -3195,15 +3201,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Verify the note belongs to the user's company before updating
       const currentNote = await storage.getNote(req.params.id, companyId);
-      if (!currentNote || isHiddenTask(req, currentNote)) {
+      if (!currentNote || isHiddenNote(req,currentNote)) {
         return res.status(404).json({ error: "Note not found" });
+      }
+
+      // Whether a note is private is its owner's call, and so is who owns it:
+      // otherwise anyone who can edit a note could hide it or open it up.
+      if (currentNote.type !== "task" && !isNoteOwner(user, currentNote)) {
+        if (changesPrivacy(currentNote, validationResult.data.visibility as string | undefined)) {
+          return res.status(403).json({ error: "Only the person who wrote this note can make it private or share it" });
+        }
+        delete validationResult.data.ownerId;
+        delete validationResult.data.ownerName;
+        if (currentNote.visibility === "private") delete validationResult.data.type;
+        if (letsOthersIn(currentNote, validationResult.data as Partial<schema.Note>)) {
+          return res.status(403).json({ error: "Only the person who wrote this private note can add people to it" });
+        }
       }
 
       // Check if trying to pin a note
       if (validationResult.data.pinned === true) {
         // Count currently pinned notes for this project (excluding the note being updated)
         const allNotes = await storage.getNotes(currentNote.projectId || undefined, companyId, user?.id);
-        const pinnedCount = allNotes.filter(n => n.pinned && n.id !== req.params.id).length;
+        const pinnedCount = allNotes.filter(n => n.pinned && n.id !== req.params.id && canSeeNote(user, n)).length;
         
         if (pinnedCount >= 3) {
           return res.status(400).json({ 
@@ -3246,10 +3266,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company before deleting
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenTask(req, note)) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
+      // Someone assigned to a private note can work on it, not destroy it.
+      if (note.type !== "task" && note.visibility === "private" && !isNoteOwner(user, note)) {
+        return res.status(403).json({ error: "Only the person who wrote this private note can delete it" });
+      }
+
       const success = await storage.deleteNote(req.params.id);
       if (!success) {
         return res.status(404).json({ error: "Note not found" });
@@ -3272,7 +3297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenTask(req, note)) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3299,7 +3324,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenTask(req, note)) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -26747,7 +26772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const owned = await getOwnedVariation(req, res, req.params.id);
       if (!owned) return;
       const timesheets = await storage.getVariationTimesheets(req.params.id);
-      res.json(timesheets);
+      res.json((await canViewTimesheetRates(req.user)) ? timesheets : timesheets.map(stripTimesheetPay));
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch variation timesheets" });
     }
@@ -34013,7 +34038,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // company scope below is bypassed by naming a foreign project.
       if (projectId && !(await enforceProjectCompany(req, res, projectId, "Project not found"))) return;
 
-      const activities = await storage.getActivities({ projectId, userId, companyId, limit });
+      // Same rule as GET /api/projects and the mobile dashboard: admins see the
+      // company; everyone else sees what they did themselves and what happened
+      // on projects they can open (the company's own "business" project counts).
+      const user = req.user as any;
+      let visibleTo: { userId: string; projectIds: string[] } | undefined;
+      if (!isTaskAdmin(user)) {
+        const callerId = String(user.id);
+        const [access, companyProjects] = await Promise.all([
+          storage.getUserProjectAccess(callerId),
+          db.select({ id: schema.projects.id, ownerId: schema.projects.ownerId, isBusiness: schema.projects.isBusiness })
+            .from(schema.projects)
+            .where(eq(schema.projects.companyId, companyId)),
+        ]);
+        const granted = new Set(access.map((a) => a.projectId));
+        visibleTo = {
+          userId: callerId,
+          projectIds: companyProjects
+            .filter((p) => granted.has(p.id) || p.ownerId === callerId || p.isBusiness)
+            .map((p) => p.id),
+        };
+      }
+
+      const activities = await storage.getActivities({ projectId, userId, companyId, limit, visibleTo });
       res.json(activities);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -38113,6 +38160,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
   }
 
+  // ── Pay on timesheets (what is stripped: server/timesheetPay.ts) ──────────
+  async function canViewTimesheetRates(user: any): Promise<boolean> {
+    if (!user?.id) return false;
+    return storage.canUserViewTimesheetRates(user.id);
+  }
+
+  /** Pay on ONE timesheet: the rates permission, and the person is in view scope. */
+  async function canViewPayOf(user: any, timesheet: any): Promise<boolean> {
+    if (!(await canViewTimesheetRates(user))) return false;
+    return (await filterTimesheetsByViewScope([timesheet], user)).length > 0;
+  }
+
+  /**
+   * The response to a timesheet write. Your own comes back as saved; someone
+   * else's (an approver's edit, say) only shows pay to those who may see it.
+   */
+  async function timesheetForCaller(user: any, timesheet: any): Promise<any> {
+    if (user?.id && timesheet?.userId === user.id) return timesheet;
+    return (await canViewTimesheetRates(user)) ? timesheet : stripTimesheetPay(timesheet);
+  }
+
+  /**
+   * ?context= names the money document being built from these timesheets.
+   * Only a role allowed to work on that document keeps the totals for it.
+   */
+  async function canPriceLabourFor(context: unknown, user: any): Promise<boolean> {
+    if (context === "allowance") return userCanManageAllowances(user);
+    if (user?.userCategory !== "team") return false;
+    if (context === "variation") return userHasPermission(user, "projects.variations", "view");
+    if (context === "invoice") return userHasPermission(user, "projects.invoices", "view");
+    return false;
+  }
+
+  /**
+   * Cost codes of the estimate lines (work items) some timesheets were logged
+   * against — one query. Only ids of the company's own cost codes: a line
+   * holding a bare code string counts as uncategorised, as it does in the
+   * labour hours budget (storage.recalculateLabourHoursBudget).
+   */
+  async function loadWorkItemCostCodes(timesheets: any[], companyId: string | null | undefined): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(timesheets
+      .filter((ts) => !ts.costCodeId && ts.workItemId)
+      .map((ts) => ts.workItemId as string)));
+    if (ids.length === 0 || !companyId) return new Map();
+    const rows = await db.select({ id: schema.estimateItems.id, costCodeId: schema.costCodes.id })
+      .from(schema.estimateItems)
+      .innerJoin(schema.costCodes, eq(schema.costCodes.id, schema.estimateItems.costCode))
+      .where(and(inArray(schema.estimateItems.id, ids), eq(schema.costCodes.companyId, companyId)));
+    return new Map(rows.map((r: any) => [r.id, r.costCodeId] as const));
+  }
+
   // Timesheet routes
   app.get("/api/user/timesheet-view-scope", async (req, res) => {
     try {
@@ -38139,19 +38237,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // exist that can never be allocated. Bypass the per-user view scope for
       // users allowed to manage financials; rate stripping below still applies.
       const isAllowanceContext = req.query.context === "allowance";
+      const pricesLabour = await canPriceLabourFor(req.query.context, req.user);
       let filtered: any[];
-      if (isAllowanceContext && (await userCanManageAllowances(req.user))) {
+      if (isAllowanceContext && pricesLabour) {
         filtered = timesheets;
       } else {
         filtered = await filterTimesheetsByViewScope(timesheets, req.user);
       }
       let enriched: any[] = await enrichTimesheetsWithCostCodes(filtered);
-      // Strip confidential pay-rate fields exactly like /api/timesheets does
-      if (req.user) {
-        const canViewRates = await storage.canUserViewTimesheetRates(req.user.id);
-        if (!canViewRates) {
-          enriched = enriched.map(({ hourlyRate, totalCost, costPerHour, ...rest }: any) => rest);
-        }
+      // The cost code each entry's hours count under in the labour hours budget,
+      // so an hours-only user needn't be sent the priced estimate to work it out.
+      const workItemCostCode = await loadWorkItemCostCodes(enriched, (req.user as any)?.companyId);
+      enriched = enriched.map((ts) => ({ ...ts, resolvedCostCodeId: resolveTimesheetCostCodeId(ts, workItemCostCode) }));
+      // Strip confidential pay fields exactly like /api/timesheets does
+      if (!(await canViewTimesheetRates(req.user))) {
+        enriched = enriched.map(pricesLabour ? stripTimesheetRateOnly : stripTimesheetPay);
       }
       res.json(enriched);
     } catch (error: any) {
@@ -38192,12 +38292,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         filtered = await filterTimesheetsByViewScope(timesheets, req.user);
       }
       let enriched: any[] = await enrichTimesheetsWithCostCodes(filtered);
-      // Strip confidential pay-rate fields for users without timesheets.rates view permission
-      if (req.user) {
-        const canViewRates = await storage.canUserViewTimesheetRates(req.user.id);
-        if (!canViewRates) {
-          enriched = enriched.map(({ hourlyRate, totalCost, costPerHour, ...rest }: any) => rest);
-        }
+      // Strip confidential pay fields for users without timesheets.rates view permission
+      if (!(await canViewTimesheetRates(req.user))) {
+        enriched = enriched.map(stripTimesheetPay);
       }
       res.json(enriched);
     } catch (error: any) {
@@ -38599,19 +38696,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const timesheet = await getOwnedTimesheet(req, res, req.params.id);
       if (!timesheet) return;
-      // Strip confidential pay-rate fields for non-admin users
-      let result: any = timesheet;
-      if (req.user) {
-        const u = req.user as any;
-        const dbU = u?.dbUser || u;
-        const roleName = (dbU?.roleName || dbU?.role?.name || '').toLowerCase();
-        const isAdminLike = roleName.includes('admin') || roleName.includes('owner') || roleName.includes('general manager');
-        if (!isAdminLike) {
-          const { hourlyRate, totalCost, costPerHour, ...rest } = result;
-          result = rest;
-        }
-      }
-      res.json(result);
+      res.json((await canViewPayOf(req.user, timesheet)) ? timesheet : stripTimesheetPay(timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to get timesheet",
@@ -38652,7 +38737,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       delete body.id;
       const madeByRequest = async () => (requestedId ? storage.getTimesheet(requestedId) : undefined);
       const made = await madeByRequest();
-      if (made) return res.json({ ...made, replayed: true });
+      if (made) return res.json({ ...(await timesheetForCaller(req.user, made)), replayed: true });
       if (requestedId) body.id = requestedId;
       if (body.date) {
         const normalised = await normaliseTimesheetDate(body.date, (req.user as any)?.companyId);
@@ -38702,7 +38787,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } catch (err) {
         const raced = isIdClash(err, "timesheets") ? await madeByRequest() : undefined;
         if (!raced) throw err;
-        return res.json({ ...raced, replayed: true });
+        return res.json({ ...(await timesheetForCaller(req.user, raced)), replayed: true });
       }
 
       const actorId = reqDbUser?.id || reqUser?.id;
@@ -38714,7 +38799,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await notifyTimesheetSubmitted({ timesheet, actorUserId: actorId, companyId, actorName });
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to create timesheet",
@@ -39031,7 +39116,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!timesheet) {
         return res.status(404).json({ error: "Timesheet not found" });
       }
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to update timesheet",
@@ -39151,7 +39236,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to approve timesheet",
@@ -39212,7 +39297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error("Failed to create rejection notification:", notifError);
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to reject timesheet",
@@ -39228,7 +39313,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const timesheet = await getOwnedTimesheet(req, res, req.params.timesheetId);
       if (!timesheet) return;
       const costCodes = await storage.getTimesheetCostCodes(req.params.timesheetId);
-      res.json(costCodes);
+      res.json((await canViewPayOf(req.user, timesheet)) ? costCodes : costCodes.map(stripSplitPay));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to get timesheet cost codes",
@@ -39245,7 +39330,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...req.body,
         timesheetId: req.params.timesheetId
       });
-      res.json(costCode);
+      // Split writes answer without pay: callers only use the ids and codes.
+      res.json(stripSplitPay(costCode));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to create timesheet cost code",
@@ -39272,7 +39358,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         total: Number(s.total ?? 0),
       }));
       const result = await storage.replaceTimesheetCostCodes(req.params.timesheetId, sanitised as any);
-      res.json(result);
+      res.json(result.map(stripSplitPay));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to replace timesheet cost codes",
@@ -39292,7 +39378,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!costCode) {
         return res.status(404).json({ error: "Timesheet cost code not found" });
       }
-      res.json(costCode);
+      res.json(stripSplitPay(costCode));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to update timesheet cost code",
@@ -39327,7 +39413,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const timesheet = await getOwnedTimesheet(req, res, req.params.timesheetId);
       if (!timesheet) return;
       const allowances = await storage.getTimesheetAllowances(req.params.timesheetId);
-      res.json(allowances);
+      const showPay = (await canViewPayOf(req.user, timesheet)) || (await userCanManageAllowances(req.user));
+      res.json(showPay ? allowances : allowances.map(stripAllocationPay));
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch timesheet allowances" });
     }

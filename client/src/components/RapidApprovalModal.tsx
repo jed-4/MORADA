@@ -556,7 +556,9 @@ export function RapidApprovalModal({
               <span className="text-table font-medium">Net Hours / Total</span>
               <div className="flex items-center gap-2">
                 <span className="text-table font-medium">{netHours.toFixed(2)} hrs</span>
-                <span className="text-table font-bold text-primary">${calculatedTotal}</span>
+                {currentTimesheet?.hourlyRate != null && (
+                  <span className="text-table font-bold text-primary">${calculatedTotal}</span>
+                )}
               </div>
             </div>
           </div>

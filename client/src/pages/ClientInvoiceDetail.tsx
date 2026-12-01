@@ -593,7 +593,8 @@ function ClientInvoiceDetailInner() {
   });
 
   const { data: projectTimesheets = [], isLoading: timesheetsLoading } = useQuery<any[]>({
-    queryKey: [`/api/projects/${selectedProjectId}/timesheets`],
+    // context: labour is priced into this claim, so it needs the totals.
+    queryKey: [`/api/projects/${selectedProjectId}/timesheets?context=invoice`],
     enabled: !!selectedProjectId && invoiceType === "cost_plus",
   });
 
