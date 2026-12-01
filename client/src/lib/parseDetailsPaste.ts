@@ -144,6 +144,6 @@ export function describeDetailsRoles(roles: DetailsColumnRoles | null): string {
   const col = (i: number) => String.fromCharCode(65 + i);
   const parts = [`${col(roles.name)} → Item`];
   if (roles.notes !== null) parts.push(`${col(roles.notes)} → Notes`);
-  if (roles.required !== null) parts.push(`${col(roles.required)} → Required`);
+  if (roles.required !== null) parts.push(`${col(roles.required)} (yes/no) not used`);
   return parts.join(" · ");
 }

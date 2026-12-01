@@ -12354,7 +12354,12 @@ export class DbStorage implements IStorage {
     try {
       const [row] = await db.select().from(schema.estimateEnotes).where(eq(schema.estimateEnotes.id, id));
       if (!row) return { success: false, reason: "not_found" };
-      if (!row.isCustom) return { success: false, reason: "not_custom" };
+      // An empty list is reseeded with the standard checklist on the next read
+      // (getEstimateEnotes), so deleting the last row would bring back the lot.
+      const [other] = await db.select({ id: schema.estimateEnotes.id }).from(schema.estimateEnotes)
+        .where(and(eq(schema.estimateEnotes.estimateId, row.estimateId), ne(schema.estimateEnotes.id, id)))
+        .limit(1);
+      if (!other) return { success: false, reason: "last_row" };
       await db.delete(schema.estimateEnotes).where(eq(schema.estimateEnotes.id, id));
       return { success: true };
     } catch (error) {
@@ -13279,9 +13284,9 @@ export class DbStorage implements IStorage {
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
           customFields: e.customFields ?? {},
-          // Only a row ruled out is Not required (shared/detailTick): an
-          // untouched one (null) used to become a "no" on the next job.
-          isRequired: e.required !== false,
+          // Kept for the record only: applying a template never marks a row
+          // required (see applyEnoteTemplateSetToEstimate).
+          isRequired: e.required === true,
           sortOrder: i,
           templateSetId: templateSet.id,
         }));
@@ -13342,7 +13347,9 @@ export class DbStorage implements IStorage {
         // The company's own Details columns carry across, so a job starts with
         // whatever the template set on each row (migration 0100).
         customFields: t.customFields ?? {},
-        required: t.isRequired,
+        // Every row starts not required on the job and is clicked into it
+        // (shared/detailTick), whatever the template's old flag says.
+        required: null,
         sortOrder: i,
         completed: false,
         status: "pending",

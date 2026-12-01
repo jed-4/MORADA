@@ -8,9 +8,19 @@ import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
 import { useGridNavigation, type GridCoord } from "@/components/spreadsheet/useGridNavigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import type { DetailFieldDef } from "@shared/schema";
-import { detailProgress, detailTickFields, detailTickOf, type DetailTick } from "@shared/detailTick";
+import { detailGroupRequired, detailProgress, detailTickFields, detailTickOf, nextDetailTick, type DetailTick } from "@shared/detailTick";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -45,6 +55,7 @@ import {
 } from "@/components/ui/select";
 import {
   CheckCircle2,
+  Circle,
   GripVertical,
   MinusCircle,
   Plus,
@@ -118,7 +129,7 @@ interface ColDef {
 const FALLBACK_COL_WIDTH = 120;
 
 const DEFAULT_COLUMNS: ColDef[] = [
-  // One tick: soft = required, green = done, − = not required (shared/detailTick).
+  // One tick: empty = not required, soft = required, green = done (shared/detailTick).
   { id: "required",       label: "Done",            defaultWidth: 56,  minWidth: 48,  visible: true },
   { id: "brainstorm",     label: "Brainstorm Notes", defaultWidth: 180, minWidth: 80,  visible: true },
   { id: "rfi",            label: "RFI",              defaultWidth: 44,  minWidth: 40,  visible: true },
@@ -271,21 +282,22 @@ function NotePopover({
   );
 }
 
-// ─── CustomItemName ───────────────────────────────────────────────────────────
+// ─── ItemName ─────────────────────────────────────────────────────────────────
 
 /**
- * A custom row's name. Held locally while you type and saved once — on blur
+ * A row's name. Held locally while you type and saved once — on blur
  * or Enter (Esc reverts). It used to PATCH on every keystroke, each save
  * refetched the list, and a refetch landing mid-word dropped letters or saved
  * a half-typed name.
  */
-function CustomItemName({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+function ItemName({ value, onSave }: { value: string; onSave: (v: string) => void }) {
   const [draft, setDraft] = useState(value);
   const [focused, setFocused] = useState(false);
   const shown = focused ? draft : value;
   const commit = () => {
     const next = draft.trim();
-    if (next !== value) onSave(next);
+    // Clearing a name puts the old one back; Delete row is how a row goes.
+    if (next && next !== value) onSave(next);
   };
   return (
     <Input
@@ -299,7 +311,7 @@ function CustomItemName({ value, onSave }: { value: string; onSave: (v: string) 
       }}
       placeholder="Item name…"
       title={value || undefined}
-      className="h-6 text-xs border-0 focus-visible:ring-0 px-0 bg-transparent min-w-0 flex-1"
+      className="h-6 text-sm border-0 focus-visible:ring-0 px-0 bg-transparent min-w-0 flex-1 text-ellipsis"
     />
   );
 }
@@ -775,7 +787,7 @@ function SortableDetailRow({ id, className, style, children }: {
  */
 function tickIcon(t: DetailTick) {
   if (t === "completed") return <CheckCircle2 className="w-4 h-4 fill-status-success text-white flex-shrink-0" />;
-  if (t === "not_required") return <MinusCircle className="w-4 h-4 text-muted-foreground flex-shrink-0" />;
+  if (t === "not_required") return <Circle className="w-4 h-4 text-muted-foreground/50 flex-shrink-0" />;
   return <CheckCircle2 className="w-4 h-4 text-status-success/60 flex-shrink-0" />;
 }
 
@@ -783,7 +795,7 @@ function tickIcon(t: DetailTick) {
 const TICK_TITLE: Record<DetailTick, string> = {
   required: "Required — click when done",
   completed: "Done — click to reopen",
-  not_required: "Not required — click to bring back",
+  not_required: "Not required — click to mark required",
 };
 
 export default function EstimateEnotes({ estimateId }: Props) {
@@ -799,6 +811,8 @@ export default function EstimateEnotes({ estimateId }: Props) {
   /** Rows ticked for the bulk bar. Only rows in the open category count. */
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const lastSelectedIdx = useRef<number | null>(null);
+  /** Row waiting on the delete confirmation. */
+  const [deletingRow, setDeletingRow] = useState<EnoteRow | null>(null);
   /** Result of the last bulk edit, shown in the bar until the selection changes. */
   const [bulkNote, setBulkNote] = useState<string | null>(null);
   useEffect(() => { setBulkNote(null); }, [selected]);
@@ -1040,9 +1054,13 @@ export default function EstimateEnotes({ estimateId }: Props) {
       );
       return { prev };
     },
-    onError: (_e, _v, ctx) => {
+    onError: (e, _v, ctx) => {
       queryClient.setQueryData(["/api/estimates", estimateId, "enotes"], ctx?.prev);
-      toast({ title: "Delete failed", variant: "destructive" });
+      toast({
+        title: "Delete failed",
+        description: isLastRowError(e) ? LAST_ROW_HELP : undefined,
+        variant: "destructive",
+      });
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/estimates", estimateId, "enotes"] }),
   });
@@ -1088,11 +1106,9 @@ export default function EstimateEnotes({ estimateId }: Props) {
     }
   };
 
-  /** Required ⇄ done. Ruling a row out is the separate −, so a click too many
-   *  can't drop it from the job; clicking a ruled-out row brings it back. */
   const setTick = (row: EnoteRow, t: DetailTick) => update(row.id, detailTickFields(t));
   const onTickClick = (row: EnoteRow) =>
-    setTick(row, detailTickOf(row) === "required" ? "completed" : "required");
+    setTick(row, nextDetailTick(detailTickOf(row)));
 
   // ── Derived data ───────────────────────────────────────────────────────────
   const categoryNames = useMemo(() => [...new Set(enotes.map(r => r.groupName))], [enotes]);
@@ -1111,7 +1127,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
   /** Hide Not Required also drops categories with nothing left to show. */
   const shownCategories = useMemo(() => {
     if (!hideNotRequired) return categoryNames;
-    const live = new Set(enotes.filter(r => r.required !== false).map(r => r.groupName));
+    const live = new Set(enotes.filter(r => detailTickOf(r) !== "not_required").map(r => r.groupName));
     return categoryNames.filter(c => live.has(c));
   }, [categoryNames, enotes, hideNotRequired]);
   // The choice itself is kept, so turning the filter off returns to it. While
@@ -1126,7 +1142,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
   const categoryItems = useMemo(() => {
     const all = enotes.filter(r => r.groupName === effectiveCategory);
-    return hideNotRequired ? all.filter(r => r.required !== false) : all;
+    return hideNotRequired ? all.filter(r => detailTickOf(r) !== "not_required") : all;
   }, [enotes, effectiveCategory, hideNotRequired]);
 
   // ── Drag to reorder ───────────────────────────────────────────────────────
@@ -1213,7 +1229,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const enotesKey = ["/api/estimates", estimateId, "enotes"];
   const bulkMutation = useMutation({
     mutationFn: ({ label: _l, ...body }: BulkBody) =>
-      apiRequest(`/api/estimates/${estimateId}/enotes/bulk-action`, "POST", body) as Promise<{ count: number; skipped?: number }>,
+      apiRequest(`/api/estimates/${estimateId}/enotes/bulk-action`, "POST", body) as Promise<{ count: number }>,
     onMutate: async (body) => {
       if (body.action !== "update") return {};
       await queryClient.cancelQueries({ queryKey: enotesKey });
@@ -1227,13 +1243,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
       const n = res?.count ?? body.ids.length;
       const rows = (k: number) => `${k} row${k === 1 ? "" : "s"}`;
       if (body.action === "delete") {
-        const skipped = res?.skipped ?? 0;
-        toast({
-          title: n > 0 ? `Deleted ${rows(n)}` : "Nothing deleted",
-          description: skipped > 0
-            ? `${rows(skipped)} from the standard checklist can't be deleted — mark them Not required instead.`
-            : undefined,
-        });
+        toast({ title: `Deleted ${rows(n)}` });
         clearSelection();
       } else if (body.action === "duplicate") {
         toast({ title: `Duplicated ${rows(n)}`, description: "The copies are at the bottom of this category." });
@@ -1245,15 +1255,31 @@ export default function EstimateEnotes({ estimateId }: Props) {
         setBulkNote(body.label ?? `Updated ${rows(n)}`);
       }
     },
-    onError: (_e, _b, ctx: any) => {
+    onError: (e, _b, ctx: any) => {
       if (ctx?.prev) queryClient.setQueryData(enotesKey, ctx.prev);
+      if (isLastRowError(e)) {
+        toast({ title: "Nothing deleted", description: LAST_ROW_HELP, variant: "destructive" });
+        return;
+      }
       toast({ title: "Couldn't update the selected rows", description: "Nothing was changed. Try again.", variant: "destructive" });
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
   });
   const bulkUpdate = (changes: Partial<EnoteRow>, label: string) =>
     bulkMutation.mutate({ action: "update", ids: selectedRows.map(r => r.id), changes, label });
-  const selectedCustomCount = selectedRows.filter(r => r.isCustom).length;
+  /** What else goes with these rows, for the delete confirmation. */
+  const deleteNoteFor = (rows: EnoteRow[]): string | undefined => {
+    if (rows.length === 0) return undefined;
+    const files = rows.reduce((n, r) => n + (effectiveCounts[r.id] ?? 0), 0);
+    const inCategory = enotes.filter(r => r.groupName === rows[0].groupName).length;
+    return [
+      files > 0 ? `${files} attachment${files === 1 ? "" : "s"} will go too.` : "",
+      rows.length === inCategory ? `This also removes the category "${rows[0].groupName}".` : "",
+    ].filter(Boolean).join(" ") || undefined;
+  };
+  // The one refusal a person can act on: an empty list refills itself.
+  const isLastRowError = (e: unknown) => String((e as Error)?.message ?? "").includes("Keep at least one row");
+  const LAST_ROW_HELP = "An empty Details page refills with the standard checklist, so keep at least one row.";
 
   // ── Spreadsheet keyboard navigation ─────────────────────────────────────────
   // Rows = visible category items, cols = visible data columns. Arrow/Tab/Enter
@@ -1515,7 +1541,17 @@ export default function EstimateEnotes({ estimateId }: Props) {
                     isSelected ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  <span className="text-xs font-medium truncate w-full">{cat}</span>
+                  <div className="flex items-center justify-between gap-1 w-full">
+                    <span className="text-xs font-medium truncate">{cat}</span>
+                    {detailGroupRequired(catAll) && (
+                      <span
+                        className="text-label px-1.5 py-0.5 rounded font-medium flex-shrink-0 border bg-status-success-bg text-status-success border-status-success/30"
+                        data-testid={`details-category-required-${cat}`}
+                      >
+                        Required
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5">
                     <span className={`text-data ${total > 0 && done === total ? "text-status-success" : "text-muted-foreground"}`}>
                       {total === 0 && catAll.length > 0 ? "Not required" : `${done}/${total} done`}
@@ -1720,7 +1756,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
                       key={row.id}
                       id={row.id}
                       className={`grid items-center px-3 border-b border-border/10 transition-colors group/erow ${
-                        row.required === false ? "opacity-40" : ""
+                        detailTickOf(row) === "not_required" ? "text-muted-foreground" : ""
                       } ${selected.has(row.id) ? "bg-primary/[0.07]" : detailTickOf(row) === "completed" ? "bg-status-success-bg/50" : ""}`}
                       style={{ gridTemplateColumns: gridTemplate, minHeight: "34px", minWidth: gridMinWidth }}
                     >
@@ -1738,16 +1774,10 @@ export default function EstimateEnotes({ estimateId }: Props) {
                           title="Select (Shift+click for a range)"
                           data-testid={`details-select-${row.id}`}
                         />
-                        {row.isCustom ? (
-                          <CustomItemName
-                            value={row.categoryName}
-                            onSave={name => update(row.id, { categoryName: name })}
-                          />
-                        ) : (
-                          <span className="text-sm truncate flex-1 min-w-0" title={row.categoryName || undefined}>
-                            {row.categoryName || <span className="italic text-muted-foreground/40 text-xs">Unnamed</span>}
-                          </span>
-                        )}
+                        <ItemName
+                          value={row.categoryName}
+                          onSave={name => update(row.id, { categoryName: name })}
+                        />
                         {attCount > 0 && (
                           <button
                             className="flex items-center gap-0.5 text-data text-muted-foreground hover:text-foreground flex-shrink-0"
@@ -1849,18 +1879,15 @@ export default function EstimateEnotes({ estimateId }: Props) {
                                 </DropdownMenuSubContent>
                               </DropdownMenuSub>
                             )}
-                            {row.isCustom && (
-                              <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  className="flex items-center gap-2 text-xs text-destructive focus:text-destructive"
-                                  onSelect={() => deleteMutation.mutate(row.id)}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  Delete row
-                                </DropdownMenuItem>
-                              </>
-                            )}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="flex items-center gap-2 text-xs text-destructive focus:text-destructive"
+                              onSelect={() => setDeletingRow(row)}
+                              data-testid={`menu-delete-enote-${row.id}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete row
+                            </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
@@ -1896,12 +1923,8 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   onClear={clearSelection}
                   busy={bulkMutation.isPending}
                   note={bulkNote}
-                  onDelete={selectedCustomCount > 0
-                    ? () => bulkMutation.mutate({ action: "delete", ids: selectedRows.map(r => r.id) })
-                    : undefined}
-                  deleteNote={selectedCustomCount < selectedRows.length
-                    ? `Only the ${selectedCustomCount} row${selectedCustomCount === 1 ? "" : "s"} you added will go — the standard checklist rows stay (mark them Not required instead).`
-                    : undefined}
+                  onDelete={() => bulkMutation.mutate({ action: "delete", ids: selectedRows.map(r => r.id) })}
+                  deleteNote={deleteNoteFor(selectedRows)}
                 >
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -2144,6 +2167,27 @@ export default function EstimateEnotes({ estimateId }: Props) {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={!!deletingRow} onOpenChange={open => { if (!open) setDeletingRow(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deletingRow?.categoryName ? `"${deletingRow.categoryName}"` : "this row"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Its notes and ticks go with it. This can't be undone. {deletingRow ? deleteNoteFor([deletingRow]) : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => { if (deletingRow) deleteMutation.mutate(deletingRow.id); setDeletingRow(null); }}
+              data-testid="details-delete-confirm"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
