@@ -249,7 +249,7 @@ function SelectionDialog({ sel, onClose }: { sel: SiteSelection | null; onClose:
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-w-2xl" data-testid="site-selection-dialog">
-        <DialogHeader>
+        <DialogHeader className="text-left">
           <DialogTitle className="flex items-center gap-2 flex-wrap pr-6">
             {sel.name}
             <DecisionPill sel={sel} />
