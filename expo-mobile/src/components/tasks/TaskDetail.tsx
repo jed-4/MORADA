@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CornerSafe } from '../ui/CornerSafe';
-import { Ellipsis, Pencil } from 'lucide-react-native';
+import { CircleCheck, Ellipsis, Pencil, RotateCcw } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TaskComments from '../TaskComments';
 import { useTwoPaneDetail } from '../ui/TwoPane';
 import { readableFrame } from '../ui/ReadableColumn';
 import { currentTheme, metrics, radii, size, space, tabular, type, useColors } from '../../theme';
-import { Avatar, Card, Checkbox, FieldLabel, ProjectSquare, PropertyRow } from '../kit';
+import { Avatar, ButtonRow, Card, Checkbox, FieldLabel, ProjectSquare, PropertyRow, SecondaryButton } from '../kit';
+import type { TaskChecklistItem } from '../../lib/taskStatus';
 
 /**
  * One task's read-only view: title, status/priority, due date, project,
@@ -31,7 +32,7 @@ export interface TaskDetailTask {
   priority?: string;
   dueDate?: string;
   assigneeNames?: string[];
-  checklist?: { id: string; text: string; completed: boolean }[];
+  checklist?: TaskChecklistItem[];
   tags?: string[];
 }
 
@@ -89,7 +90,9 @@ interface TaskDetailProps {
   /** Heading over the task's notes — "Notes" or "Description". */
   descriptionLabel?: string;
   /** When given, checklist rows are tappable and show a done count. */
-  onToggleChecklistItem?: (itemId: string) => void;
+  onToggleChecklistItem?: (item: { id?: string; index: number }) => void;
+  done: boolean;
+  onToggleDone: () => void;
   colors: TaskDetailColors;
   isDark: boolean;
   currentUserId?: string;
@@ -111,6 +114,8 @@ export function TaskDetail({
   projectName,
   descriptionLabel = 'Notes',
   onToggleChecklistItem,
+  done,
+  onToggleDone,
   colors,
   isDark,
   currentUserId,
@@ -140,6 +145,14 @@ export function TaskDetail({
           <Text style={[type.meta, { color: c.muted }]}>{`· ${PRIORITY_LABELS[task.priority || 'low'] || 'Low'} priority`}</Text>
         </View>}
       </View>
+
+      <ButtonRow>
+        <SecondaryButton
+          label={done ? 'Mark not done' : 'Mark done'}
+          icon={done ? RotateCcw : CircleCheck}
+          onPress={onToggleDone}
+        />
+      </ButtonRow>
 
       <Card variant="list">
         {pane ? (
@@ -194,10 +207,10 @@ export function TaskDetail({
             </Text>
           </View>
           <Card variant="list">
-            {checklist.map(item => {
+            {checklist.map((item, index) => {
               const body = (
                 <>
-                  <Checkbox checked={item.completed} accessibilityLabel={item.text} />
+                  <Checkbox checked={!!item.completed} accessibilityLabel={item.text} />
                   <Text
                     style={[type.rowTitle, dx.itemText, { color: item.completed ? c.muted : c.text }, item.completed && dx.strike]}
                   >
@@ -207,16 +220,16 @@ export function TaskDetail({
               );
               return onToggleChecklistItem ? (
                 <Pressable
-                  key={item.id}
+                  key={item.id ?? index}
                   style={({ pressed }) => [dx.itemRow, { opacity: pressed ? metrics.pressedOpacity : 1 }]}
-                  onPress={() => onToggleChecklistItem(item.id)}
+                  onPress={() => onToggleChecklistItem({ id: item.id, index })}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: item.completed }}
+                  accessibilityState={{ checked: !!item.completed }}
                 >
                   {body}
                 </Pressable>
               ) : (
-                <View key={item.id} style={dx.itemRow}>{body}</View>
+                <View key={item.id ?? index} style={dx.itemRow}>{body}</View>
               );
             })}
           </Card>

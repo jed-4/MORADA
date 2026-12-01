@@ -7,6 +7,7 @@ import { fromLocalDateStr, toLocalDateStr } from '../../lib/dates';
 import { haptic } from '../../lib/haptics';
 import { Card, Checkbox, FieldLabel, ListRow, PropertyRow, TextButton, TextField } from '../kit';
 import { PRIORITY_LABELS } from './TaskDetail';
+import type { TaskChecklistItem } from '../../lib/taskStatus';
 
 // One task form for New task and Edit task, in My tasks and a project's Tasks.
 // Presentation only: every value and setter belongs to the screen.
@@ -19,16 +20,10 @@ export interface TaskStatusChoice {
   color?: string | null;
 }
 
-export interface TaskChecklistItem {
-  id: string;
-  text: string;
-  completed: boolean;
-}
-
 /** The checklist to save: the items, plus whatever is still typed in "Add an item". */
 export function withPendingItem(checklist: TaskChecklistItem[], pending: string): TaskChecklistItem[] {
   const text = pending.trim();
-  return text ? [...checklist, { id: Date.now().toString(), text, completed: false }] : checklist;
+  return text ? [...checklist, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text, completed: false }] : checklist;
 }
 
 interface TaskFormProps {
@@ -212,9 +207,9 @@ export function TaskForm({
           {checklist.length > 0 ? (
             <Card variant="list">
               {checklist.map((item, idx) => (
-                <View key={item.id} style={fx.itemRow}>
+                <View key={item.id ?? idx} style={fx.itemRow}>
                   <Checkbox
-                    checked={item.completed}
+                    checked={!!item.completed}
                     onPress={() => onChecklist(checklist.map((it, i) => (i === idx ? { ...it, completed: !it.completed } : it)))}
                     accessibilityLabel={item.text}
                   />
