@@ -1,5 +1,6 @@
 import { SuggestOptionDialog, type SuggestedOption } from "@/components/selections/SuggestOptionDialog";
 import { ReasonDialog } from "@/components/selections/ReasonDialog";
+import { useOtherOptions } from "@/components/selections/useOtherOptions";
 import { CroppedImage } from "@/components/CroppedImage";
 import { useState } from "react";
 import { useParams } from "wouter";
@@ -160,6 +161,11 @@ export default function SelectionPortal() {
     },
   });
 
+  const portalOptions = data?.selection.options ?? [];
+  const isPicked = (o: PortalOption) => !!o.approvedAt || o.id === data?.selection.clientSignedOptionId;
+  const others = useOtherOptions(portalOptions, isPicked, portalOptions.some((o) => !!o.approvedAt));
+  const hasDecision = portalOptions.some(isPicked);
+
   if (isLoading) {
     return <PortalLoading message="Loading selection…" />;
   }
@@ -267,7 +273,19 @@ export default function SelectionPortal() {
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
             <p className="text-xs text-muted-foreground uppercase tracking-wide">Options</p>
-            {selection.options.length > 1 && (
+            <div className="flex items-center gap-2">
+            {others.otherCount > 0 && (
+              <button
+                type="button"
+                onClick={others.toggle}
+                aria-expanded={others.show}
+                className="rounded-md px-2 py-1 text-xs text-muted-foreground hover-elevate"
+                data-testid="button-portal-toggle-other-options"
+              >
+                {others.label}
+              </button>
+            )}
+            {others.visible.length > 1 && (
               <div className="flex items-center rounded-lg border bg-card p-0.5">
                 <button
                   onClick={() => setViewMode("cards")}
@@ -285,6 +303,7 @@ export default function SelectionPortal() {
                 </button>
               </div>
             )}
+            </div>
           </div>
 
           {selection.clientCanAddOption && !isLocked && (
@@ -320,9 +339,9 @@ export default function SelectionPortal() {
             </div>
           )}
 
-          {viewMode === "cards" ? (
+          {viewMode === "cards" || others.visible.length < 2 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {selection.options.map((option) => {
+              {others.visible.map((option) => {
                 const isSelected = option.id === selectedOptionId;
                 const isApproved = !!option.approvedAt;
                 const price = option.clientPrice;
@@ -338,6 +357,7 @@ export default function SelectionPortal() {
                     className={cn(
                       "bg-card rounded-xl overflow-hidden border-2 transition-colors flex flex-col",
                       isSelected ? "border-sage" : "border-transparent shadow-sm",
+                      hasDecision && !isPicked(option) && "opacity-55 saturate-50 hover:opacity-100 hover:saturate-100",
                     )}
                   >
                     {/* Hero image */}
@@ -421,15 +441,15 @@ export default function SelectionPortal() {
           ) : (
             /* Compare view — one column per option */
             <div className="bg-card rounded-xl shadow-sm overflow-x-auto">
-              <table className="w-full text-xs" style={{ minWidth: `${Math.max(selection.options.length * 180, 360)}px` }}>
+              <table className="w-full text-xs" style={{ minWidth: `${Math.max(others.visible.length * 180, 360)}px` }}>
                 <tbody>
                   <tr>
-                    {selection.options.map((o) => {
+                    {others.visible.map((o) => {
                       const images = (o.attachments ?? []).filter(a =>
                         a.fileType === "image" || /\.(jpe?g|png|gif|webp|avif)$/i.test(a.fileName || ""));
                       const hero = images[0];
                       return (
-                        <td key={o.id} className="p-2 align-top" style={{ width: `${100 / selection.options.length}%` }}>
+                        <td key={o.id} className="p-2 align-top" style={{ width: `${100 / others.visible.length}%` }}>
                           <button
                             type="button"
                             className="block w-full aspect-square bg-muted rounded-lg overflow-hidden"
@@ -448,7 +468,7 @@ export default function SelectionPortal() {
                     })}
                   </tr>
                   <tr>
-                    {selection.options.map((o) => (
+                    {others.visible.map((o) => (
                       <td key={o.id} className="px-3 pt-1 align-top">
                         <div className="font-medium text-sm leading-snug">{o.name}</div>
                         {(o.brand || o.sku) && (
@@ -457,9 +477,9 @@ export default function SelectionPortal() {
                       </td>
                     ))}
                   </tr>
-                  {clientCanSeePrice && selection.options.some(o => o.clientPrice != null) && (
+                  {clientCanSeePrice && others.visible.some(o => o.clientPrice != null) && (
                     <tr>
-                      {selection.options.map((o) => {
+                      {others.visible.map((o) => {
                         const over = !!allowance && o.clientPrice != null && o.clientPrice > allowance;
                         return (
                           <td key={o.id} className="px-3 pt-2 align-top">
@@ -475,7 +495,7 @@ export default function SelectionPortal() {
                     </tr>
                   )}
                   <tr>
-                    {selection.options.map((o) => (
+                    {others.visible.map((o) => (
                       <td key={o.id} className="px-3 pt-2 align-top text-muted-foreground">
                         {o.description || ""}
                       </td>
@@ -483,11 +503,11 @@ export default function SelectionPortal() {
                   </tr>
                   {(() => {
                     const specKeys = Array.from(new Set(
-                      selection.options.flatMap(o => Object.keys(o.specifications ?? {}))
+                      others.visible.flatMap(o => Object.keys(o.specifications ?? {}))
                     )).slice(0, 10);
                     return specKeys.map(key => (
                       <tr key={key} className="border-t border-border/60">
-                        {selection.options.map((o) => (
+                        {others.visible.map((o) => (
                           <td key={o.id} className="px-3 py-1.5 align-top">
                             <span className="block text-[10px] uppercase tracking-wide text-muted-foreground/70">{key}</span>
                             {String((o.specifications ?? {})[key] ?? "—")}
@@ -497,7 +517,7 @@ export default function SelectionPortal() {
                     ));
                   })()}
                   <tr>
-                    {selection.options.map((o) => {
+                    {others.visible.map((o) => {
                       const isSelected = o.id === selectedOptionId;
                       const disabled = isLocked || !!o.approvedAt || selectOptionMutation.isPending;
                       return (
