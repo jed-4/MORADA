@@ -480,23 +480,6 @@ export default function EstimateTemplates() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] }),
   });
 
-  // Toggle required/not-required for all E-Note rows belonging to a group
-  const toggleGroupRequiredMutation = useMutation({
-    mutationFn: async ({ groupName, isRequired }: { groupName: string; isRequired: boolean }) => {
-      const groupItems = enoteTemplates.filter((t: any) => t.groupName === groupName);
-      await Promise.all(groupItems.map((t: any) => apiRequest(`/api/enote-templates/${t.id}`, "PATCH", { isRequired })));
-    },
-    onMutate: async ({ groupName, isRequired }) => {
-      const prev = queryClient.getQueryData<any[]>(["/api/enote-templates"]);
-      queryClient.setQueryData<any[]>(["/api/enote-templates"], old =>
-        old?.map(t => t.groupName === groupName ? { ...t, isRequired } : t) ?? []
-      );
-      return { prev };
-    },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/enote-templates"], ctx?.prev),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] }),
-  });
-
   // ── Named Template Sets (saved from estimates) ──────────────────────────────
   const { data: enoteTemplateSets = [] } = useQuery<Array<{ id: string; name: string; createdAt: string }>>({
     queryKey: ["/api/enote-template-sets"],
@@ -554,24 +537,12 @@ export default function EstimateTemplates() {
   const groupDragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   // Derived: all distinct groups (from E-Notes + Labour), in the company order
-  const { allGroups, labourOnlyGroups } = useMemo(() => {
+  const allGroups = useMemo(() => {
     const enoteGroupNames = new Set(enoteTemplates.map((t: any) => t.groupName));
     const labourCats = Array.from(new Set(allLabourTemplates.map(t => t.categoryName)));
     const names = Array.from(new Set([...Array.from(enoteGroupNames), ...labourCats])).filter(Boolean) as string[];
-    return {
-      allGroups: orderGroups(names, savedGroupOrder),
-      labourOnlyGroups: new Set(labourCats.filter(c => !enoteGroupNames.has(c))),
-    };
+    return orderGroups(names, savedGroupOrder);
   }, [enoteTemplates, allLabourTemplates, savedGroupOrder]);
-
-  // Group required status (from E-Notes — first row in group)
-  const groupRequiredStatus = useMemo(() => {
-    const map = new Map<string, boolean>();
-    enoteTemplates.forEach((t: any) => {
-      if (!map.has(t.groupName)) map.set(t.groupName, t.isRequired !== false);
-    });
-    return map;
-  }, [enoteTemplates]);
 
   // Items for the currently selected group
   const groupLabourItems = useMemo(() =>
@@ -625,14 +596,6 @@ export default function EstimateTemplates() {
     () => orderGroups(Array.from(new Set(detailsRows.map((t: any) => t.groupName))).filter(Boolean) as string[], savedGroupOrder),
     [detailsRows, savedGroupOrder],
   );
-
-  const detailsGroupRequired = useMemo(() => {
-    const map = new Map<string, boolean>();
-    detailsRows.forEach((t: any) => {
-      if (!map.has(t.groupName)) map.set(t.groupName, t.isRequired !== false);
-    });
-    return map;
-  }, [detailsRows]);
 
   const detailsGroupItems = useMemo(
     () => bySortOrder(detailsRows.filter((t: any) => t.groupName === selectedGroup)),
@@ -2294,8 +2257,6 @@ export default function EstimateTemplates() {
               {detailsGroups.map(group => {
                 const isSelected = selectedGroup === group;
                 const enoteCount = detailsRows.filter((t: any) => t.groupName === group && t.categoryName).length;
-                const isRequired = detailsGroupRequired.get(group);
-                const hasEnotes = !labourOnlyGroups.has(group);
                 return (
                   <SortableGroupRow key={group} id={group}>
                   <button onClick={() => setSelectedGroup(group)}
@@ -2304,22 +2265,6 @@ export default function EstimateTemplates() {
                     className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 border-b border-border/20 transition-colors hover-elevate cursor-grab active:cursor-grabbing ${isSelected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
                     <div className="flex items-center justify-between gap-1 w-full">
                       <span className="text-xs font-medium truncate">{group}</span>
-                      {hasEnotes && (
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            toggleGroupRequiredMutation.mutate({ groupName: group, isRequired: !(isRequired !== false) });
-                          }}
-                          className={`text-label px-1.5 py-0.5 rounded font-medium flex-shrink-0 border transition-colors ${
-                            isRequired !== false
-                              ? 'bg-status-success-bg text-status-success border-status-success/30'
-                              : 'bg-muted text-muted-foreground border-border'
-                          }`}
-                          title="Click to toggle Required/Not Required"
-                        >
-                          {isRequired !== false ? 'Required' : 'Not Req.'}
-                        </button>
-                      )}
                     </div>
                     {enoteCount > 0 && <span className="text-data text-muted-foreground">{enoteCount} categor{enoteCount !== 1 ? 'ies' : 'y'}</span>}
                   </button>

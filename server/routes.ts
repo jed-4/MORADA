@@ -10979,6 +10979,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // E-NOTES ROUTES
   // ============================================================
 
+  // An empty Details list is reseeded with the standard checklist on read.
+  const LAST_DETAIL_ROW = "Keep at least one row: an empty Details page refills with the standard checklist.";
+
   app.get("/api/estimates/:id/enotes", requireAuth, async (req, res) => {
     try {
       // Ownership: unguarded this both read a foreign estimate's notes and,
@@ -11041,9 +11044,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
    *         changes?: { required?, rfiRequired?, rfqRequired?, labourRequired?,
    *                     completed?, status?, groupName? } }
    *
-   * Ids are filtered to rows on THIS estimate. Delete only removes custom rows —
-   * the same rule as the single delete; the standard checklist rows are kept
-   * and counted as `skipped` so the client can say so.
+   * Ids are filtered to rows on THIS estimate. Delete takes any row, but
+   * never every row on the estimate — the same rule as the single delete.
    */
   app.post("/api/estimates/:id/enotes/bulk-action", requireAuth, async (req, res) => {
     try {
@@ -11088,9 +11090,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (action === "delete") {
-        const custom = rows.filter(r => r.isCustom).map(r => r.id);
-        if (custom.length > 0) await db.delete(estimateEnotes).where(inArray(estimateEnotes.id, custom));
-        return res.json({ count: custom.length, skipped: ids.length - custom.length });
+        const [{ total }] = await db.select({ total: sql<number>`count(*)` })
+          .from(estimateEnotes).where(eq(estimateEnotes.estimateId, req.params.id));
+        if (Number(total) <= ids.length) return res.status(409).json({ error: LAST_DETAIL_ROW });
+        await db.delete(estimateEnotes).where(inArray(estimateEnotes.id, ids));
+        return res.json({ count: ids.length });
       }
 
       if (action === "duplicate") {
@@ -11117,7 +11121,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await storage.deleteEstimateEnote(req.params.rowId);
       if (!result.success) {
         if (result.reason === "not_found") return res.status(404).json({ error: "Row not found" });
-        if (result.reason === "not_custom") return res.status(403).json({ error: "Only custom rows can be deleted" });
+        if (result.reason === "last_row") return res.status(409).json({ error: LAST_DETAIL_ROW });
         return res.status(500).json({ error: "Failed to delete e-note" });
       }
       res.status(204).send();
@@ -11153,7 +11157,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await storage.deleteEstimateEnote(req.params.categoryId);
       if (!result.success) {
         if (result.reason === "not_found") return res.status(404).json({ error: "Row not found" });
-        if (result.reason === "not_custom") return res.status(403).json({ error: "Only custom rows can be deleted" });
+        if (result.reason === "last_row") return res.status(409).json({ error: LAST_DETAIL_ROW });
         return res.status(500).json({ error: "Failed to delete e-note" });
       }
       res.status(204).send();
