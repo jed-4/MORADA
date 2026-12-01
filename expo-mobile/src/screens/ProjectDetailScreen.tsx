@@ -31,7 +31,6 @@ import { scheduleDot } from '../lib/scheduleStatus';
 import { revisedPriceCents } from '../lib/projectPrice';
 import { loadProjectApprovedVariations, useApprovedVariations } from '../lib/approvedVariations';
 import { mainScheduleEnd, type PickableSchedule } from '../lib/mainSchedule';
-import { isNoteVisibleTo } from '../lib/noteVisibility';
 import { isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
 
 interface ProjectNote {
@@ -234,7 +233,7 @@ function ProjectDetail({ navigation, route, embedded }: Props) {
     if (!list) return;
     setNotes(
       list
-        .filter(n => !n.archivedAt && isNoteVisibleTo(n, user?.id))
+        .filter(n => !n.archivedAt)
         .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updatedAt || '').localeCompare(a.updatedAt || '')),
     );
   }, [projectId, user?.id]);

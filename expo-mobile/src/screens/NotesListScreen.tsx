@@ -18,7 +18,6 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../contexts/AuthContext';
 import { apiRequest, apiFetch, ApiError } from '../services/api';
 import { compactAgo } from '../lib/format';
-import { isNoteVisibleTo } from '../lib/noteVisibility';
 import { CornerSafe } from '../components/ui/CornerSafe';
 
 import { useTheme, useColors, metrics, radii, size, space, tabular, type } from '../theme';
@@ -186,7 +185,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
         : '/api/notes?scope=personal';
       const response = await apiRequest(path);
       const data: NoteItem[] = await response.json();
-      const activeNotes = data.filter((n) => !n.archivedAt && isNoteVisibleTo(n, user?.id));
+      const activeNotes = data.filter((n) => !n.archivedAt);
       activeNotes.sort((a, b) => {
         if (a.pinned && !b.pinned) return -1;
         if (!a.pinned && b.pinned) return 1;
@@ -269,7 +268,8 @@ export default function NotesListScreen({ navigation, route }: Props) {
         // A note created from a project's list must belong to that project,
         // else it silently becomes a personal note and vanishes from the project.
         ...(isProjectScoped ? { scope: 'project', projectId } : { scope: 'personal' }),
-        visibility: 'private',
+        // A job's notes are the team's unless you choose Just Me (Jed, Dec 1).
+        visibility: isProjectScoped ? 'team_only' : 'private',
         category: 'General',
         priority: 'low',
       });
@@ -309,7 +309,8 @@ export default function NotesListScreen({ navigation, route }: Props) {
         contentText: '',
         type: 'note',
         ...(isProjectScoped ? { scope: 'project', projectId } : { scope: 'personal' }),
-        visibility: 'private',
+        // A job's notes are the team's unless you choose Just Me (Jed, Dec 1).
+        visibility: isProjectScoped ? 'team_only' : 'private',
         category: 'General',
         priority: 'low',
       });

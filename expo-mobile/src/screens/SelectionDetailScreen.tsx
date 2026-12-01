@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
   Alert,
@@ -184,6 +185,15 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
       setLoading(false);
     }
   }, [selectionId, isTeam]);
+
+  // Back on this page (a notification about it, another tab): show what changed.
+  const focusedOnce = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (focusedOnce.current) load();
+      focusedOnce.current = true;
+    }, [load]),
+  );
 
   // Seed from the cached list first so the screen paints with no signal.
   useEffect(() => {

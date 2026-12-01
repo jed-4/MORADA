@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { hasOpenForm } from './openForms';
 
 /**
  * The More stack holds one opened page at a time.
@@ -29,13 +30,14 @@ export function moreStackRouter(original: any) {
       if (action.type === KEEP_FROM) {
         const at = state.routes.findIndex((r: Route) => r.key === action.payload.key);
         if (at <= 0) return state;
-        const routes = state.routes.slice(at);
+        const routes = state.routes.filter((r: Route, i: number) => i >= at || hasOpenForm(r.key));
+        if (routes.length === state.routes.length) return state;
         return { ...state, routes, index: routes.length - 1 };
       }
       const next = original.getStateForAction(state, action, options);
       if (!next || action.type !== 'NAVIGATE' || action.source) return next;
       const top: Route = next.routes[next.routes.length - 1];
-      const routes = next.routes.filter((r: Route) => r.key === top.key || ASK_FIRST.has(r.name));
+      const routes = next.routes.filter((r: Route) => r.key === top.key || ASK_FIRST.has(r.name) || hasOpenForm(r.key));
       return routes.length === next.routes.length ? next : { ...next, routes, index: routes.length - 1 };
     },
   };

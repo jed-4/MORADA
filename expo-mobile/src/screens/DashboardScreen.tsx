@@ -510,24 +510,7 @@ export default function DashboardScreen({ navigation }: Props) {
     const timesheetId = activeTimesheet.id;
     const clientTime = new Date().toISOString(); // the tap, not when it lands
     try {
-      let result: 'sent' | 'queued';
-      if (breakMinutes === 0) {
-        result = await clockOutNow({ timesheetId, clientTime });
-      } else {
-        // Same rules as clockOutNow, which doesn't carry a break.
-        result = 'queued';
-        if (await isOnline()) {
-          try {
-            await apiRequest('/api/timesheets/clock-out', 'POST', { timesheetId, breakDuration: breakMinutes, clientTime });
-            result = 'sent';
-          } catch (err) {
-            if (err instanceof ApiError) throw err; // the server said no
-          }
-        }
-        if (result === 'queued') {
-          await addToQueue({ type: 'clock-out', payload: { timesheetId, breakDuration: breakMinutes, clientTime } });
-        }
-      }
+      const result = await clockOutNow({ timesheetId, clientTime, breakDuration: breakMinutes });
       setActiveTimesheet(null);
       clockedOutOnThisPhone();
       clockOutSheetRef.current?.dismiss();
@@ -535,11 +518,7 @@ export default function DashboardScreen({ navigation }: Props) {
         toast.success(`Clocked out — ${duration} logged`);
         fetchData();
       } else {
-        toast.success(
-          breakMinutes > 0
-            ? 'Clocked out. It will send when you have signal. Check the break on it then'
-            : 'Clocked out. It will send when you have signal',
-        );
+        toast.success('Clocked out. It will send when you have signal');
       }
     } catch (e: unknown) {
       const msg = e instanceof Error && e.message ? e.message : 'Please check your connection and try again.';

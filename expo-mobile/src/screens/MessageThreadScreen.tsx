@@ -17,7 +17,7 @@ import { CHANNEL_EMOJIS } from '../lib/channelEmojis';
 import * as Clipboard from 'expo-clipboard';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { apiFetch, apiRequest, uploadPhoto, uploadPhotoViaServer, ApiError } from '../services/api';
+import { apiFetch, apiRequest, getSessionId, uploadPhoto, uploadPhotoViaServer, ApiError } from '../services/api';
 import { onSocketEvent, useSocketConnected } from '../services/socket';
 import { usePresence } from '../lib/usePresence';
 import { useTypingEmitter, useTypingUsers } from '../lib/useTypingIndicator';
@@ -315,6 +315,7 @@ function MessageThread({ navigation, route, embedded, onChannelChanged, onMarked
   // via the presigned flow first, then ride the POST as pendingAttachmentPaths) ──
 
   const deliver = useCallback(async (tempId: string, text: string, images: PendingImage[], isRetry: boolean) => {
+    const session = getSessionId();
     try {
       const pendingAttachmentPaths: { objectPath: string; fileName: string; fileSize?: number; mimeType: string }[] = [];
       for (let i = 0; i < images.length; i++) {
@@ -335,6 +336,8 @@ function MessageThread({ navigation, route, embedded, onChannelChanged, onMarked
         setMessages(prev => prev.map(m => (m.id === tempId ? { ...m, uploadStatus: 'Sending…' } : m)));
       }
 
+      // Signed out while the photos went up: never post as the next person.
+      if (getSessionId() !== session) throw new Error('Signed out');
       const body: Record<string, unknown> = { content: text, mentions: extractMentionIds(text) };
       if (pendingAttachmentPaths.length > 0) body.pendingAttachmentPaths = pendingAttachmentPaths;
       const res = await apiRequest(`/api/channels/${channelId}/messages`, 'POST', body);

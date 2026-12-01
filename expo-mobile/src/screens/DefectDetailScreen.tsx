@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
   Alert,
@@ -16,6 +17,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useOpenForm } from '../navigation/openForms';
 import type { RouteProp } from '@react-navigation/native';
 
 import { apiFetch, apiRequest, uploadFileFromUri } from '../services/api';
@@ -183,6 +185,7 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
   const [viewer, setViewer] = useState<{ photos: DefectAttachment[]; index: number } | null>(null);
   const [editing, setEditing] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  useOpenForm(editing || rejecting || comment.trim().length > 0);
   const [rejectNote, setRejectNote] = useState('');
   // Send to trade (online only) and @mentions in comments.
   const [tradePicker, setTradePicker] = useState<TradeContact[] | null>(null);
@@ -215,6 +218,15 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
     setLoading(true);
     load();
   }, [load]);
+
+  // Back on this page (a notification about it, another tab): show what changed.
+  const focusedOnce = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (focusedOnce.current) load();
+      focusedOnce.current = true;
+    }, [load]),
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);

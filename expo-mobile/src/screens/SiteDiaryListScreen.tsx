@@ -24,7 +24,7 @@ import * as ImagePicker from 'expo-image-picker';
 import NetInfo from '@react-native-community/netinfo';
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest, isPermanentError } from '../services/api';
-import { isOnline, addToQueue, getQueue, saveQueue, syncQueue, addSyncListener } from '../services/offlineQueue';
+import { isOnline, addToQueue, getQueue, saveQueue, syncQueue, addSyncListener, serverIdOfSentEntry } from '../services/offlineQueue';
 import {
   getOfflineDiaryEntries,
   saveOfflineDiaryEntries,
@@ -33,6 +33,7 @@ import {
 } from '../services/diaryOffline';
 import { toLocalDateStr, dateStrOf, localDayISOString } from '../lib/dates';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useOpenForm } from '../navigation/openForms';
 import type { RouteProp } from '@react-navigation/native';
 
 import { metrics, radii, size, space, tabular, type, useColors, useTheme } from '../theme';
@@ -251,6 +252,7 @@ export default function SiteDiaryListScreen({ navigation, route }: Props) {
   const [weekStartDay, setWeekStartDay] = useState(1);
 
   const [showEntryModal, setShowEntryModal] = useState(false);
+  useOpenForm(showEntryModal);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<SiteDiaryEntry | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -1022,10 +1024,14 @@ export default function SiteDiaryListScreen({ navigation, route }: Props) {
       const uploadedMap = await diaryPhotos.uploadLocal(collectLocalPhotoUris(formPayload));
       const body: any = withPhotoObjectsPreserved(mapPhotoUris(formPayload, uploadedMap), activeTemplate?.fields);
 
-      if (isEditMode && selectedEntry && !selectedEntry.id.startsWith('_offline_')) {
-        await apiRequest(`/api/site-diary-entries/${selectedEntry.id}`, 'PATCH', body);
+      // It was waiting when the form opened and has been sent since: save over
+      // that entry, not a second one.
+      const sentId = isEditMode && selectedEntry ? serverIdOfSentEntry(selectedEntry.id) : undefined;
+      if (isEditMode && selectedEntry && (sentId || !selectedEntry.id.startsWith('_offline_'))) {
+        const serverId = sentId ?? selectedEntry.id;
+        await apiRequest(`/api/site-diary-entries/${serverId}`, 'PATCH', body);
         // This save started from any edit still waiting; sending that later would undo it.
-        await dropQueuedDiaryEdits(selectedEntry.id);
+        await dropQueuedDiaryEdits(serverId);
       } else {
         await apiRequest('/api/site-diary-entries', 'POST', body);
         if (isEditMode && selectedEntry?.id.startsWith('_offline_')) {
@@ -1120,7 +1126,12 @@ export default function SiteDiaryListScreen({ navigation, route }: Props) {
 
       // Keep the queued create in step with the local copy.
       const updatedInQueue = isOfflineEdit && (await updateQueuedCreate(entryId, payload));
-      if (!updatedInQueue) {
+      const sentId = isOfflineEdit && !updatedInQueue ? serverIdOfSentEntry(entryId) : undefined;
+      if (sentId) {
+        await queueDiaryEdit(sentId, payload);
+        await removeOfflineDiaryEntry(DIARY_LIST_OFFLINE_KEY, entryId);
+        await loadOfflineEntries();
+      } else if (!updatedInQueue) {
         await addToQueue({
           type: 'create-diary-entry',
           payload: { ...payload, _offlineId: entryId, _storageKey: DIARY_LIST_OFFLINE_KEY },

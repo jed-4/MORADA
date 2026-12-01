@@ -22,6 +22,7 @@ import { apiFetch, apiRequest } from '../services/api';
 import { fromLocalDateStr, toLocalDateStr } from '../lib/dates';
 import { ScheduleActivityFeedButton } from '../components/ScheduleActivityFeedButton';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useOpenForm } from '../navigation/openForms';
 
 import { useTheme, useColors, currentTheme, typeColors as themeTypeColors, metrics, radii, size, space, tabular, type } from '../theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -324,6 +325,7 @@ export default function ScheduleScreen({ navigation, route }: Props) {
   const [showDetailPriorityPicker, setShowDetailPriorityPicker] = useState(false);
 
   const [showAddModal, setShowAddModal] = useState(false);
+  useOpenForm(showAddModal || showDetailSheet);
   const [addName, setAddName] = useState('');
   const [addType, setAddType] = useState('task');
   const [addStartDate, setAddStartDate] = useState(() => toLocalDateStr(new Date()));

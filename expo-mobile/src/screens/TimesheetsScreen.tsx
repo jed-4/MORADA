@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import { useOpenForm } from '../navigation/openForms';
 import {
   View,
   Pressable,
@@ -719,6 +720,7 @@ export default function TimesheetsScreen() {
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
 
   const [showLogSheet, setShowLogSheet] = useState(false);
+  useOpenForm(showLogSheet);
   const [showDetail, setShowDetail] = useState(false);
   const [selectedTimesheet, setSelectedTimesheet] = useState<Timesheet | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -815,6 +817,14 @@ export default function TimesheetsScreen() {
   }, [userId]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+  // Back on this page: you may have clocked out on Home meanwhile.
+  const focusedOnce = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (focusedOnce.current) fetchData();
+      focusedOnce.current = true;
+    }, [fetchData]),
+  );
 
   // Dead spot: offer Clock out from what this phone remembers, without
   // waiting for the requests to give up.
@@ -1155,7 +1165,8 @@ export default function TimesheetsScreen() {
           delete body.costCodeId;
           delete body.startTime;
           delete body.endTime;
-          if (!breakChanged) delete body.duration;
+          // No recorded times: the form's are only defaults, so never save hours from them.
+          if (!breakChanged || !before?.startTime || !before?.endTime) delete body.duration;
           await apiRequest(`/api/timesheets/${editingId}`, 'PATCH', body);
         } else {
           await apiRequest(`/api/timesheets/${editingId}`, 'PATCH', body);

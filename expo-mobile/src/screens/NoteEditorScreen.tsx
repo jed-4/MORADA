@@ -362,7 +362,10 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
     setCollapsedBlocks(prev => ({ ...prev, [blockId]: !prev[blockId] }));
   };
 
-  const [visibility, setVisibility] = useState<'private' | 'team_only' | 'everyone'>('private');
+  const [visibility, setVisibility] = useState<'private' | 'team_only' | 'everyone'>(
+    // A job's note is the team's unless you choose Just Me (Jed, Dec 1).
+    noteProjectId ? 'team_only' : 'private',
+  );
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRefs = useRef<Record<string, TextInputInstance | null>>({});

@@ -27,7 +27,7 @@ import { authenticate, getBiometricSupport, RELOCK_AFTER_MS, setAppLockedNow, us
 export function AppLockGate({ children }: { children: ReactNode }) {
   const theme = useTheme();
   const modalOrientations = useModalOrientations();
-  const { isAuthenticated, isLoading, logout } = useAuth();
+  const { isAuthenticated, isLoading, restored, logout } = useAuth();
   const enabled = useAppLockEnabled();
   const [locked, setLocked] = useState(false);
   const [label, setLabel] = useState('Face ID');
@@ -41,6 +41,15 @@ export function AppLockGate({ children }: { children: ReactNode }) {
     coldStartChecked.current = true;
     if (enabled && isAuthenticated) setLocked(true);
   }, [enabled, isLoading, isAuthenticated]);
+
+  // No signal at launch, so the saved session was only confirmed later: that
+  // is still a cold start, nobody typed a password.
+  const wasSignedIn = useRef(isAuthenticated);
+  useEffect(() => {
+    const entered = isAuthenticated && !wasSignedIn.current;
+    wasSignedIn.current = isAuthenticated;
+    if (entered && restored && enabled) setLocked(true);
+  }, [isAuthenticated, restored, enabled]);
 
   // Signed out, or the setting switched off: never stay locked.
   useEffect(() => {

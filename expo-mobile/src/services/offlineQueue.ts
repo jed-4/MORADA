@@ -658,6 +658,12 @@ export const syncQueue = (): Promise<{ synced: number; failed: number }> => {
   return syncInFlight;
 };
 
+/** Queued diary entries sent since the app opened: local id → server id. */
+const sentDiaryEntries = new Map<string, string>();
+
+/** The server's id for an entry that was still waiting when its form was opened. */
+export const serverIdOfSentEntry = (offlineId: string): string | undefined => sentDiaryEntries.get(offlineId);
+
 const doSyncQueue = async (uid: string): Promise<{ synced: number; failed: number }> => {
   const online = await isOnline();
   if (!online) return { synced: 0, failed: 0 };
@@ -693,6 +699,9 @@ const doSyncQueue = async (uid: string): Promise<{ synced: number; failed: numbe
 
     if (result === 'success') {
       synced++;
+      if (action.type === 'create-diary-entry' && createdId && action.payload?._offlineId) {
+        sentDiaryEntries.set(action.payload._offlineId, createdId);
+      }
       if (action.type === 'clock-in' || action.type === 'clock-out') clockSynced = true;
       // An edit made meanwhile may still use them.
       if (photos?.length && !edited) await deletePersistedPhotos(photos);

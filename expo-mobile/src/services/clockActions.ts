@@ -29,8 +29,12 @@ export async function clockInNow(args: { projectId: string | null; costCodeId: s
   }
 }
 
-export async function clockOutNow(args: { timesheetId: string; clientTime?: string }): Promise<ClockResult> {
-  const payload = { timesheetId: args.timesheetId, clientTime: args.clientTime ?? new Date().toISOString() };
+export async function clockOutNow(args: { timesheetId: string; clientTime?: string; breakDuration?: number }): Promise<ClockResult> {
+  const payload = {
+    timesheetId: args.timesheetId,
+    clientTime: args.clientTime ?? new Date().toISOString(),
+    ...(args.breakDuration ? { breakDuration: args.breakDuration } : {}),
+  };
   if (!(await isOnline())) {
     await addToQueue({ type: 'clock-out', payload });
     return 'queued';

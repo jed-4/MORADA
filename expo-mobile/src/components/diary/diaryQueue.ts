@@ -34,35 +34,33 @@ export function applyDiaryEdit<T extends { id: string }>(entries: T[], id: strin
  * phone's copies, and leave the second pointing at files that are gone.
  */
 export async function queueDiaryEdit(id: string, payload: any): Promise<void> {
-  // Mid-send the queue works from its own copy, so changing it in place would
-  // be lost; add it as a separate edit instead.
-  if (!isSyncing()) {
-    const queue = await getQueue();
-    const waiting = queue.filter(a => a.type === 'edit-diary-entry' && a.payload?.id === id);
-    const last = waiting[waiting.length - 1];
-    if (last) {
-      const persisted = [
-        ...new Set([...waiting.flatMap(a => a.payload?._persistedPhotos ?? []), ...(payload._persistedPhotos ?? [])]),
-      ];
-      last.payload = { id, ...payload, ...(persisted.length ? { _persistedPhotos: persisted } : {}) };
-      last.status = 'pending';
-      last.retryCount = 0;
-      last.error = undefined;
-      await saveQueue(queue.filter(a => a === last || !waiting.includes(a)));
-      return;
-    }
+  // Safe mid-send too: the queue keeps an action changed while it was being
+  // sent (and its photos), and sends the newer version next.
+  const queue = await getQueue();
+  const waiting = queue.filter(a => a.type === 'edit-diary-entry' && a.payload?.id === id);
+  const last = waiting[waiting.length - 1];
+  if (last) {
+    const persisted = [
+      ...new Set([...waiting.flatMap(a => a.payload?._persistedPhotos ?? []), ...(payload._persistedPhotos ?? [])]),
+    ];
+    last.payload = { id, ...payload, ...(persisted.length ? { _persistedPhotos: persisted } : {}) };
+    last.status = 'pending';
+    last.retryCount = 0;
+    last.error = undefined;
+    await saveQueue(queue.filter(a => a === last || !waiting.includes(a)));
+    return;
   }
   await addToQueue({ type: 'edit-diary-entry', payload: { id, ...payload } });
 }
 
 /** Forget edits of an entry that a later, successful save has replaced. */
 export async function dropQueuedDiaryEdits(id: string): Promise<void> {
-  // Mid-send the queue rewrites itself when it finishes; leave it alone.
-  if (isSyncing()) return;
+  const sending = isSyncing();
   const queue = await getQueue();
   const gone = queue.filter(a => a.type === 'edit-diary-entry' && a.payload?.id === id);
   if (gone.length === 0) return;
   await saveQueue(queue.filter(a => !gone.includes(a)));
+  if (sending) return; // one of them may be uploading these right now
   const photos: unknown[] = gone.flatMap(a => a.payload?._persistedPhotos ?? []);
   await Promise.all(photos.filter((u): u is string => typeof u === 'string').map(deletePersistedPhoto));
 }

@@ -53,6 +53,8 @@ interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  /** Signed in from the saved session, with nothing typed: the app lock still applies. */
+  restored: boolean;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   loginWithSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
@@ -69,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // There is a session, but the server hasn't confirmed the user this launch.
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const signedInRef = useRef<string | null>(null);
+  const [restored, setRestored] = useState(false);
 
   /** Sign this person in with the current session. `fresh` = straight from the server. */
   const enter = useCallback(async (userData: User, sid: string, fresh: boolean) => {
@@ -114,7 +117,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!sid) return;
     try {
       const userData = await apiFetch<User>('/api/auth/user');
-      if (getSessionId() === sid) await enter(userData, sid, true);
+      if (getSessionId() === sid) {
+        if (!signedInRef.current) setRestored(true);
+        await enter(userData, sid, true);
+      }
     } catch (err) {
       if (getSessionId() !== sid) return;
       if (isSessionOver(err)) await endSession();
@@ -132,7 +138,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (stored) {
           // Bad signal: open with the stored copy, the fresh one follows.
           await Promise.race([fresh, wait(LAUNCH_WAIT_MS)]);
-          if (getSessionId() === sid && !signedInRef.current) await enter(stored, sid, false);
+          if (getSessionId() === sid && !signedInRef.current) {
+            setRestored(true);
+            await enter(stored, sid, false);
+          }
         } else {
           await fresh;
         }
@@ -190,6 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       await saveSession(data.sessionId);
       const userData = await apiFetch<User>('/api/auth/user');
+      setRestored(false);
       await enter(userData, data.sessionId, true);
       return { success: true };
     } catch (error: any) {
@@ -201,6 +211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await saveSession(sid);
       const userData = await apiFetch<User>('/api/auth/user');
+      setRestored(false);
       await enter(userData, sid, true);
       return { success: true };
     } catch (error: any) {
@@ -251,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         isLoading,
         isAuthenticated: !!user,
+        restored,
         login,
         loginWithSession,
         logout,
