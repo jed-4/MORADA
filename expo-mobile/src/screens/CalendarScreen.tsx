@@ -16,7 +16,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { apiFetch, apiRequest } from '../services/api';
 import { fetchCached, clearCache } from '../services/cache';
 import { dateStrOf, toLocalDateStr, fromLocalDateStr } from '../lib/dates';
-import { doneStatusKey, defaultStatusKey, isDoneStatus, type TaskStatusOption as LibStatusOption } from '../lib/taskStatus';
+import { toggleTaskDone, useTaskChanges } from '../lib/taskSaver';
+import { defaultStatusKey, isDoneStatus, type TaskStatusOption as LibStatusOption } from '../lib/taskStatus';
 import { haptic } from '../lib/haptics';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -875,28 +876,24 @@ export default function CalendarScreen({ navigation }: Props) {
     if (!selectedEvent || selectedEvent.type !== 'task') return;
     const taskId: string | undefined = selectedEvent.raw?.id;
     if (!taskId) return;
-    const eventId = selectedEvent.id;
-    const previousStatus = selectedEvent.status;
-    const wasDone = isDoneStatus(previousStatus, rawStatusOptions);
-    const newStatus = wasDone ? defaultStatusKey(rawStatusOptions) : doneStatusKey(rawStatusOptions);
-    if (wasDone) haptic.select(); else haptic.success();
-    const apply = (status: string | undefined) => {
-      setSelectedEvent(prev => prev && prev.id === eventId
-        ? { ...prev, status, raw: { ...prev.raw, status } }
-        : prev);
-      setAllEvents(prev => prev.map(e => e.id === eventId
-        ? { ...e, status, raw: { ...e.raw, status } }
-        : e));
-    };
-    apply(newStatus);
+    const { done, saved } = toggleTaskDone({ ...selectedEvent.raw, id: taskId, status: selectedEvent.status }, rawStatusOptions);
+    if (done) haptic.success(); else haptic.select();
     try {
-      await apiRequest(`/api/tasks/${taskId}`, 'PATCH', { status: newStatus });
-      toast.success(wasDone ? 'Task reopened' : 'Task completed');
+      await saved;
+      toast.success(done ? 'Task completed' : 'Task reopened');
     } catch (e: any) {
-      apply(previousStatus);
       toast.error(e?.message || 'Could not update task.');
     }
   };
+
+  useTaskChanges((taskId, fields) => {
+    const status = fields.status as string | undefined;
+    if (!('status' in fields)) return;
+    const change = (e: CalendarEvent): CalendarEvent =>
+      e.type === 'task' && e.raw?.id === taskId ? { ...e, status, raw: { ...e.raw, status } } : e;
+    setSelectedEvent(prev => (prev ? change(prev) : prev));
+    setAllEvents(prev => prev.map(change));
+  });
 
   // Cross-tab deep link: works both when Calendar is the tab screen
   // (navigation IS the tab navigator) and when mounted as MyCalendar inside

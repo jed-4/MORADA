@@ -17,10 +17,12 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../contexts/AuthContext';
-import { apiFetch, apiRequest } from '../services/api';
-import { dateStrOf } from '../lib/dates';
-import { doneStatusKey, defaultStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
-import { TaskDetail, TaskDetailPane, stripHtml, getPriorityColor, PRIORITY_LABELS } from '../components/tasks/TaskDetail';
+import { useFocusEffect } from '@react-navigation/native';
+import { apiFetch } from '../services/api';
+import { isDoneStatus, type TaskChecklistItem, type TaskStatusOption } from '../lib/taskStatus';
+import { loadTasks, saveTask, toggleChecklistItem, toggleTaskDone, useTaskChanges, withUnsaved } from '../lib/taskSaver';
+import { taskEditPatch, taskEditValues, type TaskEditValues } from '../components/tasks/taskEdit';
+import { TaskDetail, TaskDetailPane, getPriorityColor, PRIORITY_LABELS } from '../components/tasks/TaskDetail';
 import { TaskForm } from '../components/tasks/TaskForm';
 import { CalendarDays, Check, Flag, Folder, List as ListIcon, type LucideIcon } from 'lucide-react-native';
 import {
@@ -54,7 +56,7 @@ interface Task {
   assigneeId?: string;
   assigneeIds?: string[];
   assigneeNames?: string[];
-  checklist?: { id: string; text: string; completed: boolean }[];
+  checklist?: TaskChecklistItem[];
   tags?: string[];
   companyId?: string;
 }
@@ -148,6 +150,7 @@ export default function TasksScreen({ navigation, route }: Props) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [groupBy, setGroupBy] = useState<GroupBy>('status');
@@ -171,11 +174,8 @@ export default function TasksScreen({ navigation, route }: Props) {
   const [editDescription, setEditDescription] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [showEditDatePicker, setShowEditDatePicker] = useState(false);
-
-  // Plain text seeded into the description field — only PATCH `content` when
-  // the user actually edited it, so rich text authored on web isn't destroyed.
-  const seededDescriptionRef = useRef('');
+  // What the form opened with: Save sends only what differs from it.
+  const [editStart, setEditStart] = useState<TaskEditValues | null>(null);
 
   const [statusOptions, setStatusOptions] = useState<TaskStatusOption[]>([]);
   const [filters, setFilters] = useState<{statuses: string[]; priorities: string[]; projects: string[]}>({statuses: [], priorities: [], projects: []});
@@ -199,8 +199,8 @@ const colors = {
   const fetchData = useCallback(async () => {
     try {
       const [tasksData, projectsData, statusData] = await Promise.all([
-        apiFetch<Task[]>('/api/tasks').catch(() => []),
-        apiFetch<Project[]>('/api/projects').catch(() => []),
+        loadTasks(() => apiFetch<Task[]>('/api/tasks')),
+        apiFetch<Project[]>('/api/projects').catch(() => null),
         apiFetch<{ options: TaskStatusOption[] }>('/api/field-categories/by-key/task.status').catch(() => ({ options: [] })),
       ]);
 
@@ -211,7 +211,8 @@ const colors = {
       });
 
       setTasks(filtered);
-      setProjects(projectsData || []);
+      if (projectsData) setProjects(projectsData);
+      setLoadFailed(false);
 
       const opts = (statusData?.options || []).sort((a, b) => a.sortOrder - b.sortOrder);
       if (opts.length > 0) {
@@ -219,6 +220,7 @@ const colors = {
       }
     } catch (e) {
       console.error('Failed to fetch tasks:', e);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -238,7 +240,14 @@ const colors = {
     }).finally(() => setPrefsLoaded(true));
   }, []);
 
-  useEffect(() => { if (prefsLoaded) fetchData(); }, [fetchData, prefsLoaded]);
+  // Also on coming back, so changes made elsewhere show.
+  useFocusEffect(useCallback(() => { if (prefsLoaded) fetchData(); }, [fetchData, prefsLoaded]));
+
+  useTaskChanges((taskId, fields) => {
+    const change = (t: Task): Task => (t.id === taskId ? { ...t, ...fields } : t);
+    setTasks(prev => prev.map(change));
+    setSelectedTask(prev => (prev ? change(prev) : prev));
+  });
 
   useEffect(() => {
     if (!prefsLoaded) return;
@@ -311,7 +320,7 @@ const colors = {
     } else if (datePreset === 'this-week') {
       filteredTasks = filteredTasks.filter(t => ['Today', 'This Week'].includes(getDueDateGroup(t.dueDate)));
     } else if (datePreset === 'overdue') {
-      filteredTasks = filteredTasks.filter(t => getDueDateGroup(t.dueDate) === 'Overdue');
+      filteredTasks = filteredTasks.filter(t => getDueDateGroup(t.dueDate) === 'Overdue' && !isDoneStatus(t.status, statusOptions));
     }
 
     const groups: { key: string; label: string; color: string; tasks: Task[] }[] = [];
@@ -385,25 +394,28 @@ const colors = {
 
   // Fill the edit form from a task.
   const seedEdit = (task: Task) => {
-    setEditTitle(task.title || '');
-    setEditStatus(task.status || 'todo');
-    setEditPriority(task.priority || 'low');
-    setEditDueDate(task.dueDate ? dateStrOf(task.dueDate) : '');
-    const seeded = stripHtml(task.contentText || task.content);
-    seededDescriptionRef.current = seeded;
-    setEditDescription(seeded);
-    setShowEditDatePicker(false);
+    const start = taskEditValues(withUnsaved(task), { status: 'todo', priority: 'low' });
+    setEditStart(start);
+    setEditTitle(start.title);
+    setEditStatus(start.status);
+    setEditPriority(start.priority);
+    setEditDueDate(start.dueDate);
+    setEditDescription(start.description);
     setIsEditing(true);
   };
 
   // Unsaved edits in the task sheet's form?
-  const isDirty = !!selectedTask && isEditing && (
-    editTitle !== (selectedTask.title || '')
-    || editStatus !== (selectedTask.status || 'todo')
-    || editPriority !== (selectedTask.priority || 'low')
-    || editDueDate !== (selectedTask.dueDate ? dateStrOf(selectedTask.dueDate) : '')
-    || editDescription !== seededDescriptionRef.current
-  );
+  const editNow: TaskEditValues = {
+    title: editTitle,
+    status: editStatus,
+    priority: editPriority,
+    dueDate: editDueDate,
+    description: editDescription,
+    // No checklist editor on this form.
+    checklist: editStart?.checklist ?? [],
+  };
+  const isDirty = !!selectedTask && isEditing && !!editStart
+    && Object.keys(taskEditPatch(editStart, editNow).patch).length > 0;
   // Read from the sheet's dismiss callback, which can fire after re-renders.
   const dirtyRef = useRef(false);
   dirtyRef.current = isDirty;
@@ -416,7 +428,6 @@ const colors = {
   const resetTaskSheet = useCallback(() => {
     setIsEditing(false);
     setSelectedTask(null);
-    setShowEditDatePicker(false);
     editOnlyRef.current = false;
   }, []);
 
@@ -455,7 +466,6 @@ const colors = {
         taskSheetRef.current?.dismiss();
       } else {
         setIsEditing(false);
-        setShowEditDatePicker(false);
       }
     };
     if (isDirty) confirmDiscard(leave);
@@ -463,25 +473,15 @@ const colors = {
   };
 
   const handleSaveTask = async () => {
-    if (!selectedTask) return;
+    if (!selectedTask || !editStart) return;
+    if (!editTitle.trim()) {
+      toast.error('A task needs a title.');
+      return;
+    }
+    const { patch, shown } = taskEditPatch(editStart, editNow);
     setSaving(true);
     try {
-      const body: any = {
-        title: editTitle,
-        status: editStatus,
-        priority: editPriority,
-      };
-      // Only send content if the user actually changed the description —
-      // sending the stripped plain text back would destroy rich text.
-      if (editDescription !== seededDescriptionRef.current) {
-        body.content = editDescription;
-      }
-      if (editDueDate) {
-        body.dueDate = new Date(editDueDate).toISOString();
-      } else {
-        body.dueDate = null;
-      }
-      await apiRequest(`/api/tasks/${selectedTask.id}`, 'PATCH', body);
+      if (Object.keys(patch).length > 0) await saveTask(selectedTask, patch, shown);
       allowCloseRef.current = true;
       taskSheetRef.current?.dismiss();
       toast.success('Task saved');
@@ -500,15 +500,24 @@ const colors = {
   );
 
   const handleToggleDone = async (task: Task) => {
-    const wasDone = isTaskDone(task.status);
-    const newStatus = wasDone ? defaultStatusKey(statusOptions) : doneStatusKey(statusOptions);
-    if (wasDone) haptic.select(); else haptic.success();
-    setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: newStatus } : t));
+    const { done, saved } = toggleTaskDone(task, statusOptions);
+    if (done) haptic.success(); else haptic.select();
     try {
-      await apiRequest(`/api/tasks/${task.id}`, 'PATCH', { status: newStatus });
+      const stored = await saved;
+      // A repeating task's next one is made as this one is finished.
+      if (done && stored?.isRecurring) await fetchData();
     } catch (e: any) {
-      setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: task.status } : t));
       toast.error(e?.message || 'Failed to update task status.');
+    }
+  };
+
+  const handleToggleChecklistItem = async (task: Task, item: { id?: string; index: number }) => {
+    haptic.select();
+    try {
+      const stored = await toggleChecklistItem(task, item, statusOptions);
+      if (stored?.isRecurring && isTaskDone(stored.status)) await fetchData();
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to update the checklist.');
     }
   };
 
@@ -608,9 +617,9 @@ const colors = {
         {task.dueDate && (
           <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[
             styles.taskDue,
-            { color: getDueDateGroup(task.dueDate) === 'Overdue' ? currentTheme().statusDanger : colors.secondary },
+            { color: !done && getDueDateGroup(task.dueDate) === 'Overdue' ? currentTheme().statusDanger : colors.secondary },
           ]}>
-            {getRelativeDate(task.dueDate)}
+            {done ? formatDate(task.dueDate) : getRelativeDate(task.dueDate)}
           </Text>
         )}
       </TouchableOpacity>
@@ -638,7 +647,7 @@ const colors = {
         {task.dueDate && (
           <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[
             styles.boardCardDate,
-            { color: getDueDateGroup(task.dueDate) === 'Overdue' ? currentTheme().statusDanger : colors.secondary },
+            { color: !isTaskDone(task.status) && getDueDateGroup(task.dueDate) === 'Overdue' ? currentTheme().statusDanger : colors.secondary },
           ]}>
             {formatDate(task.dueDate)}
           </Text>
@@ -664,6 +673,9 @@ const colors = {
   // The task open in the right-hand panel, read live from the list so a
   // tick or a save shows straight away. Gone (e.g. reassigned) → empty panel.
   const paneTask = paneTaskId ? tasks.find(t => t.id === paneTaskId) ?? null : null;
+
+  // Nothing to show because the load failed, not because there's nothing.
+  const failedEmpty = loadFailed && tasks.length === 0;
 
   if (loading) {
     return (
@@ -763,6 +775,9 @@ const colors = {
               statusColor={getStatusColor(paneTask.status)}
               projectName={getProjectName(paneTask.projectId)}
               descriptionLabel="Notes"
+              done={isTaskDone(paneTask.status)}
+              onToggleDone={() => handleToggleDone(paneTask)}
+              onToggleChecklistItem={item => handleToggleChecklistItem(paneTask, item)}
               colors={colors}
               isDark={isDark}
               currentUserId={user?.id}
@@ -805,9 +820,10 @@ const colors = {
           stickySectionHeadersEnabled={false}
           ListEmptyComponent={
             <View style={[styles.emptyState, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Ionicons name="checkbox-outline" size={40} color={colors.muted} />
+              <Ionicons name={failedEmpty ? 'cloud-offline-outline' : 'checkbox-outline'} size={40} color={colors.muted} />
               <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.emptyText, { color: colors.secondary }]}>
-                {datePreset === 'today' ? 'No tasks due today'
+                {failedEmpty ? "Couldn't load tasks. Pull down to try again."
+                  : datePreset === 'today' ? 'No tasks due today'
                   : datePreset === 'this-week' ? 'No tasks due this week'
                   : datePreset === 'overdue' ? 'No overdue tasks'
                   : 'No tasks found'}
@@ -855,8 +871,8 @@ const colors = {
           ))}
           {groupedTasks.length === 0 && (
             <View style={[styles.emptyState, { backgroundColor: colors.card, borderColor: colors.border, width: screenWidth - 32 }]}>
-              <Ionicons name="checkbox-outline" size={40} color={colors.muted} />
-              <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.emptyText, { color: colors.secondary }]}>No tasks found</Text>
+              <Ionicons name={failedEmpty ? 'cloud-offline-outline' : 'checkbox-outline'} size={40} color={colors.muted} />
+              <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.emptyText, { color: colors.secondary }]}>{failedEmpty ? "Couldn't load tasks. Check your connection." : 'No tasks found'}</Text>
             </View>
           )}
         </ScrollView>
@@ -916,6 +932,9 @@ const colors = {
               statusColor={getStatusColor(selectedTask.status)}
               projectName={getProjectName(selectedTask.projectId)}
               descriptionLabel="Notes"
+              done={isTaskDone(selectedTask.status)}
+              onToggleDone={() => handleToggleDone(selectedTask)}
+              onToggleChecklistItem={item => handleToggleChecklistItem(selectedTask, item)}
               colors={colors}
               isDark={isDark}
               currentUserId={user?.id}

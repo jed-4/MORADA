@@ -24,7 +24,8 @@ import { apiFetch, apiRequest, ApiError } from '../services/api';
 import { fetchCached, getCached, setCached, clearCache } from '../services/cache';
 import { addToQueue, getQueue, isOnline } from '../services/offlineQueue';
 import { clockOutNow } from '../services/clockActions';
-import { defaultStatusKey, doneStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
+import { isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
+import { toggleChecklistItem, toggleTaskDone, useTaskChanges, withUnsaved } from '../lib/taskSaver';
 import { Sheet, type SheetRef } from '../components/ui/Sheet';
 import { useToast } from '../components/ui/Toast';
 import { Skeleton, SkeletonRow } from '../components/ui/Skeleton';
@@ -258,7 +259,7 @@ export default function DashboardScreen({ navigation }: Props) {
   const [taskStatusOptions, setTaskStatusOptions] = useState<TaskStatusOption[]>([]);
   // 'completed' is what this screen used to write, whatever the company's key.
   const isComplete = useCallback(
-    (s?: string) => s === 'completed' || isDoneStatus(s, taskStatusOptions),
+    (s?: string) => isDoneStatus(s, taskStatusOptions),
     [taskStatusOptions],
   );
   const [unreadCount, setUnreadCount] = useState(0);
@@ -283,7 +284,6 @@ export default function DashboardScreen({ navigation }: Props) {
   const [selectedTimesheetDetail, setSelectedTimesheetDetail] = useState<TimesheetEntry | null>(null);
   const [taskDetail, setTaskDetail] = useState<Task | null>(null);
   const [taskDetailLoading, setTaskDetailLoading] = useState(false);
-  const [savingChecklist, setSavingChecklist] = useState(false);
   const [scheduleDetail, setScheduleDetail] = useState<ScheduleItem | null>(null);
   const [mentions, setMentions] = useState<MentionNotification[]>([]);
   const [scheduleStatusOptions, setScheduleStatusOptions] = useState<{ key: string; name: string; color: string }[]>([]);
@@ -336,7 +336,7 @@ export default function DashboardScreen({ navigation }: Props) {
       setProjects(data.projects || []);
       setCostCodes(data.costCodes || []);
       setCompanySettings(data.companySettings || null);
-      setTasks(data.tasks || []);
+      setTasks((data.tasks || []).map(withUnsaved));
       setUnreadCount(data.unreadCount || 0);
       setActiveTimesheet(await unlessClockOutQueued(data.activeTimesheet));
       const taskOptions = Array.isArray(taskStatusData) ? taskStatusData : taskStatusData?.options;
@@ -397,6 +397,9 @@ export default function DashboardScreen({ navigation }: Props) {
     }, [fetchMentions])
   );
 
+  const fetchDataRef = useRef(fetchData);
+  fetchDataRef.current = fetchData;
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     clearCache();
@@ -404,18 +407,23 @@ export default function DashboardScreen({ navigation }: Props) {
     setRefreshing(false);
   }, [fetchData]);
 
-  const toggleTaskComplete = useCallback(async (taskId: string, currentStatus?: string) => {
-    const wasDone = isComplete(currentStatus);
-    if (wasDone) haptic.select(); else haptic.success();
-    const newStatus = wasDone ? defaultStatusKey(taskStatusOptions) : doneStatusKey(taskStatusOptions);
-    setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: newStatus } : t));
+  useTaskChanges((taskId, fields) => {
+    const change = (t: Task): Task => (t.id === taskId ? { ...t, ...fields } : t);
+    setTasks(prev => prev.map(change));
+    setTaskDetail(prev => (prev ? change(prev) : prev));
+  });
+
+  const toggleTaskComplete = useCallback(async (task: Task) => {
+    const { done, saved } = toggleTaskDone(task, taskStatusOptions);
+    if (done) haptic.success(); else haptic.select();
     try {
-      await apiRequest(`/api/tasks/${taskId}`, 'PATCH', { status: newStatus });
+      const stored = await saved;
+      // A repeating task's next one is made as this one is finished.
+      if (done && stored?.isRecurring) fetchDataRef.current();
     } catch {
-      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: currentStatus } : t));
       toast.error('Could not update task');
     }
-  }, [toast, isComplete, taskStatusOptions]);
+  }, [toast, taskStatusOptions]);
 
   const openTaskSheet = useCallback(async (task: Task) => {
     setTaskDetail(task);
@@ -423,7 +431,8 @@ export default function DashboardScreen({ navigation }: Props) {
     setTaskDetailLoading(true);
     try {
       const full = await apiFetch<Task>(`/api/tasks/${task.id}`);
-      setTaskDetail(full);
+      // Only if it's still the one open.
+      setTaskDetail(prev => (prev?.id === full.id ? withUnsaved(full) : prev));
     } catch {
       // keep the summary data we already have
     } finally {
@@ -461,41 +470,21 @@ export default function DashboardScreen({ navigation }: Props) {
     }
   }, [mentions, navigation]);
 
-  const handleTaskSheetToggleComplete = useCallback(async () => {
-    if (!taskDetail) return;
-    const currentStatus = taskDetail.status;
-    const wasDone = isComplete(currentStatus);
-    if (wasDone) haptic.select(); else haptic.success();
-    const newStatus = wasDone ? defaultStatusKey(taskStatusOptions) : doneStatusKey(taskStatusOptions);
-    setTaskDetail(prev => prev ? { ...prev, status: newStatus } : prev);
-    setTasks(prev => prev.map(t => t.id === taskDetail.id ? { ...t, status: newStatus } : t));
-    try {
-      await apiRequest(`/api/tasks/${taskDetail.id}`, 'PATCH', { status: newStatus });
-    } catch {
-      setTaskDetail(prev => prev ? { ...prev, status: currentStatus } : prev);
-      setTasks(prev => prev.map(t => t.id === taskDetail.id ? { ...t, status: currentStatus } : t));
-      toast.error('Could not update task');
-    }
-  }, [taskDetail, toast, isComplete, taskStatusOptions]);
+  const handleTaskSheetToggleComplete = useCallback(() => {
+    if (taskDetail) void toggleTaskComplete(taskDetail);
+  }, [taskDetail, toggleTaskComplete]);
 
-  const handleChecklistItemToggle = useCallback(async (itemIndex: number) => {
-    if (!taskDetail || savingChecklist) return;
+  const handleChecklistItemToggle = useCallback(async (index: number) => {
+    if (!taskDetail) return;
     haptic.select();
-    const checklist = (taskDetail.checklist || []).map((item, i) =>
-      i === itemIndex ? { ...item, completed: !item.completed } : item
-    );
-    setTaskDetail(prev => prev ? { ...prev, checklist } : prev);
-    setSavingChecklist(true);
     try {
-      await apiRequest(`/api/tasks/${taskDetail.id}`, 'PATCH', { checklist });
+      const stored = await toggleChecklistItem(
+        taskDetail, { id: taskDetail.checklist?.[index]?.id, index }, taskStatusOptions);
+      if (stored?.isRecurring && isComplete(stored.status)) fetchDataRef.current();
     } catch {
-      // revert on error
-      setTaskDetail(prev => prev ? { ...prev, checklist: taskDetail.checklist } : prev);
       toast.error('Could not update checklist');
-    } finally {
-      setSavingChecklist(false);
     }
-  }, [taskDetail, savingChecklist, toast]);
+  }, [taskDetail, taskStatusOptions, isComplete, toast]);
 
   const openClockOutSheet = useCallback(() => {
     haptic.warning();
@@ -608,7 +597,7 @@ export default function DashboardScreen({ navigation }: Props) {
     return (
       <AgendaRow
         key={task.id}
-        lead={<Checkbox round checked={done} onPress={() => toggleTaskComplete(task.id, task.status)} accessibilityLabel={`Complete ${task.title}`} />}
+        lead={<Checkbox round checked={done} onPress={() => toggleTaskComplete(task)} accessibilityLabel={`Complete ${task.title}`} />}
         title={task.title}
         meta={task.projectId ? getProjectName(task.projectId) : null}
         onPress={() => openTaskSheet(task)}

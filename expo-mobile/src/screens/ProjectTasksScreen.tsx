@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,11 +10,13 @@ import {
   Pressable,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { apiFetch, apiRequest } from '../services/api';
-import { dateStrOf } from '../lib/dates';
-import { doneStatusKey, defaultStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
+import { defaultStatusKey, isDoneStatus, type TaskChecklistItem, type TaskStatusOption } from '../lib/taskStatus';
+import { loadTasks, saveTask, toggleChecklistItem, toggleTaskDone, useTaskChanges, withUnsaved } from '../lib/taskSaver';
+import { taskEditPatch, taskEditValues, type TaskEditValues } from '../components/tasks/taskEdit';
 import { useAuth } from '../contexts/AuthContext';
-import { TaskDetail, TaskDetailPane, stripHtml } from '../components/tasks/TaskDetail';
+import { TaskDetail, TaskDetailPane } from '../components/tasks/TaskDetail';
 import { TaskForm, withPendingItem } from '../components/tasks/TaskForm';
 import { useTaskPane, confirmDiscard } from '../components/tasks/useTaskPane';
 import { TwoPane } from '../components/ui/TwoPane';
@@ -22,12 +24,13 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 
 import { useTheme, useColors, currentTheme, metrics, radii, space, tabular, type } from '../theme';
-import { ChevronDown, ChevronRight, Eye, EyeOff, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, CloudOff, Eye, EyeOff, LayoutGrid, List, SquareCheck, Trash2 } from 'lucide-react-native';
 import { usePersistedState } from '../lib/usePersistedState';
 import { Card, Checkbox, EmptyState, FAB, ModalSheet, FAB_CLEARANCE, GroupHeader, ListRow, PrimaryButton, SecondaryButton, TasksHeader, TextButton } from '../components/kit';
 import { SkeletonList } from '../components/ui/Skeleton';
 import { getInitials } from '../lib/format';
 import { SwipeRow } from '../components/ui/SwipeRow';
+import { haptic } from '../lib/haptics';
 import { useLayout } from '../lib/useLayout';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
@@ -42,7 +45,7 @@ interface Task {
   priority?: string;
   dueDate?: string;
   assigneeNames?: string[];
-  checklist?: { id: string; text: string; completed: boolean }[];
+  checklist?: TaskChecklistItem[];
   tags?: string[];
 }
 
@@ -123,6 +126,7 @@ const colors = {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [statusOptions, setStatusOptions] = useState<StatusOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [collapsedSections, setCollapsedSections] = usePersistedState<Record<string, boolean>>(`projectTasks.collapsed.${projectId}`, {});
@@ -138,8 +142,6 @@ const colors = {
   const [editDescription, setEditDescription] = useState('');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [showStatusPicker, setShowStatusPicker] = useState(false);
-  const [showPriorityPicker, setShowPriorityPicker] = useState(false);
 
   // Filter
   const [hideDone, setHideDone] = usePersistedState<boolean>('projectTasks.hideDone', true);
@@ -147,7 +149,7 @@ const colors = {
   const [showEmptyGroups, setShowEmptyGroups] = useState(false);
 
   // Edit checklist
-  const [editChecklist, setEditChecklist] = useState<{ id: string; text: string; completed: boolean }[]>([]);
+  const [editChecklist, setEditChecklist] = useState<TaskChecklistItem[]>([]);
   const [editChecklistInput, setEditChecklistInput] = useState('');
 
   // Create modal
@@ -157,13 +159,9 @@ const colors = {
   const [newPriority, setNewPriority] = useState('medium');
   const [newDueDate, setNewDueDate] = useState('');
   const [newDescription, setNewDescription] = useState('');
-  const [newChecklist, setNewChecklist] = useState<{ id: string; text: string; completed: boolean }[]>([]);
+  const [newChecklist, setNewChecklist] = useState<TaskChecklistItem[]>([]);
   const [newChecklistInput, setNewChecklistInput] = useState('');
   const [creating, setCreating] = useState(false);
-  const [showNewStatusPicker, setShowNewStatusPicker] = useState(false);
-  const [showNewPriorityPicker, setShowNewPriorityPicker] = useState(false);
-  const [showEditDatePicker, setShowEditDatePicker] = useState(false);
-  const [showNewDatePicker, setShowNewDatePicker] = useState(false);
 
   // ─── Derived helpers ────────────────────────────────────────────────────────
 
@@ -179,8 +177,6 @@ const colors = {
 
   const defaultStatus = useMemo(() => defaultStatusKey(statusOptions), [statusOptions]);
 
-  const doneStatus = useMemo(() => doneStatusKey(statusOptions), [statusOptions]);
-
   const isTaskDone = useCallback(
     (status?: string): boolean => isDoneStatus(status, statusOptions),
     [statusOptions],
@@ -191,20 +187,29 @@ const colors = {
   const fetchData = useCallback(async () => {
     try {
       const [tasksData, statusData] = await Promise.all([
-        apiFetch<Task[]>(`/api/tasks?projectId=${projectId}`).catch(() => []),
+        loadTasks(() => apiFetch<Task[]>(`/api/tasks?projectId=${projectId}`)),
         apiFetch<{ options: StatusOption[] }>('/api/field-categories/by-key/task.status').catch(() => ({ options: [] })),
       ]);
       setTasks((tasksData || []).filter(t => t.type === 'task'));
+      setLoadFailed(false);
       const opts = (statusData?.options || []).sort((a, b) => a.sortOrder - b.sortOrder);
       if (opts.length > 0) setStatusOptions(opts);
     } catch (e) {
       console.error('Failed to fetch project tasks:', e);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, [projectId]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  // Also on coming back, so changes made elsewhere show.
+  useFocusEffect(useCallback(() => { fetchData(); }, [fetchData]));
+
+  useTaskChanges((taskId, fields) => {
+    const change = (t: Task): Task => (t.id === taskId ? { ...t, ...fields } : t);
+    setTasks(prev => prev.map(change));
+    setSelectedTask(prev => (prev ? change(prev) : prev));
+  });
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -223,7 +228,7 @@ const colors = {
           { key: 'done', name: 'Done', color: '#22c55e', sortOrder: 2 },
         ];
 
-    const visibleOpts = hideDone ? opts.filter(o => o.key !== doneStatus) : opts;
+    const visibleOpts = hideDone ? opts.filter(o => !isTaskDone(o.key)) : opts;
     const knownKeys = new Set(opts.map(o => o.key));
 
     const groups = visibleOpts.map(opt => ({
@@ -235,13 +240,13 @@ const colors = {
 
     // Catch tasks with unknown statuses — always shown, otherwise tasks with a
     // status outside the company's options vanish while "hide done" is on.
-    const others = tasks.filter(t => !knownKeys.has(t.status || defaultStatus));
+    const others = tasks.filter(t => !knownKeys.has(t.status || defaultStatus) && !(hideDone && isTaskDone(t.status)));
     if (others.length > 0) {
       groups.push({ key: 'other', label: 'Other', color: '#94a3b8', tasks: others });
     }
 
     return groups;
-  }, [tasks, statusOptions, defaultStatus, hideDone, doneStatus]);
+  }, [tasks, statusOptions, defaultStatus, hideDone, isTaskDone]);
 
   const emptyGroupNames = useMemo(
     () => groupedTasks.filter(g => g.tasks.length === 0).map(g => g.label),
@@ -260,13 +265,12 @@ const colors = {
   };
 
   const handleToggleDone = async (task: Task) => {
-    const done = isTaskDone(task.status);
-    const newStatus = done ? defaultStatus : doneStatus;
-    setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: newStatus } : t));
+    const { done, saved } = toggleTaskDone(task, statusOptions);
     try {
-      await apiRequest(`/api/tasks/${task.id}`, 'PATCH', { status: newStatus });
+      const stored = await saved;
+      // A repeating task's next one is made as this one is finished.
+      if (done && stored?.isRecurring) await fetchData();
     } catch (e: any) {
-      setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: task.status } : t));
       Alert.alert('Error', e?.message || 'Failed to update task.');
     }
   };
@@ -288,24 +292,20 @@ const colors = {
   // Cancel closes it instead of showing the task's details again.
   const editOnlyRef = useRef(false);
 
-  // Plain text seeded into the description field — only PATCH `content` when
-  // the user actually edited it, so rich text authored on web isn't destroyed.
-  const seededDescriptionRef = useRef('');
+  // What the form opened with: Save sends only what differs from it.
+  const [editStart, setEditStart] = useState<TaskEditValues | null>(null);
 
-  const openEditTask = (task: Task | null = selectedTask) => {
-    if (!task) return;
-    setEditTitle(task.title || '');
-    setEditStatus(task.status || defaultStatus);
-    setEditPriority(task.priority || 'medium');
-    setEditDueDate(task.dueDate ? dateStrOf(task.dueDate) : '');
-    const seeded = stripHtml(task.contentText || task.content || '');
-    seededDescriptionRef.current = seeded;
-    setEditDescription(seeded);
-    setEditChecklist(task.checklist ? [...task.checklist] : []);
+  const openEditTask = (from: Task | null = selectedTask) => {
+    if (!from) return;
+    const start = taskEditValues(withUnsaved(from), { status: defaultStatus, priority: 'medium' });
+    setEditStart(start);
+    setEditTitle(start.title);
+    setEditStatus(start.status);
+    setEditPriority(start.priority);
+    setEditDueDate(start.dueDate);
+    setEditDescription(start.description);
+    setEditChecklist(start.checklist);
     setEditChecklistInput('');
-    setShowStatusPicker(false);
-    setShowPriorityPicker(false);
-    setShowEditDatePicker(false);
     setIsEditing(true);
   };
 
@@ -318,15 +318,16 @@ const colors = {
   };
 
   // Unsaved edits in the edit form?
-  const isEditDirty = !!selectedTask && isEditing && (
-    editTitle !== (selectedTask.title || '')
-    || editStatus !== (selectedTask.status || defaultStatus)
-    || editPriority !== (selectedTask.priority || 'medium')
-    || editDueDate !== (selectedTask.dueDate ? dateStrOf(selectedTask.dueDate) : '')
-    || editDescription !== seededDescriptionRef.current
-    || JSON.stringify(editChecklist) !== JSON.stringify(selectedTask.checklist || [])
-    || editChecklistInput.trim() !== ''
-  );
+  const editNow: TaskEditValues = {
+    title: editTitle,
+    status: editStatus,
+    priority: editPriority,
+    dueDate: editDueDate,
+    description: editDescription,
+    checklist: withPendingItem(editChecklist, editChecklistInput),
+  };
+  const isEditDirty = !!selectedTask && isEditing && !!editStart
+    && Object.keys(taskEditPatch(editStart, editNow).patch).length > 0;
 
   const closeViewModal = () => {
     setShowViewModal(false);
@@ -346,9 +347,6 @@ const colors = {
       if (editOnlyRef.current) closeViewModal();
       else {
         setIsEditing(false);
-        setShowStatusPicker(false);
-        setShowPriorityPicker(false);
-        setShowEditDatePicker(false);
       }
     };
     if (isEditDirty) confirmDiscard(leave);
@@ -370,20 +368,15 @@ const colors = {
   };
 
   const handleSaveTask = async () => {
-    if (!selectedTask || !editTitle.trim()) return;
+    if (!selectedTask || !editStart || !editTitle.trim()) return;
+    const { patch, shown } = taskEditPatch(editStart, editNow);
+    if (Object.keys(patch).length === 0) {
+      closeViewModal();
+      return;
+    }
     setSaving(true);
     try {
-      const body: any = {
-        title: editTitle.trim(),
-        status: editStatus,
-        priority: editPriority,
-        dueDate: editDueDate ? new Date(editDueDate).toISOString() : null,
-        checklist: withPendingItem(editChecklist, editChecklistInput),
-      };
-      if (editDescription !== seededDescriptionRef.current) {
-        body.content = editDescription;
-      }
-      await apiRequest(`/api/tasks/${selectedTask.id}`, 'PATCH', body);
+      await saveTask(selectedTask, patch, shown);
       closeViewModal();
       await fetchData();
     } catch (e: any) {
@@ -418,6 +411,8 @@ const colors = {
     ]);
   };
 
+  const myName = [user?.firstName, user?.lastName].filter(Boolean).join(' ');
+
   const handleCreateTask = async () => {
     if (!newTitle.trim()) return;
     setCreating(true);
@@ -430,6 +425,8 @@ const colors = {
         content: newDescription,
         dueDate: newDueDate ? new Date(newDueDate).toISOString() : undefined,
         checklist: withPendingItem(newChecklist, newChecklistInput),
+        assigneeIds: user?.id ? [user.id] : undefined,
+        assigneeNames: myName ? [myName] : undefined,
         projectId,
         taskContextType: 'project',
         taskContextId: projectId,
@@ -450,21 +447,12 @@ const colors = {
     }
   };
 
-  // Works for the modal's task and the right-hand panel's (read from `tasks`).
-  const handleToggleChecklistItem = async (task: Task, itemId: string) => {
-    const previous = task.checklist || [];
-    const updated = previous.map((item: any) =>
-      item.id === itemId ? { ...item, completed: !item.completed } : item,
-    );
-    const apply = (checklist: Task['checklist']) => {
-      setSelectedTask(prev => (prev && prev.id === task.id ? { ...prev, checklist } : prev));
-      setTasks(prev => prev.map(t => t.id === task.id ? { ...t, checklist } : t));
-    };
-    apply(updated);
+  const handleToggleChecklistItem = async (task: Task, item: { id?: string; index: number }) => {
+    haptic.select();
     try {
-      await apiRequest(`/api/tasks/${task.id}`, 'PATCH', { checklist: updated });
+      const stored = await toggleChecklistItem(task, item, statusOptions);
+      if (stored?.isRecurring && isTaskDone(stored.status)) await fetchData();
     } catch (e: any) {
-      apply(previous);
       Alert.alert('Error', e?.message || 'Failed to update checklist item.');
     }
   };
@@ -653,7 +641,9 @@ const colors = {
               statusLabel={getStatusLabel(paneTask.status)}
               statusColor={getStatusColor(paneTask.status)}
               descriptionLabel="Description"
-              onToggleChecklistItem={itemId => handleToggleChecklistItem(paneTask, itemId)}
+              onToggleChecklistItem={item => handleToggleChecklistItem(paneTask, item)}
+              done={isTaskDone(paneTask.status)}
+              onToggleDone={() => handleToggleDone(paneTask)}
               colors={colors}
               isDark={isDark}
               currentUserId={user?.id}
@@ -673,7 +663,11 @@ const colors = {
         >
           {tasks.length === 0 ? (
             <View style={ks.empty}>
-              <EmptyState icon={SquareCheck} title="No tasks yet" helper="Tap + to add the first task for this project." />
+              {loadFailed ? (
+                <EmptyState icon={CloudOff} title="Couldn't load tasks" helper="Check your connection, then pull down to try again." />
+              ) : (
+                <EmptyState icon={SquareCheck} title="No tasks yet" helper="Tap + to add the first task for this project." />
+              )}
             </View>
           ) : (
             <>
@@ -738,7 +732,9 @@ const colors = {
           showsHorizontalScrollIndicator={false}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={k.accent} />}
         >
-          {groupedTasks.map(group => (
+          {loadFailed && tasks.length === 0 ? (
+            <EmptyState icon={CloudOff} title="Couldn't load tasks" helper="Check your connection, then try again." />
+          ) : groupedTasks.map(group => (
             <View key={group.key} style={[ks.boardColumn, { width: columnWidth }]}>
               {/* Board columns don't fold, so a plain title + count (no caret). */}
               <View style={ks.boardHead}>
@@ -793,7 +789,9 @@ const colors = {
               statusLabel={getStatusLabel(selectedTask.status)}
               statusColor={getStatusColor(selectedTask.status)}
               descriptionLabel="Description"
-              onToggleChecklistItem={itemId => handleToggleChecklistItem(selectedTask, itemId)}
+              onToggleChecklistItem={item => handleToggleChecklistItem(selectedTask, item)}
+              done={isTaskDone(selectedTask.status)}
+              onToggleDone={() => handleToggleDone(selectedTask)}
               colors={colors}
               isDark={isDark}
               currentUserId={user?.id}
