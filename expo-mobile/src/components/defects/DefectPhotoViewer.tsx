@@ -3,6 +3,7 @@ import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowD
 import type { ScrollViewInstance } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { getAuthedImageSource } from '../../services/api';
 import type { DefectAttachment } from '../../lib/defects';
 
@@ -19,6 +20,7 @@ export function DefectPhotoViewer({
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const orientations = useModalOrientations();
   const { width, height } = useWindowDimensions();
   const [page, setPage] = useState(index ?? 0);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -39,7 +41,7 @@ export function DefectPhotoViewer({
       transparent
       animationType="fade"
       onRequestClose={onClose}
-      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      supportedOrientations={orientations}
     >
       <View style={styles.backdrop}>
         <ScrollView

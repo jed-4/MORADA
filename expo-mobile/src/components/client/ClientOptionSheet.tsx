@@ -9,6 +9,7 @@ import { selectionPhotoSource } from '../../services/selectionsOffline';
 import { ClientStatusPill } from './ClientUI';
 import { useLayout } from '../../lib/useLayout';
 import { readableFrame } from '../ui/ReadableColumn';
+import { useModalOrientations } from '../ui/modalOrientations';
 
 /**
  * Everything the builder attached to one option, for a client choosing
@@ -49,6 +50,7 @@ export default function ClientOptionSheet({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width, height, isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   // The sheet's own width, not the window's: on the Duo unfolded a pageSheet
   // is a card narrower than the screen, so window-wide photos would overflow
   // it. Same as the window on a phone.
@@ -69,7 +71,7 @@ export default function ClientOptionSheet({
   );
 
   return (
-    <Modal visible={!!option} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal supportedOrientations={modalOrientations} visible={!!option} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       {option && (
         <View
           style={[styles.container, { backgroundColor: theme.background }]}

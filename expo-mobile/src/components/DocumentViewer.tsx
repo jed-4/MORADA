@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { downloadToCache, FileNotFoundError } from '../services/api';
 import { useTheme, fontSize, fontWeight, radius, fonts, size } from '../theme';
 import { useLayout } from '../lib/useLayout';
+import { useModalOrientations } from './ui/modalOrientations';
 
 /**
  * Opens a document that lives behind the login — a selection spec sheet, a
@@ -48,6 +49,7 @@ export default function DocumentViewer({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   /** Inline viewer blown up to full screen by its expand button. */
   const [expanded, setExpanded] = useState(false);
   // The presentation is fixed when the document opens: iOS reads a Modal's
@@ -175,6 +177,7 @@ export default function DocumentViewer({
       animationType="slide"
       presentationStyle={fullScreen ? 'fullScreen' : 'pageSheet'}
       onRequestClose={onClose}
+      supportedOrientations={modalOrientations}
     >
       {content}
     </Modal>

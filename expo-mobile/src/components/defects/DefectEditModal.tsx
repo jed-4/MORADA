@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { Trash2 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { apiRequest } from '../../services/api';
 import { metrics, space, type, useColors } from '../../theme';
 import { SheetHeader, TextButton } from '../kit';
@@ -44,6 +45,7 @@ interface Props {
 export function DefectEditModal({ defect, visible, canDelete, onClose, onSaved, onDeleted }: Props) {
   const c = useColors();
   const insets = useSafeAreaInsets();
+  const orientations = useModalOrientations();
   const kb = useKeyboardAwareScroll({ extraSpace: 40 });
   const [refs, setRefs] = useState<DefectRefs>({ locations: [], trades: [], users: [] });
   const [title, setTitle] = useState('');
@@ -140,7 +142,7 @@ export function DefectEditModal({ defect, visible, canDelete, onClose, onSaved, 
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={() => dirty.guard(onClose)}
-      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      supportedOrientations={orientations}
     >
       <KeyboardAvoidingView
         style={[styles.screen, { backgroundColor: c.bg }]}

@@ -33,6 +33,7 @@ import {
 } from '../services/diaryOffline';
 import { toLocalDateStr, dateStrOf, localDayISOString } from '../lib/dates';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RouteProp } from '@react-navigation/native';
 
 import { metrics, radii, size, space, tabular, type, useColors, useTheme } from '../theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -44,13 +45,18 @@ import { useLayout } from '../lib/useLayout';
 import { TwoPane, LIST_PANE_WIDTH } from '../components/ui/TwoPane';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { DiaryPhotoGallery, DiaryPhotoViewer } from '../components/diary/DiaryPhotos';
+import { useDiaryPhotoViewer } from '../components/diary/useDiaryPhotoViewer';
+import { applyDiaryEdit, dropQueuedDiaryEdits, queueDiaryEdit, withQueuedDiaryEdits } from '../components/diary/diaryQueue';
+import { useModalOrientations } from '../components/ui/modalOrientations';
+import { usePermission } from '../lib/usePermission';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { useDirtyGuard } from '../lib/useDirtyGuard';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
 import { haptic } from '../lib/haptics';
 import { PhotoUploadError } from '../lib/photosUpload';
 import { useDiaryPhotos, collectLocalPhotoUris, mapPhotoUris, isLocalPhotoUri } from '../components/diary/useDiaryPhotos';
 import { DiaryFormPhoto, DIARY_FORM_THUMB } from '../components/diary/DiaryFormPhoto';
-import { diaryPhotoList, diaryPhotoPath, isDiaryPhotoArray, withPhotoObjectsPreserved } from '../components/diary/diaryPhotoPath';
+import { diaryPhotoList, diaryPhotoPath, isDiaryPhotoArray, photoGalleryFieldIds, withPhotoObjectsPreserved } from '../components/diary/diaryPhotoPath';
 import { useDiaryWeatherPrefill } from '../components/diary/diaryWeather';
 import { useFieldFocusChain } from '../components/diary/useFieldFocusChain';
 import { PendingUploadsBanner } from '../components/photo/PendingUploadsBanner';
@@ -107,6 +113,7 @@ interface Project {
 
 type Props = {
   navigation: NativeStackNavigationProp<any>;
+  route: RouteProp<any>;
 };
 
 const PHASE_ORDER: Record<string, number> = {
@@ -211,7 +218,7 @@ type FeedItem =
 
 const SWIPE_THRESHOLD = 50;
 
-export default function SiteDiaryListScreen({ navigation }: Props) {
+export default function SiteDiaryListScreen({ navigation, route }: Props) {
   const { user } = useAuth();
 
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -223,6 +230,8 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
   const [activeTemplate, setActiveTemplate] = useState<SiteDiaryTemplate | null>(null);
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Projects and templates have been asked for (found or not).
+  const [staticLoaded, setStaticLoaded] = useState(false);
   const [dayLoading, setDayLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [networkOnline, setNetworkOnline] = useState(true);
@@ -298,7 +307,8 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
   // Full-screen photo viewer (phone and big screen). Kept here, not in the
   // gallery, so it survives the detail moving between the right pane and the
   // full-screen modal when the phone folds or unfolds.
-  const [viewer, setViewer] = useState<{ uris: string[]; index: number } | null>(null);
+  const viewer = useDiaryPhotoViewer(showDetailModal);
+  const modalOrientations = useModalOrientations();
 
   // New/edit entry form: everything the user can change, so leaving with a
   // half-written entry (Cancel, Android back) asks before throwing it away.
@@ -385,6 +395,8 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
       }
     } catch (e) {
       console.error('Failed to fetch diary data:', e);
+    } finally {
+      setStaticLoaded(true);
     }
   }, [user?.companyId]);
 
@@ -395,7 +407,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
       const entriesData = await apiFetch<SiteDiaryEntry[]>(
         `/api/company/site-diary-entries?date=${dateStr}`
       ).catch(() => []);
-      setEntries(entriesData || []);
+      setEntries(await withQueuedDiaryEdits(entriesData || []));
     } finally {
       setLoading(false);
       setDayLoading(false);
@@ -410,7 +422,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
     setFeedLoading(true);
     try {
       const data = await apiFetch<SiteDiaryEntry[]>('/api/company/site-diary-entries').catch(() => []);
-      setFeedEntries(data || []);
+      setFeedEntries(await withQueuedDiaryEdits(data || []));
     } catch (e) {
       console.error('Failed to fetch feed data:', e);
     } finally {
@@ -741,6 +753,24 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
     setShowEntryModal(true);
   };
 
+  // More > Diary entry: `openCreate` is a new timestamp on every tap. Opens the
+  // form once per value (after the templates load), then clears the param.
+  const canAdd = usePermission('projects.site_diary', 'add');
+  const openCreate = (route.params as { openCreate?: number } | undefined)?.openCreate;
+  const handledCreate = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openCreate || !staticLoaded || submitting || handledCreate.current === openCreate) return;
+    // iOS can't put the form over an open photo: close that first.
+    if (viewer.active) { viewer.close(); return; }
+    handledCreate.current = openCreate;
+    navigation.setParams({ openCreate: undefined });
+    // A half-written entry already open stays exactly as it is.
+    if (showEntryModal || !canAdd) return;
+    openCreateModal();
+    // openCreateModal reads the loaded templates; it isn't memoised.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCreate, staticLoaded, submitting, viewer.active]);
+
   const openEditModal = (entry: SiteDiaryEntry) => {
     setIsEditMode(true);
     setSelectedEntry(entry);
@@ -990,10 +1020,12 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
       // (PhotoUploadError) before anything is saved if a photo fails — a
       // device-local URI must never reach the server.
       const uploadedMap = await diaryPhotos.uploadLocal(collectLocalPhotoUris(formPayload));
-      const body: any = withPhotoObjectsPreserved(mapPhotoUris(formPayload, uploadedMap));
+      const body: any = withPhotoObjectsPreserved(mapPhotoUris(formPayload, uploadedMap), activeTemplate?.fields);
 
       if (isEditMode && selectedEntry && !selectedEntry.id.startsWith('_offline_')) {
         await apiRequest(`/api/site-diary-entries/${selectedEntry.id}`, 'PATCH', body);
+        // This save started from any edit still waiting; sending that later would undo it.
+        await dropQueuedDiaryEdits(selectedEntry.id);
       } else {
         await apiRequest('/api/site-diary-entries', 'POST', body);
         if (isEditMode && selectedEntry?.id.startsWith('_offline_')) {
@@ -1042,8 +1074,11 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
   // are copied somewhere permanent (and deleted by the queue once sent).
   const payloadForQueue = async <T extends ReturnType<typeof buildEntryPayload>>(formPayload: T) => {
     const { map, persisted } = await diaryPhotos.prepareForQueue(collectLocalPhotoUris(formPayload));
-    const payload = mapPhotoUris(formPayload, map) as T & { _persistedPhotos?: string[] };
+    const payload = mapPhotoUris(formPayload, map) as T & { _persistedPhotos?: string[]; _photoGalleryFields?: string[] };
     if (persisted.length) payload._persistedPhotos = persisted;
+    // The web needs these saved as file objects; the queue does it once they're up.
+    const galleries = photoGalleryFieldIds(activeTemplate?.fields);
+    if (galleries.length) payload._photoGalleryFields = galleries;
     return payload;
   };
 
@@ -1054,10 +1089,9 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
     if (isEditMode && selectedEntry && !selectedEntry.id.startsWith('_offline_')) {
       // Offline edit of a server entry — queue a PATCH. The queue uploads
       // any local photo assets before sending.
-      await addToQueue({
-        type: 'edit-diary-entry',
-        payload: { id: selectedEntry.id, ...payload },
-      });
+      await queueDiaryEdit(selectedEntry.id, payload);
+      setEntries(prev => applyDiaryEdit(prev, selectedEntry.id, payload));
+      setFeedEntries(prev => applyDiaryEdit(prev, selectedEntry.id, payload));
       Alert.alert('Queued for Sync', 'Your edit will be synced when you reconnect.');
     } else {
       const isOfflineEdit = !!(isEditMode && selectedEntry?.id.startsWith('_offline_'));
@@ -1333,7 +1367,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
           <Text style={[type.caption, { color: k.muted }]}>{`${field.title} · ${uris.length}`}</Text>
           <DiaryPhotoGallery
             uris={uris}
-            onOpen={index => setViewer({ uris, index })}
+            onOpen={index => viewer.open(uris, index)}
             thumbStyle={lx.photo}
             scrollStyle={styles.photoScroll}
           />
@@ -1466,7 +1500,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
             <Text style={[type.caption, { color: k.muted }]}>{`Photos · ${diaryPhotoList(selectedEntry.overallPhotos).length}`}</Text>
             <DiaryPhotoGallery
               uris={diaryPhotoList(selectedEntry.overallPhotos)}
-              onOpen={index => setViewer({ uris: diaryPhotoList(selectedEntry.overallPhotos), index })}
+              onOpen={index => viewer.open(diaryPhotoList(selectedEntry.overallPhotos), index)}
               thumbStyle={lx.photo}
               scrollStyle={styles.photoScroll}
             />
@@ -1476,17 +1510,6 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
     );
   };
 
-  // One viewer per place it can be presented from; `show` picks the one for
-  // the current size, and the open photo + index live in `viewer` above.
-  const renderViewer = (show: boolean) => (
-    <DiaryPhotoViewer
-      visible={show && !!viewer}
-      uris={viewer?.uris ?? []}
-      index={viewer?.index ?? 0}
-      onIndexChange={index => setViewer(v => (v ? { ...v, index } : v))}
-      onClose={() => setViewer(null)}
-    />
-  );
 
   // Wide only: outline the entry that's open in the right pane.
   const isOpenInPane = (entry: SiteDiaryEntry) =>
@@ -1575,7 +1598,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
             { icon: SlidersHorizontal, label: filterProjectId ? 'Project filter on' : 'Filter by project', onPress: () => setShowFilterPicker(true), active: !!filterProjectId },
           ]}
         />
-        <View style={lx.navRow}>
+        <CornerSafe style={lx.navRow}>
           <Segmented
             options={[{ key: 'feed', label: 'Feed' }, { key: 'day', label: 'Day' }]}
             value={viewMode}
@@ -1596,8 +1619,8 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
               </Pressable>
             </View>
           ) : null}
-        </View>
-        <View style={[lx.search, { backgroundColor: k.surface, borderColor: k.border }]}>
+        </CornerSafe>
+        <CornerSafe style={[lx.search, { backgroundColor: k.surface, borderColor: k.border }]}>
           <Search size={metrics.projects.searchIcon} color={k.muted} strokeWidth={metrics.iconStroke} />
           <TextInput
             style={[type.body, lx.searchInput, { color: k.text }]}
@@ -1613,7 +1636,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
               <X size={size.icon.row} color={k.muted} strokeWidth={metrics.iconStroke} />
             </Pressable>
           ) : null}
-        </View>
+        </CornerSafe>
         {filterProjectId ? (
           <Pressable
             onPress={() => setFilterProjectId(null)}
@@ -1719,7 +1742,7 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
         }
       />
 
-      <Modal visible={showEntryModal} animationType="slide" presentationStyle="fullScreen" onRequestClose={cancelEntryModal}>
+      <Modal supportedOrientations={modalOrientations} visible={showEntryModal} animationType="slide" presentationStyle="fullScreen" onRequestClose={cancelEntryModal}>
         <KeyboardAvoidingView
           style={[styles.modalContainer, { backgroundColor: colors.bg }]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1878,16 +1901,17 @@ export default function SiteDiaryListScreen({ navigation }: Props) {
       </Modal>
 
       {/* Hidden while wide: the right pane shows the entry instead. */}
-      <Modal visible={showDetailModal && !isWide} animationType="slide" presentationStyle="fullScreen" onRequestClose={closeDetail}>
+      <Modal supportedOrientations={modalOrientations} visible={viewer.detailModalVisible} animationType="slide" presentationStyle="fullScreen" onRequestClose={closeDetail}>
         <View style={[styles.modalContainer, { backgroundColor: k.bg, paddingTop: insets.top }]}>
           {renderDetailBody()}
           {/* Phone-side copy of the viewer: iOS can't present a root-level
-              modal over this one, so it lives inside. Wide uses the root copy. */}
-          {renderViewer(!isWide)}
+              modal over this one, so it lives inside. Wide uses the root copy.
+              Whichever one a photo opened in keeps it until it is closed. */}
+          <DiaryPhotoViewer {...viewer.viewerProps('modal')} />
         </View>
       </Modal>
 
-      {renderViewer(isWide)}
+      <DiaryPhotoViewer {...viewer.viewerProps('root')} />
 
       <ModalSheet visible={showFilterPicker} onRequestClose={() => setShowFilterPicker(false)} title="Project" doneLabel="Done" onDone={() => setShowFilterPicker(false)} fill>
         <FlatList

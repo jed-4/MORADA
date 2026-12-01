@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from 'react-n
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { metrics, radii, shadow, size, space, useColors } from '../../theme';
 import { sheetFrame } from '../ui/Sheet';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { SheetHeader } from './PageHeader';
 
 /**
@@ -47,8 +48,9 @@ export function ModalSheet({
 }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
+  const modalOrientations = useModalOrientations();
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onRequestClose}>
+    <Modal supportedOrientations={modalOrientations} visible={visible} animationType="slide" transparent onRequestClose={onRequestClose}>
       <View style={[fr.overlay, { backgroundColor: c.scrim }]}>
         <KeyboardAvoidingView behavior={keyboardBehavior ?? (Platform.OS === 'ios' ? 'padding' : undefined)} style={fr.container}>
           <View style={[fr.sheet, shadow.sheet, sheetFrame, { backgroundColor: c.bg, paddingBottom: bottomBar ? 0 : insets.bottom }, (form || fill) && fr.sheetForm]}>

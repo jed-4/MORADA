@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiFetch } from '../services/api';
 import { usePolling } from '../lib/usePolling';
 import { compactAgo } from '../lib/format';
+import { useModalOrientations } from './ui/modalOrientations';
 
 import { metrics, size, space, tabular, type, useColors } from '../theme';
 import { Card, FilterChips, SheetHeader, TextButton, UnreadBadge } from './kit';
@@ -39,6 +40,7 @@ export function ScheduleActivityFeedButton({
 }) {
   const k = useColors();
   const insets = useSafeAreaInsets();
+  const modalOrientations = useModalOrientations();
 
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
@@ -170,7 +172,7 @@ export function ScheduleActivityFeedButton({
         ) : null}
       </Pressable>
 
-      <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
+      <Modal supportedOrientations={modalOrientations} visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
         <View style={[styles.container, { backgroundColor: k.bg, paddingTop: insets.top }]}>
           <View style={styles.header}>
             <SheetHeader title="Schedule activity" cancelLabel="Close" onCancel={() => setOpen(false)} />

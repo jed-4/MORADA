@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { CloudOff, Palette, Search, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -241,7 +242,7 @@ export default function SelectionsScreen({ navigation, route }: Props) {
         {!isWide && pageHeader}
 
         {searchVisible && (
-          <View style={[styles.search, { backgroundColor: c.surface, borderColor: c.border }]}>
+          <CornerSafe style={[styles.search, { backgroundColor: c.surface, borderColor: c.border }]}>
             <Search size={metrics.projects.searchIcon} color={c.muted} strokeWidth={metrics.iconStroke} />
             <TextInput
               value={query}
@@ -254,7 +255,7 @@ export default function SelectionsScreen({ navigation, route }: Props) {
               returnKeyType="search"
               clearButtonMode="while-editing"
             />
-          </View>
+          </CornerSafe>
         )}
 
         {selections.length > 0 && (

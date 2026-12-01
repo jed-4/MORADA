@@ -5,6 +5,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { addSyncListener, getQueue, syncQueue } from '../../services/offlineQueue';
 import { useTheme } from '../../theme';
+import { CornerSafe } from './CornerSafe';
 
 /**
  * App-wide offline state, mounted ONCE around the navigator (AppNavigator).
@@ -122,7 +123,7 @@ export default function OfflineFrame({ children }: { children: ReactNode }) {
   return (
     <View style={styles.root}>
       {visible && (
-        <View
+        <CornerSafe
           style={[styles.bar, { backgroundColor: bg, paddingTop: insets.top + 4, borderBottomColor: fg + '33' }]}
           accessibilityRole="summary"
           accessibilityLiveRegion="polite"
@@ -131,7 +132,7 @@ export default function OfflineFrame({ children }: { children: ReactNode }) {
           <Text style={[styles.text, { color: fg }]} maxFontSizeMultiplier={1.3} numberOfLines={2}>
             {text}
           </Text>
-        </View>
+        </CornerSafe>
       )}
       {/* Always the same element, so toggling the bar never remounts the app. */}
       <SafeAreaInsetsContext.Provider value={visible ? { ...insets, top: 0 } : insets}>

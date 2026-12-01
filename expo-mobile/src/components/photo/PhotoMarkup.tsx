@@ -20,6 +20,7 @@ import Svg, { Path, Ellipse } from 'react-native-svg';
 import { captureRef } from 'react-native-view-shot';
 import { cacheDirectory, copyAsync, makeDirectoryAsync } from 'expo-file-system/legacy';
 import { useLayout } from '../../lib/useLayout';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { haptic } from '../../lib/haptics';
 import { isPhotoMarkupAvailable } from '../../lib/photos';
 import { useTheme, fonts } from '../../theme';
@@ -67,15 +68,14 @@ interface PhotoMarkupProps {
 }
 
 export function PhotoMarkup({ uri, onCancel, onSave }: PhotoMarkupProps) {
+  const modalOrientations = useModalOrientations();
   return (
     <Modal
       visible={!!uri}
       animationType="slide"
       presentationStyle="fullScreen"
       onRequestClose={onCancel}
-      // Without this iOS forces the modal (and so the app) back to portrait
-      // on the unfolded Duo.
-      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      supportedOrientations={modalOrientations}
     >
       {uri ? <MarkupEditor key={uri} uri={uri} onCancel={onCancel} onSave={onSave} /> : null}
     </Modal>

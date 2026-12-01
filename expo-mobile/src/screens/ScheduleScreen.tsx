@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import {
   View,
   Text,
@@ -33,6 +33,7 @@ import {
 } from '../components/kit';
 import { SkeletonList } from '../components/ui/Skeleton';
 import { useLayout } from '../lib/useLayout';
+import { useModalOrientations } from '../components/ui/modalOrientations';
 import { scheduleDot } from '../lib/scheduleStatus';
 import { haptic } from '../lib/haptics';
 import type { ScrollViewInstance } from 'react-native';
@@ -188,6 +189,13 @@ const TYPE_LABELS: Record<string, string> = {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/**
+ * Gantt: most day columns drawn. A mistyped year (2206) would otherwise ask for
+ * tens of thousands; work outside the window sits at its edge.
+ */
+const GANTT_MAX_DAYS = 365 * 4;
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
 /** Gantt: how often a live scroll may re-render the off-range markers. */
 const GANTT_MARKER_THROTTLE_MS = 150;
 
@@ -243,9 +251,16 @@ function getMondayOfWeek(date: Date): Date {
 }
 
 
+function parseLocalMidnight(d: string | null | undefined): Date {
+  if (!d) return new Date();
+  const s = typeof d === 'string' ? d : (d as any).toISOString?.() ?? String(d);
+  return new Date(s.substring(0, 10) + 'T00:00:00');
+}
+
 export default function ScheduleScreen({ navigation, route }: Props) {
   const { user } = useAuth();
   const { width: screenWidth, isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const isProjectContext = !!route?.params?.projectId;
@@ -712,20 +727,13 @@ const colors = {
   }, [items]);
 
 
-  const parseLocalMidnight = (d: string | null | undefined): Date => {
-    if (!d) return new Date();
-    const s = typeof d === 'string' ? d : (d as any).toISOString?.() ?? String(d);
-    return new Date(s.substring(0, 10) + 'T00:00:00');
-  };
-
-  const ganttData = useCallback(() => {
+  const ganttData = useMemo(() => {
     const plm = (d: string | null | undefined) => {
-      if (!d) return new Date();
-      const s = typeof d === 'string' ? d : (d as any).toISOString?.() ?? String(d);
-      return new Date(s.substring(0, 10) + 'T00:00:00');
+      const day = parseLocalMidnight(d);
+      return isNaN(day.getTime()) ? parseLocalMidnight(toLocalDateStr(new Date())) : day;
     };
 
-    if (items.length === 0) return { minDate: new Date(), maxDate: new Date(), days: 0, sortedItems: [] };
+    if (items.length === 0) return { minDate: new Date(), days: 0, sortedItems: [] as ScheduleItem[], spanOf: () => ({ startDay: 0, endDay: 0 }) };
 
     let minDate = plm(items[0].startDate);
     let maxDate = plm(items[0].endDate);
@@ -741,7 +749,6 @@ const colors = {
     minDate.setHours(0, 0, 0, 0);
     maxDate.setHours(0, 0, 0, 0);
 
-    const days = Math.round((maxDate.getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
     const sortedItems = [...items].sort((a, b) => {
       const sa = plm(a.startDate).getTime();
       const sb = plm(b.startDate).getTime();
@@ -749,7 +756,29 @@ const colors = {
       return a.sortOrder - b.sortOrder;
     });
 
-    return { minDate, maxDate, days, sortedItems };
+    if ((maxDate.getTime() - minDate.getTime()) / MS_PER_DAY >= GANTT_MAX_DAYS) {
+      // Keep the window around the middle of the work, so one bad date at
+      // either end can't push the real job off it.
+      const middle = plm(sortedItems[Math.floor(sortedItems.length / 2)].startDate);
+      const lo = new Date(middle);
+      lo.setDate(lo.getDate() - GANTT_MAX_DAYS / 2);
+      const hi = new Date(middle);
+      hi.setDate(hi.getDate() + GANTT_MAX_DAYS / 2 - 1);
+      if (minDate < lo) minDate = lo;
+      if (maxDate > hi) maxDate = hi;
+    }
+
+    const days = Math.round((maxDate.getTime() - minDate.getTime()) / MS_PER_DAY) + 1;
+    // Day gaps between local midnights use Math.round: across a daylight-saving
+    // change the gap is N days ± 1 hour, and floor would give N-1.
+    const column = (d: Date) => Math.min(Math.max(0, Math.round((d.getTime() - minDate.getTime()) / MS_PER_DAY)), days - 1);
+    /** First and last day column of an item, held inside the window. */
+    const spanOf = (item: ScheduleItem) => {
+      const startDay = column(plm(item.startDate));
+      return { startDay, endDay: Math.max(startDay, column(plm(item.endDate))) };
+    };
+
+    return { minDate, days, sortedItems, spanOf };
   }, [items]);
 
   const getWeekDays = useCallback((): Date[] => {
@@ -865,9 +894,12 @@ const colors = {
   };
 
   // ── Gantt ──────────────────────────────────────────────────────────────────
-  const g = isWide
-    ? { ...sc.gantt, rowHeight: sc.gantt.rowHeightWide, headerHeight: sc.gantt.headerHeightWide }
-    : sc.gantt;
+  const g = useMemo(
+    () => (isWide
+      ? { ...sc.gantt, rowHeight: sc.gantt.rowHeightWide, headerHeight: sc.gantt.headerHeightWide }
+      : sc.gantt),
+    [isWide, sc],
+  );
   const nameColWidth = showNamesCol ? (isWide ? g.nameColWide : g.nameCol) : 0;
   const visibleDays = isWide ? g.visibleDaysWide : g.visibleDays;
   // Day columns size so a week (two on a big screen) fills the width.
@@ -890,7 +922,7 @@ const colors = {
     // Clamp to the real scroll range so ganttXRef / ganttViewX match where the
     // ScrollView actually lands (it stops at the end without telling us).
     const visibleW = screenWidth - 2 * padX - nameColWidth;
-    const maxX = Math.max(0, ganttData().days * dayW - visibleW);
+    const maxX = Math.max(0, ganttData.days * dayW - visibleW);
     const nx = Math.min(Math.max(0, x), maxX);
     ganttXRef.current = nx;
     ganttScrollRef.current?.scrollTo({ x: nx, animated });
@@ -899,7 +931,7 @@ const colors = {
   };
 
   const updateGanttMonth = (x: number) => {
-    const { minDate } = ganttData();
+    const { minDate } = ganttData;
     const d = new Date(minDate);
     d.setDate(d.getDate() + Math.round(x / dayW));
     const label = MONTHS[d.getMonth()];
@@ -908,15 +940,185 @@ const colors = {
   };
 
   const ganttTodayX = () => {
-    const { minDate } = ganttData();
+    const { minDate } = ganttData;
     const today = new Date(); today.setHours(0, 0, 0, 0);
     // Week containing today, starting Monday.
     const monday = getMondayOfWeek(today);
-    return Math.round((monday.getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24)) * dayW;
+    return Math.round((monday.getTime() - minDate.getTime()) / MS_PER_DAY) * dayW;
   };
 
+  // The Gantt's fixed parts (date header, grid, names, bars, dependency lines).
+  // Scrolling re-renders this screen to move the "25 ›" markers; these are
+  // memoised so React skips them, instead of rebuilding every cell each time.
+  const ganttOn = viewMode === 'gantt' && ganttData.sortedItems.length > 0;
+  const todayKey = toLocalDateStr(new Date());
+  const ganttTotalWidth = ganttData.days * dayW;
+  const ganttBarArea = ganttData.sortedItems.length * g.rowHeight;
+
+  const ganttDays = useMemo(() => {
+    const out: { date: Date; isWeekend: boolean }[] = [];
+    for (let i = 0; i < ganttData.days; i++) {
+      const d = new Date(ganttData.minDate);
+      d.setDate(d.getDate() + i);
+      const dow = d.getDay();
+      out.push({ date: d, isWeekend: dow === 0 || dow === 6 });
+    }
+    return out;
+  }, [ganttData]);
+
+  const ganttHeaderRow = useMemo(() => !ganttOn ? null : (
+    <View style={{ width: ganttTotalWidth, height: g.headerHeight, flexDirection: 'row' }}>
+      {ganttDays.map((dh, i) => {
+        const isTodayCol = isToday(dh.date);
+        return (
+          <View key={i} style={[ss.ganttDateCell, { width: dayW }, dh.isWeekend && { backgroundColor: k.greyFill }]}>
+            <Text style={[type.tiny, { color: isTodayCol ? k.accent : k.muted }]}>
+              {DAY_NAMES[dh.date.getDay()].charAt(0)}
+            </Text>
+            <View style={[ss.ganttDateNum, isTodayCol && { backgroundColor: k.accent }]}>
+              <Text style={[type.caption, tabular, { color: isTodayCol ? k.onAccent : k.text }]}>{dh.date.getDate()}</Text>
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  ), [ganttOn, ganttDays, ganttTotalWidth, g, dayW, k, todayKey]);
+
+  const ganttGrid = useMemo(() => {
+    if (!ganttOn) return null;
+    const todayDayIndex = Math.round((fromLocalDateStr(todayKey).getTime() - ganttData.minDate.getTime()) / MS_PER_DAY);
+    const todayX = todayDayIndex * dayW + dayW / 2 - g.todayLine / 2;
+    return {
+      under: (
+        <>
+          {/* Weekend columns */}
+          {ganttDays.map((dh, ci) =>
+            dh.isWeekend ? (
+              <View key={`wk-${ci}`} style={{ position: 'absolute', left: ci * dayW, top: 0, width: dayW, height: ganttBarArea, backgroundColor: k.greyFill }} />
+            ) : null
+          )}
+
+          {/* Day gridlines */}
+          {ganttDays.map((_, ci) => (
+            <View key={`gl-${ci}`} style={[ss.ganttGridLine, { left: ci * dayW, height: ganttBarArea, backgroundColor: k.hairline }]} />
+          ))}
+        </>
+      ),
+      today: todayDayIndex >= 0 && todayDayIndex < ganttData.days ? (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', left: todayX, top: 0, width: g.todayLine, height: ganttBarArea, backgroundColor: k.ganttToday }}
+        />
+      ) : null,
+    };
+  }, [ganttOn, ganttData, ganttDays, ganttBarArea, g, dayW, k, todayKey]);
+
+  const ganttNames = useMemo(() => !ganttOn || !showNamesCol ? null : (
+    <View style={{ width: nameColWidth }}>
+      {ganttData.sortedItems.map(item => (
+        <Pressable
+          key={item.id}
+          style={[ss.ganttNameRow, { height: g.rowHeight, borderBottomColor: k.hairline }]}
+          onPress={() => openDetail(item)}
+          accessibilityRole="button"
+        >
+          <Text style={[type.ganttName, { color: k.text }]} numberOfLines={1}>{item.name}</Text>
+        </Pressable>
+      ))}
+    </View>
+  ), [ganttOn, showNamesCol, ganttData, nameColWidth, g, k, openDetail]);
+
+  const ganttRows = useMemo(() => {
+    if (!ganttOn) return null;
+    const { sortedItems, spanOf } = ganttData;
+    const rowOf = new Map(sortedItems.map((item, idx) => [String(item.id), idx]));
+    return (
+      <>
+        {/* Bar rows */}
+        {sortedItems.map((item, idx) => {
+          const itemStart = parseLocalMidnight(item.startDate);
+          const itemEnd = parseLocalMidnight(item.endDate);
+          const { startDay, endDay } = spanOf(item);
+          const durationDays = endDay - startDay + 1;
+          const barLeft = startDay * dayW + g.barInset;
+          const barWidth = Math.max(durationDays * dayW - 2 * g.barInset, dayW - 2 * g.barInset);
+          const status = getStatusOption(item.status);
+          const range = (() => {
+            const sd = itemStart.getDate();
+            const ed = itemEnd.getDate();
+            return durationDays > 1 ? `${sd} – ${ed}` : `${sd}`;
+          })();
+          return (
+            <View
+              key={item.id}
+              style={[ss.ganttBarRow, { top: idx * g.rowHeight, height: g.rowHeight, borderBottomColor: k.hairline }]}
+            >
+              {showBarStatus && barLeft > dayW ? (
+                <View style={[ss.ganttStatus, { right: ganttTotalWidth - barLeft + space.inline }]}>
+                  <StatusDot status={dotFor(item.status)} label={status.name} small />
+                </View>
+              ) : null}
+              <Pressable
+                style={{ position: 'absolute', left: barLeft }}
+                onPress={() => openDetail(item)}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.name}, ${formatDateRange(item.startDate, item.endDate)}`}
+              >
+                {/* Names column on: the bar carries its dates. Off: nothing else
+                    names the row, so the bar carries the item name (inside when
+                    it fits, else just after the bar). */}
+                {showNamesCol ? (
+                  <GanttBar color={item.color || item.assignedToColor} width={barWidth} label={range} />
+                ) : (
+                  <GanttBar
+                    color={item.color || item.assignedToColor}
+                    width={barWidth}
+                    label={item.name}
+                    labelFits={item.name.length * metrics.ganttBar.nameCharWidth + metrics.ganttBar.strip + 2 * metrics.ganttBar.labelPadX <= barWidth}
+                  />
+                )}
+              </Pressable>
+            </View>
+          );
+        })}
+
+        {/* Dependency lines */}
+        {sortedItems.map((item, idx) => {
+          const deps = item.dependencies || [];
+          if (deps.length === 0) return null;
+          const depBarLeft = spanOf(item).startDay * dayW + g.barInset;
+          const depRowTop = idx * g.rowHeight + g.rowHeight / 2;
+
+          return deps.map(dep => {
+            const predIdx = rowOf.get(String(dep.id));
+            if (predIdx === undefined) return null;
+            const predBarRight = (spanOf(sortedItems[predIdx]).endDay + 1) * dayW - g.barInset;
+            const predRowMid = predIdx * g.rowHeight + g.rowHeight / 2;
+            const lineColor = k.accentLine;
+            const cornerX = Math.min(predBarRight + 8, depBarLeft);
+            const hLineWidth = Math.abs(cornerX - predBarRight);
+            const vTop = Math.min(predRowMid, depRowTop);
+            const vHeight = Math.abs(depRowTop - predRowMid);
+            const hLineToDepWidth = Math.abs(depBarLeft - cornerX);
+
+            return (
+              <View key={`dep-${item.id}-${dep.id}`} pointerEvents="none">
+                <View style={[styles.depLineH, { left: predBarRight, top: predRowMid - 1, width: hLineWidth, backgroundColor: lineColor }]} />
+                {vHeight > 0 && <View style={[styles.depLineV, { left: cornerX - 1, top: vTop, height: vHeight, backgroundColor: lineColor }]} />}
+                {hLineToDepWidth > 0 && <View style={[styles.depLineH, { left: cornerX, top: depRowTop - 1, width: hLineToDepWidth, backgroundColor: lineColor }]} />}
+                <View style={[styles.depArrow, { left: depBarLeft - g.depArrow, top: depRowTop - 3, borderLeftColor: lineColor }]} />
+              </View>
+            );
+          });
+        })}
+      </>
+    );
+    // getStatusOption reads statusOptions and theme.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ganttOn, ganttData, ganttTotalWidth, g, dayW, k, theme, showNamesCol, showBarStatus, statusOptions, openDetail]);
+
   const renderGanttView = () => {
-    const { minDate, days, sortedItems } = ganttData();
+    const { minDate, sortedItems, spanOf } = ganttData;
 
     if (sortedItems.length === 0) {
       return (
@@ -928,40 +1130,9 @@ const colors = {
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const MS_PER_DAY = 1000 * 60 * 60 * 24;
-    // Day gaps between local midnights use Math.round: across a daylight-saving
-    // change the gap is N days ± 1 hour, and floor would give N-1.
-    const todayDayIndex = Math.round((today.getTime() - minDate.getTime()) / MS_PER_DAY);
-    const todayX = todayDayIndex * dayW + dayW / 2 - g.todayLine / 2;
-
-    const dateHeaders: { date: Date; isWeekend: boolean }[] = [];
-    for (let i = 0; i < days; i++) {
-      const d = new Date(minDate);
-      d.setDate(d.getDate() + i);
-      const dow = d.getDay();
-      dateHeaders.push({ date: d, isWeekend: dow === 0 || dow === 6 });
-    }
-
-    const totalWidth = days * dayW;
-    const barAreaHeight = sortedItems.length * g.rowHeight;
-
-    const headerDateRow = (
-      <View style={{ width: totalWidth, height: g.headerHeight, flexDirection: 'row' }}>
-        {dateHeaders.map((dh, i) => {
-          const isTodayCol = isToday(dh.date);
-          return (
-            <View key={i} style={[ss.ganttDateCell, { width: dayW }, dh.isWeekend && { backgroundColor: k.greyFill }]}>
-              <Text style={[type.tiny, { color: isTodayCol ? k.accent : k.muted }]}>
-                {DAY_NAMES[dh.date.getDay()].charAt(0)}
-              </Text>
-              <View style={[ss.ganttDateNum, isTodayCol && { backgroundColor: k.accent }]}>
-                <Text style={[type.caption, tabular, { color: isTodayCol ? k.onAccent : k.text }]}>{dh.date.getDate()}</Text>
-              </View>
-            </View>
-          );
-        })}
-      </View>
-    );
+    const viewRight = ganttViewX + visibleDays * dayW;
+    const edgeDate = new Date(minDate);
+    edgeDate.setDate(edgeDate.getDate() + Math.floor(viewRight / dayW) - 1);
 
     return (
       <View style={styles.flex1}>
@@ -983,7 +1154,7 @@ const colors = {
             showsHorizontalScrollIndicator={false}
             style={styles.flex1}
           >
-            {headerDateRow}
+            {ganttHeaderRow}
           </ScrollView>
         </View>
 
@@ -995,20 +1166,7 @@ const colors = {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={k.accent} />}
         >
           <View style={[ss.ganttContainer, { marginHorizontal: padX }]}>
-            {showNamesCol && (
-              <View style={{ width: nameColWidth }}>
-                {sortedItems.map(item => (
-                  <Pressable
-                    key={item.id}
-                    style={[ss.ganttNameRow, { height: g.rowHeight, borderBottomColor: k.hairline }]}
-                    onPress={() => openDetail(item)}
-                    accessibilityRole="button"
-                  >
-                    <Text style={[type.ganttName, { color: k.text }]} numberOfLines={1}>{item.name}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
+            {ganttNames}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1046,129 +1204,35 @@ const colors = {
                 ganttBodyRef.current?.scrollTo({ y: scrollY, animated: false });
               }}
             >
-              <View style={{ width: totalWidth, height: barAreaHeight, position: 'relative' }}>
-                {/* Weekend columns */}
-                {dateHeaders.map((dh, ci) =>
-                  dh.isWeekend ? (
-                    <View key={`wk-${ci}`} style={{ position: 'absolute', left: ci * dayW, top: 0, width: dayW, height: barAreaHeight, backgroundColor: k.greyFill }} />
-                  ) : null
-                )}
+              <View style={{ width: ganttTotalWidth, height: ganttBarArea, position: 'relative' }}>
+                {ganttGrid?.under}
+                {ganttRows}
 
-                {/* Day gridlines */}
-                {dateHeaders.map((_, ci) => (
-                  <View key={`gl-${ci}`} style={[ss.ganttGridLine, { left: ci * dayW, height: barAreaHeight, backgroundColor: k.hairline }]} />
-                ))}
-
-                {/* Bar rows */}
+                {/* Starts past the right edge of what's on screen: "25 ›" there
+                    ("3 Dec ›" when it's in another month). */}
                 {sortedItems.map((item, idx) => {
+                  const barLeft = spanOf(item).startDay * dayW + g.barInset;
+                  if (barLeft < viewRight) return null;
                   const itemStart = parseLocalMidnight(item.startDate);
-                  const itemEnd = parseLocalMidnight(item.endDate);
-                  const startDay = Math.max(0, Math.round((itemStart.getTime() - minDate.getTime()) / MS_PER_DAY));
-                  const durationDays = Math.max(1, Math.round((itemEnd.getTime() - itemStart.getTime()) / MS_PER_DAY) + 1);
-                  const barLeft = startDay * dayW + g.barInset;
-                  const barWidth = Math.max(durationDays * dayW - 2 * g.barInset, dayW - 2 * g.barInset);
-                  const status = getStatusOption(item.status);
-                  const range = (() => {
-                    const sd = itemStart.getDate();
-                    const ed = itemEnd.getDate();
-                    return durationDays > 1 ? `${sd} – ${ed}` : `${sd}`;
-                  })();
-                  // Starts past the right edge of what's on screen: "25 ›" there
-                  // ("3 Dec ›" when it's in another month).
-                  const viewRight = ganttViewX + visibleDays * dayW;
-                  const offRight = barLeft >= viewRight;
-                  const edgeDate = new Date(minDate);
-                  edgeDate.setDate(edgeDate.getDate() + Math.floor(viewRight / dayW) - 1);
                   const offLabel = itemStart.getMonth() === edgeDate.getMonth()
                     ? `${itemStart.getDate()} ›`
                     : `${itemStart.getDate()} ${MONTHS[itemStart.getMonth()]} ›`;
                   return (
-                    <View
-                      key={item.id}
-                      style={[ss.ganttBarRow, { top: idx * g.rowHeight, height: g.rowHeight, borderBottomColor: k.hairline }]}
-                    >
-                      {offRight ? (
-                        <Pressable
-                          onPress={() => scrollGanttTo(barLeft - g.barInset - dayW)}
-                          hitSlop={metrics.hitSlop}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${item.name} starts ${formatDateRange(item.startDate, item.endDate)}. Scroll to it`}
-                          style={[ss.ganttStatus, { right: totalWidth - viewRight + sc.gantt.offRangeGap }]}
-                        >
-                          <Text style={[type.tiny, tabular, { color: k.muted }]}>{offLabel}</Text>
-                        </Pressable>
-                      ) : null}
-                      {showBarStatus && barLeft > dayW ? (
-                        <View style={[ss.ganttStatus, { right: totalWidth - barLeft + space.inline }]}>
-                          <StatusDot status={dotFor(item.status)} label={status.name} small />
-                        </View>
-                      ) : null}
+                    <View key={`off-${item.id}`} pointerEvents="box-none" style={[ss.ganttOffRow, { top: idx * g.rowHeight, height: g.rowHeight }]}>
                       <Pressable
-                        style={{ position: 'absolute', left: barLeft }}
-                        onPress={() => openDetail(item)}
+                        onPress={() => scrollGanttTo(barLeft - g.barInset - dayW)}
+                        hitSlop={metrics.hitSlop}
                         accessibilityRole="button"
-                        accessibilityLabel={`${item.name}, ${formatDateRange(item.startDate, item.endDate)}`}
+                        accessibilityLabel={`${item.name} starts ${formatDateRange(item.startDate, item.endDate)}. Scroll to it`}
+                        style={[ss.ganttStatus, { right: ganttTotalWidth - viewRight + sc.gantt.offRangeGap }]}
                       >
-                        {/* Names column on: the bar carries its dates. Off: nothing else
-                            names the row, so the bar carries the item name (inside when
-                            it fits, else just after the bar). */}
-                        {showNamesCol ? (
-                          <GanttBar color={item.color || item.assignedToColor} width={barWidth} label={range} />
-                        ) : (
-                          <GanttBar
-                            color={item.color || item.assignedToColor}
-                            width={barWidth}
-                            label={item.name}
-                            labelFits={item.name.length * metrics.ganttBar.nameCharWidth + metrics.ganttBar.strip + 2 * metrics.ganttBar.labelPadX <= barWidth}
-                          />
-                        )}
+                        <Text style={[type.tiny, tabular, { color: k.muted }]}>{offLabel}</Text>
                       </Pressable>
                     </View>
                   );
                 })}
 
-                {/* Dependency lines */}
-                {sortedItems.map((item, idx) => {
-                  const deps = item.dependencies || [];
-                  if (deps.length === 0) return null;
-                  const itemStart = parseLocalMidnight(item.startDate);
-                  const depStartDay = Math.max(0, Math.round((itemStart.getTime() - minDate.getTime()) / MS_PER_DAY));
-                  const depBarLeft = depStartDay * dayW + g.barInset;
-                  const depRowTop = idx * g.rowHeight + g.rowHeight / 2;
-
-                  return deps.map(dep => {
-                    const predIdx = sortedItems.findIndex(si => String(si.id) === String(dep.id));
-                    if (predIdx < 0) return null;
-                    const pred = sortedItems[predIdx];
-                    const predEnd = parseLocalMidnight(pred.endDate);
-                    const predEndDay = Math.max(1, Math.round((predEnd.getTime() - minDate.getTime()) / MS_PER_DAY) + 1);
-                    const predBarRight = predEndDay * dayW - g.barInset;
-                    const predRowMid = predIdx * g.rowHeight + g.rowHeight / 2;
-                    const lineColor = k.accentLine;
-                    const cornerX = Math.min(predBarRight + 8, depBarLeft);
-                    const hLineWidth = Math.abs(cornerX - predBarRight);
-                    const vTop = Math.min(predRowMid, depRowTop);
-                    const vHeight = Math.abs(depRowTop - predRowMid);
-                    const hLineToDepWidth = Math.abs(depBarLeft - cornerX);
-
-                    return (
-                      <View key={`dep-${item.id}-${dep.id}`} pointerEvents="none">
-                        <View style={[styles.depLineH, { left: predBarRight, top: predRowMid - 1, width: hLineWidth, backgroundColor: lineColor }]} />
-                        {vHeight > 0 && <View style={[styles.depLineV, { left: cornerX - 1, top: vTop, height: vHeight, backgroundColor: lineColor }]} />}
-                        {hLineToDepWidth > 0 && <View style={[styles.depLineH, { left: cornerX, top: depRowTop - 1, width: hLineToDepWidth, backgroundColor: lineColor }]} />}
-                        <View style={[styles.depArrow, { left: depBarLeft - g.depArrow, top: depRowTop - 3, borderLeftColor: lineColor }]} />
-                      </View>
-                    );
-                  });
-                })}
-
-                {/* Today line */}
-                {todayDayIndex >= 0 && todayDayIndex < days && (
-                  <View
-                    pointerEvents="none"
-                    style={{ position: 'absolute', left: todayX, top: 0, width: g.todayLine, height: barAreaHeight, backgroundColor: k.ganttToday }}
-                  />
-                )}
+                {ganttGrid?.today}
               </View>
             </ScrollView>
           </View>
@@ -1432,7 +1496,7 @@ const colors = {
 
   const renderCalendarView = () => (
     <View style={styles.flex1}>
-      <View style={[ss.calModeRow, { paddingHorizontal: padX }]}>
+      <CornerSafe style={[ss.calModeRow, { paddingHorizontal: padX }]}>
         <Segmented
           options={[{ key: 'week', label: 'Week' }, { key: 'month', label: 'Month' }]}
           value={calendarMode}
@@ -1441,13 +1505,20 @@ const colors = {
         {calendarMode === 'month' ? (
           <Text style={[type.metaMedium, { color: k.text }]}>{`${MONTHS_FULL[monthDate.getMonth()]} ${monthDate.getFullYear()}`}</Text>
         ) : null}
-      </View>
+      </CornerSafe>
       {calendarMode === 'month' ? renderMonthView() : renderWeekView()}
     </View>
   );
 
   // ‹ Today › in the tab row: a week at a time (a month at a time in Month).
-  const shiftMonth = (by: number) => setMonthDate(d => new Date(d.getFullYear(), d.getMonth() + by, 1));
+  // The picked day moves with the month (the 31st becomes the 30th, or 28th), so
+  // the list below the grid, and Week, are for the month being shown.
+  const shiftMonth = (by: number) => {
+    const month = new Date(monthDate.getFullYear(), monthDate.getMonth() + by, 1);
+    const lastDay = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+    setMonthDate(month);
+    setSelectedDate(d => new Date(month.getFullYear(), month.getMonth(), Math.min(d.getDate(), lastDay)));
+  };
   const navPrev = () => {
     if (viewMode === 'gantt') scrollGanttTo(ganttXRef.current - visibleDays * dayW);
     else if (calendarMode === 'month') shiftMonth(-1);
@@ -1534,7 +1605,7 @@ const colors = {
     const statusColor = detailStatusOpt.color;
 
     return (
-      <Modal visible={showDetailSheet} animationType="slide" presentationStyle="fullScreen" onRequestClose={closeDetail}>
+      <Modal supportedOrientations={modalOrientations} visible={showDetailSheet} animationType="slide" presentationStyle="fullScreen" onRequestClose={closeDetail}>
         {formPage('Schedule item', closeDetail, handleSave, saving, (
           <>
             <TextField
@@ -1739,7 +1810,7 @@ const colors = {
   };
 
   const renderAddModal = () => (
-    <Modal visible={showAddModal} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { setShowAddModal(false); resetAddForm(); }}>
+    <Modal supportedOrientations={modalOrientations} visible={showAddModal} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { setShowAddModal(false); resetAddForm(); }}>
       {formPage('New schedule item', () => { setShowAddModal(false); resetAddForm(); }, handleAddItem, addSaving, (
         <>
           <TextField
@@ -1957,6 +2028,8 @@ const ss = StyleSheet.create({
   ganttNameRow: { justifyContent: 'center', borderBottomWidth: size.border, paddingRight: space.inline },
   ganttGridLine: { position: 'absolute', top: 0, width: size.border },
   ganttBarRow: { position: 'absolute', left: 0, right: 0, justifyContent: 'center', borderBottomWidth: size.border },
+  // A bar row's box, without drawing its line twice.
+  ganttOffRow: { position: 'absolute', left: 0, right: 0, justifyContent: 'center', borderBottomWidth: size.border, borderBottomColor: 'transparent' },
   ganttStatus: { position: 'absolute' },
   calHeader: { flexDirection: 'row', height: S.calendar.headerHeight, borderBottomWidth: size.border, paddingLeft: space.screenX },
   calGutter: { width: S.calendar.gutter, paddingBottom: space.inline },

@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { lightTheme, projectColors } from '../../theme';
+import { dateStrOf, fromLocalDateStr } from '../../lib/dates';
 
 // Shared types, colour maps, and helpers for the Calendar screen and its
 // three extracted views (FeedView / WeekView / MonthView).
@@ -140,7 +141,9 @@ export function formatTimeShort(timeStr: string | null | undefined): string {
 }
 
 export function formatDateShort(dateStr: string): string {
-  const d = new Date(dateStr);
+  const day = dateStrOf(dateStr);
+  if (!day) return '';
+  const d = fromLocalDateStr(day);
   return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
 }
 
@@ -169,10 +172,13 @@ export function getEventDurationMinutes(startTime: string, endTime: string | nul
   return Math.max(end - start, 15);
 }
 
-export function formatDateRange(startDate: string, endDate?: string): string | null {
-  if (!endDate || endDate === startDate) return null;
-  const s = new Date(startDate + 'T12:00:00');
-  const e = new Date(endDate + 'T12:00:00');
+/** "1 Dec – 4 Dec", or null for a single day. Takes day strings or API timestamps. */
+export function formatDateRange(startDate: string, endDate?: string | null): string | null {
+  const startDay = dateStrOf(startDate);
+  const endDay = dateStrOf(endDate);
+  if (!startDay || !endDay || endDay === startDay) return null;
+  const s = fromLocalDateStr(startDay);
+  const e = fromLocalDateStr(endDay);
   const sStr = `${s.getDate()} ${MONTHS_SHORT[s.getMonth()]}`;
   const eStr = `${e.getDate()} ${MONTHS_SHORT[e.getMonth()]}`;
   return `${sStr} – ${eStr}`;

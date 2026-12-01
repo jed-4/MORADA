@@ -17,6 +17,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLayout } from '../../lib/useLayout';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { diaryPhotoSource } from './diaryPhotoPath';
 
 /**
@@ -119,18 +120,22 @@ export function DiaryPhotoViewer({
   index,
   onIndexChange,
   onClose,
+  onDismiss,
 }: {
   visible: boolean;
   uris: string[];
   index: number;
   onIndexChange: (index: number) => void;
   onClose: () => void;
+  /** iOS: the fade out has finished. */
+  onDismiss?: () => void;
 }) {
   const { width, height } = useLayout();
   const insets = useSafeAreaInsets();
+  const modalOrientations = useModalOrientations();
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal supportedOrientations={modalOrientations} visible={visible} transparent animationType="fade" onRequestClose={onClose} onDismiss={onDismiss}>
       <View style={styles.backdrop}>
         <ScrollView
           key={width}

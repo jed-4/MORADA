@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { CornerSafe } from '../ui/CornerSafe';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme, fontSize, fontWeight, radius, fonts, size } from '../../theme';
@@ -48,6 +49,7 @@ export default function ClientSuggestOptionSheet({
   onSubmit: (value: SuggestedOption) => void;
 }) {
   const theme = useTheme();
+  const modalOrientations = useModalOrientations();
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
@@ -107,7 +109,7 @@ export default function ClientSuggestOptionSheet({
   const inputStyle = [styles.input, { backgroundColor: theme.card, borderColor: theme.border, color: theme.textPrimary }];
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal supportedOrientations={modalOrientations} visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <KeyboardAvoidingView style={[styles.container, { backgroundColor: theme.background }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <CornerSafe style={[styles.bar, { borderBottomColor: theme.border }]}>
           <Pressable onPress={onClose} hitSlop={10}>

@@ -48,6 +48,7 @@ import CroppedImage from '../components/selections/CroppedImage';
 import DocumentViewer, { type ViewableDocument } from '../components/DocumentViewer';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { useLayout } from '../lib/useLayout';
+import { useModalOrientations } from '../components/ui/modalOrientations';
 import { useReturnToTwoPane } from '../lib/twoPane';
 import {
   clientPriceCents,
@@ -112,6 +113,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   const [closedSections, setClosedSections] = usePersistedState<string[]>('selectionDetail.closed', ['comments']);
   const { user } = useAuth();
   const { width, height, isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
 
   const [selection, setSelection] = useState<Selection | null>(null);
   const [comments, setComments] = useState<SelectionComment[]>([]);
@@ -781,6 +783,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
         transparent
         animationType="fade"
         onRequestClose={() => setViewerIndex(null)}
+        supportedOrientations={modalOrientations}
       >
         <View style={styles.zoomBackdrop}>
           <ScrollView

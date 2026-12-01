@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { CircleCheck, Pencil, RotateCcw } from 'lucide-react-native';
 import { Sheet, type SheetRef } from '../ui/Sheet';
 import { metrics, size, space, type, useColors } from '../../theme';
+import { dateStrOf } from '../../lib/dates';
 import { ButtonRow, Card, PrimaryButton, ProjectSquare, PropertyRow, SecondaryButton, SheetBody } from '../kit';
 import {
   formatClockRange,
@@ -49,7 +50,7 @@ export function EventPeekSheet({
   const dateText = !ev
     ? null
     : ev.type === 'schedule' && raw
-      ? `${formatDateShort(raw.startDate)}${raw.endDate && raw.endDate !== raw.startDate ? ` – ${formatDateShort(raw.endDate)}` : ''}`
+      ? `${formatDateShort(raw.startDate)}${raw.endDate && dateStrOf(raw.endDate) !== dateStrOf(raw.startDate) ? ` – ${formatDateShort(raw.endDate)}` : ''}`
       : ev.type === 'task' && raw?.dueDate
         ? formatDateShort(raw.dueDate)
         : ev.date

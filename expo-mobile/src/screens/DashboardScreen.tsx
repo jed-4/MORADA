@@ -20,8 +20,11 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../contexts/AuthContext';
-import { apiFetch, apiRequest } from '../services/api';
-import { getCached, setCached, clearCache } from '../services/cache';
+import { apiFetch, apiRequest, ApiError } from '../services/api';
+import { fetchCached, getCached, setCached, clearCache } from '../services/cache';
+import { addToQueue, getQueue, isOnline } from '../services/offlineQueue';
+import { clockOutNow } from '../services/clockActions';
+import { defaultStatusKey, doneStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
 import { Sheet, type SheetRef } from '../components/ui/Sheet';
 import { useToast } from '../components/ui/Toast';
 import { Skeleton, SkeletonRow } from '../components/ui/Skeleton';
@@ -201,7 +204,17 @@ function formatDateLabel(dateStr: string): string {
   return d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-const isComplete = (s?: string) => s === 'completed' || s === 'done';
+
+/**
+ * A clock-out made with no signal is still in the offline queue: the server
+ * thinks the person is clocked in, but they aren't.
+ */
+async function unlessClockOutQueued(ts: ActiveTimesheet | null | undefined): Promise<ActiveTimesheet | null> {
+  if (!ts) return null;
+  const queue = await getQueue();
+  const queued = queue.some(a => a.type === 'clock-out' && a.status !== 'failed' && a.payload?.timesheetId === ts.id);
+  return queued ? null : ts;
+}
 
 const BREAK_OPTIONS = [0, 15, 30, 45, 60, 90, 120];
 
@@ -241,6 +254,13 @@ export default function DashboardScreen({ navigation }: Props) {
     () => getCached<CompanySettings | null>('companySettings'),
   );
   const [tasks, setTasks] = useState<Task[]>([]);
+  // The company's task statuses: "done" is whichever one they marked as done.
+  const [taskStatusOptions, setTaskStatusOptions] = useState<TaskStatusOption[]>([]);
+  // 'completed' is what this screen used to write, whatever the company's key.
+  const isComplete = useCallback(
+    (s?: string) => s === 'completed' || isDoneStatus(s, taskStatusOptions),
+    [taskStatusOptions],
+  );
   const [unreadCount, setUnreadCount] = useState(0);
   const [recentActivities, setRecentActivities] = useState<ActivityItem[]>([]);
   const [activeTimesheet, setActiveTimesheet] = useState<ActiveTimesheet | null>(null);
@@ -287,7 +307,7 @@ export default function DashboardScreen({ navigation }: Props) {
   const fetchData = useCallback(async () => {
     fetchMentions();
     try {
-      const [data, statusData, phaseData, subStatusData] = await Promise.all([
+      const [data, statusData, phaseData, subStatusData, taskStatusData] = await Promise.all([
         apiFetch<{
           projects: Project[];
           tasks: Task[];
@@ -309,6 +329,8 @@ export default function DashboardScreen({ navigation }: Props) {
         apiFetch<{ options: { key: string; name: string }[] }>(
           '/api/field-categories/by-key/project.sub_status'
         ).catch(() => ({ options: [] })),
+        // Same cache entry as the Calendar.
+        fetchCached<any>('fieldCategory:task.status', () => apiFetch<any>('/api/field-categories/by-key/task.status')).catch(() => null),
       ]);
 
       setProjects(data.projects || []);
@@ -316,7 +338,9 @@ export default function DashboardScreen({ navigation }: Props) {
       setCompanySettings(data.companySettings || null);
       setTasks(data.tasks || []);
       setUnreadCount(data.unreadCount || 0);
-      setActiveTimesheet(data.activeTimesheet || null);
+      setActiveTimesheet(await unlessClockOutQueued(data.activeTimesheet));
+      const taskOptions = Array.isArray(taskStatusData) ? taskStatusData : taskStatusData?.options;
+      if (Array.isArray(taskOptions)) setTaskStatusOptions(taskOptions);
       setRecentActivities(data.activities || []);
       setRecentTimesheets(data.recentTimesheets || []);
       setScheduleItems(data.scheduleItems || []);
@@ -366,7 +390,7 @@ export default function DashboardScreen({ navigation }: Props) {
       // Lightweight re-sync of the clock-in state — clocking in/out from the
       // Timesheets screen must be reflected here without a full dashboard fetch.
       apiFetch<ActiveTimesheet | null>('/api/timesheets/active')
-        .then(ts => setActiveTimesheet(ts && ts.id ? ts : null))
+        .then(async ts => setActiveTimesheet(await unlessClockOutQueued(ts && ts.id ? ts : null)))
         .catch(() => {});
       // Reading a thread in Messages should clear the mentions card on return.
       fetchMentions();
@@ -383,7 +407,7 @@ export default function DashboardScreen({ navigation }: Props) {
   const toggleTaskComplete = useCallback(async (taskId: string, currentStatus?: string) => {
     const wasDone = isComplete(currentStatus);
     if (wasDone) haptic.select(); else haptic.success();
-    const newStatus = wasDone ? 'todo' : 'completed';
+    const newStatus = wasDone ? defaultStatusKey(taskStatusOptions) : doneStatusKey(taskStatusOptions);
     setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: newStatus } : t));
     try {
       await apiRequest(`/api/tasks/${taskId}`, 'PATCH', { status: newStatus });
@@ -391,7 +415,7 @@ export default function DashboardScreen({ navigation }: Props) {
       setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: currentStatus } : t));
       toast.error('Could not update task');
     }
-  }, [toast]);
+  }, [toast, isComplete, taskStatusOptions]);
 
   const openTaskSheet = useCallback(async (task: Task) => {
     setTaskDetail(task);
@@ -442,7 +466,7 @@ export default function DashboardScreen({ navigation }: Props) {
     const currentStatus = taskDetail.status;
     const wasDone = isComplete(currentStatus);
     if (wasDone) haptic.select(); else haptic.success();
-    const newStatus = wasDone ? 'todo' : 'completed';
+    const newStatus = wasDone ? defaultStatusKey(taskStatusOptions) : doneStatusKey(taskStatusOptions);
     setTaskDetail(prev => prev ? { ...prev, status: newStatus } : prev);
     setTasks(prev => prev.map(t => t.id === taskDetail.id ? { ...t, status: newStatus } : t));
     try {
@@ -452,7 +476,7 @@ export default function DashboardScreen({ navigation }: Props) {
       setTasks(prev => prev.map(t => t.id === taskDetail.id ? { ...t, status: currentStatus } : t));
       toast.error('Could not update task');
     }
-  }, [taskDetail, toast]);
+  }, [taskDetail, toast, isComplete, taskStatusOptions]);
 
   const handleChecklistItemToggle = useCallback(async (itemIndex: number) => {
     if (!taskDetail || savingChecklist) return;
@@ -483,17 +507,40 @@ export default function DashboardScreen({ navigation }: Props) {
     if (!activeTimesheet || clockingOut) return;
     setClockingOut(true);
     const duration = formatTimeSince(activeTimesheet.clockInTime);
+    const timesheetId = activeTimesheet.id;
+    const clientTime = new Date().toISOString(); // the tap, not when it lands
     try {
-      await apiRequest('/api/timesheets/clock-out', 'POST', {
-        timesheetId: activeTimesheet.id,
-        breakDuration: breakMinutes,
-        clientTime: new Date().toISOString(), // the tap, not when it lands
-      });
+      let result: 'sent' | 'queued';
+      if (breakMinutes === 0) {
+        result = await clockOutNow({ timesheetId, clientTime });
+      } else {
+        // Same rules as clockOutNow, which doesn't carry a break.
+        result = 'queued';
+        if (await isOnline()) {
+          try {
+            await apiRequest('/api/timesheets/clock-out', 'POST', { timesheetId, breakDuration: breakMinutes, clientTime });
+            result = 'sent';
+          } catch (err) {
+            if (err instanceof ApiError) throw err; // the server said no
+          }
+        }
+        if (result === 'queued') {
+          await addToQueue({ type: 'clock-out', payload: { timesheetId, breakDuration: breakMinutes, clientTime } });
+        }
+      }
       setActiveTimesheet(null);
       clockedOutOnThisPhone();
       clockOutSheetRef.current?.dismiss();
-      toast.success(`Clocked out — ${duration} logged`);
-      fetchData();
+      if (result === 'sent') {
+        toast.success(`Clocked out — ${duration} logged`);
+        fetchData();
+      } else {
+        toast.success(
+          breakMinutes > 0
+            ? 'Clocked out. It will send when you have signal. Check the break on it then'
+            : 'Clocked out. It will send when you have signal',
+        );
+      }
     } catch (e: unknown) {
       const msg = e instanceof Error && e.message ? e.message : 'Please check your connection and try again.';
       toast.error(msg);
@@ -634,7 +681,7 @@ export default function DashboardScreen({ navigation }: Props) {
           {activeTimesheet && (
             <Animated.View entering={FadeInDown.duration(300)} style={[styles.section, colW]}>
               <Card variant="padded">
-                <View style={styles.clockRow}>
+                <CornerSafe style={styles.clockRow}>
                   <View style={styles.clockBody}>
                     <View style={styles.clockLabelRow}>
                       <PulsingDot />
@@ -655,7 +702,7 @@ export default function DashboardScreen({ navigation }: Props) {
                   >
                     <Text style={[type.metaSemi, { color: c.link }]}>Clock out</Text>
                   </Pressable>
-                </View>
+                </CornerSafe>
               </Card>
             </Animated.View>
           )}

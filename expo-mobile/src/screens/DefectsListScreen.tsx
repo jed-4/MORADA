@@ -9,6 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { Camera, CheckCheck, CloudOff, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -283,7 +284,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
       {!isWide && pageHeader}
 
       {searchVisible && (
-        <View style={[dl.search, { backgroundColor: c.surface, borderColor: c.border }]}>
+        <CornerSafe style={[dl.search, { backgroundColor: c.surface, borderColor: c.border }]}>
           <Search size={metrics.projects.searchIcon} color={c.muted} strokeWidth={metrics.iconStroke} />
           <TextInput
             value={query}
@@ -296,7 +297,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
             returnKeyType="search"
             clearButtonMode="while-editing"
           />
-        </View>
+        </CornerSafe>
       )}
 
       {!nothingAtAll && <FilterChips chips={chips} value={activeStage} onChange={pickStage} />}

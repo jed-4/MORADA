@@ -10,6 +10,7 @@ import { diaryPhotoUrls, diaryTextFields, formatDay, sortDiary, type ClientDiary
 import { ClientCard, ClientEmpty, ClientHeader, ClientLoading, ClientOfflineNote } from '../../components/client/ClientUI';
 import { READABLE_MAX_WIDTH, readableFrame } from '../../components/ui/ReadableColumn';
 import { useLayout } from '../../lib/useLayout';
+import { useModalOrientations } from '../../components/ui/modalOrientations';
 
 /**
  * Site diary entries the builder chose to share — "Updates" to a homeowner.
@@ -25,6 +26,7 @@ export default function ClientUpdatesScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width, isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   const navigation = useNavigation<any>();
   const { project } = useClientProject();
   const [entries, setEntries] = useState<ClientDiaryEntry[]>([]);
@@ -123,7 +125,7 @@ export default function ClientUpdatesScreen() {
         />
       )}
 
-      <Modal visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
+      <Modal supportedOrientations={modalOrientations} visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
         <Pressable style={styles.viewer} onPress={() => setViewer(null)}>
           {viewer && <Image source={getAuthedImageSource(viewer)} style={styles.viewerImage} resizeMode="contain" />}
           <Pressable onPress={() => setViewer(null)} hitSlop={12} style={[styles.viewerClose, { top: insets.top + 12, right: insets.right + 16 }]}>

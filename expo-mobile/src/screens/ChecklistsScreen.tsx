@@ -14,6 +14,7 @@ import {
   Pressable,
   BackHandler,
 } from 'react-native';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, ChevronRight, ClipboardList, FileText, Image as ImageIcon, MessageSquare, Paperclip, Plus, Search, SendHorizontal, Trash2, User, UserX, X } from 'lucide-react-native';
 import { apiFetch, apiRequest, uploadFileFromUri } from '../services/api';
@@ -714,9 +715,11 @@ const colors = {
           )}
         </View>
         {hasGroups && (
-          <Pressable onPress={toggleAllInstanceGroups} hitSlop={metrics.hitSlop} accessibilityRole="button" style={ck.collapseAll}>
-            <Text style={[type.meta, { color: k.muted }]}>{allGroupsCollapsed ? 'Expand all' : 'Collapse all'}</Text>
-          </Pressable>
+          <CornerSafe style={ck.collapseAll}>
+            <Pressable onPress={toggleAllInstanceGroups} hitSlop={metrics.hitSlop} accessibilityRole="button">
+              <Text style={[type.meta, { color: k.muted }]}>{allGroupsCollapsed ? 'Expand all' : 'Collapse all'}</Text>
+            </Pressable>
+          </CornerSafe>
         )}
         {renderItems(instance.id)}
       </ScrollView>
@@ -1095,7 +1098,7 @@ const ck = StyleSheet.create({
   subLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
   project: { flexDirection: 'row', alignItems: 'center', gap: space.inline },
   progress: { paddingTop: space.inlineSm },
-  collapseAll: { alignSelf: 'flex-end' },
+  collapseAll: { alignItems: 'flex-end' },
   phases: { gap: metrics.scope.gap },
   phaseHead: { flexDirection: 'row', alignItems: 'flex-start' },
   phaseCount: { lineHeight: type.rowTitle.lineHeight },

@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme, radius, fonts } from '../theme';
 import { haptic } from '../lib/haptics';
+import { useModalOrientations } from './ui/modalOrientations';
 import { authenticate, getBiometricSupport, RELOCK_AFTER_MS, setAppLockedNow, useAppLockEnabled } from '../lib/appLock';
 
 /**
@@ -25,6 +26,7 @@ import { authenticate, getBiometricSupport, RELOCK_AFTER_MS, setAppLockedNow, us
  */
 export function AppLockGate({ children }: { children: ReactNode }) {
   const theme = useTheme();
+  const modalOrientations = useModalOrientations();
   const { isAuthenticated, isLoading, logout } = useAuth();
   const enabled = useAppLockEnabled();
   const [locked, setLocked] = useState(false);
@@ -106,7 +108,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
   return (
     <View style={styles.root}>
       {children}
-      <Modal visible={covered} animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+      <Modal supportedOrientations={modalOrientations} visible={covered} animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
         <View style={[styles.cover, { backgroundColor: theme.background }]}>
           <Image source={require('../../assets/icon.png')} style={styles.logo} accessibilityIgnoresInvertColors />
           <Text style={[styles.title, { color: theme.textPrimary }]}>Morada is locked</Text>

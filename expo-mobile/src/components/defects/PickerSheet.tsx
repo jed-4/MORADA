@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, Plus, Search } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useModalOrientations } from '../ui/modalOrientations';
 import { metrics, radii, size, space, type, useColors } from '../../theme';
 import { Card, FieldHint, ListRow, SheetHeader } from '../kit';
 import { haptic } from '../../lib/haptics';
@@ -52,6 +53,7 @@ export function PickerSheet({
 }: PickerSheetProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
+  const orientations = useModalOrientations();
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -101,7 +103,7 @@ export function PickerSheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={close}
-      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
+      supportedOrientations={orientations}
     >
       <View style={[styles.screen, { backgroundColor: c.bg, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
