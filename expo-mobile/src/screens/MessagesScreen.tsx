@@ -102,8 +102,9 @@ export default function MessagesScreen({ navigation, route }: Props) {
   const namesRef = useRef<Record<string, string>>({});
   // Message search → open a thread at a message. The phone push reads the ref;
   // the Duo pane reads `focus` (channel + message) for the embedded thread.
-  const focusRef = useRef<string | null>(null);
-  const [focus, setFocus] = useState<{ channelId: string; messageId: string } | null>(null);
+  // `at` makes every tap a new request, so the same hit jumps again.
+  const focusRef = useRef<{ messageId: string; at: number } | null>(null);
+  const [focus, setFocus] = useState<{ channelId: string; messageId: string; at: number } | null>(null);
   const { selectedId, open: openThread, isWide, paneProps } = useTwoPaneSelection({
     navigation,
     route,
@@ -111,7 +112,7 @@ export default function MessagesScreen({ navigation, route }: Props) {
     paramsFor: (id: string) => ({
       channelId: id,
       channelName: namesRef.current[id] ?? '',
-      ...(focusRef.current ? { focusMessageId: focusRef.current } : {}),
+      ...(focusRef.current ? { focusMessageId: focusRef.current.messageId, focusAt: focusRef.current.at } : {}),
     }),
   });
 
@@ -349,8 +350,9 @@ export default function MessagesScreen({ navigation, route }: Props) {
     return h.channelEmoji ? <Text style={{ fontSize: M.emoji, lineHeight: M.lead }}>{h.channelEmoji}</Text> : <Text style={[type.price, { color: k.muted }]}>#</Text>;
   };
   const openHit = (h: MessageSearchHit) => {
-    focusRef.current = h.id;
-    setFocus({ channelId: h.channelId, messageId: h.id });
+    const at = Date.now();
+    focusRef.current = { messageId: h.id, at };
+    setFocus({ channelId: h.channelId, messageId: h.id, at });
     openThread(h.channelId);
     focusRef.current = null;
   };
@@ -464,7 +466,7 @@ export default function MessagesScreen({ navigation, route }: Props) {
                 params: {
                   channelId: selectedId,
                   channelName: namesRef.current[selectedId] ?? '',
-                  ...(focus?.channelId === selectedId ? { focusMessageId: focus.messageId } : {}),
+                  ...(focus?.channelId === selectedId ? { focusMessageId: focus.messageId, focusAt: focus.at } : {}),
                 },
               }}
             />

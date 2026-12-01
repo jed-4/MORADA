@@ -12,25 +12,17 @@ import { LabourSummary } from '../components/labour/LabourSummary';
 import { readableFrame } from '../components/ui/ReadableColumn';
 import { SkeletonList } from '../components/ui/Skeleton';
 import { dateStrOf, fromLocalDateStr } from '../lib/dates';
-import { fmtHours, hoursNum } from '../lib/labour';
+import { fmtHours, hoursForCode, hoursNum, missesResolvedCodes, type LabourTimesheet } from '../lib/labour';
 import { plural } from '../lib/format';
 
-interface Timesheet {
+// Hours only: this screen never reads pay (rate, total), which the server
+// leaves out for people who can't see rates.
+interface Timesheet extends LabourTimesheet {
   id: string;
   userId: string;
   date: string;
-  duration: string;
   description: string | null;
   status: 'draft' | 'submitted' | 'approved' | 'rejected';
-  costCodeId: string | null;
-  /** Estimate work item a clock-in was logged against (no cost code of its own). */
-  workItemId?: string | null;
-  costCodeSplits?: { costCodeId: string; duration: string }[];
-}
-
-interface EstimateItem {
-  id: string;
-  costCode?: string | null;
 }
 
 interface BudgetRow {
@@ -85,23 +77,6 @@ function dayLabel(value: string): string {
   return d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
 }
 
-/**
- * Hours this timesheet booked to the code. Same rule as the server's labour
- * budget (server/storage.ts recalculateLabourHoursBudget): split rows win;
- * otherwise the timesheet's own cost code; otherwise the cost code of its
- * linked estimate work item (mobile clock-ins). Only submitted and approved
- * time counts, so the list adds up to "Used".
- */
-function hoursForCode(ts: Timesheet, costCodeId: string, workItemCode: Map<string, string>): number {
-  if (ts.status !== 'submitted' && ts.status !== 'approved') return 0;
-  const splits = ts.costCodeSplits ?? [];
-  if (splits.length > 0) {
-    return splits.filter(s => s.costCodeId === costCodeId).reduce((sum, s) => sum + hoursNum(s.duration), 0);
-  }
-  const code = ts.costCodeId || (ts.workItemId ? workItemCode.get(ts.workItemId) : undefined);
-  return code === costCodeId ? hoursNum(ts.duration) : 0;
-}
-
 export default function LabourCodeDetailScreen({
   navigation,
   route,
@@ -115,8 +90,7 @@ export default function LabourCodeDetailScreen({
 
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
   const [users, setUsers] = useState<TeamUser[]>([]);
-  // Estimate work item id → cost code id, for timesheets with no code of their own.
-  const [workItemCode, setWorkItemCode] = useState<Map<string, string>>(() => new Map());
+  const [timesheetsFailed, setTimesheetsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [person, setPerson] = useState<string | null>(null);
@@ -130,20 +104,13 @@ export default function LabourCodeDetailScreen({
   const fetchData = useCallback(async () => {
     try {
       const [ts, team, budget] = await Promise.all([
-        apiFetch<Timesheet[]>(`/api/projects/${p.projectId}/timesheets`).catch(() => []),
+        apiFetch<Timesheet[]>(`/api/projects/${p.projectId}/timesheets`).catch(() => null),
         apiFetch<TeamUser[]>('/api/users/assignable').catch(() => []),
         apiFetch<BudgetRow[]>(`/api/projects/${p.projectId}/labour-hours-budget`).catch(() => null),
       ]);
-      const list = ts || [];
-      // Only pay for the estimate items fetch when a timesheet needs it.
-      const needsWorkItems = list.some(t => !t.costCodeId && t.workItemId && !(t.costCodeSplits?.length));
-      const items = needsWorkItems
-        ? await apiFetch<EstimateItem[]>(`/api/projects/${p.projectId}/estimate-items`).catch(() => [])
-        : [];
-      const map = new Map<string, string>();
-      (items || []).forEach(it => { if (it.costCode) map.set(it.id, it.costCode); });
-      setWorkItemCode(map);
-      setTimesheets(list);
+      // A failed refresh keeps the entries already listed.
+      setTimesheetsFailed(!ts);
+      if (ts) setTimesheets(ts);
       setUsers(team || []);
       const row = budget?.find(r => r.costCodeId === p.costCodeId);
       if (row) {
@@ -180,13 +147,13 @@ export default function LabourCodeDetailScreen({
           id: ts.id,
           userId: ts.userId,
           date: ts.date,
-          hours: hoursForCode(ts, p.costCodeId, workItemCode),
+          hours: hoursForCode(ts, p.costCodeId),
           note: ts.description?.trim() || null,
           pending: ts.status === 'submitted',
         }))
         .filter(e => e.hours > 0)
         .sort((a, b) => dateStrOf(b.date).localeCompare(dateStrOf(a.date))),
-    [timesheets, p.costCodeId, workItemCode],
+    [timesheets, p.costCodeId],
   );
 
   const people = useMemo(() => {
@@ -199,8 +166,10 @@ export default function LabourCodeDetailScreen({
 
   const shown = person ? entries.filter(e => e.userId === person) : entries;
   const listedHours = entries.reduce((s, e) => s + e.hours, 0);
-  // Timesheet view scope can hide other people's time from this user.
   const hiddenSome = !loading && listedHours + 0.05 < totals.used;
+  // Timesheet view scope can hide other people's time from this user. But an
+  // older server, or a failed load, can leave hours out too: don't blame that then.
+  const cantSay = timesheetsFailed || missesResolvedCodes(timesheets);
 
   const subtitle = [p.code, p.categoryTitle].filter(Boolean).join(' · ');
 
@@ -244,8 +213,14 @@ export default function LabourCodeDetailScreen({
           <View style={dx.empty}>
             <EmptyState
               icon={Clock}
-              title="No hours logged"
-              helper={hiddenSome ? "Hours here were logged by people whose timesheets you can't see." : 'Submitted and approved timesheets for this code show here.'}
+              title={hiddenSome && cantSay ? 'No hours to show' : 'No hours logged'}
+              helper={
+                !hiddenSome
+                  ? 'Submitted and approved timesheets for this code show here.'
+                  : cantSay
+                    ? "The hours counted above can't be listed here right now."
+                    : "Hours here were logged by people whose timesheets you can't see."
+              }
             />
           </View>
         ) : (
@@ -314,7 +289,9 @@ export default function LabourCodeDetailScreen({
               </Card>
               {hiddenSome ? (
                 <Text style={[type.caption, { color: c.muted }]}>
-                  Some hours were logged by people whose timesheets you can't see.
+                  {cantSay
+                    ? 'Some of the hours counted above are not listed here.'
+                    : "Some hours were logged by people whose timesheets you can't see."}
                 </Text>
               ) : null}
             </View>

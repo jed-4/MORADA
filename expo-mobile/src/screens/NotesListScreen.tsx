@@ -18,6 +18,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../contexts/AuthContext';
 import { apiRequest, apiFetch, ApiError } from '../services/api';
 import { compactAgo } from '../lib/format';
+import { isNoteVisibleTo } from '../lib/noteVisibility';
+import { CornerSafe } from '../components/ui/CornerSafe';
 
 import { useTheme, useColors, metrics, radii, size, space, tabular, type } from '../theme';
 import { Card, EmptyState, FAB, FAB_CLEARANCE, ListRow, ModalSheet, PageHeader, Segmented, TextButton } from '../components/kit';
@@ -41,6 +43,8 @@ interface NoteItem {
   projectId?: string | null;
   pinned?: boolean;
   ownerId?: string;
+  /** 'private' = "Just Me": shown to its owner only. */
+  visibility?: string | null;
   ownerName?: string;
   createdAt: string;
   updatedAt: string;
@@ -182,7 +186,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
         : '/api/notes?scope=personal';
       const response = await apiRequest(path);
       const data: NoteItem[] = await response.json();
-      const activeNotes = data.filter((n) => !n.archivedAt);
+      const activeNotes = data.filter((n) => !n.archivedAt && isNoteVisibleTo(n, user?.id));
       activeNotes.sort((a, b) => {
         if (a.pinned && !b.pinned) return -1;
         if (!a.pinned && b.pinned) return 1;
@@ -455,6 +459,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
             onChange={(v) => setTab(v as 'my' | 'project')}
           />
         ) : null}
+        <CornerSafe>
         <View style={[styles.search, { backgroundColor: k.surface, borderColor: k.border }]}>
           <Search size={metrics.projects.searchIcon} color={k.muted} strokeWidth={metrics.iconStroke} />
           <TextInput
@@ -473,6 +478,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
             </Pressable>
           ) : null}
         </View>
+        </CornerSafe>
       </View>
 
       {loading ? (

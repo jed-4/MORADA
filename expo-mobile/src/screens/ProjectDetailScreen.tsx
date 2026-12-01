@@ -4,9 +4,9 @@ import { CornerSafe } from '../components/ui/CornerSafe';
 import * as ImagePicker from 'expo-image-picker';
 import {
   BookOpen, Calendar, Camera, ChevronLeft, ClipboardList, Clock, FileText, Hammer, Layers, ListChecks, MapPin, Package,
-  Palette, Receipt, SquareCheck, SquarePen, Circle, Ellipsis, Users, Info, type LucideIcon,
+  CloudOff, Palette, Receipt, SquareCheck, SquarePen, Circle, Ellipsis, Users, Info, type LucideIcon,
 } from 'lucide-react-native';
-import { apiFetch, apiRequest } from '../services/api';
+import { ApiError, apiFetch, apiRequest } from '../services/api';
 import { formatShortCents } from '../lib/format';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useFocusEffect, type RouteProp } from '@react-navigation/native';
@@ -25,9 +25,14 @@ import { haptic } from '../lib/haptics';
 import { SkeletonList } from '../components/ui/Skeleton';
 import {
   CaptureChip, Card, Checkbox, Divider, EmptyState, FAB, FAB_CLEARANCE, ListRow, ProgressLine, ProjectSquare,
-  PropertyRow, SectionCardHeader, SectionTile, StatusDot, fallbackProjectColor,
+  PropertyRow, SectionCardHeader, SectionTile, StatusDot, TextButton, fallbackProjectColor,
 } from '../components/kit';
 import { scheduleDot } from '../lib/scheduleStatus';
+import { revisedPriceCents } from '../lib/projectPrice';
+import { loadProjectApprovedVariations, useApprovedVariations } from '../lib/approvedVariations';
+import { mainScheduleEnd, type PickableSchedule } from '../lib/mainSchedule';
+import { isNoteVisibleTo } from '../lib/noteVisibility';
+import { isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
 
 interface ProjectNote {
   id: string;
@@ -35,6 +40,9 @@ interface ProjectNote {
   pinned?: boolean;
   updatedAt?: string;
   archivedAt?: string | null;
+  /** 'private' = "Just Me": shown to its owner only. */
+  visibility?: string | null;
+  ownerId?: string | null;
 }
 
 interface Project {
@@ -54,6 +62,7 @@ interface Project {
   contractPrice?: number;
   /** Frozen at contract (projects.contractedAt): the agreed total, inc GST cents. */
   contractedAt?: string | null;
+  contractedTotalExGstCents?: number | null;
   contractedTotalIncGstCents?: number | null;
   contractCost?: number;
   clientBudget?: number;
@@ -79,6 +88,7 @@ interface Task {
 
 interface ScheduleItem {
   id: string;
+  scheduleId?: string | null;
   name: string;
   startDate?: string;
   endDate?: string;
@@ -141,7 +151,7 @@ const sentence = (key?: string) => {
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
 
-const isDone = (s?: string) => s === 'completed' || s === 'done';
+const COLLAPSED_VIEW_KEY = 'mobile-project-detail-collapsed';
 
 const shortDate = (d?: string) =>
   d ? new Date(d).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) : '';
@@ -150,7 +160,12 @@ const longDate = (d?: string) =>
 const dayDate = (d?: string) =>
   d ? new Date(d).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
 
-export default function ProjectDetailScreen({ navigation, route, embedded }: Props) {
+/** Keyed by project, so one project's data can never show under another's name. */
+export default function ProjectDetailScreen(props: Props) {
+  return <ProjectDetail key={(props.route.params as { projectId?: string } | undefined)?.projectId} {...props} />;
+}
+
+function ProjectDetail({ navigation, route, embedded }: Props) {
   const { projectId, progress: listProgress } = route.params as { projectId: string; progress?: number | null };
   const insets = useSafeAreaInsets();
   // Folded with this project open on the right: a back button floats top-left.
@@ -169,8 +184,13 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
   const [clientContact, setClientContact] = useState<Contact | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [scheduleItems, setScheduleItems] = useState<ScheduleItem[]>([]);
-  // Approved variations (inc GST cents) — added to the contract for the header price.
-  const [approvedVariationsCents, setApprovedVariationsCents] = useState(0);
+  // null = the project's schedule list hasn't loaded.
+  const [schedules, setSchedules] = useState<PickableSchedule[] | null>(null);
+  const [taskStatusOptions, setTaskStatusOptions] = useState<TaskStatusOption[]>([]);
+  // Approved variations, added to the contract for the header price.
+  const approvedVariationsFor = useApprovedVariations(user?.id);
+  // The last load failed with nothing to show: 'missing' = the server says no such project.
+  const [loadError, setLoadError] = useState<'missing' | 'failed' | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({
@@ -214,10 +234,10 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
     if (!list) return;
     setNotes(
       list
-        .filter(n => !n.archivedAt)
+        .filter(n => !n.archivedAt && isNoteVisibleTo(n, user?.id))
         .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updatedAt || '').localeCompare(a.updatedAt || '')),
     );
-  }, [projectId]);
+  }, [projectId, user?.id]);
   const notesFocusedOnce = useRef(false);
   useFocusEffect(
     useCallback(() => {
@@ -229,37 +249,42 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
     }, [loadNotes]),
   );
 
+  const collapsedLoaded = useRef(false);
+  // Saves go out one at a time, so quick toggles land in order.
+  const collapsedSave = useRef<Promise<unknown>>(Promise.resolve());
+
   const fetchData = useCallback(async () => {
     try {
-      const [projectData, tasksData, scheduleData, collapsedPrefs, checklistData, diaryData] = await Promise.all([
+      const [projectData, tasksData, scheduleData, schedulesData, statusData, collapsedPrefs, checklistData, diaryData] = await Promise.all([
         apiFetch<Project>(`/api/projects/${projectId}`),
         apiFetch<Task[]>(`/api/tasks?projectId=${projectId}`).catch(() => []),
-        apiFetch<ScheduleItem[]>(`/api/projects/${projectId}/schedule-items`).catch(() => []),
-        apiFetch<any>('/api/user-view-preferences/mobile-project-detail-collapsed').catch(() => null),
+        apiFetch<ScheduleItem[]>(`/api/projects/${projectId}/schedule-items`).catch(() => null),
+        apiFetch<PickableSchedule[]>(`/api/projects/${projectId}/schedules`).catch(() => null),
+        apiFetch<{ options?: TaskStatusOption[] }>('/api/field-categories/by-key/task.status').catch(() => null),
+        collapsedLoaded.current ? null : apiFetch<any>(`/api/user-view-preferences/${COLLAPSED_VIEW_KEY}`).catch(() => null),
         apiFetch<ChecklistInstance[]>(`/api/checklist-instances?projectId=${projectId}`).catch(() => []),
         apiFetch<SiteDiaryEntry[]>(`/api/projects/${projectId}/site-diary-entries`).catch(() => []),
         loadNotes(),
-        canViewFinancials
-          ? apiFetch<{ status?: string | null; totalAmount?: number | null }[]>(`/api/variations?projectId=${projectId}`)
-              .then(vs => setApprovedVariationsCents(
-                (vs || []).filter(v => v.status === 'approved' || v.status === 'released')
-                  .reduce((sum, v) => sum + (v.totalAmount ?? 0), 0),
-              ))
-              .catch(() => {})
-          : null,
+        canViewFinancials && user?.id ? loadProjectApprovedVariations(user.id, projectId) : null,
       ]);
       setProject(projectData);
+      setLoadError(null);
       setTasks((tasksData || []).filter((t: Task) => (t as any).type === 'task'));
-      setScheduleItems(scheduleData || []);
+      // A failed refresh keeps what was there.
+      if (scheduleData) setScheduleItems(scheduleData);
+      if (schedulesData) setSchedules(schedulesData);
+      if (statusData?.options?.length) setTaskStatusOptions([...statusData.options].sort((a, b) => a.sortOrder - b.sortOrder));
       // Oldest first, so the checklists sit in the order they were added —
       // the API returns them newest first. Matches the web checklists page,
       // the dashboard widget and the mobile Checklists screen.
       setChecklistInstances([...(checklistData || [])].sort((a: ChecklistInstance, b: ChecklistInstance) =>
         (a.createdAt ? new Date(a.createdAt).getTime() : 0) - (b.createdAt ? new Date(b.createdAt).getTime() : 0)));
       setSiteDiaryEntries((diaryData || []).slice(0, 8));
-      if (collapsedPrefs?.preferences) {
+      // Only the first load: a later refresh must not undo a section just toggled.
+      if (collapsedPrefs?.preferences && !collapsedLoaded.current) {
         setCollapsed(prev => ({ ...prev, ...collapsedPrefs.preferences }));
       }
+      collapsedLoaded.current = true;
       // Fetch client contact if project has a clientId
       if (projectData?.clientId) {
         apiFetch<Contact>(`/api/contacts/${projectData.clientId}`)
@@ -270,10 +295,11 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
       }
     } catch (e) {
       console.error('Failed to fetch project:', e);
+      setLoadError(e instanceof ApiError && (e.status === 403 || e.status === 404) ? 'missing' : 'failed');
     } finally {
       setLoading(false);
     }
-  }, [projectId, loadNotes, canViewFinancials]);
+  }, [projectId, loadNotes, canViewFinancials, user?.id]);
 
   useEffect(() => {
     fetchData();
@@ -289,11 +315,11 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
 
   const toggleSection = (key: string) => {
     haptic.select();
-    setCollapsed(prev => {
-      const updated = { ...prev, [key]: !prev[key] };
-      apiRequest('/api/user-view-preferences/mobile-project-detail-collapsed', 'PUT', { preferences: updated }).catch(() => {});
-      return updated;
-    });
+    const updated = { ...collapsed, [key]: !collapsed[key] };
+    setCollapsed(updated);
+    collapsedSave.current = collapsedSave.current.then(() =>
+      apiRequest('/api/user-view-preferences', 'POST', { viewKey: COLLAPSED_VIEW_KEY, preferences: updated }).catch(() => {}),
+    );
   };
 
   const getTodayStr = () => {
@@ -315,7 +341,7 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
   const todayStr = getTodayStr();
   const tomorrowStr = getTomorrowStr();
 
-  const openTasks = tasks.filter(t => !isDone(t.status));
+  const openTasks = tasks.filter(t => !isDoneStatus(t.status, taskStatusOptions));
   const todayTasks = openTasks.filter(t => dateOnlyStr(t.dueDate) === todayStr);
   // Next few open tasks with a due date after today, soonest first.
   const upcomingTasks = openTasks
@@ -490,21 +516,20 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
     return (
       <View style={[styles.container, { backgroundColor: c.bg }, embedded && { paddingTop: insets.top }]}>
         {navBar}
-        <EmptyState icon={Layers} title="Project not found" helper="It may have been archived or you no longer have access." />
+        {loadError === 'missing' ? (
+          <EmptyState icon={Layers} title="Project not found" helper="It may have been archived or you no longer have access." />
+        ) : (
+          <View style={styles.loadFailed}>
+            <EmptyState icon={CloudOff} title="Couldn't load this project" helper="Check your connection, then try again." />
+            <TextButton label="Retry" center onPress={() => { setLoading(true); fetchData(); }} />
+          </View>
+        )}
       </View>
     );
   }
 
-  // Revised contract price: the agreed contract (frozen at contract time, else
-  // the stamped contract price) plus approved variations — the web board's rule
-  // (shared/projectMetrics: approved = 'approved' | 'released'). No contract and
-  // no variations yet → no figure, rather than a budget passed off as a price.
-  const contractBase =
-    (project.contractedAt && project.contractedTotalIncGstCents != null ? Number(project.contractedTotalIncGstCents) : null)
-    ?? project.contractPrice
-    ?? 0;
-  const revisedCents = contractBase + approvedVariationsCents;
-  const price = canViewFinancials && revisedCents > 0 ? formatShortCents(revisedCents) : null;
+  // Revised contract price, the same figure as the Projects list (lib/projectPrice).
+  const price = canViewFinancials ? formatShortCents(revisedPriceCents(project, approvedVariationsFor(projectId))) : null;
   const stage = [PHASE_LABELS[project.currentSystemPhase ?? ''] ?? sentence(project.currentSystemPhase), sentence(project.projectSubStatus)]
     .filter(Boolean)
     .join(' · ');
@@ -526,13 +551,9 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
     return !b || b === a ? a : `${a} – ${b}`;
   };
   const start = project.startDate ?? project.proposedStartDate;
-  // Est. completion = the end of the schedule (latest item finish); before a
-  // schedule exists, the project's own end date, then the proposed one.
-  const scheduleEnd = scheduleItems.reduce<string>((max, item) => {
-    const end = dateOnlyStr(item.endDate) || dateOnlyStr(item.startDate);
-    return end > max ? end : max;
-  }, '');
-  const finish = scheduleEnd || project.endDate || project.proposedEndDate;
+  // Est. completion = the end of the main schedule; before one exists, the
+  // project's own end date, then the proposed one.
+  const finish = mainScheduleEnd(schedules, scheduleItems) || project.endDate || project.proposedEndDate;
   const phone = clientContact?.phone || clientContact?.mobile;
 
   /** A section card: header (+ caret when collapsible) and its rows. The card draws the dividers. */
@@ -704,7 +725,8 @@ export default function ProjectDetailScreen({ navigation, route, embedded }: Pro
             )),
             <ListRow
               key="new"
-              onPress={() => go('NoteEditor', { scope: 'project' })}
+              // A fresh key each time, so the editor never reopens the last unsaved note.
+              onPress={() => go('NoteEditor', { scope: 'project', newNoteKey: Date.now() })}
               lead={<SquarePen size={size.icon.row} color={c.accent} strokeWidth={metrics.iconStroke} />}
               title="New note"
             />,
@@ -906,6 +928,7 @@ const pd = metrics.projectDetail;
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  loadFailed: { flex: 1, paddingBottom: space.screenBottom },
   nav: {
     flexDirection: 'row',
     alignItems: 'center',

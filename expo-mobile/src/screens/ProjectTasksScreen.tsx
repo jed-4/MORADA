@@ -15,7 +15,7 @@ import { dateStrOf } from '../lib/dates';
 import { doneStatusKey, defaultStatusKey, isDoneStatus, type TaskStatusOption } from '../lib/taskStatus';
 import { useAuth } from '../contexts/AuthContext';
 import { TaskDetail, TaskDetailPane, stripHtml } from '../components/tasks/TaskDetail';
-import { TaskForm } from '../components/tasks/TaskForm';
+import { TaskForm, withPendingItem } from '../components/tasks/TaskForm';
 import { useTaskPane, confirmDiscard } from '../components/tasks/useTaskPane';
 import { TwoPane } from '../components/ui/TwoPane';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -378,7 +378,7 @@ const colors = {
         status: editStatus,
         priority: editPriority,
         dueDate: editDueDate ? new Date(editDueDate).toISOString() : null,
-        checklist: editChecklist,
+        checklist: withPendingItem(editChecklist, editChecklistInput),
       };
       if (editDescription !== seededDescriptionRef.current) {
         body.content = editDescription;
@@ -429,7 +429,7 @@ const colors = {
         status: newStatus || defaultStatus,
         content: newDescription,
         dueDate: newDueDate ? new Date(newDueDate).toISOString() : undefined,
-        checklist: newChecklist,
+        checklist: withPendingItem(newChecklist, newChecklistInput),
         projectId,
         taskContextType: 'project',
         taskContextId: projectId,

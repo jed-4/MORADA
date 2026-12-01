@@ -33,6 +33,16 @@ const M = metrics.messages;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/**
+ * The server searches the stored text, which hides `(userId:uuid)` behind each
+ * @mention, so "user" or part of an id matches messages that don't show it.
+ * Keep only hits where every word is in the text people actually read.
+ */
+const showsEveryWord = (content: string, words: string[]) => {
+  const text = markupToDisplay(content).toLowerCase();
+  return words.every(w => text.includes(w));
+};
+
 /** A window of the message around the first matched word, with the words bolded. */
 function Snippet({ text, words }: { text: string; words: string[] }) {
   const c = useColors();
@@ -103,7 +113,7 @@ export function MessageSearchResults({
       apiFetch<MessageSearchHit[]>(`/api/messages/search?q=${encodeURIComponent(q)}&limit=50`)
         .then(r => {
           if (cancelled) return;
-          setHits(r || []);
+          setHits((r || []).filter(h => showsEveryWord(h.content || '', words)));
           setFailed(false);
           setSearchedFor(q);
         })
@@ -121,7 +131,7 @@ export function MessageSearchResults({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [q]);
+  }, [q, words]);
 
   if (q.length < MIN_CHARS) return null;
 

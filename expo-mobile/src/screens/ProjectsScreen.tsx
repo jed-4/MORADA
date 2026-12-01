@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { View, Text, StyleSheet, FlatList, TextInput, RefreshControl, Pressable } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CircleX, CloudOff, FolderOpen, Search, X } from 'lucide-react-native';
@@ -9,6 +10,9 @@ import { metrics, radii, size, space, tabular, type, useColors } from '../theme'
 import { useAuth } from '../contexts/AuthContext';
 import { compareProjects } from '../lib/projects';
 import { formatShortCents } from '../lib/format';
+import { revisedPriceCents } from '../lib/projectPrice';
+import { loadApprovedVariations, useApprovedVariations } from '../lib/approvedVariations';
+import { CornerSafe } from '../components/ui/CornerSafe';
 import { TwoPane } from '../components/ui/TwoPane';
 import { useTwoPaneSelection } from '../lib/twoPane';
 import { usePersistedState } from '../lib/usePersistedState';
@@ -34,6 +38,9 @@ interface Project {
   clientBudget?: number;    // client's budget (cents)
   contractCost?: number;    // agreed contract cost (cents)
   contractPrice?: number;   // locked contract price set at construction (cents)
+  contractedAt?: string | null; // once contracted, the totals below are frozen (cents)
+  contractedTotalExGstCents?: number | null;
+  contractedTotalIncGstCents?: number | null;
   // Completion — two sources:
   // `progress`: dynamically computed from schedule item progressPercent (enriched by GET /api/projects)
   // `percentComplete`: manually-set field used by OH predictor, almost always 0
@@ -153,11 +160,26 @@ export default function ProjectsScreen({ navigation, route }: Props) {
     fetchProjects();
   }, [fetchProjects]);
 
+  // Approved variations, for the revised price on each card. Checked on focus,
+  // but only asked for again once the last answer is a minute old.
+  const approvedVariationsFor = useApprovedVariations(user?.id);
+  const loadPrices = useCallback(
+    async (force: boolean) => {
+      if (canViewFinancials && user?.id) await loadApprovedVariations(user.id, force);
+    },
+    [canViewFinancials, user?.id],
+  );
+  useFocusEffect(
+    useCallback(() => {
+      loadPrices(false);
+    }, [loadPrices]),
+  );
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await fetchProjects();
+    await Promise.all([fetchProjects(), loadPrices(true)]);
     setRefreshing(false);
-  }, [fetchProjects]);
+  }, [fetchProjects, loadPrices]);
 
   // Search only narrows while the search bar is open.
   const searching = searchVisible && (search.trim() !== '' || activePhase !== 'all');
@@ -219,10 +241,9 @@ export default function ProjectsScreen({ navigation, route }: Props) {
     // `progress` is computed by the server from schedule item progressPercent
     // values; null when a project has no schedule. Construction cards only.
     const showProgress = groupOf(item) === 'construction' && typeof item.progress === 'number';
-    // Headline value (cents), role-gated. Same priority as before.
-    const value = canViewFinancials
-      ? formatShortCents(item.contractPrice ?? item.contractCost ?? item.clientBudget ?? item.budget)
-      : null;
+    // Revised contract price, role-gated: the same figure as the project page.
+    // No contract yet → no price, rather than the client's budget.
+    const value = canViewFinancials ? formatShortCents(revisedPriceCents(item, approvedVariationsFor(item.id))) : null;
     const selected = isWide && selectedId === item.id;
     return (
       <Pressable
@@ -312,6 +333,7 @@ export default function ProjectsScreen({ navigation, route }: Props) {
       />
       {searchVisible && (
         <View style={styles.searchBlock}>
+          <CornerSafe>
           <View style={[styles.searchBar, { backgroundColor: c.surface, borderColor: c.border }]}>
             <Search size={m.searchIcon} color={c.muted} strokeWidth={metrics.iconStroke} />
             <TextInput
@@ -328,6 +350,7 @@ export default function ProjectsScreen({ navigation, route }: Props) {
               </Pressable>
             )}
           </View>
+          </CornerSafe>
           <FilterChips chips={CHIPS} value={activePhase} onChange={setActivePhase} />
         </View>
       )}

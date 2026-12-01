@@ -25,6 +25,12 @@ export interface TaskChecklistItem {
   completed: boolean;
 }
 
+/** The checklist to save: the items, plus whatever is still typed in "Add an item". */
+export function withPendingItem(checklist: TaskChecklistItem[], pending: string): TaskChecklistItem[] {
+  const text = pending.trim();
+  return text ? [...checklist, { id: Date.now().toString(), text, completed: false }] : checklist;
+}
+
 interface TaskFormProps {
   /** Inside a gorhom bottom sheet: fields use the sheet's own input. */
   inSheet?: boolean;
@@ -50,7 +56,7 @@ interface TaskFormProps {
   onChecklist?: (items: TaskChecklistItem[]) => void;
   /**
    * The half-typed "Add an item" text. Pass both to own it (so the screen's
-   * "Discard changes?" check sees it); omit to keep it inside the form.
+   * "Discard changes?" check and Save see it: save withPendingItem); omit to keep it inside the form.
    */
   newItem?: string;
   onNewItem?: (v: string) => void;
@@ -98,9 +104,8 @@ export function TaskForm({
   const tick = <Check size={size.icon.row} color={c.accent} strokeWidth={metrics.iconStrokeActive} />;
 
   const addItem = () => {
-    const text = newItem.trim();
-    if (!text || !checklist || !onChecklist) return;
-    onChecklist([...checklist, { id: Date.now().toString(), text, completed: false }]);
+    if (!newItem.trim() || !checklist || !onChecklist) return;
+    onChecklist(withPendingItem(checklist, newItem));
     setNewItem('');
   };
 

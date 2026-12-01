@@ -60,7 +60,7 @@ import { readableFrame } from '../components/ui/ReadableColumn';
 // required strings at the destructure below.
 type Props = {
   navigation: NativeStackNavigationProp<any>;
-  route: { params?: { channelId?: string; channelName?: string; focusMessageId?: string } };
+  route: { params?: { channelId?: string; channelName?: string; focusMessageId?: string; focusAt?: number } };
   /** D07: shown in the Messages right pane on the Duo (no back, wide header). */
   embedded?: boolean;
   /** Told when the channel's emoji changes, so the Duo list beside it updates. */
@@ -113,9 +113,17 @@ type ListItem =
   | { kind: 'divider'; id: string; date: string }
   | { kind: 'seen'; id: string; label: string };
 
-export default function MessageThreadScreen({ navigation, route, embedded, onChannelChanged, onMarkedRead }: Props) {
+/**
+ * Keyed by channel: opening another conversation on the same screen starts
+ * clean, so the last one's header, messages and half-typed draft never carry over.
+ */
+export default function MessageThreadScreen(props: Props) {
+  return <MessageThread key={props.route.params?.channelId} {...props} />;
+}
+
+function MessageThread({ navigation, route, embedded, onChannelChanged, onMarkedRead }: Props) {
   // Both params are always supplied when this screen is opened (nav + deep links).
-  const { channelId, channelName, focusMessageId } = route.params as { channelId: string; channelName: string; focusMessageId?: string };
+  const { channelId, channelName, focusMessageId, focusAt } = route.params as { channelId: string; channelName: string; focusMessageId?: string; focusAt?: number };
   const { user } = useAuth();
   const isClient = user?.userCategory === 'client';
   const theme = useTheme();
@@ -155,7 +163,10 @@ export default function MessageThreadScreen({ navigation, route, embedded, onCha
   // Search → open thread: the message to scroll to, briefly tinted.
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const jumpTargetRef = useRef<Message | null>(null);
+  // The jump last acted on: message + when it was asked for, so tapping the same hit again counts.
   const focusedRef = useRef<string | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
   const [hasNew, setHasNew] = useState(false);
 
@@ -367,7 +378,10 @@ export default function MessageThreadScreen({ navigation, route, embedded, onCha
   const retrySend = useCallback((msg: Message) => {
     haptic.light();
     setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, pending: true, failed: false } : m)));
-    deliver(msg.id, msg.content, tempImagesRef.current[msg.id] || [], true);
+    // The temp images live in this screen; a message kept from an earlier visit
+    // still has its local photo paths.
+    const images = tempImagesRef.current[msg.id] || (msg.localUris || []).map((uri): PendingImage => ({ uri }));
+    deliver(msg.id, msg.content, images, true);
   }, [deliver]);
 
   const discardFailed = useCallback((id: string) => {
@@ -625,6 +639,9 @@ export default function MessageThreadScreen({ navigation, route, embedded, onCha
 
   const handlePressPinned = useCallback(() => {
     if (!topPinned) return;
+    // A search jump must not land on top of this, or answer for it.
+    clearTimeout(jumpTimerRef.current);
+    jumpTargetRef.current = null;
     const idx = listData.findIndex(r => r.kind === 'message' && r.id === topPinned.id);
     if (idx >= 0) {
       haptic.light();
@@ -645,19 +662,33 @@ export default function MessageThreadScreen({ navigation, route, embedded, onCha
     pinnedSheetRef.current?.present();
   }, []);
   useEffect(() => {
-    if (!focusMessageId || loading || focusedRef.current === focusMessageId) return;
-    focusedRef.current = focusMessageId;
+    const request = `${focusMessageId}:${focusAt ?? ''}`;
+    if (!focusMessageId || loading || focusedRef.current === request) return;
+    focusedRef.current = request;
+    clearTimeout(jumpTimerRef.current);
     const idx = listData.findIndex(r => r.kind === 'message' && r.id === focusMessageId);
     if (idx >= 0) {
       const row = listData[idx];
-      jumpTargetRef.current = row.kind === 'message' ? row.msg : null;
       setHighlightId(focusMessageId);
-      setTimeout(() => flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 }), metrics.sheetSwapMs);
-      setTimeout(() => setHighlightId(h => (h === focusMessageId ? null : h)), metrics.messages.highlightMs);
+      jumpTimerRef.current = setTimeout(() => {
+        // onScrollToIndexFailed runs inside this call, so the target is only
+        // needed for its length.
+        jumpTargetRef.current = row.kind === 'message' ? row.msg : null;
+        flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+        jumpTargetRef.current = null;
+      }, metrics.sheetSwapMs);
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => setHighlightId(null), metrics.messages.highlightMs);
       return;
     }
-    apiFetch<Message>(`/api/messages/${focusMessageId}`).then(showPreview).catch(() => {});
-  }, [focusMessageId, loading, listData, showPreview]);
+    apiFetch<Message>(`/api/messages/${focusMessageId}`)
+      .then(msg => { if (focusedRef.current === request) showPreview(msg); })
+      .catch(() => {});
+  }, [focusMessageId, focusAt, loading, listData, showPreview]);
+  useEffect(() => () => {
+    clearTimeout(jumpTimerRef.current);
+    clearTimeout(highlightTimerRef.current);
+  }, []);
 
   // Clients can react and copy, but the server refuses them edit, delete and
   // pin (clientAccess ALLOW_RULES), so those actions aren't offered.
@@ -791,6 +822,7 @@ export default function MessageThreadScreen({ navigation, route, embedded, onCha
 
       {/* Composer: mention autocomplete + edit bar + staged images + input bar */}
       <MessageComposer
+        key={channelId}
         theme={theme}
         editingMessage={editingMessage}
         mentionUsers={mentionUsers}
