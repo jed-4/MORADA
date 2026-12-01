@@ -265,7 +265,9 @@ export function getIO(): SocketIOServer | null {
 export function emitTaskCreated(companyId: string, task: Task, createdByUserId: string) {
   if (!io) return;
   io.to(`company:${companyId}`).emit("task:created", {
-    task,
+    // Only that it changed, never what it says: this reaches the whole company,
+    // private tasks included. Clients refetch what they may see.
+    task: { id: task.id },
     createdBy: createdByUserId,
     timestamp: new Date().toISOString()
   });
@@ -274,7 +276,9 @@ export function emitTaskCreated(companyId: string, task: Task, createdByUserId: 
 export function emitTaskUpdated(companyId: string, task: Task, updatedByUserId: string) {
   if (!io) return;
   io.to(`company:${companyId}`).emit("task:updated", {
-    task,
+    // Only that it changed, never what it says: this reaches the whole company,
+    // private tasks included. Clients refetch what they may see.
+    task: { id: task.id },
     updatedBy: updatedByUserId,
     timestamp: new Date().toISOString()
   });

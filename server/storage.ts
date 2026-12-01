@@ -120,7 +120,7 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { PasswordUtils } from "./utils/auth";
-import { generateRecurringTaskInstances, getRecurringTaskKey, generateNextRecurringInstance } from "./utils/recurringTasks";
+import { alreadyHasNext, generateRecurringTaskInstances, getNextWeekDate, getRecurringTaskKey, generateNextRecurringInstance, monthlyDay, nextStandardDueDate, nextStandardTask } from "./utils/recurringTasks";
 import { db } from "./db";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
@@ -1455,7 +1455,7 @@ export interface IStorage {
   clearAndRegenerateTemplateTask(templateId: string, companyId: string): Promise<{ deleted: number; generated: number }>;
   syncTemplateToTasks(templateId: string, companyId: string): Promise<{ synced: number }>;
   createNextRecurringTask(completedTask: Task, companyId: string): Promise<Task | null>;
-  createNextStandardRecurringTask(completedTask: Task, companyId: string): Promise<Task | null>;
+  createNextStandardRecurringTask(completedTask: Task, companyId: string, openStatus?: string): Promise<Task | null>;
 
   // Systems Library - Workflow Templates
   getWorkflowTemplates(companyId: string, isActive?: boolean): Promise<WorkflowTemplate[]>;
@@ -25973,12 +25973,13 @@ export class DbStorage implements IStorage {
       const template = await this.getTaskTemplate(completedTask.templateId, companyId);
       if (!template || !template.isRecurringTemplate) return null;
       
-      // Calculate next week's due date (7 days later)
-      const currentDueDate = typeof completedTask.dueDate === 'string' 
-        ? new Date(completedTask.dueDate) 
-        : completedTask.dueDate;
-      const nextDueDate = new Date(currentDueDate);
-      nextDueDate.setDate(nextDueDate.getDate() + 7);
+      // From the date it was scheduled for, not where it may have been moved to.
+      const currentDueDate = new Date(completedTask.occurrenceDate || completedTask.dueDate);
+      // A monthly template was rolled forward a WEEK here.
+      const nextDueDate = monthlyDay(template as any) !== null
+        ? generateNextRecurringInstance(template as any, currentDueDate)?.dueDate
+        : getNextWeekDate(currentDueDate);
+      if (!nextDueDate) return null;
       
       // Clone assignee from completed task (preserves per-user assignment)
       const assigneeId = completedTask.assigneeId;
@@ -26036,7 +26037,13 @@ export class DbStorage implements IStorage {
         occurrenceDate: nextDueDate, // Store original scheduled date for duplicate prevention
         companyId: companyId,
         checklist: taskChecklist,
-      };
+        assigneeIds: completedTask.assigneeIds ?? [],
+        assigneeNames: completedTask.assigneeNames as any,
+        isPrivate: !!completedTask.isPrivate,
+        projectId: completedTask.projectId,
+        taskContextType: completedTask.taskContextType as any,
+        taskContextId: completedTask.taskContextId as any,
+      } as any;
       
       const [newTask] = await db.insert(schema.notes).values(taskData).returning();
       return newTask as Task;
@@ -26051,123 +26058,23 @@ export class DbStorage implements IStorage {
    * This handles daily/weekly/monthly recurrence for standard tasks (not template-based)
    * Respects includeSaturday/includeSunday for daily recurrence
    */
-  async createNextStandardRecurringTask(completedTask: Task, companyId: string): Promise<Task | null> {
+  async createNextStandardRecurringTask(completedTask: Task, companyId: string, openStatus = "todo"): Promise<Task | null> {
     try {
-      if (!completedTask.isRecurring || !completedTask.recurringType || !completedTask.dueDate) {
-        return null;
-      }
+      const nextDueDate = nextStandardDueDate(completedTask);
+      if (!nextDueDate) return null;
 
-      const currentDueDate = typeof completedTask.dueDate === 'string' 
-        ? new Date(completedTask.dueDate) 
-        : completedTask.dueDate;
-      
-      let nextDueDate = new Date(currentDueDate);
-      
-      // Calculate next due date based on recurring type
-      switch (completedTask.recurringType) {
-        case 'daily':
-          nextDueDate.setDate(nextDueDate.getDate() + 1);
-          // Skip days based on includeSaturday/includeSunday settings
-          const includeSaturday = (completedTask as any).includeSaturday;
-          const includeSunday = (completedTask as any).includeSunday;
-          // Skip Saturday (6) if not included, skip Sunday (0) if not included
-          while (
-            (nextDueDate.getDay() === 6 && !includeSaturday) ||
-            (nextDueDate.getDay() === 0 && !includeSunday)
-          ) {
-            nextDueDate.setDate(nextDueDate.getDate() + 1);
-          }
-          break;
-        case 'weekly':
-          // For weekly, find the next occurrence based on recurringDays
-          const recurringDays = (completedTask.recurringDays as number[]) || [];
-          if (recurringDays.length === 0) {
-            // Default to same day next week
-            nextDueDate.setDate(nextDueDate.getDate() + 7);
-          } else {
-            // Find the next scheduled day by checking each day from tomorrow
-            let found = false;
-            for (let i = 1; i <= 7 && !found; i++) {
-              const checkDate = new Date(currentDueDate);
-              checkDate.setDate(currentDueDate.getDate() + i);
-              if (recurringDays.includes(checkDate.getDay())) {
-                nextDueDate = checkDate;
-                found = true;
-              }
-            }
-            if (!found) {
-              // Fallback to next week same day
-              nextDueDate = new Date(currentDueDate);
-              nextDueDate.setDate(nextDueDate.getDate() + 7);
-            }
-          }
-          break;
-        case 'monthly':
-          nextDueDate.setMonth(nextDueDate.getMonth() + 1);
-          break;
-        default:
-          return null;
-      }
-
-      // Check if task already exists for this date using original task ID as the recurrence source
-      // Normalize to date-only string to avoid timezone issues
-      const dateStr = `${nextDueDate.getFullYear()}-${String(nextDueDate.getMonth() + 1).padStart(2, '0')}-${String(nextDueDate.getDate()).padStart(2, '0')}`;
-      
-      // Use a recurrence key based on the original task's ID + title + recurring config
-      // This ensures we don't create duplicates for the same recurring task series
-      const recurrenceKey = `${completedTask.id}-${completedTask.recurringType}`;
-      
-      const existingTasks = await db.select().from(schema.notes).where(
+      const series = await db.select().from(schema.notes).where(
         and(
           eq(schema.notes.companyId, companyId),
           eq(schema.notes.type, "task"),
           eq(schema.notes.isRecurring, true)
         )
       );
+      if (alreadyHasNext(completedTask, nextDueDate, series)) return null;
 
-      // Check if a task from the same recurrence series exists for this date
-      const exists = existingTasks.some(t => {
-        if (!t.dueDate) return false;
-        const taskDate = new Date(t.dueDate);
-        const taskDateStr = `${taskDate.getFullYear()}-${String(taskDate.getMonth() + 1).padStart(2, '0')}-${String(taskDate.getDate()).padStart(2, '0')}`;
-        // Match by title and recurring config to identify same series
-        const sameTitle = t.title === completedTask.title;
-        const sameRecurringType = t.recurringType === completedTask.recurringType;
-        return taskDateStr === dateStr && sameTitle && sameRecurringType;
-      });
-
-      if (exists) return null;
-
-      // Clone the task with new due date and reset status
-      const taskData: InsertNote = {
-        title: completedTask.title,
-        content: completedTask.content || "",
-        author: "System",
-        type: "task",
-        priority: completedTask.priority as any,
-        status: "todo",
-        assigneeId: completedTask.assigneeId,
-        assigneeName: completedTask.assigneeName,
-        dueDate: nextDueDate,
-        startTime: completedTask.startTime,
-        endTime: completedTask.endTime,
-        tags: completedTask.tags || [],
-        labels: completedTask.labels || [],
-        category: completedTask.category,
-        projectId: completedTask.projectId,
-        companyId: companyId,
-        isRecurring: true,
-        recurringType: completedTask.recurringType,
-        recurringDays: completedTask.recurringDays,
-        includeSaturday: (completedTask as any).includeSaturday,
-        includeSunday: (completedTask as any).includeSunday,
-        taskContextType: completedTask.taskContextType as any,
-        taskContextId: completedTask.taskContextId,
-        scope: completedTask.scope as any,
-      };
-
-      const [newTask] = await db.insert(schema.notes).values(taskData).returning();
-      console.log(`[createNextStandardRecurringTask] Created next instance for "${completedTask.title}" on ${dateStr}`);
+      const [newTask] = await db.insert(schema.notes)
+        .values({ ...nextStandardTask(completedTask, nextDueDate, openStatus), companyId } as any)
+        .returning();
       return newTask as Task;
     } catch (error) {
       console.error("Database error in createNextStandardRecurringTask:", error);
