@@ -74,3 +74,22 @@ export function pickLabourHoursEntries(input: {
   out.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
   return out;
 }
+
+/**
+ * The cost code a timesheet's hours belong to, by the same rule as above:
+ * its split's code, else its own, else its work item's. Null = uncategorised.
+ * A timesheet split over several codes gives the first — read its hours from
+ * the splits, as the budget does.
+ */
+export function resolveTimesheetCostCodeId(
+  ts: {
+    costCodeId?: string | null;
+    workItemId?: string | null;
+    costCodeSplits?: Array<{ costCodeId?: string | null }> | null;
+  },
+  workItemCostCode: Map<string, string>,
+): string | null {
+  const splits = ts.costCodeSplits ?? [];
+  if (splits.length > 0) return splits[0].costCodeId ?? null;
+  return ts.costCodeId || (ts.workItemId ? workItemCostCode.get(ts.workItemId) : undefined) || null;
+}

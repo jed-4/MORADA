@@ -99,9 +99,15 @@ function AccentBar({ pct, color, track, className }: { pct: number; color: strin
   );
 }
 
+/** Built on actual costs, which include labour this user may not see the cost of. */
+const LABOUR_BASED_METRICS = new Set<string>([
+  "actualCosts", "costToComplete", "completionPercentage", "earnedRevenue",
+  "wip", "wipAA", "actualGrossProfit", "actualGrossMargin",
+]);
+
 export default function MetricsWidget({ widget, onUpdate, isConfiguring, onCloseConfig }: WidgetProps) {
   const { currentProject } = useProject();
-  const { metrics, isLoading, isError, formatCurrency, formatPercentage } = useProjectMetrics();
+  const { metrics, isLoading, isError, labourCostHidden, formatCurrency, formatPercentage } = useProjectMetrics();
   const [showAllMetrics, setShowAllMetrics] = useState(false);
 
   const metricConfigs: MetricConfig[] = widget.config?.metricConfigs || defaultMetricConfigs;
@@ -125,9 +131,13 @@ export default function MetricsWidget({ widget, onUpdate, isConfiguring, onClose
     return metricDefinitions.find(m => m.id === id);
   };
 
+  const isLabourHidden = (id?: MetricId | null): boolean =>
+    labourCostHidden && !!id && LABOUR_BASED_METRICS.has(id);
+
   const formatValue = (id: MetricId, value: number): string => {
     const def = getMetricDef(id);
     if (!def) return String(value);
+    if (isLabourHidden(id)) return "—";
     // Per-m² figures need the floor area; without it say so rather than "$0".
     if ((id === "pricePerArea" || id === "costPerArea") && (metrics as any)[id] == null) return "Add floor area";
 
@@ -385,6 +395,16 @@ export default function MetricsWidget({ widget, onUpdate, isConfiguring, onClose
 
     const value = getMetricValue(config.metricId);
     const formattedValue = formatValue(config.metricId, value);
+
+    // Bars and comparisons would still draw the hidden figure: show a plain row.
+    if (isLabourHidden(config.metricId) || isLabourHidden(config.compareToId)) {
+      return (
+        <div key={index} className="flex items-baseline justify-between gap-2 py-[5px]" data-testid={`metric-${config.metricId}`}>
+          <span className="text-xs text-foreground">{def.name}</span>
+          <span className="text-[13px] font-medium tabular-nums">{formattedValue}</span>
+        </div>
+      );
+    }
 
     switch (config.displayStyle) {
       case "number": {

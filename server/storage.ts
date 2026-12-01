@@ -124,6 +124,7 @@ import { alreadyHasNext, generateRecurringTaskInstances, getNextWeekDate, getRec
 import { db } from "./db";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
+import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
 import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
@@ -1175,7 +1176,7 @@ export interface IStorage {
   reorderProposalPaymentMilestones(proposalId: string, orderedIds: string[]): Promise<ProposalPaymentMilestone[]>;
 
   // Activity Feed CRUD
-  getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number }): Promise<schema.Activity[]>;
+  getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number; visibleTo?: { userId: string; projectIds: string[] } }): Promise<schema.Activity[]>;
   createActivity(activity: schema.InsertActivity): Promise<schema.Activity>;
   updateActivity(id: string, activity: Partial<schema.InsertActivity & { pinned?: boolean; pinnedAt?: Date; pinnedBy?: string }>): Promise<schema.Activity | undefined>;
 
@@ -21652,11 +21653,19 @@ export class DbStorage implements IStorage {
   }
 
   // Activity Feed CRUD
-  async getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number }): Promise<schema.Activity[]> {
+  async getActivities(options: { projectId?: string; userId?: string; companyId?: string; limit?: number; visibleTo?: { userId: string; projectIds: string[] } }): Promise<schema.Activity[]> {
     try {
-      const { projectId, userId, companyId, limit = 50 } = options;
+      const { projectId, userId, companyId, limit = 50, visibleTo } = options;
       const conditions: any[] = [];
-      
+
+      // In SQL rather than afterwards, so `limit` counts rows they can see.
+      if (visibleTo) {
+        const own = eq(schema.activities.userId, visibleTo.userId);
+        conditions.push(visibleTo.projectIds.length > 0
+          ? or(own, inArray(schema.activities.projectId, visibleTo.projectIds))
+          : own);
+      }
+
       if (projectId) {
         conditions.push(eq(schema.activities.projectId, projectId));
       }
@@ -26521,11 +26530,14 @@ export class DbStorage implements IStorage {
    * person is a MEMBER of, in their company, not archived; deleted messages
    * and thread replies are left out (replies don't show in the channel view).
    * LIKE wildcards in the words are escaped so "50%" means fifty percent.
+   * A mention is matched as the "@Name" people see, not its stored markup —
+   * otherwise "userId" or a fragment of an id matches every mention.
    */
   async searchMessagesForUser(userId: string, companyId: string, words: string[], limit: number): Promise<any[]> {
     try {
       const escapeLike = (w: string) => w.replace(/[\\%_]/g, (ch) => "\\" + ch);
-      const wordConds = words.map((w) => sql`${schema.messages.content} ILIKE ${"%" + escapeLike(w) + "%"}`);
+      const visibleText = sql`regexp_replace(${schema.messages.content}, ${MENTION_SQL_PATTERN}::text, ${MENTION_SQL_REPLACEMENT}::text, 'g')`;
+      const wordConds = words.map((w) => sql`${visibleText} ILIKE ${"%" + escapeLike(w) + "%"}`);
       return await db
         .select({
           id: schema.messages.id,

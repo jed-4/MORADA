@@ -523,7 +523,8 @@ export default function VariationDetail() {
   });
 
   const { data: projectTimesheets = [] } = useQuery<any[]>({
-    queryKey: [`/api/projects/${watchedProjectId}/timesheets`],
+    // context: labour is priced into this variation, so it needs the totals.
+    queryKey: [`/api/projects/${watchedProjectId}/timesheets?context=variation`],
     enabled: !!watchedProjectId,
   });
 
