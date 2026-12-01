@@ -5,7 +5,7 @@ import * as Sentry from "@sentry/node";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { registerDailyReportRoutes } from "./dailyReport";
-import { setupVite, serveStatic, log } from "./vite";
+import { setupVite, serveStatic, serveBuiltAssets, log } from "./vite";
 import { startReminderProcessor } from "./utils/reminderProcessor";
 import { startScheduledMessageProcessor } from "./utils/scheduledMessageProcessor";
 import { startGmailBillPoller } from "./services/gmailBillPoller";
@@ -249,6 +249,9 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Before registerRoutes, which mounts the session: see serveBuiltAssets.
+  if (app.get("env") !== "development") serveBuiltAssets(app);
+
   const server = await registerRoutes(app);
   // After registerRoutes so these sit behind the same session, auth and
   // client-access gate; before the error handler and the /api 404 below.
