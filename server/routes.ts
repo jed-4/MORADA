@@ -41,7 +41,8 @@ import { google } from "googleapis";
 import { randomBytes, randomUUID } from "crypto";
 import { format, startOfISOWeek, startOfMonth, addDays, addMonths, subDays, subMonths, getISOWeek } from "date-fns";
 import { setupAuth, isAuthenticated, sessionMiddleware, ensureLegacySessionFields } from "./auth";
-import { buildClientVariationDocument } from "./clientVariationDocument";import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed } from "./siteBoard";
+import { buildClientVariationDocument } from "./clientVariationDocument";
+import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed, companyHasLogo } from "./siteBoard";
 import { resolveSiteSelectionFields } from "@shared/siteBoard";
 import {
   DefectError,
@@ -23281,6 +23282,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // The address lives in `location` ("Address" in the UI); there is no `address` column.
         project: { id: project.id, name: project.name, address: project.location ?? null },
         companyName: (company as any)?.nickname || company?.name || null,
+        hasLogo: await companyHasLogo(project.companyId),
         selections: safeSelections,
       });
     } catch (error) {

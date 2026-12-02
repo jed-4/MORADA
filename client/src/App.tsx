@@ -18,6 +18,7 @@ import { useLocation, Redirect } from "wouter";
 import { SocketProvider, TaskEventsListener } from "@/lib/socket";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { GlobalMessageNotifier } from "@/components/global-message-notifier";
+import { PortalError, PortalLoading } from "@/components/portal/PortalStateBoundary";
 import { PlanGate } from "@/components/billing/PlanGate";
 import * as Sentry from "@sentry/react";
 import { hideCrispChat, identifyCrispUser, resetCrispSession } from "@/lib/crisp";
@@ -164,14 +165,6 @@ function Router() {
       <Route path="/privacy" component={PrivacyPolicy} />
       <Route path="/terms" component={TermsOfService} />
       <Route path="/support" component={Support} />
-      <Route path="/portal/rfq/:token" component={RFQPortal} />
-      <Route path="/portal/po/:token" component={POPortal} />
-      <Route path="/portal/variation/:token" component={VariationPortal} />
-      <Route path="/portal/proposal/:id" component={ProposalPortal} />
-      <Route path="/portal/selections/:token" component={SelectionPortal} />
-      <Route path="/portal/reviews/:token" component={ReviewPortal} />
-      <Route path="/portal/project/:token/trades" component={TradesPortal} />
-      <Route path="/portal/defects/:token" component={DefectsTradePortal} />
       
       <Route path="/">
         {() => {
@@ -407,6 +400,30 @@ function Router() {
   );
 }
 
+/**
+ * Token links sent to people outside the app: the site QR, quotes, variations,
+ * proposals and so on. They render on their own, with no sign-in check and no
+ * app frame, so staff and clients who happen to be signed in see exactly what
+ * everyone else sees. Each page's own token is what grants access.
+ */
+function PublicPortalRoutes() {
+  return (
+    <Suspense fallback={<PortalLoading />}>
+      <Switch>
+        <Route path="/portal/rfq/:token" component={RFQPortal} />
+        <Route path="/portal/po/:token" component={POPortal} />
+        <Route path="/portal/variation/:token" component={VariationPortal} />
+        <Route path="/portal/proposal/:id" component={ProposalPortal} />
+        <Route path="/portal/selections/:token" component={SelectionPortal} />
+        <Route path="/portal/reviews/:token" component={ReviewPortal} />
+        <Route path="/portal/project/:token/trades" component={TradesPortal} />
+        <Route path="/portal/defects/:token" component={DefectsTradePortal} />
+        <Route>{() => <PortalError />}</Route>
+      </Switch>
+    </Suspense>
+  );
+}
+
 function UnauthenticatedRoutes() {
   // Handle public routes for unauthenticated users
   return (
@@ -417,14 +434,6 @@ function UnauthenticatedRoutes() {
         <Route path="/terms" component={TermsOfService} />
         <Route path="/support" component={Support} />
         <Route path="/accept-invite/:token" component={AcceptInvitation} />
-        <Route path="/portal/rfq/:token" component={RFQPortal} />
-      <Route path="/portal/po/:token" component={POPortal} />
-        <Route path="/portal/variation/:token" component={VariationPortal} />
-        <Route path="/portal/proposal/:id" component={ProposalPortal} />
-        <Route path="/portal/selections/:token" component={SelectionPortal} />
-        <Route path="/portal/reviews/:token" component={ReviewPortal} />
-        <Route path="/portal/project/:token/trades" component={TradesPortal} />
-        <Route path="/portal/defects/:token" component={DefectsTradePortal} />
         <Route path="/" component={AuthPage} />
         <Route component={AuthPage} />
       </Switch>
@@ -652,12 +661,17 @@ function BfcacheRefresher() {
   return null;
 }
 
+function AppRoutes() {
+  const [location] = useLocation();
+  return location.startsWith("/portal/") ? <PublicPortalRoutes /> : <AuthWrapper />;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <BfcacheRefresher />
-        <AuthWrapper />
+        <AppRoutes />
         <Toaster />
       </ThemeProvider>
     </QueryClientProvider>
