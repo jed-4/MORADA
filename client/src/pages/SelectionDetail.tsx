@@ -21,8 +21,8 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useProject } from "@/contexts/ProjectContext";
 import { useAuth } from "@/hooks/use-auth";
 import { usePermission } from "@/hooks/use-permission";
-import { useSelectionStatusOptions } from "@/hooks/useSelectionStatusOptions";
 import {
+  ProcurementPill,
   SelectionStatusPill,
   RestrictedNotice,
   RestrictedPill,
@@ -32,6 +32,7 @@ import {
   firstImage,
 } from "@/components/selections/selectionHelpers";
 import { useSelectionPdfExport } from "@/components/selections/useSelectionPdfExport";
+import { SelectionProcurementPanel } from "@/components/selections/SelectionProcurementPanel";
 import { ReasonDialog } from "@/components/selections/ReasonDialog";
 import { SelectionSignoffPanel, signoffError } from "@/components/selections/SelectionSignoffPanel";
 import { OptionsSection, type OptionView } from "@/components/selections/OptionViews";
@@ -112,8 +113,6 @@ import {
   X,
   MessageSquare,
   Send,
-  ShoppingCart,
-  PackageCheck,
   Camera,
   Image as ImageIcon,
   Upload,
@@ -299,7 +298,6 @@ export default function SelectionDetail() {
   const { toast } = useToast();
   const { user } = useAuth();
   const [onBehalfOptionId, setOnBehalfOptionId] = useState<string | null>(null);
-  const { getStatusInfo, getStatusLabel } = useSelectionStatusOptions();
   const noteSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -700,19 +698,6 @@ export default function SelectionDetail() {
     reader.readAsDataURL(file);
   };
 
-  const markReceivedMutation = useMutation({
-    mutationFn: async () => {
-      return await apiRequest(`/api/selections/${id}/mark-received`, "PATCH");
-    },
-    onSuccess: () => {
-      invalidateSelection();
-      toast({ title: "Marked as received", description: "This selection has been marked as received." });
-    },
-    onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to mark as received.", variant: "destructive" });
-    },
-  });
-
   const [pendingImages, setPendingImages] = useState<Array<{ file: File; previewUrl: string }>>([]);
   const pendingImageInputRef = useRef<HTMLInputElement>(null);
   const [pendingDocs, setPendingDocs] = useState<Array<{ file: File }>>([]);
@@ -1102,9 +1087,6 @@ export default function SelectionDetail() {
     && ["open", "pending_client", "pending_builder"].includes(selection.status);
   const canSignOption = (o: SelectionOption) => selectionOpenToSign && selection.teamSignedOptionId !== o.id;
 
-  const currentStatus = getStatusInfo(selection.status);
-  const StatusIcon = currentStatus.icon;
-
   // Calculate selected price from options (ensure we have valid numbers)
   const selectedOption = selection.options?.find(opt => opt.isSelectedByClient);
   const selectedPrice = selectedOption ? (optionClientPriceCents(selectedOption as any) ?? 0) : 0;
@@ -1466,7 +1448,7 @@ export default function SelectionDetail() {
                 {/* Status */}
                 <div>
                   <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Status</div>
-                  {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={getDerivedStatus(selection as any)} />}
+                  {restricted ? <RestrictedPill /> : <div className="flex gap-1.5"><SelectionStatusPill derived={getDerivedStatus(selection as any)} /><ProcurementPill selection={selection as any} /></div>}
                 </div>
 
                 {/* Category */}
@@ -1962,6 +1944,9 @@ export default function SelectionDetail() {
               onChanged={invalidateSelection}
             />
           )}
+          {!restricted && (
+            <SelectionProcurementPanel selection={selection as any} canEdit={canEditSelectionsPerm} onChanged={invalidateSelection} />
+          )}
           <ReasonDialog
             open={!!onBehalfOptionId}
             onOpenChange={(o) => { if (!o) setOnBehalfOptionId(null); }}
@@ -2136,71 +2121,6 @@ export default function SelectionDetail() {
               );
             }}
           />
-
-          {/* Procurement section — only for ordered/received */}
-          {((selection as any).status === "ordered" || (selection as any).status === "received") && (
-            <div className="surface-panel p-3" data-testid="selection-procurement">
-              <div className="flex items-center gap-2 mb-3">
-                <ShoppingCart className="w-3.5 h-3.5 text-muted-foreground" />
-                <span className="text-data text-muted-foreground uppercase tracking-wide">Procurement</span>
-              </div>
-              <div className="flex items-center gap-6 flex-wrap">
-                {/* PO link */}
-                {(selection as any).purchaseOrderId && (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Purchase Order</div>
-                    <a
-                      href={`/projects/${selection.projectId}/purchase-orders/${(selection as any).purchaseOrderId}`}
-                      className="inline-flex items-center gap-1 text-sm font-medium text-[#4a90d4] hover:underline"
-                      data-testid="link-procurement-po"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      View PO
-                    </a>
-                  </div>
-                )}
-
-                {/* Ordered date */}
-                {(selection as any).orderedAt && (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Ordered On</div>
-                    <div className="text-sm font-medium">
-                      {format(new Date((selection as any).orderedAt), "dd MMM yyyy")}
-                    </div>
-                  </div>
-                )}
-
-                {/* Received date or Mark as Received button */}
-                {(selection as any).status === "received" && (selection as any).receivedAt ? (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Received On</div>
-                    <div className="text-sm font-medium flex items-center gap-1 text-[#68b088]">
-                      <PackageCheck className="w-3.5 h-3.5" />
-                      {format(new Date((selection as any).receivedAt), "dd MMM yyyy")}
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Delivery</div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => markReceivedMutation.mutate()}
-                      disabled={markReceivedMutation.isPending}
-                      data-testid="button-mark-received"
-                    >
-                      {markReceivedMutation.isPending ? (
-                        <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-                      ) : (
-                        <PackageCheck className="w-3.5 h-3.5 mr-1.5" />
-                      )}
-                      Mark as Received
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
 
           {/* Comments */}
           <div className="surface-panel" data-testid="selection-comments">

@@ -69,10 +69,32 @@ export interface Selection {
   clientSignedOptionId?: string | null;
   teamSignedOptionId?: string | null;
   changeRequestedAt?: string | null;
+  /** Absent from an older server. */
+  procurementStatus?: string | null;
+  purchaseOrderId?: string | null;
 }
 
 export type SelectionState =
-  | 'approved' | 'ordered' | 'received' | 'awaiting' | 'open' | 'draft' | 'pending_client' | 'pending_builder';
+  | 'approved' | 'ordered' | 'on_site' | 'installed' | 'awaiting' | 'open' | 'draft' | 'pending_client' | 'pending_builder';
+
+/** Where an approved selection is up to. The team's only; shared/selectionSignoff.ts. */
+export const PROCUREMENT_STATUSES = ['not_ordered', 'ordered', 'on_site', 'installed'] as const;
+export type ProcurementStatus = (typeof PROCUREMENT_STATUSES)[number];
+
+export const PROCUREMENT_LABEL: Record<ProcurementStatus, string> = {
+  not_ordered: 'Not ordered',
+  ordered: 'Ordered',
+  on_site: 'On site',
+  installed: 'Installed',
+};
+
+/** Null until both sides have approved. `ordered`/`received` in status is an older server. */
+export function getProcurement(selection: Selection): ProcurementStatus | null {
+  if (selection.status === 'ordered') return 'ordered';
+  if (selection.status === 'received') return 'on_site';
+  if (selection.status !== 'approved') return null;
+  return PROCUREMENT_STATUSES.find((s) => s === selection.procurementStatus) ?? 'not_ordered';
+}
 
 /**
  * What the row says. `approved` is the gate that matters on site: the client
@@ -82,8 +104,8 @@ export type SelectionState =
 export function getSelectionState(selection: Selection): SelectionState {
   if (selection.restricted) return 'awaiting';
   const status = selection.status ?? '';
-  if (status === 'received') return 'received';
-  if (status === 'ordered') return 'ordered';
+  const procurement = getProcurement(selection);
+  if (procurement && procurement !== 'not_ordered') return procurement;
   const options = selection.options ?? [];
   if (options.some((o) => o.approvedAt)) return 'approved';
   if (status === 'draft' || status === 'pending_client' || status === 'pending_builder') return status;
@@ -94,7 +116,8 @@ export function getSelectionState(selection: Selection): SelectionState {
 export const STATE_LABEL: Record<SelectionState, string> = {
   approved: 'Approved',
   ordered: 'Ordered',
-  received: 'Received',
+  on_site: 'On site',
+  installed: 'Installed',
   awaiting: 'Not approved',
   open: 'Not selected',
   draft: 'Draft',
@@ -104,7 +127,7 @@ export const STATE_LABEL: Record<SelectionState, string> = {
 
 /** True once there is a product to build to. */
 export function isSettled(state: SelectionState): boolean {
-  return state === 'approved' || state === 'ordered' || state === 'received';
+  return state === 'approved' || state === 'ordered' || state === 'on_site' || state === 'installed';
 }
 
 /**

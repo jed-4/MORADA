@@ -4,7 +4,7 @@
 import assert from "node:assert";
 import {
   afterOptionEdit, changeRequestRefusal, clientSign, declinedChangeReason, isVisibleToClient, materialChanges, openSelection,
-  returnToDraft, signOnBehalf, teamSign, undoApproval, type SignoffState,
+  returnToDraft, setProcurement, clientStatusOf, procurementOf, signOnBehalf, teamSign, undoApproval, type SignoffState,
 } from "@shared/selectionSignoff";
 import { applyOptionVisibility, applySelectionVisibility, applySelectionVisibilityToOne } from "../selectionVisibility";
 
@@ -13,8 +13,8 @@ function check(name: string, fn: () => void) {
   try { fn(); passed++; console.log(`  ✓ ${name}`); }
   catch (err: any) { console.error(`  ✗ ${name}\n    ${err?.message}`); process.exitCode = 1; }
 }
-const st = (status: string, clientOptionId: string | null = null, teamOptionId: string | null = null): SignoffState =>
-  ({ status, clientOptionId, teamOptionId });
+const st = (status: string, clientOptionId: string | null = null, teamOptionId: string | null = null, procurementStatus = "not_ordered"): SignoffState =>
+  ({ status, procurementStatus, clientOptionId, teamOptionId });
 const next = (r: any): SignoffState => { assert.ok(r.ok, r.error); return r.next; };
 const refused = (r: any, code: number) => { assert.equal(r.ok, false); assert.equal(r.code, code); };
 
@@ -25,6 +25,37 @@ check("drafts and unknown statuses are hidden from the client", () => {
   for (const s of ["open", "pending_client", "pending_builder", "approved", "ordered", "received"]) {
     assert.equal(isVisibleToClient(st(s)), true);
   }
+});
+check("ordering needs approval, and holds the approval until it's put back", () => {
+  assert.equal((setProcurement(st("open"), "ordered") as any).code, 409);
+  assert.equal((setProcurement(st("pending_client", null, "a"), "installed") as any).code, 409);
+  assert.equal((setProcurement(st("approved", "a", "a"), "lost") as any).code, 400);
+  assert.deepEqual(setProcurement(st("approved", "a", "a"), "installed"), { ok: true, to: "installed" });
+  for (const p of ["ordered", "on_site", "installed"]) {
+    refused(undoApproval(st("approved", "a", "a", p), "x"), 409);
+    assert.equal(changeRequestRefusal(st("approved", "a", "a", p), "x")?.code, 409);
+  }
+  assert.ok(undoApproval(st("approved", "a", "a"), "x").ok);
+});
+check("a change request blocks ordering, not putting it back", () => {
+  const asked = { ...st("approved", "a", "a"), changeRequestedAt: new Date() };
+  assert.equal((setProcurement(asked, "ordered") as any).code, 409);
+  assert.equal(setProcurement({ ...asked, procurementStatus: "ordered" }, "not_ordered").ok, true);
+});
+check("older rows still read as ordered", () => {
+  assert.equal(procurementOf({ status: "received" }), "on_site");
+  assert.equal(procurementOf({ status: "ordered", procurementStatus: "not_ordered" }), "ordered");
+});
+check("a client is told only that it's too late, never where the order is", () => {
+  for (const p of ["ordered", "on_site", "installed"]) assert.equal(clientStatusOf(st("approved", "a", "a", p)), "ordered");
+  assert.equal(clientStatusOf(st("approved", "a", "a")), "approved");
+  assert.equal(clientStatusOf(st("open")), "open");
+  const out = applySelectionVisibilityToOne({
+    id: "s", projectId: "p", name: "Tiles", ...st("approved", "a", "a", "installed"), purchaseOrderId: "po",
+    orderedAt: new Date(), receivedAt: new Date(), installedAt: new Date(), options: [],
+  } as any, { isClient: true, canSeePending: true, canSeePricing: false });
+  assert.equal(out.status, "ordered");
+  for (const f of ["procurementStatus", "purchaseOrderId", "orderedAt", "receivedAt", "installedAt"]) assert.equal(f in out, false, f);
 });
 check("a client can't sign a draft, and isn't told it exists", () => refused(clientSign(st("draft"), "a"), 404));
 check("client first, then team on the same option, approves", () => {
@@ -103,7 +134,7 @@ check("a decline reason stays with the client until something newer happens", ()
   const declined = { type: "change_request_declined", note: "Lead time" };
   const held = st("pending_builder", "a");
   assert.equal(declinedChangeReason(held, [asked, declined]), "Lead time");
-  assert.equal(declinedChangeReason(st("approved", "a", "a"), [asked, declined, { type: "team_approved" }]), "Lead time");
+  assert.equal(declinedChangeReason(st("approved", "a", "a"), [asked, declined, { type: "team_approved" }, { type: "procurement_changed" }]), "Lead time");
   assert.equal(declinedChangeReason(st("approved", null, "a"), [asked, declined]), "Lead time");
   assert.equal(declinedChangeReason({ ...held, changeRequestedAt: new Date() }, [asked, declined, asked]), null);
   assert.equal(declinedChangeReason(st("pending_client", null, "b"), [asked, declined, { type: "team_approved" }]), null);

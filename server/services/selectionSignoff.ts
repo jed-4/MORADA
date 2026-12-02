@@ -8,7 +8,7 @@ import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "../db";
 import * as schema from "@shared/schema";
 import { optionClientPriceCents } from "@shared/selectionPricing";
-import { changeRequestRefusal, type SignoffResult, type SignoffState } from "@shared/selectionSignoff";
+import { changeRequestRefusal, procurementOf, setProcurement, type SignoffResult, type SignoffState } from "@shared/selectionSignoff";
 
 export interface SignoffActor {
   side: "client" | "team";
@@ -23,6 +23,7 @@ export type SignoffOutcome =
 
 export const signoffStateOf = (s: schema.Selection): SignoffState => ({
   status: s.status,
+  procurementStatus: s.procurementStatus,
   clientOptionId: s.clientSignedOptionId,
   teamOptionId: s.teamSignedOptionId,
 });
@@ -123,6 +124,49 @@ export async function applySignoff(input: {
     } as any);
 
     return { ok: true as const, selection: updated, option, approved: result.approved, previous };
+  });
+}
+
+/**
+ * Moves an approved selection along: not ordered, ordered, on site, installed.
+ * Going back clears the dates it no longer has; going back to not ordered also
+ * lets go of the purchase order, which itself is left as it is.
+ */
+export async function applyProcurement(input: {
+  selectionId: string;
+  to: unknown;
+  actor: SignoffActor;
+  purchaseOrderId?: string;
+  note?: string | null;
+}): Promise<ChangeRequestOutcome> {
+  return await db.transaction(async (tx) => {
+    const [sel] = await tx.select().from(schema.selections)
+      .where(eq(schema.selections.id, input.selectionId)).for("update");
+    if (!sel) return { ok: false as const, code: 404 as const, error: "Selection not found" };
+
+    const result = setProcurement({ ...signoffStateOf(sel), changeRequestedAt: sel.changeRequestedAt }, input.to);
+    if (!result.ok) return result;
+    const from = procurementOf(sel);
+    const { to } = result;
+    if (from === to) return { ok: true as const, selection: sel };
+
+    const now = new Date();
+    const [updated] = await tx.update(schema.selections).set({
+      procurementStatus: to,
+      orderedAt: to === "not_ordered" ? null : sel.orderedAt ?? now,
+      receivedAt: to === "on_site" ? sel.receivedAt ?? now : to === "installed" ? sel.receivedAt : null,
+      installedAt: to === "installed" ? now : null,
+      ...(to === "not_ordered" ? { purchaseOrderId: null } : {}),
+      ...(input.purchaseOrderId ? { purchaseOrderId: input.purchaseOrderId } : {}),
+      updatedAt: now,
+    } as any).where(eq(schema.selections.id, sel.id)).returning();
+    await tx.insert(schema.selectionEvents).values({
+      projectId: sel.projectId, selectionId: sel.id, type: "procurement_changed",
+      side: input.actor.side, via: input.actor.via, actorId: input.actor.id, actorName: input.actor.name,
+      note: input.note?.trim() || null,
+      changes: [{ field: "procurementStatus", from, to }],
+    } as any);
+    return { ok: true as const, selection: updated };
   });
 }
 
