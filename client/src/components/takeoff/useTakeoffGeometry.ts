@@ -30,7 +30,23 @@ export type Shape = {
   points: Point[];
   /** m² / lm / count for this shape alone, at its own page's scale. */
   qty: number;
+  /**
+   * A deduction (the scissors tool): an opening cut out of the item — a window
+   * out of a wall, a void out of a slab. Its qty is kept positive and taken
+   * OFF the total.
+   */
+  deduct?: true;
+  /**
+   * Vertical wall deductions only: the opening's own height. A wall mark is a
+   * length times the WALL's height; a window in it is its width times its own.
+   */
+  heightMm?: number;
 };
+
+/** Item types the scissors work on: what's drawn as an outline or a run. */
+export function canDeduct(type: string): boolean {
+  return type === "area" || type === "linear" || type === "wall";
+}
 
 /**
  * Read any of the three geometry shapes that exist in the wild:
@@ -47,11 +63,16 @@ export function normalizeEntries(geometry: unknown, homePageId: string | null): 
   if (first && typeof first === "object" && Array.isArray(first.points)) {
     return (geometry as any[])
       .filter((e) => e && Array.isArray(e.points) && e.points.length > 0)
-      .map((e) => ({
-        pageId: e.pageId ?? homePageId,
-        points: e.points as Point[],
-        qty: Number(e.qty) || 0,
-      }));
+      .map((e) => {
+        const shape: Shape = {
+          pageId: e.pageId ?? homePageId,
+          points: e.points as Point[],
+          qty: Number(e.qty) || 0,
+        };
+        if (e.deduct === true) shape.deduct = true;
+        if (Number(e.heightMm) > 0) shape.heightMm = Number(e.heightMm);
+        return shape;
+      });
   }
   return normalizeShapes(geometry).map((points) => ({ pageId: homePageId, points, qty: 0 }));
 }
@@ -75,11 +96,33 @@ export function totalQuantity(
   heightMm?: number | null,
 ): number {
   if (type === "count") return entries.reduce((n, e) => n + e.points.length, 0);
-  const base = entries.reduce((sum, e) => sum + (Number(e.qty) || 0), 0);
   // Linear with a height is how a wall was stored before it had its own type.
   const isWall = type === "wall" || (type === "linear" && !!heightMm);
-  const scaled = isWall ? base * ((heightMm ?? 0) / 1000) : base;
-  return Math.round(scaled * 100) / 100;
+  const wallM = (heightMm ?? 0) / 1000;
+  let total = 0;
+  for (const e of entries) {
+    const qty = Number(e.qty) || 0;
+    if (!e.deduct) {
+      total += isWall ? qty * wallM : qty;
+    } else {
+      // An opening in a wall is its width × ITS height; one with no height of
+      // its own is taken as full height (a doorway or archway).
+      const openingM = e.heightMm ? e.heightMm / 1000 : wallM;
+      total -= isWall ? qty * openingM : qty;
+    }
+  }
+  // Cutting out more than was drawn leaves nothing, not a negative quantity.
+  return Math.max(0, Math.round(total * 100) / 100);
+}
+
+/** What one mark adds (+) or takes off (−), in the item's own unit. */
+export function markContribution(entry: Shape, type: string, heightMm?: number | null): number {
+  if (type === "count") return entry.points.length;
+  const isWall = type === "wall" || (type === "linear" && !!heightMm);
+  const qty = Number(entry.qty) || 0;
+  const h = entry.deduct && entry.heightMm ? entry.heightMm : (heightMm ?? 0);
+  const amount = isWall ? qty * (h / 1000) : qty;
+  return Math.round((entry.deduct ? -amount : amount) * 100) / 100;
 }
 
 /** The unit a linear item reports: m² once it has a height, lm without one. */

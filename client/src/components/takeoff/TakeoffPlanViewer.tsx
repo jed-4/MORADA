@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import {
   ArrowLeft, Hand, MousePointer2, Ruler,
   ZoomIn, ZoomOut, Maximize2, RotateCw, Loader2,
-  Type, Cloud, Brush, Trash2, X, Plus, AlertTriangle,
+  Type, Cloud, Brush, Trash2, X, Plus, AlertTriangle, Scissors,
 } from "lucide-react";
 import type {
   TakeoffPlan, TakeoffPlanPage, TakeoffMeasurement, TakeoffCategory, TakeoffMarkup,
@@ -31,7 +31,7 @@ import {
   computeQuantity, defaultUnitForType, pixelsToFractions,
   pointInPolygon, distanceToPolyline,
   normalizeEntries, entriesForPage, totalQuantity,
-  unitForType, polygonSelfIntersects,
+  unitForType, polygonSelfIntersects, canDeduct,
   type Point, type Shape,
 } from "./useTakeoffGeometry";
 
@@ -157,6 +157,21 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   const [createOpen, setCreateOpen] = useState(false);
   const [editingMeasurement, setEditingMeasurement] = useState<TakeoffMeasurement | null>(null);
   const [activeMeasurementId, setActiveMeasurementId] = useState<string | null>(null);
+  /**
+   * Scissors: what's traced next is cut OUT of the active item (a window out
+   * of a wall) rather than added to it. Off again whenever the item changes,
+   * so a deduction is never drawn on the wrong thing by accident.
+   */
+  const [deductForId, setDeductForId] = useState<string | null>(null);
+  const deducting = !!activeMeasurementId && deductForId === activeMeasurementId;
+  /** A wall opening's height; the last one used is the likeliest next one. */
+  const [openingHeightMm, setOpeningHeightMm] = useState<number>(() => {
+    const saved = Number(typeof localStorage !== "undefined" ? localStorage.getItem("takeoff-opening-height-mm") : NaN);
+    return saved > 0 ? saved : 1200;
+  });
+  useEffect(() => {
+    try { localStorage.setItem("takeoff-opening-height-mm", String(openingHeightMm)); } catch { /* private mode */ }
+  }, [openingHeightMm]);
   const [scaleModalOpen, setScaleModalOpen] = useState(false);
   const [calibrationPxLength, setCalibrationPxLength] = useState(0);
   const [loadTemplateOpen, setLoadTemplateOpen] = useState(false);
@@ -639,6 +654,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   };
 
   const handleActivateMeasurement = (m: TakeoffMeasurement) => {
+    // Picking an item (or putting it down) always starts in "add" mode.
+    setDeductForId(null);
     if (m.measurementType === "manual") {
       toast({ title: "Manual measurements aren't drawn", description: "Edit the quantity directly on the row." });
       return;
@@ -700,7 +717,12 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       const { quantity: shapeQty } = computeQuantity(
         [points], type, page, finalRenderWidth, finalRenderHeight, pageWidthMm,
       );
-      nextEntries = [...entries, { pageId: page.id, points, qty: shapeQty }];
+      const shape: Shape = { pageId: page.id, points, qty: shapeQty };
+      if (deducting && canDeduct(type)) {
+        shape.deduct = true;
+        if (type === "wall" && openingHeightMm > 0) shape.heightMm = openingHeightMm;
+      }
+      nextEntries = [...entries, shape];
     }
 
     await updateMeasurement.mutateAsync({
@@ -729,7 +751,9 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
     }
     // For area/linear: keep the row active so the user can immediately add another sub-shape.
     setStatusMessage(
-      `Added shape to ${target.name} — keep drawing or click another row / tool to finish`,
+      deducting
+        ? `Cut an opening out of ${target.name} — trace the next one, or click the scissors to go back to adding`
+        : `Added shape to ${target.name} — keep drawing or click another row / tool to finish`,
     );
   };
 
@@ -768,7 +792,10 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       const m = planMeasurements[i];
       if (!m.isVisible) continue;
       const all = normalizeEntries(m.geometry, m.pageId);
-      for (let index = 0; index < all.length; index++) {
+      // Openings first: a window sits inside the wall it's cut from, and a
+      // click on it means the window. Indexes stay the stored ones.
+      const order = all.map((_, i) => i).sort((a, b) => Number(!!all[b].deduct) - Number(!!all[a].deduct));
+      for (const index of order) {
         const entry = all[index];
         if (entry.pageId !== pageId) continue;
         if (m.measurementType === "count") {
@@ -820,6 +847,36 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   }, [isScaled, currentPageData]);
 
   const selectedMeasurement = selection ? planMeasurements.find((m) => m.id === selection.id) ?? null : null;
+
+  /**
+   * The scissors. With an item being drawn they flip it between adding and
+   * cutting out. With a mark selected (Select tool) they start cutting out of
+   * that mark's item.
+   */
+  const toggleDeduct = () => {
+    const target = activeMeasurement ?? selectedMeasurement;
+    if (!target || !canDeduct(target.measurementType)) {
+      toast({
+        title: "Pick what to cut out of first",
+        description: "Click an area, linear or wall item in the list (or one of its marks), then the scissors, then trace the opening.",
+      });
+      return;
+    }
+    if (!activeMeasurement) {
+      handleActivateMeasurement(target);
+      setSelection(null);
+      setDeductForId(target.id);
+      setStatusMessage(`Cutting openings out of ${target.name} — trace each one, double-click to finish`);
+      return;
+    }
+    const next = !deducting;
+    setDeductForId(next ? activeMeasurement.id : null);
+    setStatusMessage(
+      next
+        ? `Cutting openings out of ${target.name} — trace each one, double-click to finish`
+        : `Drawing ${target.name} — click to add points, double-click to finish`,
+    );
+  };
 
   const setMeasureMode = (mode: DrawMode) => {
     setMarkupMode(null);
@@ -965,6 +1022,32 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         <ToolBtn active={drawMode === "pan"} onClick={() => setMeasureMode("pan")} label="Pan" testId="tool-pan">
           <Hand className="h-4 w-4" />
         </ToolBtn>
+        <ToolBtn
+          active={deducting}
+          onClick={toggleDeduct}
+          label={deducting
+            ? "Cutting out — click to go back to adding"
+            : "Deduct — cut an opening (window, door, void) out of the item"}
+          testId="tool-deduct"
+        >
+          <Scissors className={`h-4 w-4 ${deducting ? "text-destructive" : ""}`} />
+        </ToolBtn>
+        {deducting && activeMeasurement?.measurementType === "wall" && (
+          <label className="flex items-center gap-1.5 text-xs pl-1" data-testid="opening-height-control">
+            <span className="text-muted-foreground whitespace-nowrap">Opening height</span>
+            <Input
+              type="number"
+              min={1}
+              step={50}
+              value={openingHeightMm || ""}
+              onChange={(e) => setOpeningHeightMm(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+              className="h-7 w-20 text-xs tabular-nums"
+              aria-label="Opening height in millimetres"
+              data-testid="input-opening-height"
+            />
+            <span className="text-muted-foreground">mm</span>
+          </label>
+        )}
         <Divider />
         <ToolBtn active={markupMode === "dimension"} onClick={() => setMarkup("dimension")} label="Dimension" testId="tool-dim">
           <Ruler className="h-4 w-4" />
@@ -1277,6 +1360,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                   selectedLineType={(activeMeasurement?.lineType as LineType) || "solid"}
                   selectedLineSize={activeMeasurement?.lineSize ?? 2}
                   measurements={planMeasurements}
+                  deducting={deducting}
                   pageId={currentPageData?.id ?? null}
                   highlightedId={highlightedId}
                   onAreaComplete={(pts) => finishGeometry(pts, "area")}
