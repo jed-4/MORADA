@@ -384,8 +384,11 @@ export default function SelectionDetail() {
   }, [selection]);
 
   useEffect(() => {
-    const subscription = selectionForm.watch(() => {
-      setHasUnsavedChanges(true);
+    // Only a change to a named field is an edit. reset() — which loads the
+    // saved values on open and again after every save — fires this with no
+    // name, and used to flag the page dirty so Save showed straight away.
+    const subscription = selectionForm.watch((_value, { name }) => {
+      if (name) setHasUnsavedChanges(true);
     });
     return () => subscription.unsubscribe();
   }, [selectionForm.watch]);

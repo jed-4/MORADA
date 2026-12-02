@@ -270,7 +270,7 @@ export default function RFIDetail() {
               rfi.status === "draft" ? (
                 <button
                   type="button"
-                  onClick={() => updateStatusMutation.mutate("sent")}
+                  onClick={() => updateStatusMutation.mutate("submitted") /* rfi_status enum has no "sent" */}
                   className={hbtnPrimary}
                   data-testid="button-send-rfi"
                 >
