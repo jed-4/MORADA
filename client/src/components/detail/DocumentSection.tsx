@@ -24,7 +24,8 @@ import { cn } from "@/lib/utils";
  * ── The three states ───────────────────────────────────────────────────────
  *   collapsed + empty    34px · dimmed tick · grey label · optional add link
  *   collapsed + content  34px · full tick · dark label · count and summary
- *   expanded             40px · actions appear · body renders
+ *   expanded             50px · 16px sentence-case heading · band of page
+ *                        colour above · actions appear · body renders
  */
 
 /**
@@ -57,7 +58,8 @@ const ROLE_TINT: Record<SectionRole, string> = {
   meta: "hsl(var(--muted) / 0.60)",
 };
 
-const ROLE_ACCENT: Record<SectionRole, string> = {
+/** Exported for pages that draw a section header by hand (ClientInvoiceDetail). */
+export const ROLE_ACCENT: Record<SectionRole, string> = {
   supplier: "hsl(var(--amber))",
   labour: "hsl(var(--teal))",
   manual: "hsl(var(--sage))",
@@ -155,6 +157,10 @@ export function DocumentSection({
   // the quiet treatment even when its body is still loading.
   const quiet = empty && !isOpen && collapsible;
 
+  // An open section with content gets the heading treatment: larger
+  // sentence-case title and a band above it (index.css, .doc-sec[data-open]).
+  const heading = isOpen && hasBody;
+
   const headerInteractive = collapsible
     ? {
         role: "button" as const,
@@ -171,13 +177,13 @@ export function DocumentSection({
     : {};
 
   return (
-    <section className={cn("min-w-0", className)} data-testid={testId}>
+    <section className={cn("min-w-0 doc-sec", className)} data-open={heading} data-testid={testId}>
       <div
         className={cn(
           "flex items-center gap-2.5 px-3.5",
           !tint && "bg-card",
-          quiet ? "h-[34px]" : "h-10",
-          divider && "border-b border-border/60",
+          quiet ? "h-[34px]" : heading ? "h-[50px]" : "h-10",
+          divider && !heading && "border-b border-border/60",
           collapsible && "cursor-pointer hover-elevate",
         )}
         style={tint ? { background: ROLE_TINT[role] } : undefined}
@@ -186,12 +192,17 @@ export function DocumentSection({
         {/* Role tick. Dimmed rather than hidden on an empty section, so the
             column of ticks still reads as a list. */}
         <span
-          className={cn("w-1 rounded-sm flex-shrink-0", quiet ? "h-3.5 opacity-35" : "h-4")}
+          className={cn("w-1 rounded-sm flex-shrink-0", quiet ? "h-3.5 opacity-35" : heading ? "h-5" : "h-4")}
           style={{ background: ROLE_ACCENT[role] }}
           aria-hidden
         />
 
-        <span className={quiet ? "doc-section-label-empty truncate" : "doc-section-label truncate"}>
+        <span
+          className={cn(
+            "truncate",
+            quiet ? "doc-section-label-empty" : heading ? "doc-section-heading" : "doc-section-label",
+          )}
+        >
           {title}
         </span>
 

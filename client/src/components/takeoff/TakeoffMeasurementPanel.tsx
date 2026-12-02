@@ -26,6 +26,7 @@ import {
   GripVertical,
   BookmarkPlus,
   FolderDown,
+  Scissors,
 } from "lucide-react";
 import {
   DndContext,
@@ -1026,12 +1027,19 @@ function SortableRow({
           const page = mark.pageId ? pageNumberById?.get(mark.pageId) : undefined;
           const picked =
             highlightedShape?.measurementId === m.id && highlightedShape?.index === mark.index;
+          const qtyText = `${Math.round((mark.qty ?? 0) * 100) / 100} ${
+            m.measurementType === "wall" ? "lm" : shownUnit(m)
+          }`;
           const amount =
             m.measurementType === "count"
               ? `${mark.points.length} marker${mark.points.length === 1 ? "" : "s"}`
-              : `${Math.round((mark.qty ?? 0) * 100) / 100} ${
-                  m.measurementType === "wall" ? "lm" : shownUnit(m)
-                }`;
+              : mark.deduct
+                // An opening: what comes off. A wall one says the height it
+                // came off at, since it isn't the wall's.
+                ? `− ${qtyText}${m.measurementType === "wall"
+                    ? ` × ${mark.heightMm ?? heightMm ?? 0} mm`
+                    : ""}`
+                : qtyText;
           return (
             <div
               key={mark.index}
@@ -1040,13 +1048,20 @@ function SortableRow({
               onMouseLeave={() => onHighlightShape?.(null)}
               onClick={(e) => { e.stopPropagation(); onShowShape?.(mark.index); }}
               onPointerDown={(e) => e.stopPropagation()}
-              title={page ? `Mark ${mark.index + 1} on page ${page}` : `Mark ${mark.index + 1}`}
+              title={`${mark.deduct ? "Opening" : "Mark"} ${mark.index + 1}${page ? ` on page ${page}` : ""}`}
               data-testid={`mark-${m.id}-${mark.index}`}
             >
               <span className="text-muted-foreground w-12 flex-shrink-0">
                 {page ? `Page ${page}` : "—"}
               </span>
-              <span className="flex-1 tabular-nums">{amount}</span>
+              <span
+                className={`flex-1 tabular-nums flex items-center gap-1 ${mark.deduct ? "text-destructive" : ""}`}
+                title={mark.deduct ? "Opening — taken off this item's total" : undefined}
+                data-deduct={mark.deduct ? "true" : undefined}
+              >
+                {mark.deduct && <Scissors className="h-3 w-3 flex-shrink-0" aria-label="Deduction" />}
+                {amount}
+              </span>
               {onDeleteShape && (
                 <button
                   type="button"

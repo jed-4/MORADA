@@ -31,7 +31,6 @@ import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { 
-  ArrowLeft, 
   Plus, 
   MoreVertical, 
   Trash2, 
@@ -44,6 +43,9 @@ import type { PurchaseOrderTemplate, CostCode } from "@shared/schema";
 import { DndContext, closestCenter, DragEndEvent, useSensor, useSensors, PointerSensor } from '@dnd-kit/core';
 import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 
 const CASVA_LILAC = 'hsl(var(--primary))';
 
@@ -320,86 +322,100 @@ export default function POTemplateDetail() {
     );
   }
 
+  const btn = "h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0";
+  const btnPrimary = `${btn} bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2`;
+  const btnQuiet = `${btn} bg-card hover-elevate active-elevate-2`;
+
   return (
-    <div className="h-full flex flex-col">
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate("/po-templates")}
-            className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate"
-            data-testid="button-back"
+    <div className="flex h-full flex-col" data-testid="page-po-template-detail">
+      {/* Same frame as the PO page: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="po-template-frame"
+        header={
+          <DocumentHeader
+            onBack={() => navigate("/po-templates")}
+            title={template.name}
+            context="Purchase order template"
+            data-testid="header-po-template"
+            actions={
+              <button
+                type="button"
+                className={btnQuiet}
+                onClick={() => setSettingsDialogOpen(true)}
+                data-testid="button-settings"
+              >
+                <Settings className="h-3 w-3" />
+                <span>Settings</span>
+              </button>
+            }
+            primaryAction={
+              <button
+                type="button"
+                className={btnPrimary}
+                onClick={() => setAddItemDialogOpen(true)}
+                data-testid="button-add-item"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Add Item</span>
+              </button>
+            }
+          />
+        }
+      >
+        <DocumentCard>
+          <DocumentSection
+            title="Items"
+            role="supplier"
+            count={items.length}
+            collapsible={false}
+            divider={false}
+            data-testid="section-items"
           >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <h2 className="text-sm font-semibold line-clamp-1" data-testid="text-template-name">
-            {template.name}
-          </h2>
-          <Badge variant="outline" className="text-xs">
-            {items.length} {items.length === 1 ? 'item' : 'items'}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            className="h-6 w-6 flex items-center justify-center rounded-md border hover-elevate"
-            onClick={() => setSettingsDialogOpen(true)}
-            data-testid="button-settings"
-          >
-            <Settings className="h-3 w-3" />
-          </button>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setAddItemDialogOpen(true)}
-            data-testid="button-add-item"
-          >
-            <Plus className="h-3 w-3" />
-            <span>Add Item</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-4">
-        {items.length === 0 ? (
-          <div className="text-center py-12">
-            <ShoppingCart className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-            <h3 className="text-sm font-medium mb-2">No items yet</h3>
-            <p className="text-xs text-muted-foreground mb-4">
-              Add purchase order line items to this template
-            </p>
-            <button
-              className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 mx-auto"
-              onClick={() => setAddItemDialogOpen(true)}
-              data-testid="button-add-first-item"
-            >
-              <Plus className="h-3 w-3" />
-              Add Item
-            </button>
-          </div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext
-              items={items.map(item => item.id)}
-              strategy={verticalListSortingStrategy}
-            >
-              <div className="space-y-2">
-                {items.sort((a, b) => a.sortOrder - b.sortOrder).map(item => (
-                  <SortableItem
-                    key={item.id}
-                    item={item}
-                    costCodes={costCodes}
-                    onEdit={handleEditItem}
-                    onDelete={handleDeleteItem}
-                  />
-                ))}
-              </div>
-            </SortableContext>
-          </DndContext>
-        )}
-      </div>
+            <div className="px-3.5 py-3">
+              {items.length === 0 ? (
+                <div className="text-center py-12">
+                  <ShoppingCart className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+                  <h3 className="text-sm font-medium mb-2">No items yet</h3>
+                  <p className="text-xs text-muted-foreground mb-4">
+                    Add purchase order line items to this template
+                  </p>
+                  <button
+                    className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 mx-auto"
+                    onClick={() => setAddItemDialogOpen(true)}
+                    data-testid="button-add-first-item"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add Item
+                  </button>
+                </div>
+              ) : (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleDragEnd}
+                >
+                  <SortableContext
+                    items={items.map(item => item.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div className="space-y-2">
+                      {items.sort((a, b) => a.sortOrder - b.sortOrder).map(item => (
+                        <SortableItem
+                          key={item.id}
+                          item={item}
+                          costCodes={costCodes}
+                          onEdit={handleEditItem}
+                          onDelete={handleDeleteItem}
+                        />
+                      ))}
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              )}
+            </div>
+          </DocumentSection>
+        </DocumentCard>
+      </DetailFrame>
 
       <Dialog open={addItemDialogOpen} onOpenChange={setAddItemDialogOpen}>
         <DialogContent data-testid="dialog-add-item">

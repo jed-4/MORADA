@@ -33,6 +33,7 @@ import {
   formatMoneyCents,
   isRestricted,
   BudgetCell,
+  ProcurementPill,
   RestrictedNotice,
   RestrictedPill,
   SelectionStatusPill,
@@ -112,7 +113,7 @@ export function SelectionDrawer({
   const derived = getDerivedStatus(selection);
   const restricted = isRestricted(selection);
   const chosen = getSelectedOption(selection);
-  const isLockedForChange = ["draft", "approved", "ordered", "received"].includes(derived) || !!selection.changeRequestedAt;
+  const isLockedForChange = ["draft", "approved"].includes(derived) || !!selection.changeRequestedAt;
   // Stable order — the API's option order can shift after updates
   const sortedOptions = [...(selection.options ?? [])].sort(
     (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name),
@@ -151,7 +152,7 @@ export function SelectionDrawer({
             <div className="min-w-0">
               <SheetTitle className="text-[15px] leading-snug truncate">{selection.name}</SheetTitle>
               <div className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-                {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={derived} />}
+                {restricted ? <RestrictedPill /> : <><SelectionStatusPill derived={derived} /><ProcurementPill selection={selection} /></>}
                 {[selection.category, selection.room].filter(Boolean).join(" · ")}
               </div>
             </div>

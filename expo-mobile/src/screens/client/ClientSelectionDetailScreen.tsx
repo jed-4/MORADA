@@ -22,7 +22,7 @@ import { haptic } from '../../lib/haptics';
 import { timeAgo } from '../../lib/format';
 import { useTheme, fontSize, fontWeight, radius } from '../../theme';
 import { firstImage, formatMoney, type SelectionOption } from '../../lib/selections';
-import { PORTAL_KEYS, canClientAskForChange, canClientChoose, formatDay, selectionStatus } from '../../lib/clientPortal';
+import { PORTAL_KEYS, canClientAskForChange, canClientChoose, formatDay, selectionStatus, splitOtherOptions } from '../../lib/clientPortal';
 import CroppedImage from '../../components/selections/CroppedImage';
 import { PressableScale } from '../../components/ui/PressableScale';
 import { readableFrame } from '../../components/ui/ReadableColumn';
@@ -70,6 +70,7 @@ export default function ClientSelectionDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [missing, setMissing] = useState(false);
+  const [othersChoice, setOthersChoice] = useState<{ confirmed: boolean; show: boolean } | null>(null);
   const [openOptionId, setOpenOptionId] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -113,6 +114,8 @@ export default function ClientSelectionDetailScreen() {
   const confirmed = options.find((o) => o.approvedAt);
   const builderPick = options.find((o) => o.builderApproved);
   const chosen = confirmed ?? options.find((o) => o.isSelectedByClient);
+  // A choice made before it's confirmed doesn't outlive that, as on the web.
+  const others = splitOtherOptions(options, chosen?.id, othersChoice?.confirmed === !!confirmed ? othersChoice.show : null);
   const showMoney = options.some((o) => o.totalCost != null);
   const allowanceCents = showMoney ? selection?.allowance ?? null : null;
   const canChoose = canChoosePerm && !!merged && canClientChoose(merged);
@@ -283,18 +286,29 @@ export default function ClientSelectionDetailScreen() {
           <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
             OPTIONS{options.length ? ` · ${options.length}` : ''}
           </Text>
+          {others.otherCount > 0 && (
+            <Pressable
+              onPress={() => { haptic.select(); setOthersChoice({ confirmed: !!confirmed, show: !others.show }); }}
+              hitSlop={8}
+              accessibilityState={{ expanded: others.show }}
+            >
+              <Text style={{ color: theme.primary, fontSize: fontSize.sm, fontWeight: fontWeight.semibold }}>
+                {others.show ? 'Hide' : 'Show'} {others.otherCount} other option{others.otherCount === 1 ? '' : 's'}
+              </Text>
+            </Pressable>
+          )}
           {options.length === 0 ? (
             <ClientCard>
               <Text style={{ color: theme.textSecondary, fontSize: fontSize.sm }}>Your builder hasn't added options to choose from yet.</Text>
             </ClientCard>
           ) : (
             <View style={styles.stack}>
-              {options.map((option) => {
+              {others.visible.map((option) => {
                 const image = firstImage(option);
                 const isChosen = chosen?.id === option.id;
                 return (
                   <PressableScale key={option.id} onPress={() => { haptic.select(); setOpenOptionId(option.id); }}>
-                    <ClientCard style={[styles.option, isChosen && { borderColor: theme.primary, borderWidth: 1.5 }]}>
+                    <ClientCard style={[styles.option, isChosen && { borderColor: theme.primary, borderWidth: 1.5 }, !!chosen && !isChosen && { opacity: 0.55 }]}>
                       <View style={[styles.optionThumb, isWide && styles.optionThumbWide, { backgroundColor: theme.subtle }]}>
                         {image ? (
                           <CroppedImage filePath={image.filePath} x={image.thumbnailX} y={image.thumbnailY} zoom={image.thumbnailZoom} style={StyleSheet.absoluteFill} />

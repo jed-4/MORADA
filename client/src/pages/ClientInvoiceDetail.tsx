@@ -1,3 +1,8 @@
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { ROLE_ACCENT, type SectionRole } from "@/components/detail/DocumentSection";
+import { StatusBadge } from "@/components/StatusBadge";
+import { effectiveInvoiceStatus } from "@/lib/invoiceStatus";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invoices/InvoiceDocumentView";
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
@@ -131,6 +136,10 @@ import {
   remainingClaimPercent as remainingLineClaimPercent,
   isFullyClaimedElsewhere,
 } from "@shared/invoiceClaims";
+
+const INVOICE_STATUS_LABEL: Record<string, string> = {
+  draft: "Draft", approved: "Approved", sent: "Sent", partial: "Partial", paid: "Paid", overdue: "Overdue",
+};
 
 const GST_RATE = 0.1;
 
@@ -2400,10 +2409,28 @@ function ClientInvoiceDetailInner() {
   // Section header bar shared by every sub-section: accent dot, label, and a
   // right-hand slot for the section total, its action, or a collapse chevron.
   // One bar so the sections can't drift apart the way the grids had.
+  // Same vocabulary as DocumentSection on the other detail pages: a role
+  // tick, a 16px heading for a card's title, and the 11px label for a
+  // sub-section inside it. This page keeps two levels (card → sub-sections)
+  // because the invoice really is grouped that way.
+  const sectionTick = (role: SectionRole, big = false) => (
+    <span
+      className={cn("w-1 rounded-sm flex-shrink-0", big ? "h-5" : "h-4")}
+      style={{ background: ROLE_ACCENT[role] }}
+      aria-hidden
+    />
+  );
+  const subLabel = (label: string, role: SectionRole) => (
+    <span className="flex items-center gap-2.5 min-w-0">
+      {sectionTick(role)}
+      <span className="doc-section-label truncate">{label}</span>
+    </span>
+  );
   const sectionHeader = (opts: {
     label: string;
     /** "card" titles a whole card; "section" titles a band inside one. */
     variant?: "card" | "section";
+    role?: SectionRole;
     right?: ReactNode;
     icon?: ReactNode;
     onToggle?: () => void;
@@ -2412,22 +2439,16 @@ function ClientInvoiceDetailInner() {
   }) => (
     <div
       className={cn(
-        "flex items-center justify-between px-3 gap-2 border-b border-border/50",
-        opts.variant === "card" ? "h-9 bg-card" : "h-8 bg-muted/40",
-        opts.onToggle && "cursor-pointer",
+        "flex items-center justify-between px-3.5 gap-2 bg-card",
+        opts.variant === "card" ? "h-[50px]" : "h-10 border-b border-border/60",
+        opts.onToggle && "cursor-pointer hover-elevate",
       )}
       onClick={opts.onToggle}
       data-testid={opts.testId}
     >
-      <div className="flex items-center gap-2 min-w-0">
-        <span
-          className={cn(
-            "truncate",
-            opts.variant === "card"
-              ? "text-xs font-semibold text-foreground uppercase tracking-wide"
-              : "text-xs font-medium text-muted-foreground",
-          )}
-        >
+      <div className="flex items-center gap-2.5 min-w-0">
+        {sectionTick(opts.role ?? "meta", opts.variant === "card")}
+        <span className={cn("truncate", opts.variant === "card" ? "doc-section-heading" : "doc-section-label")}>
           {opts.label}
         </span>
         {opts.icon}
@@ -2501,45 +2522,176 @@ function ClientInvoiceDetailInner() {
     <div className="flex flex-col h-full" data-testid="page-client-invoice-detail">
       <Form {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col h-full">
-          {/* Unified header card */}
-          <div className="mx-3 mt-3 rounded-lg border border-border bg-card flex-shrink-0 overflow-hidden">
+          {/* Shared detail frame: header and cards share one 1280px column. */}
+          <DetailFrame
+            data-testid="client-invoice-frame"
+            header={
+              <DocumentHeader
+                onBack={handleCancel}
+                title={isEditMode ? form.watch("invoiceNumber") || "Invoice" : "New invoice"}
+                status={isEditMode && invoice?.status ? (
+                  <StatusBadge
+                    status={effectiveInvoiceStatus(invoice as any)}
+                    label={INVOICE_STATUS_LABEL[effectiveInvoiceStatus(invoice as any)]}
+                  />
+                ) : undefined}
+                context={[form.watch("name"), currentProject?.name].filter(Boolean).join(" · ") || null}
+                strip={[
+                  { label: "Total", value: formatCurrency(total) },
+                  { label: "Paid", value: formatCurrency(paid), className: paid ? "text-sage" : "text-muted-foreground/60" },
+                  ...(form.watch("dueDate") ? [{ label: "Due date", value: format(form.watch("dueDate") as Date, "d MMM yyyy") }] : []),
+                ]}
+                headline={{
+                  label: "Amount due",
+                  value: formatCurrency(due),
+                  className: due <= 0 ? "text-sage" : undefined,
+                }}
+                data-testid="header-client-invoice"
+                actions={
+                  <>
+                {/* Share with the client — what puts this claim into their
+                    payment schedule before it is sent. The figure freezes on
+                    the press; editing afterwards never moves it, which is the
+                    whole point. Gated on Send, like issuing: telling a client a
+                    number is the same kind of commitment. */}
+                {isEditMode && invoice && !isClaimIssued(invoice as any) && canSendInvoices && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => shareWithClientMutation.mutate(!isClaimShared(invoice as any))}
+                        disabled={shareWithClientMutation.isPending}
+                        className={cn(
+                          "h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1",
+                          isClaimShared(invoice as any)
+                            ? "text-status-info border-status-info/30"
+                            : "text-muted-foreground",
+                        )}
+                        data-testid="button-share-with-client"
+                      >
+                        {shareWithClientMutation.isPending ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : isClaimShared(invoice as any) ? (
+                          <Eye className="w-3 h-3" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
+                        <span>{isClaimShared(invoice as any) ? "Shared" : "Share with client"}</span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {isClaimShared(invoice as any)
+                        ? `The client sees ${formatCurrency(((invoice as any).clientSharedAmountCents ?? 0) / 100)} in their payment schedule. Editing this claim won't change what they see.`
+                        : "Put this claim in the client's payment schedule, at today's amount."}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
 
-            {/* Row 1 — Title & Actions */}
-            <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2"
-                  data-testid="button-back"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 text-muted-foreground" />
-                </button>
-                <h2 className="text-sm font-semibold" data-testid="text-page-title">
-                  {isViewOnly ? "Invoice" : isEditMode ? "Edit Invoice" : "Create Invoice"}
-                </h2>
-              </div>
+                {isEditMode && invoice?.status === "draft" && canSendInvoices && !awaitingApproval && (
+                  <button
+                    type="button"
+                    onClick={() => sendInvoiceMutation.mutate()}
+                    disabled={sendInvoiceMutation.isPending}
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1"
+                    data-testid="button-send-invoice"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>Send Invoice</span>
+                  </button>
+                )}
 
-              <div className="flex items-center gap-1.5">
-                {/* Email stays inline — for an invoice, sending it is a primary
-                    act, not an occasional one. Preview/PDF/sync/duplicate/delete
-                    move into the overflow menu, matching PurchaseOrderDetail. */}
                 {isEditMode && !awaitingApproval && (
                   <button
                     type="button"
                     onClick={handleOpenInvoiceSendModal}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1"
                     data-testid="button-email-invoice"
                   >
                     <Mail className="w-3 h-3" />
                     <span>Email</span>
                   </button>
                 )}
+                {/* Xero Sync toggle — shown in both create and edit mode; disabled when Xero not connected */}
+                <Tooltip>
+                    <TooltipTrigger asChild>
+                      <div className={cn(
+                        "relative flex items-center gap-1.5 px-2 h-7 border rounded-md text-xs",
+                        xeroStatus?.connected
+                          ? "text-status-info border-status-info/30"
+                          : "text-muted-foreground border-border opacity-60 cursor-not-allowed"
+                      )}>
+                        <Switch
+                          id="sendToXero"
+                          checked={sendToXero}
+                          onCheckedChange={xeroStatus?.connected ? setSendToXero : undefined}
+                          disabled={!xeroStatus?.connected}
+                          className="scale-75 data-[state=checked]:bg-status-info"
+                          data-testid="toggle-send-to-xero"
+                        />
+                        <label htmlFor="sendToXero" className={cn("select-none whitespace-nowrap flex items-center gap-1", xeroStatus?.connected ? "cursor-pointer" : "cursor-not-allowed")}>
+                          <SiXero className="w-3 h-3" />
+                          Sync to Xero
+                        </label>
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {!xeroStatus?.connected
+                        ? "Connect Xero in Settings to enable automatic sync"
+                        : sendToXero
+                        ? "Invoice will auto-sync to Xero on save"
+                        : "Enable to auto-push this invoice to Xero on save"}
+                    </TooltipContent>
+                  </Tooltip>
+
+                {/* Synced badge with Xero invoice number */}
+                {isEditMode && invoice?.xeroInvoiceId && (
+                  <span className="text-data text-status-success flex items-center gap-1 px-2 h-7 border border-sage/40 rounded-md bg-sage-light" data-testid="badge-synced-to-xero">
+                    <SiXero className="w-3 h-3" />
+                    {invoice.xeroInvoiceNumber ? `#${invoice.xeroInvoiceNumber}` : "Synced"}
+                  </span>
+                )}
+
+                {/* Approve — distinct from saving. Saving records what the
+                    invoice says; approving authorises it in Xero, which makes it
+                    a live receivable and locks the contract price it claims
+                    against. Shown until the invoice has been approved. */}
+                {isEditMode && xeroStatus?.connected && !invoice?.xeroInvoiceId && (
+                  <button
+                    type="button"
+                    onClick={handlePushToXero}
+                    disabled={xeroPushing}
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1"
+                    data-testid="button-approve-invoice"
+                  >
+                    {xeroPushing ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                    <span>Approve</span>
+                  </button>
+                )}
+
+                {/* Approved but not yet sent — the two are separate in Xero
+                    (AUTHORISED vs SentToContact) and now separate here too. */}
+                {isEditMode && invoice?.status === "approved" && (
+                  <span
+                    className="text-data text-status-info flex items-center gap-1 px-2 h-7 border border-status-info/30 rounded-md"
+                    data-testid="badge-approved"
+                  >
+                    <Check className="w-3 h-3" />
+                    Approved
+                  </span>
+                )}
+                  </>
+                }
+                primaryAction={
+                  <>
                 {isViewOnly && (invoice?.paidAmount ?? 0) > 0 ? (
                   // Paid or part-paid: locked, as in Xero. The server refuses a
                   // save that moves the total, number or date (INVOICE_HAS_PAYMENTS).
                   <span
-                    className="h-6 px-2 text-xs border rounded-md text-muted-foreground flex items-center gap-1"
+                    className="h-7 px-2.5 text-xs border rounded-md text-muted-foreground flex items-center gap-1"
                     title="A payment is recorded on this invoice. Remove the payment to edit it."
                     data-testid="text-invoice-paid-locked"
                   >
@@ -2556,7 +2708,7 @@ function ClientInvoiceDetailInner() {
                       e.preventDefault();
                       setEditUnlocked(true);
                     }}
-                    className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
                     data-testid="button-edit-invoice"
                   >
                     <Pencil className="w-3 h-3" />
@@ -2567,7 +2719,7 @@ function ClientInvoiceDetailInner() {
                   key="save"
                   type="submit"
                   disabled={createMutation.isPending || updateMutation.isPending}
-                  className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
+                  className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
                   data-testid="button-save-invoice"
                 >
                   {(createMutation.isPending || updateMutation.isPending) ? (
@@ -2584,7 +2736,7 @@ function ClientInvoiceDetailInner() {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
+                        className="h-7 w-7 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
                         data-testid="button-invoice-actions"
                       >
                         <MoreVertical className="w-3.5 h-3.5" />
@@ -2637,185 +2789,11 @@ function ClientInvoiceDetailInner() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
-              </div>
-            </div>
-
-            {/* Row 2 — Lilac summary strip */}
-            <div className="bg-primary/10 flex items-center justify-between px-4 py-2 gap-6">
-              <div className="flex items-center gap-5 text-xs">
-                <div className="flex items-center gap-1.5" data-testid="header-summary-total">
-                  <span className="text-muted-foreground">Total</span>
-                  <span className="font-semibold">{formatCurrency(total)}</span>
-                </div>
-                <div className="w-px h-3.5 bg-primary/40" />
-                <div className="flex items-center gap-1.5" data-testid="header-summary-paid">
-                  <span className="text-muted-foreground">Paid</span>
-                  <span className="font-semibold text-sage">{formatCurrency(paid)}</span>
-                </div>
-                <div className="w-px h-3.5 bg-primary/40" />
-                <div className="flex items-center gap-1.5" data-testid="header-summary-due">
-                  <span className="text-muted-foreground">Due</span>
-                  <span className={cn(
-                    "font-semibold",
-                    due <= 0
-                      ? "text-sage"
-                      : paid > 0
-                      ? "text-amber"
-                      : "text-coral"
-                  )}>{formatCurrency(due)}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {/* Share with the client — what puts this claim into their
-                    payment schedule before it is sent. The figure freezes on
-                    the press; editing afterwards never moves it, which is the
-                    whole point. Gated on Send, like issuing: telling a client a
-                    number is the same kind of commitment. */}
-                {isEditMode && invoice && !isClaimIssued(invoice as any) && canSendInvoices && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => shareWithClientMutation.mutate(!isClaimShared(invoice as any))}
-                        disabled={shareWithClientMutation.isPending}
-                        className={cn(
-                          "h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1",
-                          isClaimShared(invoice as any)
-                            ? "text-status-info border-status-info/30"
-                            : "text-muted-foreground",
-                        )}
-                        data-testid="button-share-with-client"
-                      >
-                        {shareWithClientMutation.isPending ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : isClaimShared(invoice as any) ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3" />
-                        )}
-                        <span>{isClaimShared(invoice as any) ? "Shared" : "Share with client"}</span>
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {isClaimShared(invoice as any)
-                        ? `The client sees ${formatCurrency(((invoice as any).clientSharedAmountCents ?? 0) / 100)} in their payment schedule. Editing this claim won't change what they see.`
-                        : "Put this claim in the client's payment schedule, at today's amount."}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-
-                {isEditMode && invoice?.status === "draft" && canSendInvoices && !awaitingApproval && (
-                  <button
-                    type="button"
-                    onClick={() => sendInvoiceMutation.mutate()}
-                    disabled={sendInvoiceMutation.isPending}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                    data-testid="button-send-invoice"
-                  >
-                    <Send className="w-3 h-3" />
-                    <span>Send Invoice</span>
-                  </button>
-                )}
-
-                {/* Xero Sync toggle — shown in both create and edit mode; disabled when Xero not connected */}
-                <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div className={cn(
-                        "relative flex items-center gap-1.5 px-2 h-6 border rounded-md text-xs",
-                        xeroStatus?.connected
-                          ? "text-status-info border-status-info/30"
-                          : "text-muted-foreground border-border opacity-60 cursor-not-allowed"
-                      )}>
-                        <Switch
-                          id="sendToXero"
-                          checked={sendToXero}
-                          onCheckedChange={xeroStatus?.connected ? setSendToXero : undefined}
-                          disabled={!xeroStatus?.connected}
-                          className="scale-75 data-[state=checked]:bg-status-info"
-                          data-testid="toggle-send-to-xero"
-                        />
-                        <label htmlFor="sendToXero" className={cn("select-none whitespace-nowrap flex items-center gap-1", xeroStatus?.connected ? "cursor-pointer" : "cursor-not-allowed")}>
-                          <SiXero className="w-3 h-3" />
-                          Sync to Xero
-                        </label>
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {!xeroStatus?.connected
-                        ? "Connect Xero in Settings to enable automatic sync"
-                        : sendToXero
-                        ? "Invoice will auto-sync to Xero on save"
-                        : "Enable to auto-push this invoice to Xero on save"}
-                    </TooltipContent>
-                  </Tooltip>
-
-                {/* Synced badge with Xero invoice number */}
-                {isEditMode && invoice?.xeroInvoiceId && (
-                  <span className="text-data text-status-success flex items-center gap-1 px-1.5 h-6 border border-sage/40 rounded-md bg-sage-light" data-testid="badge-synced-to-xero">
-                    <SiXero className="w-3 h-3" />
-                    {invoice.xeroInvoiceNumber ? `#${invoice.xeroInvoiceNumber}` : "Synced"}
-                  </span>
-                )}
-
-                {/* Sync from Xero button — shown when xeroInvoiceId is set */}
-                {isEditMode && invoice?.xeroInvoiceId && xeroStatus?.connected && (
-                  <button
-                    type="button"
-                    onClick={() => pullFromXeroMutation.mutate()}
-                    disabled={pullFromXeroMutation.isPending}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 text-muted-foreground"
-                    data-testid="button-sync-from-xero"
-                  >
-                    {pullFromXeroMutation.isPending ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3 h-3" />
-                    )}
-                    <span>Sync from Xero</span>
-                  </button>
-                )}
-
-                {/* Approve — distinct from saving. Saving records what the
-                    invoice says; approving authorises it in Xero, which makes it
-                    a live receivable and locks the contract price it claims
-                    against. Shown until the invoice has been approved. */}
-                {isEditMode && xeroStatus?.connected && !invoice?.xeroInvoiceId && (
-                  <button
-                    type="button"
-                    onClick={handlePushToXero}
-                    disabled={xeroPushing}
-                    className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1"
-                    data-testid="button-approve-invoice"
-                  >
-                    {xeroPushing ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Check className="w-3 h-3" />
-                    )}
-                    <span>Approve</span>
-                  </button>
-                )}
-
-                {/* Approved but not yet sent — the two are separate in Xero
-                    (AUTHORISED vs SentToContact) and now separate here too. */}
-                {isEditMode && invoice?.status === "approved" && (
-                  <span
-                    className="text-data text-status-info flex items-center gap-1 px-1.5 h-6 border border-status-info/30 rounded-md"
-                    data-testid="badge-approved"
-                  >
-                    <Check className="w-3 h-3" />
-                    Approved
-                  </span>
-                )}
-              </div>
-            </div>
-
-          </div>{/* end unified header card */}
-
-          {/* Main Content */}
-          <div className="flex-1 overflow-auto">
-            <div className="max-w-4xl mx-auto px-3 py-3 space-y-3">
+                  </>
+                }
+              />
+            }
+          >
 
                 {/* The claim has moved away from what the client was told.
                     Deliberately a builder-only banner: the client is NOT shown
@@ -2896,10 +2874,10 @@ function ClientInvoiceDetailInner() {
                 ) : (
                 <fieldset className="contents" data-testid="fieldset-invoice-content">
                 {/* Card 1 — Invoice Info */}
-                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                <div className="rounded-[10px] border border-border bg-card overflow-hidden">
 
                   {/* Section header */}
-                  {sectionHeader({ label: "Invoice Info", variant: "card" })}
+                  {sectionHeader({ label: "Invoice info", variant: "card", role: "manual" })}
 
                   {/* Invoice Name + Number + Dates, with the recipient alongside —
                       an invoice header is "who" and "which invoice" read together,
@@ -3216,11 +3194,11 @@ function ClientInvoiceDetailInner() {
                   {/* Introduction — closes out the invoice header, collapsed by default */}
                   <div className="border-t border-border/50">
                     <div
-                      className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                      className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                       onClick={() => setIntroCollapsed((v) => !v)}
                     >
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium">Introduction</span>
+                        {subLabel("Introduction", "client")}
                       </div>
                       {introCollapsed ? (
                         <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -3256,10 +3234,11 @@ function ClientInvoiceDetailInner() {
 
 
                 {/* Card 2 — Financials */}
-                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                <div className="rounded-[10px] border border-border bg-card overflow-hidden">
                   {sectionHeader({
                     label: "Financials",
                     variant: "card",
+                    role: "client",
                     // The one thing the removed Xero panel did that a row can't:
                     // set a field down every line at once. Tucked behind a
                     // popover so it costs a single icon when unused.
@@ -3336,9 +3315,9 @@ function ClientInvoiceDetailInner() {
                   <>
                     {/* Contract Price sub-section */}
                     <div data-testid="section-contract-price">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Contract Price</span>
+                          {subLabel("Contract price", "client")}
                           {!!getEffectiveContractPrice() && (
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -3601,6 +3580,7 @@ function ClientInvoiceDetailInner() {
                     <div className="border-t border-border/50" data-testid="section-variations">
                       {sectionHeader({
                         label: "Variations",
+                        role: "client",
                         right: (
                           <>
                             {selectedVariationIds.length > 0 && (
@@ -3685,6 +3665,7 @@ function ClientInvoiceDetailInner() {
                     <div className="border-t border-border/50" data-testid="section-allowances">
                       {sectionHeader({
                         label: "Allowances",
+                        role: "manual",
                         right: (
                           <>
                             {selectedAllowanceIds.length > 0 && (
@@ -3767,9 +3748,9 @@ function ClientInvoiceDetailInner() {
                   <>
                     {/* Labour sub-section */}
                     <div className="border-t border-border/50" data-testid="section-labour">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Labour</span>
+                          {subLabel("Labour", "labour")}
                           {selectedTimesheetIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateLabourTotal() / 100)}
@@ -3974,9 +3955,9 @@ function ClientInvoiceDetailInner() {
 
                     {/* Bills sub-section */}
                     <div className="border-t border-border/50" data-testid="section-bills">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Bills</span>
+                          {subLabel("Bills", "supplier")}
                           {selectedBillIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateBillsTotal() / 100)}
@@ -4030,9 +4011,9 @@ function ClientInvoiceDetailInner() {
 
                     {/* Selections sub-section */}
                     <div className="border-t border-border/50" data-testid="section-selections">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Selections</span>
+                          {subLabel("Selections", "client")}
                           {selectedSelectionOptionIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateSelectionsTotal() / 100)}
@@ -4090,9 +4071,9 @@ function ClientInvoiceDetailInner() {
 
                 {/* Custom Lines sub-section */}
                 <div className="border-t border-border/50" data-testid="section-custom-lines">
-                  <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                  <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Custom Lines</span>
+                      {subLabel("Custom lines", "manual")}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Popover open={customLineColPickerOpen} onOpenChange={setCustomLineColPickerOpen}>
@@ -4461,9 +4442,11 @@ function ClientInvoiceDetailInner() {
                 {/* Payments — money, so it sits with the financials, not adrift
                    at the bottom of the page. */}
                 {isEditMode && (
-                  <div className="rounded-lg border border-border bg-card overflow-hidden" data-testid="section-payments-history">
+                  <div className="rounded-[10px] border border-border bg-card overflow-hidden" data-testid="section-payments-history">
                     {sectionHeader({
                       label: `Payments (${payments.length})`,
+                      variant: "card",
+                      role: "meta",
                       right: (
                         <button
                           type="button"
@@ -4533,16 +4516,16 @@ function ClientInvoiceDetailInner() {
 
               {/* ── Act 3: Presentation — everything that shapes how the invoice
                    reads to the client. All collapsible, all closed by default. ── */}
-              <div className="rounded-lg border border-border bg-card overflow-hidden">
+              <div className="rounded-[10px] border border-border bg-card overflow-hidden">
                 <fieldset disabled={isViewOnly} className="contents" data-testid="fieldset-invoice-presentation">
                 {/* Closing Text sub-section */}
                 <div>
                   <div
-                    className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                    className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                     onClick={() => setClosingCollapsed((v) => !v)}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Closing Text</span>
+                      {subLabel("Closing text", "client")}
                     </div>
                     {closingCollapsed ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -4577,11 +4560,11 @@ function ClientInvoiceDetailInner() {
                 {/* Terms & Conditions sub-section */}
                 <div className="border-t border-border/50">
                   <div
-                    className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                    className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                     onClick={() => setTermsCollapsed((v) => !v)}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Terms &amp; Conditions</span>
+                      {subLabel("Terms & conditions", "client")}
                     </div>
                     {termsCollapsed ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -4667,10 +4650,7 @@ function ClientInvoiceDetailInner() {
                   )}
                 </div>
               </div>{/* end Act 3: Presentation */}
-
-
-            </div>
-          </div>
+          </DetailFrame>
 
           {/* Footer for sent/partial */}
           {isEditMode && (invoice?.status === "sent" || invoice?.status === "partial") && (

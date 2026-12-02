@@ -18,6 +18,7 @@ import { pdf } from "@react-pdf/renderer";
 import { computeVariationTotals } from "@shared/variationTotals";
 import { formatCents, dollarsToCents, centsToDollars, exGstFromInc, toNumber } from "@shared/money";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { MoneySummary, type MoneyRow } from "@/components/detail/MoneySummary";
 import { AddLineRow } from "@/components/detail/AddLineRow";
@@ -1870,7 +1871,11 @@ export default function VariationDetail() {
     <div className="flex h-full flex-col" data-testid="page-variation-detail">
 
       {/* ── Header ── */}
-      <div className="mx-3 mt-3 flex-shrink-0 space-y-2">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="variation-frame"
+        header={
+          <>
         <DocumentHeader
           onBack={handleCancel}
           title={isEditMode ? form.watch("variationNumber") : "New Variation"}
@@ -2109,11 +2114,9 @@ export default function VariationDetail() {
             </span>
           </div>
         )}
-
-      </div>
-
-      <div className="flex-1 overflow-auto">
-        <div className="max-w-6xl mx-auto px-3 py-3">
+          </>
+        }
+      >
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)}>
             {/* fieldset[disabled] is what makes the approved lock airtight in
@@ -3076,8 +3079,7 @@ export default function VariationDetail() {
             </fieldset>
               </form>
             </Form>
-        </div>
-      </div>
+      </DetailFrame>
 
       <ImportBillsDialog
         open={billsModalOpen}
