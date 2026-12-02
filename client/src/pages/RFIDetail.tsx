@@ -2,7 +2,6 @@ import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { PriorityBadge } from "@/components/PriorityBadge";
 import { Input } from "@/components/ui/input";
@@ -17,13 +16,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { 
-  ArrowLeft,
-  HelpCircle,
+import {
   Download,
   Send,
   Calendar as CalendarIcon,
-  Users,
   Save,
   Loader2,
   Paperclip,
@@ -31,7 +27,6 @@ import {
   CheckCircle2,
   AlertCircle,
   MessageSquare,
-  Building2,
 } from "lucide-react";
 import type { Rfi, Project, Contact } from "@shared/schema";
 import { format, isPast } from "date-fns";
@@ -39,6 +34,9 @@ import { useRfiStatusOptions } from "@/hooks/useRfiStatusOptions";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 
 export default function RFIDetail() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
@@ -209,83 +207,145 @@ export default function RFIDetail() {
   // RFI scale is low/normal/high/urgent — "normal" maps to the shared "medium" colour.
   const rfiPriority = rfi.priority || "normal";
 
+  const hbtn = "h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0";
+  const hbtnPrimary = `${hbtn} bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2`;
+  const hbtnQuiet = `${hbtn} bg-card hover-elevate active-elevate-2`;
+  const attachmentCount = rfi.attachmentUrls?.length || 0;
+
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="border-b bg-background px-4 py-3 flex-shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <Button variant="ghost" size="sm" onClick={handleGoBack} className="gap-2" data-testid="button-back">
-              <ArrowLeft className="h-4 w-4" />
-              Back
-            </Button>
-            <div className="flex items-center gap-2">
-              <HelpCircle className="w-5 h-5 text-muted-foreground" />
-              <span className="text-sm text-muted-foreground">RFI #{rfi.rfiNumber}</span>
+    <div className="flex h-full flex-col" data-testid="page-rfi-detail">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="rfi-frame"
+        header={
+          <DocumentHeader
+            onBack={handleGoBack}
+            title={rfi.rfiNumber}
+            status={
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <Badge style={{ backgroundColor: statusInfo.color, color: "#fff" }}>
+                  {statusInfo.name}
+                </Badge>
+                <PriorityBadge
+                  priority={rfiPriority === "normal" ? "medium" : rfiPriority}
+                  label={rfiPriority.charAt(0).toUpperCase() + rfiPriority.slice(1)}
+                />
+              </div>
+            }
+            context={project?.name ?? null}
+            data-testid="header-rfi"
+            actions={
+              <>
+                {hasChanges && (
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={updateRfiMutation.isPending}
+                    className={hbtnQuiet}
+                    data-testid="button-save"
+                  >
+                    {updateRfiMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                    <span>{updateRfiMutation.isPending ? "Saving..." : "Save"}</span>
+                  </button>
+                )}
+                <button type="button" className={hbtnQuiet} data-testid="button-download-pdf">
+                  <Download className="w-3 h-3" />
+                  <span>PDF</span>
+                </button>
+                <Select value={rfi.status} onValueChange={(value) => updateStatusMutation.mutate(value)}>
+                  <SelectTrigger className="w-[140px] h-7 text-xs" data-testid="select-status">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {statusOptions.map((status) => (
+                      <SelectItem key={status.key} value={status.key}>
+                        {status.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            }
+            primaryAction={
+              rfi.status === "draft" ? (
+                <button
+                  type="button"
+                  onClick={() => updateStatusMutation.mutate("sent")}
+                  className={hbtnPrimary}
+                  data-testid="button-send-rfi"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>Send RFI</span>
+                </button>
+              ) : undefined
+            }
+          />
+        }
+      >
+        {/* ── The request ── */}
+        <DocumentCard>
+          <DocumentSection title="Details" role="manual" collapsible={false} data-testid="section-rfi-details">
+            <div className="px-3.5 pb-3.5 pt-3 space-y-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">Subject</Label>
+                <Input
+                  value={formData.subject}
+                  onChange={(e) => handleFieldChange("subject", e.target.value)}
+                  placeholder="RFI subject line..."
+                  className="text-base font-medium"
+                  data-testid="input-subject"
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs text-muted-foreground">Due Date</Label>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        variant="outline"
+                        className={cn(
+                          "w-full justify-start text-left font-normal h-8 text-xs",
+                          !formData.dueDate && "text-muted-foreground",
+                          isOverdue && "border-destructive text-destructive"
+                        )}
+                      >
+                        <CalendarIcon className="mr-2 h-3 w-3" />
+                        {formData.dueDate ? format(formData.dueDate, "MMM d, yyyy") : "Set due date"}
+                        {isOverdue && <AlertCircle className="ml-auto h-3 w-3" />}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="start">
+                      <Calendar
+                        mode="single"
+                        selected={formData.dueDate || undefined}
+                        onSelect={(date) => handleFieldChange("dueDate", date)}
+                        initialFocus
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs text-muted-foreground">Priority</Label>
+                  <Select value={formData.priority} onValueChange={(v) => handleFieldChange("priority", v)}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="low">Low</SelectItem>
+                      <SelectItem value="normal">Normal</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="urgent">Urgent</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
             </div>
-            <Badge style={{ backgroundColor: statusInfo.color, color: "#fff" }}>
-              {statusInfo.name}
-            </Badge>
-            <PriorityBadge
-              priority={rfiPriority === "normal" ? "medium" : rfiPriority}
-              label={rfiPriority.charAt(0).toUpperCase() + rfiPriority.slice(1)}
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            {hasChanges && (
-              <Button size="sm" onClick={handleSave} disabled={updateRfiMutation.isPending} className="h-7 text-xs">
-                <Save className="w-3 h-3 mr-1" />
-                {updateRfiMutation.isPending ? "Saving..." : "Save"}
-              </Button>
-            )}
-            <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="button-download-pdf">
-              <Download className="w-3 h-3 mr-1" />
-              PDF
-            </Button>
-            {rfi.status === "draft" && (
-              <Button size="sm" onClick={() => updateStatusMutation.mutate("sent")} data-testid="button-send-rfi" className="h-7 text-xs">
-                <Send className="w-3 h-3 mr-1" />
-                Send RFI
-              </Button>
-            )}
-            <Select value={rfi.status} onValueChange={(value) => updateStatusMutation.mutate(value)}>
-              <SelectTrigger className="w-[140px] h-7 text-xs" data-testid="select-status">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {statusOptions.map((status) => (
-                  <SelectItem key={status.key} value={status.key}>
-                    {status.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      </div>
+          </DocumentSection>
 
-      {/* Two Column Layout */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left Column - Main Content */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* Subject */}
-          <Card className="p-4 space-y-2">
-            <Label className="text-xs text-muted-foreground">Subject</Label>
-            <Input
-              value={formData.subject}
-              onChange={(e) => handleFieldChange("subject", e.target.value)}
-              placeholder="RFI subject line..."
-              className="text-lg font-medium"
-              data-testid="input-subject"
-            />
-          </Card>
-
-          {/* Directed To */}
-          <Card className="p-4 space-y-3">
-            <Label className="text-xs text-muted-foreground">Directed To</Label>
-            <div className="grid grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">Type</Label>
+          <DocumentSection title="Directed to" role="client" collapsible={false} data-testid="section-rfi-directed-to">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 px-3.5 pb-3.5 pt-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">Type</Label>
                 <Select value={formData.directedToType} onValueChange={(v) => handleFieldChange("directedToType", v)}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -300,8 +360,8 @@ export default function RFIDetail() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label className="text-xs">Name</Label>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">Name</Label>
                 <Input
                   value={formData.directedToName}
                   onChange={(e) => handleFieldChange("directedToName", e.target.value)}
@@ -309,8 +369,8 @@ export default function RFIDetail() {
                   className="h-8 text-xs"
                 />
               </div>
-              <div className="space-y-2">
-                <Label className="text-xs">Email</Label>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">Email</Label>
                 <Input
                   value={formData.directedToEmail}
                   onChange={(e) => handleFieldChange("directedToEmail", e.target.value)}
@@ -320,180 +380,141 @@ export default function RFIDetail() {
                 />
               </div>
             </div>
-          </Card>
+          </DocumentSection>
 
-          {/* Question */}
-          <Card className="p-4 space-y-2">
-            <Label className="text-xs text-muted-foreground">Question / Request</Label>
-            <Textarea
-              value={formData.question}
-              onChange={(e) => handleFieldChange("question", e.target.value)}
-              placeholder="Describe your question or request for information in detail..."
-              className="min-h-[150px] text-sm"
-              data-testid="input-question"
-            />
-          </Card>
+          <DocumentSection title="Question / Request" role="client" collapsible={false} data-testid="section-rfi-question">
+            <div className="px-3.5 pb-3.5 pt-3">
+              <Textarea
+                value={formData.question}
+                onChange={(e) => handleFieldChange("question", e.target.value)}
+                placeholder="Describe your question or request for information in detail..."
+                className="min-h-[150px] text-sm"
+                data-testid="input-question"
+              />
+            </div>
+          </DocumentSection>
 
-          {/* Attachments */}
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs text-muted-foreground">
-                Attachments ({rfi.attachmentUrls?.length || 0})
-              </Label>
-              <Button size="sm" variant="outline" className="h-6 text-xs" data-testid="button-add-attachment">
+          <DocumentSection
+            title="Attachments"
+            role="meta"
+            count={attachmentCount}
+            defaultOpen
+            divider={false}
+            summary={attachmentCount === 0 ? "Plans, drawings, specs" : undefined}
+            actions={
+              <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="button-add-attachment">
                 <Upload className="w-3 h-3 mr-1" />
                 Upload
               </Button>
-            </div>
-            {(!rfi.attachmentUrls || rfi.attachmentUrls.length === 0) ? (
-              <div className="border-2 border-dashed rounded-lg p-6 text-center text-muted-foreground text-sm">
-                <Paperclip className="w-6 h-6 mx-auto mb-2 opacity-50" />
-                <p>Drag files here or click Upload</p>
-                <p className="text-xs mt-1">Plans, drawings, specs</p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {rfi.attachmentFileNames?.map((name, i) => (
-                  <div key={i} className="flex items-center gap-2 p-2 rounded bg-muted/30">
-                    <Paperclip className="w-4 h-4 text-muted-foreground" />
-                    <span className="text-sm flex-1">{name}</span>
-                    <a href={rfi.attachmentUrls?.[i]} target="_blank" rel="noopener noreferrer">
-                      <Button size="icon" variant="ghost" className="h-6 w-6">
-                        <Download className="w-3 h-3" />
-                      </Button>
-                    </a>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          {/* Response Section */}
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs text-muted-foreground">Response</Label>
-              {rfi.response && (
-                <div className="flex items-center gap-1 text-xs text-status-success">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Answered {rfi.respondedAt && format(new Date(rfi.respondedAt), "MMM d, yyyy")}
+            }
+            data-testid="section-rfi-attachments"
+          >
+            <div className="px-3.5 pb-3.5 pt-3">
+              {attachmentCount === 0 ? (
+                <div className="border-2 border-dashed rounded-lg p-6 text-center text-muted-foreground text-sm">
+                  <Paperclip className="w-6 h-6 mx-auto mb-2 opacity-50" />
+                  <p>Drag files here or click Upload</p>
+                  <p className="text-xs mt-1">Plans, drawings, specs</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {rfi.attachmentFileNames?.map((name, i) => (
+                    <div key={i} className="flex items-center gap-2 p-2 rounded bg-muted/30">
+                      <Paperclip className="w-4 h-4 text-muted-foreground" />
+                      <span className="text-sm flex-1">{name}</span>
+                      <a href={rfi.attachmentUrls?.[i]} target="_blank" rel="noopener noreferrer">
+                        <Button size="icon" variant="ghost" className="h-6 w-6">
+                          <Download className="w-3 h-3" />
+                        </Button>
+                      </a>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-            {rfi.response ? (
-              <div className="p-4 rounded-lg bg-status-success-bg border border-status-success/30">
-                <p className="text-sm whitespace-pre-wrap">{rfi.response}</p>
-                {rfi.respondedByName && (
-                  <p className="text-xs text-muted-foreground mt-2">— {rfi.respondedByName}</p>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <Textarea
-                  value={responseText}
-                  onChange={(e) => setResponseText(e.target.value)}
-                  placeholder="Enter the response to this RFI..."
-                  className="min-h-[120px] text-sm"
-                  data-testid="textarea-response"
-                />
-                <Button
-                  size="sm"
-                  onClick={handleSubmitResponse}
-                  disabled={!responseText.trim() || isSubmittingResponse}
-                  className="bg-sage hover:bg-sage/90 text-white"
-                  data-testid="button-submit-response"
-                >
-                  {isSubmittingResponse ? (
-                    <>
-                      <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-                      Submitting...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-3 h-3 mr-1" />
-                      Submit Response
-                    </>
+          </DocumentSection>
+        </DocumentCard>
+
+        {/* ── The answer ── */}
+        <DocumentCard>
+          <DocumentSection
+            title="Response"
+            role="client"
+            collapsible={false}
+            divider={false}
+            summary={
+              rfi.response ? (
+                <span className="inline-flex items-center gap-1 text-status-success">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Answered {rfi.respondedAt && format(new Date(rfi.respondedAt), "MMM d, yyyy")}
+                </span>
+              ) : undefined
+            }
+            data-testid="section-rfi-response"
+          >
+            <div className="px-3.5 pb-3.5 pt-3">
+              {rfi.response ? (
+                <div className="p-4 rounded-lg bg-status-success-bg border border-status-success/30">
+                  <p className="text-sm whitespace-pre-wrap">{rfi.response}</p>
+                  {rfi.respondedByName && (
+                    <p className="text-xs text-muted-foreground mt-2">— {rfi.respondedByName}</p>
                   )}
-                </Button>
-              </div>
-            )}
-          </Card>
-        </div>
-
-        {/* Right Column - Sidebar */}
-        <div className="w-[320px] border-l overflow-y-auto p-4 space-y-4 bg-muted/20 flex-shrink-0">
-          {/* Project Info */}
-          {project && (
-            <Card className="p-3 space-y-2">
-              <Label className="text-xs text-muted-foreground">Project</Label>
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-muted-foreground" />
-                <span className="text-sm font-medium">{project.name}</span>
-              </div>
-            </Card>
-          )}
-
-          {/* Dates */}
-          <Card className="p-3 space-y-3">
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Due Date</Label>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    className={cn(
-                      "w-full justify-start text-left font-normal h-8 text-xs",
-                      !formData.dueDate && "text-muted-foreground",
-                      isOverdue && "border-destructive text-destructive"
-                    )}
-                  >
-                    <CalendarIcon className="mr-2 h-3 w-3" />
-                    {formData.dueDate ? format(formData.dueDate, "MMM d, yyyy") : "Set due date"}
-                    {isOverdue && <AlertCircle className="ml-auto h-3 w-3" />}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
-                  <Calendar
-                    mode="single"
-                    selected={formData.dueDate || undefined}
-                    onSelect={(date) => handleFieldChange("dueDate", date)}
-                    initialFocus
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <Textarea
+                    value={responseText}
+                    onChange={(e) => setResponseText(e.target.value)}
+                    placeholder="Enter the response to this RFI..."
+                    className="min-h-[120px] text-sm"
+                    data-testid="textarea-response"
                   />
-                </PopoverContent>
-              </Popover>
+                  <Button
+                    size="sm"
+                    onClick={handleSubmitResponse}
+                    disabled={!responseText.trim() || isSubmittingResponse}
+                    className="bg-sage hover:bg-sage/90 text-white"
+                    data-testid="button-submit-response"
+                  >
+                    {isSubmittingResponse ? (
+                      <>
+                        <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                        Submitting...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 mr-1" />
+                        Submit Response
+                      </>
+                    )}
+                  </Button>
+                </div>
+              )}
             </div>
+          </DocumentSection>
+        </DocumentCard>
 
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Priority</Label>
-              <Select value={formData.priority} onValueChange={(v) => handleFieldChange("priority", v)}>
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="low">Low</SelectItem>
-                  <SelectItem value="normal">Normal</SelectItem>
-                  <SelectItem value="high">High</SelectItem>
-                  <SelectItem value="urgent">Urgent</SelectItem>
-                </SelectContent>
-              </Select>
+        {/* ── Team only ── */}
+        <DocumentCard>
+          <DocumentSection
+            title="Internal Notes"
+            role="meta"
+            defaultOpen={!!formData.internalNotes?.trim() || !!rfi.internalNotes?.trim()}
+            summary="Only your team sees these"
+            data-testid="section-internal-notes"
+          >
+            <div className="px-3.5 pb-3.5 pt-3">
+              <Textarea
+                value={formData.internalNotes}
+                onChange={(e) => handleFieldChange("internalNotes", e.target.value)}
+                placeholder="Notes visible only to your team..."
+                className="min-h-[80px] text-sm"
+                data-testid="input-internal-notes"
+              />
             </div>
-          </Card>
-
-          {/* Internal Notes */}
-          <Card className="p-3 space-y-2">
-            <Label className="text-xs text-muted-foreground">Internal Notes</Label>
-            <Textarea
-              value={formData.internalNotes}
-              onChange={(e) => handleFieldChange("internalNotes", e.target.value)}
-              placeholder="Notes visible only to your team..."
-              className="min-h-[80px] text-sm"
-              data-testid="input-internal-notes"
-            />
-          </Card>
-
-          {/* Activity */}
-          <Card className="p-3 space-y-3">
-            <Label className="text-xs font-medium">Activity</Label>
-            <div className="space-y-3">
+          </DocumentSection>
+          <DocumentSection title="Activity" role="meta" divider={false} data-testid="section-activity">
+            <div className="px-3.5 pb-3.5 pt-3 space-y-3">
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-muted-foreground mt-0.5" />
                 <div>
@@ -526,9 +547,9 @@ export default function RFIDetail() {
                 </div>
               )}
             </div>
-          </Card>
-        </div>
-      </div>
+          </DocumentSection>
+        </DocumentCard>
+      </DetailFrame>
     </div>
   );
 }

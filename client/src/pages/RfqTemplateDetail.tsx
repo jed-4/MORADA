@@ -30,7 +30,6 @@ import {
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { 
-  ArrowLeft, 
   Plus, 
   MoreVertical, 
   Trash2, 
@@ -43,6 +42,9 @@ import type { RfqTemplate, TemplateCategory } from "@shared/schema";
 import { DndContext, closestCenter, DragEndEvent, useSensor, useSensors, PointerSensor } from '@dnd-kit/core';
 import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 
 const CASVA_LILAC = 'hsl(var(--primary))';
 
@@ -344,95 +346,116 @@ export default function RfqTemplateDetail() {
     );
   }
 
+  const btn = "h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0";
+  const btnPrimary = `${btn} bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2`;
+  const btnQuiet = `${btn} bg-card hover-elevate active-elevate-2`;
+  const categoryBreadcrumb = getCategoryBreadcrumb(template.categoryId);
+
   return (
-    <div className="h-full flex flex-col">
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate("/rfq-templates")}
-            className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate"
-            data-testid="button-back"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <h2 className="text-sm font-semibold line-clamp-1" data-testid="text-template-name">
-            {template.name}
-          </h2>
-          {template.tradeName && (
-            <Badge variant="secondary" className="text-xs">
-              {template.tradeName}
-            </Badge>
-          )}
-          {getCategoryBreadcrumb(template.categoryId) && (
-            <Badge variant="outline" className="text-xs">
-              {getCategoryBreadcrumb(template.categoryId)}
-            </Badge>
-          )}
-          <Badge variant="outline" className="text-xs">
-            {items.length} {items.length === 1 ? 'item' : 'items'}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            className="h-6 w-6 flex items-center justify-center rounded-md border hover-elevate"
-            onClick={() => setSettingsDialogOpen(true)}
-            data-testid="button-settings"
-          >
-            <Settings className="h-3 w-3" />
-          </button>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setAddItemDialogOpen(true)}
-            data-testid="button-add-item"
-          >
-            <Plus className="h-3 w-3" />
-            <span>Add Item</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-4">
-        {items.length === 0 ? (
-          <div className="text-center py-12">
-            <FileText className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-            <h3 className="text-sm font-medium mb-2">No items yet</h3>
-            <p className="text-xs text-muted-foreground mb-4">
-              Add RFQ line items to this template
-            </p>
-            <button
-              className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 mx-auto"
-              onClick={() => setAddItemDialogOpen(true)}
-              data-testid="button-add-first-item"
-            >
-              <Plus className="h-3 w-3" />
-              Add Item
-            </button>
-          </div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext
-              items={items.map(item => item.id)}
-              strategy={verticalListSortingStrategy}
-            >
-              <div className="space-y-2">
-                {items.sort((a, b) => a.sortOrder - b.sortOrder).map(item => (
-                  <SortableItem
-                    key={item.id}
-                    item={item}
-                    onEdit={handleEditItem}
-                    onDelete={handleDeleteItem}
-                  />
-                ))}
+    <div className="flex h-full flex-col" data-testid="page-rfq-template-detail">
+      {/* Same frame as the RFQ and PO pages: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="rfq-template-frame"
+        header={
+          <DocumentHeader
+            onBack={() => navigate("/rfq-templates")}
+            title={template.name}
+            status={
+              (template.tradeName || categoryBreadcrumb) ? (
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {template.tradeName && (
+                  <Badge variant="secondary" className="text-xs">
+                    {template.tradeName}
+                  </Badge>
+                )}
+                {categoryBreadcrumb && (
+                  <Badge variant="outline" className="text-xs">
+                    {categoryBreadcrumb}
+                  </Badge>
+                )}
               </div>
-            </SortableContext>
-          </DndContext>
-        )}
-      </div>
+              ) : undefined
+            }
+            context="RFQ template"
+            data-testid="header-rfq-template"
+            actions={
+              <button
+                type="button"
+                className={btnQuiet}
+                onClick={() => setSettingsDialogOpen(true)}
+                data-testid="button-settings"
+              >
+                <Settings className="h-3 w-3" />
+                <span>Settings</span>
+              </button>
+            }
+            primaryAction={
+              <button
+                type="button"
+                className={btnPrimary}
+                onClick={() => setAddItemDialogOpen(true)}
+                data-testid="button-add-item"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Add Item</span>
+              </button>
+            }
+          />
+        }
+      >
+        <DocumentCard>
+          <DocumentSection
+            title="Items"
+            role="supplier"
+            count={items.length}
+            collapsible={false}
+            divider={false}
+            data-testid="section-items"
+          >
+            <div className="px-3.5 py-3">
+              {items.length === 0 ? (
+                <div className="text-center py-12">
+                  <FileText className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+                  <h3 className="text-sm font-medium mb-2">No items yet</h3>
+                  <p className="text-xs text-muted-foreground mb-4">
+                    Add RFQ line items to this template
+                  </p>
+                  <button
+                    className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 mx-auto"
+                    onClick={() => setAddItemDialogOpen(true)}
+                    data-testid="button-add-first-item"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add Item
+                  </button>
+                </div>
+              ) : (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleDragEnd}
+                >
+                  <SortableContext
+                    items={items.map(item => item.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div className="space-y-2">
+                      {items.sort((a, b) => a.sortOrder - b.sortOrder).map(item => (
+                        <SortableItem
+                          key={item.id}
+                          item={item}
+                          onEdit={handleEditItem}
+                          onDelete={handleDeleteItem}
+                        />
+                      ))}
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              )}
+            </div>
+          </DocumentSection>
+        </DocumentCard>
+      </DetailFrame>
 
       <Dialog open={addItemDialogOpen} onOpenChange={setAddItemDialogOpen}>
         <DialogContent data-testid="dialog-add-item">

@@ -58,7 +58,8 @@ const ROLE_TINT: Record<SectionRole, string> = {
   meta: "hsl(var(--muted) / 0.60)",
 };
 
-const ROLE_ACCENT: Record<SectionRole, string> = {
+/** Exported for pages that draw a section header by hand (ClientInvoiceDetail). */
+export const ROLE_ACCENT: Record<SectionRole, string> = {
   supplier: "hsl(var(--amber))",
   labour: "hsl(var(--teal))",
   manual: "hsl(var(--sage))",

@@ -10,10 +10,10 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { RichTextEditor } from "@/components/RichTextEditor";
-import { DetailPageHeader } from "@/components/detail/DetailPageHeader";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { ProjectSelect } from "@/components/ProjectSelect";
-import { DetailLayout } from "@/components/detail/DetailLayout";
-import { DocumentSection } from "@/components/detail/DocumentSection";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 import { HybridAttendeeSelector, type Attendee } from "@/components/HybridAttendeeSelector";
 import TaskEditModal from "@/components/TaskEditModal";
 import {
@@ -31,7 +31,6 @@ import {
   Save,
   Sparkles,
   Loader2,
-  ChevronRight,
   Check,
   Link as LinkIcon,
   MoreHorizontal,
@@ -419,299 +418,313 @@ export default function MinuteDetail() {
   const meetingDate = new Date(minute.meetingDate);
 
   return (
-    <div className="flex flex-col h-full">
-      {/* The same breadcrumb row every other page has. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <span className="text-xs text-muted-foreground">
-          {projectName ?? "All Projects"}
-        </span>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <button
-          onClick={() => navigate(minute.projectId ? `/projects/${minute.projectId}/minutes` : "/minutes")}
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          Minutes
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <span className="text-xs font-medium text-foreground truncate" data-testid="text-page-title">
-          {minute.title}
-        </span>
-      </div>
-
-      {/* The shared detail header. Replaces three floating buttons, a separate
-          "Edit Details" mode and a Save that was lit whether or not anything
-          had changed. Everything is editable in place; Save appears when it
-          has something to do, the way Variations and RFQs already work. */}
-      <DetailPageHeader
-        backTo="/minutes"
-        projectId={minute.projectId}
-        title={editedTitle}
-        onTitleChange={setEditedTitle}
-        titlePlaceholder="Meeting title"
-        titleClassName="w-[320px]"
-        badges={
-          <Badge variant="outline" className="text-xs flex-shrink-0">
-            {format(meetingDate, "d MMM yyyy")}
-          </Badge>
-        }
-        dirty={isDirty}
-        saving={updateMutation.isPending}
-        onSave={handleSave}
-      />
-
-      <DetailLayout
-        sidebar={
-          <>
-            {/* The meeting's facts. These used to be one cramped line of icons
-                under the title, with nowhere for attendees to grow. */}
-
-            {/* Which job these minutes belong to. The project was fixed at
-                creation, from whichever page you happened to be on, and a
-                minute written against the wrong job could only be deleted and
-                retyped. Its action items follow the move — they are tasks
-                carrying the project, and leaving them behind would put this
-                meeting's work in another job's To-Dos. */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Project</label>
-              <ProjectSelect
-                value={editedProjectId || undefined}
-                onValueChange={(v) => setEditedProjectId(v || "")}
-                placeholder="Business (no project)"
-                allowNone
-                className="h-8 text-sm"
-                data-testid="select-minute-project"
-              />
-              {editedProjectId !== (minute.projectId || "") && (
-                <p className="text-xs text-muted-foreground" data-testid="text-project-move-note">
-                  Save to move these minutes
-                  {actions.items.length > 0
-                    ? ` and their ${actions.items.length} action ${actions.items.length === 1 ? "item" : "items"}.`
-                    : "."}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Date and time</label>
-              <Input
-                type="datetime-local"
-                className="h-8 text-sm"
-                value={editedDate}
-                onChange={(e) => setEditedDate(e.target.value)}
-                data-testid="input-edit-date"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Location</label>
-              <Input
-                className="h-8 text-sm"
-                placeholder="Site office, Zoom…"
-                value={editedLocation}
-                onChange={(e) => setEditedLocation(e.target.value)}
-                data-testid="input-edit-location"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Attendees</label>
-              <HybridAttendeeSelector
-                value={editedAttendees}
-                onChange={setEditedAttendees}
-                projectId={editedProjectId || undefined}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Recording link</label>
-              <Input
-                className="h-8 text-sm"
-                placeholder="https://…"
-                value={editedRecordingUrl}
-                onChange={(e) => setEditedRecordingUrl(e.target.value)}
-                data-testid="input-edit-recording-url"
-              />
-              {minute.recordingUrl && (
-                <a
-                  href={minute.recordingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-                  data-testid="link-recording"
+    <div className="flex h-full flex-col" data-testid="page-minute-detail">
+      {/* Shared detail frame: header and cards share one 1280px column. The
+          title is edited in the Meeting section below; the header states it. */}
+      <DetailFrame
+        data-testid="minute-frame"
+        header={
+          <DocumentHeader
+            backTo="/minutes"
+            projectId={minute.projectId}
+            title={editedTitle.trim() || "Untitled meeting"}
+            status={
+              <Badge variant="outline" className="text-xs flex-shrink-0">
+                {format(meetingDate, "d MMM yyyy")}
+              </Badge>
+            }
+            context={projectName ?? null}
+            data-testid="header-minute"
+            primaryAction={
+              isDirty ? (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={updateMutation.isPending}
+                  className="h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2"
+                  data-testid="button-save"
                 >
-                  <LinkIcon className="h-3 w-3" />
-                  Open recording
-                </a>
-              )}
-            </div>
-
-            <div className="pt-1 border-t space-y-1 text-xs text-muted-foreground">
-              <div className="flex items-center gap-1.5">
-                <Users className="h-3 w-3 flex-shrink-0" />
-                <span className="truncate">Taken by {minute.ownerName || "—"}</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Calendar className="h-3 w-3 flex-shrink-0" />
-                <span>{format(meetingDate, "EEEE d MMMM yyyy, h:mm a")}</span>
-              </div>
-            </div>
-          </>
+                  {updateMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                  <span>{updateMutation.isPending ? "Saving..." : "Save"}</span>
+                </button>
+              ) : undefined
+            }
+          />
         }
       >
-        <DocumentSection
-          title="Notes"
-          role="manual"
-          collapsible={false}
-          divider={false}
-          data-testid="section-notes"
-        >
-          <div className="px-3.5 py-3">
-            <RichTextEditor
-              key={`${minute.id}:${hydrated ? "ready" : "loading"}`}
-              content={contentHtml}
-              onChange={handleContentChange}
-              placeholder="Discussion, decisions, who is doing what…"
-              data-testid="editor-content"
-            />
-          </div>
-        </DocumentSection>
-
-        <DocumentSection
-          title="Action items"
-          role="manual"
-          count={actions.items.length + legacyActions.length}
-          divider={false}
-          isEmpty={
-            actions.items.length === 0 &&
-            actions.carriedForward.length === 0 &&
-            legacyActions.length === 0
-          }
-          data-testid="section-action-items"
-        >
-          <div className="px-3.5 py-3 space-y-3">
-            <div className="space-y-1">
-              {actions.items.map((t: any) => (
-                <ActionRow
-                  key={t.id}
-                  task={t}
-                  onToggle={() => toggleActionMutation.mutate(t)}
-                  onOpenTask={setOpenTaskId}
+        {/* The meeting's facts. These used to be one cramped line of icons
+            under the title, with nowhere for attendees to grow. */}
+        <DocumentCard>
+          <DocumentSection
+            title="Meeting"
+            role="meta"
+            collapsible={false}
+            divider={false}
+            data-testid="section-meeting-details"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-3 px-3.5 pb-3.5 pt-3">
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="text-xs font-medium text-muted-foreground">Title</label>
+                <Input
+                  value={editedTitle}
+                  onChange={(e) => setEditedTitle(e.target.value)}
+                  placeholder="Meeting title"
+                  className="h-8 text-sm font-semibold"
+                  data-testid="input-detail-title"
                 />
-              ))}
-              {actions.items.length === 0 && legacyActions.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  Nothing assigned yet. Anything added here becomes a task, so it shows up in the
-                  assignee's To&nbsp;Dos.
-                </p>
-              )}
-            </div>
-
-            {/* Recorded before action items were tasks. Shown as they are, with
-                "Create task" on the menu, because quietly converting someone's
-                historical minutes is not ours to do — and silently hiding them
-                is worse. */}
-            {legacyActions.length > 0 && (
-              <div className="space-y-1 pt-1">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Recorded in this meeting, not yet tasks
-                </p>
-                {legacyActions.map((item: any, i: number) => (
-                  <LegacyActionRow
-                    key={`${i}-${item?.description ?? ""}`}
-                    item={item}
-                    index={i}
-                    promoting={promoteMutation.isPending}
-                    onPromote={() =>
-                      promoteMutation.mutate({ index: i, description: String(item?.description ?? "") })
-                    }
-                  />
-                ))}
               </div>
-            )}
+              {/* Which job these minutes belong to. The project was fixed at
+                  creation, from whichever page you happened to be on, and a
+                  minute written against the wrong job could only be deleted and
+                  retyped. Its action items follow the move — they are tasks
+                  carrying the project, and leaving them behind would put this
+                  meeting's work in another job's To-Dos. */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Project</label>
+                <ProjectSelect
+                  value={editedProjectId || undefined}
+                  onValueChange={(v) => setEditedProjectId(v || "")}
+                  placeholder="Business (no project)"
+                  allowNone
+                  className="h-8 text-sm"
+                  data-testid="select-minute-project"
+                />
+                {editedProjectId !== (minute.projectId || "") && (
+                  <p className="text-xs text-muted-foreground" data-testid="text-project-move-note">
+                    Save to move these minutes
+                    {actions.items.length > 0
+                      ? ` and their ${actions.items.length} action ${actions.items.length === 1 ? "item" : "items"}.`
+                      : "."}
+                  </p>
+                )}
+              </div>
 
-            <div className="flex items-center gap-2">
-              <Input
-                className="h-8 text-sm"
-                placeholder="Who is doing what…"
-                value={newAction}
-                onChange={(e) => setNewAction(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newAction.trim()) {
-                    e.preventDefault();
-                    addActionMutation.mutate(newAction.trim());
-                  }
-                }}
-                data-testid="input-new-action-item"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs flex-shrink-0"
-                disabled={!newAction.trim() || addActionMutation.isPending}
-                onClick={() => addActionMutation.mutate(newAction.trim())}
-                data-testid="button-add-action-item"
-              >
-                Add
-              </Button>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Date and time</label>
+                <Input
+                  type="datetime-local"
+                  className="h-8 text-sm"
+                  value={editedDate}
+                  onChange={(e) => setEditedDate(e.target.value)}
+                  data-testid="input-edit-date"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Location</label>
+                <Input
+                  className="h-8 text-sm"
+                  placeholder="Site office, Zoom…"
+                  value={editedLocation}
+                  onChange={(e) => setEditedLocation(e.target.value)}
+                  data-testid="input-edit-location"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Attendees</label>
+                <HybridAttendeeSelector
+                  value={editedAttendees}
+                  onChange={setEditedAttendees}
+                  projectId={editedProjectId || undefined}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Recording link</label>
+                <Input
+                  className="h-8 text-sm"
+                  placeholder="https://…"
+                  value={editedRecordingUrl}
+                  onChange={(e) => setEditedRecordingUrl(e.target.value)}
+                  data-testid="input-edit-recording-url"
+                />
+                {minute.recordingUrl && (
+                  <a
+                    href={minute.recordingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-primary hover:underline inline-flex items-center gap-1"
+                    data-testid="link-recording"
+                  >
+                    <LinkIcon className="h-3 w-3" />
+                    Open recording
+                  </a>
+                )}
+              </div>
+              <div className="md:col-span-2 pt-2 border-t flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <div className="flex items-center gap-1.5">
+                  <Users className="h-3 w-3 flex-shrink-0" />
+                  <span className="truncate">Taken by {minute.ownerName || "—"}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="h-3 w-3 flex-shrink-0" />
+                  <span>{format(meetingDate, "EEEE d MMMM yyyy, h:mm a")}</span>
+                </div>
+              </div>
             </div>
+          </DocumentSection>
+        </DocumentCard>
 
-            {/* What the last meetings agreed and nobody has finished. A meeting
-                that never revisits its own actions is how they stop meaning
-                anything. */}
-            {actions.carriedForward.length > 0 && (
-              <div className="pt-2 border-t space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Still open from earlier meetings
-                </p>
-                {actions.carriedForward.map((t: any) => (
+        <DocumentCard>
+          <DocumentSection
+            title="Notes"
+            role="manual"
+            collapsible={false}
+            divider={false}
+            data-testid="section-notes"
+          >
+            <div className="px-3.5 py-3">
+              <RichTextEditor
+                key={`${minute.id}:${hydrated ? "ready" : "loading"}`}
+                content={contentHtml}
+                onChange={handleContentChange}
+                placeholder="Discussion, decisions, who is doing what…"
+                data-testid="editor-content"
+              />
+            </div>
+          </DocumentSection>
+
+          <DocumentSection
+            title="Action items"
+            role="manual"
+            count={actions.items.length + legacyActions.length}
+            divider={false}
+            isEmpty={
+              actions.items.length === 0 &&
+              actions.carriedForward.length === 0 &&
+              legacyActions.length === 0
+            }
+            data-testid="section-action-items"
+          >
+            <div className="px-3.5 py-3 space-y-3">
+              <div className="space-y-1">
+                {actions.items.map((t: any) => (
                   <ActionRow
                     key={t.id}
                     task={t}
                     onToggle={() => toggleActionMutation.mutate(t)}
                     onOpenTask={setOpenTaskId}
-                    carried
                   />
                 ))}
+                {actions.items.length === 0 && legacyActions.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Nothing assigned yet. Anything added here becomes a task, so it shows up in the
+                    assignee's To&nbsp;Dos.
+                  </p>
+                )}
               </div>
-            )}
-          </div>
-        </DocumentSection>
 
-        <DocumentSection
-          title="AI summary"
-          role="meta"
-          divider={false}
-          isEmpty={!minute.aiSummary}
-          actions={
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs"
-              onClick={handleGenerateSummary}
-              disabled={generateSummaryMutation.isPending || !contentText.trim()}
-              data-testid="button-generate-summary"
-            >
-              {generateSummaryMutation.isPending ? (
-                <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-              ) : (
-                <Sparkles className="h-3 w-3 mr-1" />
+              {/* Recorded before action items were tasks. Shown as they are, with
+                  "Create task" on the menu, because quietly converting someone's
+                  historical minutes is not ours to do — and silently hiding them
+                  is worse. */}
+              {legacyActions.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Recorded in this meeting, not yet tasks
+                  </p>
+                  {legacyActions.map((item: any, i: number) => (
+                    <LegacyActionRow
+                      key={`${i}-${item?.description ?? ""}`}
+                      item={item}
+                      index={i}
+                      promoting={promoteMutation.isPending}
+                      onPromote={() =>
+                        promoteMutation.mutate({ index: i, description: String(item?.description ?? "") })
+                      }
+                    />
+                  ))}
+                </div>
               )}
-              {minute.aiSummary ? "Regenerate" : "Generate"}
-            </Button>
-          }
-          data-testid="section-ai-summary"
-        >
-          <div className="px-3.5 py-3">
-            {minute.aiSummary ? (
-              <p className="text-sm whitespace-pre-wrap leading-relaxed">{minute.aiSummary}</p>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                Write the notes, then generate a summary of the decisions and actions.
-              </p>
-            )}
-          </div>
-        </DocumentSection>
-      </DetailLayout>
+
+              <div className="flex items-center gap-2">
+                <Input
+                  className="h-8 text-sm"
+                  placeholder="Who is doing what…"
+                  value={newAction}
+                  onChange={(e) => setNewAction(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newAction.trim()) {
+                      e.preventDefault();
+                      addActionMutation.mutate(newAction.trim());
+                    }
+                  }}
+                  data-testid="input-new-action-item"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs flex-shrink-0"
+                  disabled={!newAction.trim() || addActionMutation.isPending}
+                  onClick={() => addActionMutation.mutate(newAction.trim())}
+                  data-testid="button-add-action-item"
+                >
+                  Add
+                </Button>
+              </div>
+
+              {/* What the last meetings agreed and nobody has finished. A meeting
+                  that never revisits its own actions is how they stop meaning
+                  anything. */}
+              {actions.carriedForward.length > 0 && (
+                <div className="pt-2 border-t space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Still open from earlier meetings
+                  </p>
+                  {actions.carriedForward.map((t: any) => (
+                    <ActionRow
+                      key={t.id}
+                      task={t}
+                      onToggle={() => toggleActionMutation.mutate(t)}
+                      onOpenTask={setOpenTaskId}
+                      carried
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </DocumentSection>
+
+        </DocumentCard>
+
+        <DocumentCard>
+          <DocumentSection
+            title="AI summary"
+            role="meta"
+            divider={false}
+            isEmpty={!minute.aiSummary}
+            actions={
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={handleGenerateSummary}
+                disabled={generateSummaryMutation.isPending || !contentText.trim()}
+                data-testid="button-generate-summary"
+              >
+                {generateSummaryMutation.isPending ? (
+                  <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3 mr-1" />
+                )}
+                {minute.aiSummary ? "Regenerate" : "Generate"}
+              </Button>
+            }
+            data-testid="section-ai-summary"
+          >
+            <div className="px-3.5 py-3">
+              {minute.aiSummary ? (
+                <p className="text-sm whitespace-pre-wrap leading-relaxed">{minute.aiSummary}</p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Write the notes, then generate a summary of the decisions and actions.
+                </p>
+              )}
+            </div>
+          </DocumentSection>
+        </DocumentCard>
+      </DetailFrame>
 
       {/* Opening the task in place: assigning it and giving it a date already
           live there, so the minute does not need its own pickers. */}
