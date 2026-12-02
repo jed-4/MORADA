@@ -1499,6 +1499,12 @@ input[type="number"] {
   }
 
   /* Same label, for a section holding nothing — recedes rather than shouts. */
+  /* The title of an OPEN section — a heading, not a field label. */
+  .doc-section-heading {
+    @apply text-base font-semibold text-foreground;
+    letter-spacing: -0.01em;
+  }
+
   .doc-section-label-empty {
     @apply text-[11px] font-semibold uppercase text-muted-foreground/60;
     letter-spacing: 0.09em;
@@ -1726,3 +1732,11 @@ input[type="number"] {
 .ProseMirror ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
 .ProseMirror ul[data-type="taskList"] > li > div > p { margin: 0; }
 .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div { text-decoration: line-through; color: hsl(var(--muted-foreground)); }
+
+/* An open section reads as a document heading, with a band of page colour
+   above it (and above whatever follows it) so it starts a new chapter inside
+   its card. Collapsed sections stay a quiet list. See DocumentSection.tsx. */
+.doc-sec[data-open="true"]:not(:first-child),
+.doc-sec[data-open="true"] + .doc-sec {
+  border-top: 10px solid hsl(var(--background));
+}

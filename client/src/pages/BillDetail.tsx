@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, lazy, Suspense } from "react";
+import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react";
 import { BillDeliveryWarning, usePODeliverySummary } from "@/components/purchase-orders/PODeliveriesSection";
 import { XeroBillLinkDialog } from "@/components/bills/XeroBillLinkDialog";
 import { useParams, useLocation } from "wouter";
@@ -48,6 +48,9 @@ import { EmptyState } from "@/components/EmptyState";
 import { FilePreviewModal, type PreviewFile } from "@/components/FilePreviewModal";
 import { LineItemTable, type LineItemColumn } from "@/components/LineItemTable";
 import { Card } from "@/components/ui/card";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { ToastAction } from "@/components/ui/toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -370,6 +373,18 @@ const XERO_STATUS_LABEL: Record<string, string> = {
 // Status chip shown beside the totals in the bill header. Every bill status is
 // covered so the chip is never blank — the header should always say what state
 // the bill you're looking at is in.
+// Sentence-case headers, 12px text, a hairline between columns and top-aligned
+// cells, so a wrapped description never pushes its figures out of line. The
+// rules sit on th/td because the table is border-separate, where a border on a
+// row or row group is never painted. The
+// minimum width is set where it is used (it depends on the folded layout).
+const LINES_TABLE_CLASS = [
+  "[&_th]:normal-case [&_th]:tracking-normal [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-foreground [&_th]:h-9 [&_th]:px-2.5 [&_th]:bg-transparent [&_th]:border-b [&_th]:border-border",
+  "[&_td]:align-top [&_td]:h-auto [&_td]:px-1 [&_td]:py-1.5 [&_td:first-child]:px-2 [&_td:first-child]:pt-3",
+  "[&_td+td]:border-l [&_td+td]:border-border/50 [&_tr>td:nth-child(2)]:border-l-0 [&_tr>td:last-child]:border-l-0",
+  "[&_input]:tabular-nums",
+].join(" ");
+
 const BILL_STATUS_CHIP: Record<string, { label: string; className: string }> = {
   draft: { label: "Draft", className: "bg-muted text-muted-foreground" },
   needs_review: { label: "Needs Review", className: "bg-status-warning-bg text-status-warning" },
@@ -460,6 +475,22 @@ export default function BillDetail() {
   const billIdForWrite = () => id || createdBillIdRef.current;
   // Only one qty cell can be focused at a time, so a single draft beats a map
   // keyed by row index (which would go stale on reorder/delete).
+  // Below ~1080px the nine line columns don't fit: account folds under cost
+  // code and unit under qty, so the description keeps its width and nothing
+  // scrolls sideways. Measured on the table's own box because the docked
+  // invoice, not only the screen, decides how much room there is.
+  const [compactLines, setCompactLines] = useState(false);
+  const linesObserverRef = useRef<ResizeObserver | null>(null);
+  const linesBoxRef = useCallback((el: HTMLDivElement | null) => {
+    linesObserverRef.current?.disconnect();
+    linesObserverRef.current = null;
+    if (!el) return;
+    const measure = () => setCompactLines(el.clientWidth < 1080);
+    measure();
+    linesObserverRef.current = new ResizeObserver(() => requestAnimationFrame(measure));
+    linesObserverRef.current.observe(el);
+  }, []);
+  const [priceDraft, setPriceDraft] = useState<{ index: number; value: string } | null>(null);
   const [qtyDraft, setQtyDraft] = useState<{ index: number; value: string } | null>(null);
   const dueDateManuallySet = useRef(false);
   const [visibleAmountCols, setVisibleAmountCols] = useState<{ exTax: boolean; tax: boolean; incTax: boolean }>({ exTax: false, tax: false, incTax: false });
@@ -590,9 +621,10 @@ export default function BillDetail() {
   const paidDollars = activePayments.reduce((s, p) => s + (p.amount || 0), 0) / 100;
   // A payment locks the bill's money, supplier, number and dates, as in Xero.
   // Cost code, allowance and project stay editable (Jed, 10 Nov) — that's job
-  // costing, not what was paid. The server enforces the same rule (paidBillLock).
+  // costing, not what was paid. The allowance lives in the description column,
+  // which disables its own text box. The server enforces the same rule (paidBillLock).
   const isPaidLocked = isEditMode && activePayments.length > 0;
-  const PAID_EDITABLE_COLUMNS = new Set(["costCode", "allowance"]);
+  const PAID_EDITABLE_COLUMNS = new Set(["costCode", "description"]);
 
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [paymentForm, setPaymentForm] = useState({
@@ -988,7 +1020,7 @@ export default function BillDetail() {
       setAttachmentMeta({});
     }
   }, [id]);
-  useEffect(() => {
+  const reopenPreview = () => {
     if (!reopenPreviewRef.current || sheetPreviewUrl || attachmentUrls.length === 0) return;
     const first = attachmentUrls.find((url) => {
       const path = url.split("?")[0].split("#")[0];
@@ -1008,7 +1040,36 @@ export default function BillDetail() {
     setSheetPreviewFilename(
       attachmentMeta[first]?.filename || first.split("?")[0].split("/").pop() || "Attachment",
     );
+  };
+  useEffect(() => {
+    reopenPreview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attachmentUrls, attachmentMeta, sheetPreviewUrl]);
+  const openPreview = (url: string) => {
+    setSheetPreviewUrl(url);
+    setSheetPreviewFilename(
+      attachmentMeta[url]?.filename || url.split("?")[0].split("/").pop() || "Attachment",
+    );
+  };
+  // Closing it is a choice for the rest of this visit, so the next bill in the
+  // queue doesn't put it straight back.
+  const previewDismissedRef = useRef(false);
+  const closePreview = () => {
+    previewDismissedRef.current = true;
+    setSheetPreviewUrl(null);
+  };
+  // The invoice opens itself only while there is something to check it against,
+  // and only where the bill keeps its full width beside it.
+  const autoPreviewIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!id || bill?.id !== id || autoPreviewIdRef.current === id || attachmentUrls.length === 0) return;
+    autoPreviewIdRef.current = id;
+    const toCheck = bill.status === "draft" || bill.status === "needs_review" || bill.status === "awaiting_approval";
+    if (!toCheck || previewDismissedRef.current || window.innerWidth < 1820) return;
+    reopenPreviewRef.current = true;
+    reopenPreview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, bill?.id, bill?.status, attachmentUrls]);
   const currentSnapshotRef = useRef(currentSnapshot);
   currentSnapshotRef.current = currentSnapshot;
   useEffect(() => {
@@ -1284,16 +1345,20 @@ export default function BillDetail() {
   };
 
   const updateLineItem = (index: number, field: keyof LineItem, value: any) => {
-    const updated = [...lineItems];
-    updated[index] = { ...updated[index], [field]: value };
-    
-    if (field === "quantity" || field === "unitPrice") {
-      const qty = field === "quantity" ? value : updated[index].quantity;
-      const price = field === "unitPrice" ? value : updated[index].unitPrice;
-      updated[index].total = qty * price;
-    }
-    
-    setLineItems(updated);
+    // Functional, because one pick can set two fields (an allowance sets both
+    // appliesToAllowances and allowanceItemId). Reading `lineItems` from the
+    // closure, the second call threw the first away and the allowance was
+    // silently dropped on save.
+    setLineItems((prev) => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], [field]: value };
+      if (field === "quantity" || field === "unitPrice") {
+        const qty = field === "quantity" ? value : updated[index].quantity;
+        const price = field === "unitPrice" ? value : updated[index].unitPrice;
+        updated[index].total = qty * price;
+      }
+      return updated;
+    });
   };
 
   // Selection is kept by row position, so removing rows has to move the ticks
@@ -1405,21 +1470,20 @@ export default function BillDetail() {
     return getLineExTax(item) + getLineTax(item);
   };
 
-  // Starting widths for the line-item grid. Columns are drag-resizable (see
-  // LineItemTable's `resizeNamespace`) and dragged widths persist per user, so
-  // these are only the defaults before any resize.
+  // Starting widths for the line-item grid. Description has none: it takes
+  // whatever is left, so the columns always fill the card exactly. The rest are
+  // drag-resizable (see LineItemTable's `resizeNamespace`) and persist per user.
   const defaultColWidths: Record<string, number> = {
-    description: 140,
-    costCode: 130,
-    qty: 65,
-    unit: 60,
-    tax: 110,
-    account: 80,
-    unitCost: 120,
-    allowance: 140,
-    exTax: 90,
-    amtTax: 80,
-    incTax: 90,
+    costCode: 190,
+    account: 180,
+    qty: 64,
+    unit: 72,
+    unitCost: 104,
+    tax: 84,
+    amount: 112,
+    exTax: 100,
+    amtTax: 90,
+    incTax: 100,
   };
 
   const getColWidth = (key: string) => defaultColWidths[key] || 100;
@@ -2938,908 +3002,21 @@ export default function BillDetail() {
     };
   });
 
-  return (
-    <div className="flex flex-col h-full overflow-hidden" data-testid="page-bill-detail">
-      <div className="flex-none px-4 py-2 border-b">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => { if (confirmLeave()) setLocation(projectId ? `/projects/${projectId}/bills` : "/bills"); }}
-              data-testid="button-back"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-            <div className="w-[3px] h-5 rounded-full flex-shrink-0" style={{ background: "hsl(var(--amber))" }} aria-hidden="true" />
-            <h1 className="text-lg font-semibold" data-testid="text-page-title">
-              {isViewOnly
-                ? (form.watch("billType") === "credit" ? "Credit Note" : "Bill")
-                : isEditMode
-                ? (form.watch("billType") === "credit" ? "Edit Credit Note" : "Edit Bill")
-                : (form.watch("billType") === "credit" ? "Create Credit Note" : "Create Bill")}
-            </h1>
-          </div>
-          <div className="flex items-center gap-4 flex-wrap">
-            {isEditMode && bill?.status && (
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-full text-data font-medium ${BILL_STATUS_CHIP[bill.status]?.className ?? "bg-muted text-muted-foreground"}`}
-                data-testid="chip-bill-status"
-              >
-                {BILL_STATUS_CHIP[bill.status]?.label ?? bill.status}
-              </span>
-            )}
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-muted-foreground">Total:</span>
-              <span className="font-semibold" data-testid="text-header-total">
-                {formatCurrency(total)}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-muted-foreground">Paid:</span>
-              <span className="font-semibold" data-testid="text-header-paid">
-                {formatCurrency(paid)}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-muted-foreground">Due:</span>
-              <span className="font-semibold" data-testid="text-header-due">
-                {formatCurrency(due)}
-              </span>
-            </div>
-            {/* Approve / Approve & next / Reject now live in the sticky action
-                bar at the bottom, next to Save — they were up here, far from
-                the save controls and easy to miss. */}
-            {isEditMode && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" data-testid="button-bill-actions" aria-label="Bill actions">
-                    <MoreHorizontal className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuItem
-                    onSelect={() => duplicateMutation.mutate()}
-                    disabled={duplicateMutation.isPending}
-                    data-testid="menu-duplicate-bill"
-                  >
-                    <Copy className="h-3.5 w-3.5 mr-2" />
-                    Duplicate
-                  </DropdownMenuItem>
-                  {xeroStatus?.connected && !(bill as any)?.xeroInvoiceId && (
-                    <DropdownMenuItem
-                      onSelect={() => setLinkXeroOpen(true)}
-                      data-testid="menu-link-xero-bill"
-                    >
-                      <Link2 className="h-3.5 w-3.5 mr-2" />
-                      Link to bill in Xero
-                    </DropdownMenuItem>
-                  )}
-                  {bill?.billType === "bill" && (
-                    <DropdownMenuItem
-                      onSelect={() => setConvertDialogOpen(true)}
-                      disabled={convertToCreditMutation.isPending}
-                      data-testid="menu-convert-to-credit"
-                    >
-                      <Undo2 className="h-3.5 w-3.5 mr-2" />
-                      Convert to credit note
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive focus:text-destructive"
-                    onSelect={() => setDeleteDialogOpen(true)}
-                    data-testid="menu-delete-bill"
-                  >
-                    <Trash2 className="h-3.5 w-3.5 mr-2" />
-                    Delete
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        </div>
-      </div>
+  const isReadable = (url: string, exts: string[]) => {
+    const meta = attachmentMeta[url];
+    const path = url.split("?")[0].split("#")[0];
+    const ext = path.split(".").pop()?.toLowerCase() || "";
+    const metaExt = meta?.filename?.split(".").pop()?.toLowerCase() || "";
+    return exts.includes(ext) || exts.includes(metaExt) || /^(application\/pdf|image\/)/.test(meta?.mimeType || "");
+  };
+  const previewableUrl = attachmentUrls.find((u) =>
+    isReadable(u, ["pdf", "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff"]),
+  );
 
-      {/* ── PO search modal ──────────────────────────────────────────────── */}
-      {isEditMode && (
-        <Dialog open={poSearchOpen} onOpenChange={(open) => { setPoSearchOpen(open); if (!open) setPoSearchText(""); }}>
-          <DialogContent className="max-w-2xl" data-testid="dialog-po-search">
-            <DialogHeader>
-              <DialogTitle>Link Purchase Order</DialogTitle>
-              <DialogDescription>Search and select a purchase order to link to this bill.</DialogDescription>
-            </DialogHeader>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
-              <Input
-                placeholder="Search by PO number, description, or supplier…"
-                value={poSearchText}
-                onChange={(e) => setPoSearchText(e.target.value)}
-                className="pl-9"
-                data-testid="input-po-search"
-                autoFocus
-              />
-            </div>
-            <div className="border rounded-md overflow-hidden max-h-80 overflow-y-auto">
-              {(() => {
-                const q = poSearchText.toLowerCase();
-                const billTotal = total;
-                const isAmountMatch = (po: any) => Math.abs((po.total || 0) / 100 - billTotal) < 0.01 && billTotal > 0;
-                // Only restrict by project when the bill has a specific (non-business) project selected.
-                const isBusinessProjectSelected = !currentProjectId || currentProjectId === businessProject?.id;
-                const filtered = pickablePOs
-                  .filter((po: any) => {
-                    if (!isBusinessProjectSelected && po.projectId !== currentProjectId) return false;
-                    if (!q) return true;
-                    const supplierName = (suppliers.find((s: any) => s.id === po.supplierId) as any)?.name ?? po.supplierName ?? "";
-                    return (
-                      (po.poNumber ?? "").toLowerCase().includes(q) ||
-                      (po.description ?? "").toLowerCase().includes(q) ||
-                      (po.title ?? "").toLowerCase().includes(q) ||
-                      supplierName.toLowerCase().includes(q)
-                    );
-                  })
-                  .sort((a: any, b: any) => {
-                    const aMatch = isAmountMatch(a) ? 1 : 0;
-                    const bMatch = isAmountMatch(b) ? 1 : 0;
-                    return bMatch - aMatch;
-                  });
-                if (filtered.length === 0) {
-                  return (
-                    <EmptyState
-                      variant="inline"
-                      title={poSearchText ? "No purchase orders match your search." : "No open purchase orders found."}
-                      className="py-8"
-                    />
-                  );
-                }
-                return (
-                  <table className="w-full text-sm">
-                    <thead className="sticky top-0 z-10 bg-card border-b border-border">
-                      <tr>
-                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">PO Number</th>
-                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Description</th>
-                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Supplier</th>
-                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Date</th>
-                        <th className="text-right px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Total</th>
-                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filtered.map((po: any, idx: number) => {
-                        const supplierName = (suppliers.find((s: any) => s.id === po.supplierId) as any)?.name ?? po.supplierName ?? "—";
-                        const description = po.description || po.title || "—";
-                        const matched = isAmountMatch(po);
-                        return (
-                          <tr
-                            key={po.id}
-                            className={`cursor-pointer hover-elevate border-t border-border ${matched ? "bg-primary/10" : idx % 2 === 0 ? "" : "bg-muted/20"}`}
-                            onClick={() => {
-                              linkSitePOMutation.mutate(po.id);
-                              setPoSearchOpen(false);
-                              setPoSearchText("");
-                            }}
-                            data-testid={`row-po-${po.id}`}
-                          >
-                            <td className="px-3 py-2 font-mono font-medium">{po.poNumber}</td>
-                            <td className="px-3 py-2 text-muted-foreground max-w-[180px] truncate">{description}</td>
-                            <td className="px-3 py-2 truncate max-w-[140px]">{supplierName}</td>
-                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatDate(po.poDate)}</td>
-                            <td className="px-3 py-2 text-right tabular-nums">
-                              {formatCurrency((po.total || 0) / 100)}
-                              {matched && (
-                                <Badge variant="secondary" className="ml-2 align-middle">Match</Badge>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 capitalize text-muted-foreground">{(po.status || "").replace(/_/g, " ")}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                );
-              })()}
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      <div className="flex-1 flex overflow-hidden">
-        {/* Column: scrolling content + a real footer bar. The action bar is a
-            flex sibling OUTSIDE the scroll area (not sticky inside it), so
-            content can never appear below or behind it. */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="flex-1 flex flex-col overflow-hidden">
-            {/* Content capped and centred, Xero-style — full width was too much
-                to take in on a big screen (Jed, 11-18). */}
-            <div className="flex-1 overflow-auto p-4 space-y-3 [&>*]:mx-auto [&>*]:max-w-[1240px]">
-            {/* A Xero void is consequential enough to state outright on the bill,
-                and it outlives the review-queue entry that first surfaced it. */}
-            {!!(bill as any)?.xeroVoidedAt && (
-              <div
-                className="flex items-start gap-2 rounded-md border p-3 text-sm"
-                style={{
-                  backgroundColor: "hsl(var(--coral-light))",
-                  borderColor: "hsl(var(--coral))",
-                }}
-                data-testid="banner-xero-voided"
-              >
-                <Ban className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--coral))" }} />
-                <div>
-                  <p className="font-medium">Voided in Xero</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    This invoice was voided or deleted in Xero, but the bill still exists in Morada.
-                    Unlink it to keep the record without syncing, or delete it if it shouldn't be here.
-                  </p>
-                </div>
-              </div>
-            )}
-            {/* The header was overwritten (usually from Xero) but the lines were
-                kept, so they no longer add up. The Budget is built from the
-                lines, so it is wrong too until this is resolved. */}
-            {billLinesDisagree(storedLinesGapCents) && (
-              <div
-                className="flex items-start gap-2 rounded-md border p-3 text-sm"
-                style={{ backgroundColor: "hsl(var(--amber-light))", borderColor: "hsl(var(--amber))" }}
-                data-testid="banner-bill-lines-mismatch"
-              >
-                <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--amber))" }} />
-                <div className="flex-1">
-                  <p className="font-medium">The line items don't add up to this bill's total</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Lines come to {formatCents((bill as any)?.subtotal - storedLinesGapCents)} ex GST, but the bill says{" "}
-                    {formatCents((bill as any)?.subtotal ?? 0)}. The budget counts the lines, so it is out by{" "}
-                    {formatCents(Math.abs(storedLinesGapCents))}.
-                    {(bill as any)?.xeroInvoiceId
-                      ? " Sync from Xero to replace the lines with Xero's (cost codes are kept)."
-                      : " Check the GST setting (inclusive / exclusive) and the line amounts."}
-                  </p>
-                </div>
-                {(bill as any)?.xeroInvoiceId && xeroStatus?.connected && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => syncBillPaymentMutation.mutate()}
-                    disabled={syncBillPaymentMutation.isPending}
-                    className="gap-1.5 shrink-0"
-                    data-testid="button-mismatch-sync-from-xero"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Sync from Xero
-                  </Button>
-                )}
-              </div>
-            )}
-            {isPaidLocked && !isViewOnly && (
-              <div
-                className="flex items-start gap-2 rounded-md border p-3 text-sm"
-                style={{ backgroundColor: "hsl(var(--amber-light))", borderColor: "hsl(var(--amber))" }}
-                data-testid="banner-paid-locked"
-              >
-                <Lock className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--amber))" }} />
-                <div>
-                  <p className="font-medium">A payment is recorded on this bill</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Amounts, lines, supplier, number and dates are locked, as in Xero. You can still change
-                    cost codes, allowances and the project. Remove the payment to change anything else.
-                  </p>
-                </div>
-              </div>
-            )}
-            <div className={`grid grid-cols-1 gap-3 ${sheetPreviewUrl ? 'lg:grid-cols-[1fr_140px]' : 'lg:grid-cols-[1fr_280px]'}`}>
-              {/* A disabled fieldset disables every native control and Radix
-                  trigger inside it — that is the whole of view mode for the
-                  bill's own fields. Attachments and payments stay live. */}
-              {isViewOnly ? (
-                <BillDocumentFields fields={documentFields} notes={form.getValues("notes")} />
-              ) : (
-              <fieldset className="contents" data-testid="fieldset-bill-header">
-              <Card className="p-4">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="billNumber"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Bill ID</FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            readOnly
-                            className="bg-muted/50 border border-border text-sm"
-                            data-testid="input-bill-number"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  </fieldset>
-
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="billType"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Type</FormLabel>
-                        {/* Locked once the bill exists: changing the type is a
-                            conversion, and it has to go through the endpoint
-                            that checks for recorded payments and Xero links.
-                            On a bill being created there is nothing to check,
-                            so the picker stays live there. */}
-                        <Select
-                          // Radix mirrors the value through a hidden native
-                          // <select> for form autofill, and dispatches a change
-                          // event whenever it moves. While the dropdown has
-                          // never been opened that native select has no <option>
-                          // registered for the incoming value, so the browser
-                          // lands on "" and Radix reports "" straight back —
-                          // wiping the field moments after hydration set it.
-                          // It only bites when the stored type differs from the
-                          // form default, which is why it went unnoticed until
-                          // the first vendor credit: the value went blank, the
-                          // header read "Edit Bill", and saving failed zod with
-                          // "Expected 'bill' | 'credit', received ''". No item
-                          // may have an empty value (Radix throws on one), so an
-                          // empty emission is never a real choice — drop it.
-                          onValueChange={(value) => {
-                            if (value) field.onChange(value);
-                          }}
-                          value={field.value}
-                          disabled={isEditMode}
-                        >
-                          <FormControl>
-                            <SelectTrigger
-                              className={cn(
-                                "h-9 border border-border bg-muted/30 text-sm font-normal",
-                                // disabled:opacity-100 because the picker is
-                                // locked on an existing bill — the state where
-                                // this most needs to be read, and where the
-                                // base disabled:opacity-50 washed it out.
-                                field.value === "credit" &&
-                                  "border-status-danger/50 bg-status-danger-bg text-status-danger font-semibold disabled:opacity-100",
-                              )}
-                              data-testid="select-bill-type"
-                            >
-                              <SelectValue placeholder="Select type..." />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value="bill">Bill</SelectItem>
-                            <SelectItem value="credit">Credit Note</SelectItem>
-                            {field.value === "receipt" && (
-                              <SelectItem value="receipt">Receipt</SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  </fieldset>
-
-                  <FormField
-                    control={form.control}
-                    name="projectId"
-                    render={({ field }) => {
-                      const allProjects = businessProject ? [businessProject, ...projects.filter(p => !(p as any).isBusiness)] : projects.filter(p => !(p as any).isBusiness);
-                      const selectedProject = allProjects.find(p => p.id === field.value);
-                      return (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Project *</FormLabel>
-                        <Select
-                          key={`project-${field.value}-${projects.length}-${businessProject?.id ?? ''}`}
-                          onValueChange={field.onChange}
-                          value={field.value}
-                          disabled={!isEditMode && !!projectId}
-                        >
-                          <FormControl>
-                            <SelectTrigger
-                              className="border border-border bg-muted/30 text-sm font-normal text-left"
-                              style={{ height: '36px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}
-                              data-testid="select-project"
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textAlign: 'left' }}>
-                                {selectedProject?.color && (
-                                  <span
-                                    className="rounded-full"
-                                    style={{ width: '10px', height: '10px', flexShrink: 0, backgroundColor: selectedProject.color }}
-                                  />
-                                )}
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
-                                  {selectedProject
-                                    ? selectedProject.name + ((selectedProject as any).isBusiness ? ' (Business)' : '')
-                                    : <span className="text-muted-foreground">Select project...</span>}
-                                </span>
-                              </div>
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            {businessProject && (
-                              <>
-                                <SelectItem key={businessProject.id} value={businessProject.id}>
-                                  <span className="flex items-center gap-2">
-                                    {(businessProject as any).color && (
-                                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: (businessProject as any).color }} />
-                                    )}
-                                    {businessProject.name} (Business)
-                                  </span>
-                                </SelectItem>
-                                <div className="border-b border-border my-1" />
-                              </>
-                            )}
-                            {projects.filter(p => !(p as any).isBusiness).map((project) => (
-                              <SelectItem key={project.id} value={project.id}>
-                                <span className="flex items-center gap-2">
-                                  {(project as any).color && (
-                                    <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: (project as any).color }} />
-                                  )}
-                                  {project.name}
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                      );
-                    }}
-                  />
-
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="supplierId"
-                    render={({ field }) => {
-                      const selected = suppliers.find((s: any) => s.id === field.value);
-                      // The server resolves the payee by id and sends the name
-                      // with the bill, so the label survives even when the
-                      // contacts list cannot answer — a contact of some other
-                      // type, or simply a list that has not loaded yet. Same
-                      // pattern as the PO rows below.
-                      const selectedName =
-                        selected?.name ?? (field.value ? (bill as any)?.supplierName ?? null : null);
-                      return (
-                      <FormItem className="space-y-1 relative">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Pay to *</FormLabel>
-                        {selected && (
-                          <button
-                            type="button"
-                            className="absolute top-0 right-0 text-data text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5"
-                            onClick={() => {
-                              setSupplierDefaultsCostCode(selected.defaultCostCodeId || "");
-                              setSupplierDefaultsAccount(selected.xeroDefaultAccountCode || selected.xeroDefaultAccount || "");
-                              setSupplierDefaultsTerms(selected.paymentTerms || "");
-                              setSupplierDefaultsCostCodeDirty(false);
-                              setSupplierDefaultsAccountDirty(false);
-                              setSupplierDefaultsTermsDirty(false);
-                              setSupplierDefaultsOpen(true);
-                            }}
-                            data-testid="button-open-supplier-defaults"
-                          >
-                            <Settings className="h-3 w-3" /> Defaults
-                          </button>
-                        )}
-                        <Popover
-                          open={supplierPickerOpen}
-                          onOpenChange={(open) => {
-                            setSupplierPickerOpen(open);
-                            if (!open) setSupplierSearchText("");
-                          }}
-                        >
-                          <PopoverTrigger asChild>
-                            <FormControl>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                role="combobox"
-                                className="w-full h-9 justify-between border border-border bg-muted/30 text-sm font-normal overflow-hidden"
-                                data-testid="select-supplier"
-                              >
-                                <span className={`truncate flex-1 min-w-0 text-left ${selectedName ? "" : "text-muted-foreground"}`}>
-                                  {selectedName || "Select supplier..."}
-                                </span>
-                                <ChevronsUpDown className="h-3.5 w-3.5 opacity-50 shrink-0 ml-1" />
-                              </Button>
-                            </FormControl>
-                          </PopoverTrigger>
-                          <PopoverContent
-                            className="p-0 w-[--radix-popover-trigger-width] min-w-[320px]"
-                            align="start"
-                            data-testid="select-supplier-content"
-                          >
-                            <Command shouldFilter={true} filter={rankedCommandFilter}>
-                              <CommandInput
-                                placeholder="Search suppliers..."
-                                value={supplierSearchText}
-                                onValueChange={setSupplierSearchText}
-                                data-testid="input-supplier-search"
-                              />
-                              <CommandList className="max-h-[280px]">
-                                <CommandEmpty>No suppliers found.</CommandEmpty>
-                                <CommandGroup>
-                                  {dedupeSupplierOptions(suppliers, field.value).map((supplier: any) => (
-                                    <CommandItem
-                                      key={supplier.id}
-                                      value={supplier.name}
-                                      onSelect={() => {
-                                        field.onChange(supplier.id);
-                                        applySupplierDefaultsToAllLines(supplier);
-                                        setSupplierPickerOpen(false);
-                                        setSupplierSearchText("");
-                                      }}
-                                      data-testid={`option-supplier-${supplier.id}`}
-                                    >
-                                      <span className="truncate">{supplier.name}</span>
-                                    </CommandItem>
-                                  ))}
-                                </CommandGroup>
-                              </CommandList>
-                              <div className="border-t p-1 bg-popover sticky bottom-0">
-                                <button
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    // Seed prefill from typed search text when no
-                                    // OCR data is currently set.
-                                    if (!ocrSupplierData && supplierSearchText.trim()) {
-                                      setOcrSupplierData({ name: supplierSearchText.trim() });
-                                    }
-                                    setSupplierPickerOpen(false);
-                                    setAddSupplierDialogOpen(true);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-primary hover-elevate rounded-sm"
-                                  data-testid="button-add-supplier"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  {supplierSearchText.trim()
-                                    ? `Create "${supplierSearchText.trim()}"`
-                                    : "Create new contact"}
-                                </button>
-                              </div>
-                            </Command>
-                          </PopoverContent>
-                        </Popover>
-                        <FormMessage />
-                      </FormItem>
-                      );
-                    }}
-                  />
-                  </fieldset>
-
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="billDate"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Date *</FormLabel>
-                        <FormControl>
-                          <DatePicker
-                            value={field.value}
-                            onChange={field.onChange}
-                            placeholder="Select date"
-                            triggerClassName="bg-muted/30 border border-border text-sm h-9"
-                            data-testid="input-bill-date"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  </fieldset>
-
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="dueDate"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Due date *</FormLabel>
-                        <FormControl>
-                          <DatePicker
-                            value={field.value}
-                            onChange={(v) => {
-                              dueDateManuallySet.current = true;
-                              field.onChange(v);
-                            }}
-                            placeholder="Select date"
-                            allowClear
-                            triggerClassName="bg-muted/30 border border-border text-sm h-9"
-                            data-testid="input-due-date"
-                          />
-                        </FormControl>
-                        {/* Terms shortcuts. The due date otherwise had to be
-                            picked off a calendar even though the terms that
-                            decide it — Net 7, end of month, end of next month —
-                            are a fixed, known set. Same vocabulary and same
-                            computeDueDate the supplier-terms auto-fill uses, so
-                            a shortcut and an auto-filled date can't disagree. */}
-                        {(() => {
-                          const billDate = new Date(form.watch("billDate"));
-                          if (isNaN(billDate.getTime())) return null;
-                          return (
-                            <div className="flex flex-wrap gap-1 pt-0.5">
-                              {PAYMENT_TERMS_OPTIONS.map((option) => {
-                                const due = computeDueDate(billDate, option.value);
-                                if (!due) return null;
-                                const value = format(due, "yyyy-MM-dd");
-                                const active = field.value === value;
-                                return (
-                                  <button
-                                    key={option.value}
-                                    type="button"
-                                    onClick={() => {
-                                      dueDateManuallySet.current = true;
-                                      field.onChange(value);
-                                    }}
-                                    title={`Due ${format(due, "d MMM yyyy")}`}
-                                    className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
-                                      active
-                                        ? "border-primary text-primary bg-primary/10"
-                                        : "border-border text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                                    }`}
-                                    data-testid={`button-due-terms-${option.value}`}
-                                  >
-                                    {option.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          );
-                        })()}
-                        {field.value && (() => {
-                          const supplier = suppliers.find((s: any) => s.id === form.watch("supplierId"));
-                          const supplierTerms = supplier?.paymentTerms;
-                          const label = describePaymentTerms(supplierTerms || companySettings?.defaultPaymentTerms);
-                          if (!label) return null;
-                          return (
-                            <p className="text-[10px] text-muted-foreground" data-testid="text-due-terms">
-                              {label} · {supplierTerms ? "from supplier" : "company default"}
-                            </p>
-                          );
-                        })()}
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  </fieldset>
-
-                  <fieldset disabled={isPaidLocked} className="contents">
-                  <FormField
-                    control={form.control}
-                    name="billReference"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Reference</FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            placeholder="Enter reference..."
-                            className="bg-muted/30 border border-border text-sm"
-                            data-testid="input-bill-reference"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  </fieldset>
-
-                  {/* ── Purchase Order field ──────────────────────────────── */}
-                  {isEditMode && (() => {
-                    const hasUnlinkedMatch = !matchedSitePOId && pickablePOs.some(
-                      (po: any) => total > 0 && Math.abs((po.total || 0) / 100 - total) < 0.01
-                    );
-                    return (
-                      <div className="space-y-1">
-                        <label className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Purchase Order</label>
-                        {matchedSitePOId && matchedSitePO ? (
-                          <div className="flex items-center gap-1.5 h-9 px-3 rounded-md border border-border bg-muted/30 text-sm">
-                            <Link2 className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                            <button
-                              type="button"
-                              onClick={() => setLocation(`/purchase-orders/${matchedSitePO.id}`)}
-                              className="font-mono font-medium hover:underline truncate flex-1 text-left"
-                              data-testid="link-matched-po"
-                            >
-                              {matchedSitePO.poNumber}
-                            </button>
-                            {matchedSitePO.description && (
-                              <span className="text-muted-foreground truncate text-xs max-w-[100px]">{matchedSitePO.description}</span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => unlinkSitePOMutation.mutate()}
-                              disabled={unlinkSitePOMutation.isPending}
-                              className="flex-shrink-0 text-muted-foreground hover:text-foreground ml-auto"
-                              data-testid="button-unlink-po"
-                              title="Unlink PO"
-                            >
-                              {unlinkSitePOMutation.isPending
-                                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                : <X className="h-3.5 w-3.5" />}
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setPoSearchOpen(true)}
-                            className={
-                              hasUnlinkedMatch
-                                ? "flex items-center gap-2 w-full h-9 px-3 rounded-md border border-primary bg-primary/10 text-sm text-primary hover-elevate text-left"
-                                : "flex items-center gap-2 w-full h-9 px-3 rounded-md border border-border bg-muted/30 text-sm text-muted-foreground hover-elevate text-left"
-                            }
-                            data-testid="button-link-po"
-                          >
-                            <Link2 className="h-3.5 w-3.5 flex-shrink-0" />
-                            <span className="truncate">Link a PO…</span>
-                            {hasUnlinkedMatch && (
-                              <Badge variant="secondary" className="ml-auto flex-shrink-0">Match</Badge>
-                            )}
-                          </button>
-                        )}
-                        {/* Part delivered / delivery problem: warn, never block approval. */}
-                        {matchedSitePOId && <BillDeliveryWarning poId={matchedSitePOId} />}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {form.watch("sendToXero") && (
-                  <div className="text-xs text-destructive space-y-0.5 mt-2">
-                    {!form.watch("supplierId") && (
-                      <div data-testid="text-xero-validation-supplier">Fill in Pay to field</div>
-                    )}
-                    {lineItems.some((item) => !item.costCodeId) && (
-                      <div data-testid="text-xero-validation-cost-codes">Set the Cost Codes</div>
-                    )}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-3 pt-3 border-t">
-                  <FormField
-                    control={form.control}
-                    name="notes"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Notes</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            {...field}
-                            placeholder="Add notes..."
-                            rows={2}
-                            className="bg-muted/30 border border-border text-sm resize-none"
-                            data-testid="textarea-notes"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="sendToXero"
-                    render={({ field }) => (
-                      <FormItem className="space-y-1">
-                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Xero</FormLabel>
-                        <FormControl>
-                          <div className="flex items-center gap-2 h-9 px-3 rounded-md border border-border bg-muted/30">
-                            <Checkbox
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                              data-testid="checkbox-send-to-xero"
-                            />
-                            <span className="text-sm text-muted-foreground">Sync with Xero</span>
-                          </div>
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-                </div>
-              </Card>
-              </fieldset>
-              )}
-
-              <div className="space-y-3">
-                <Card className="p-3">
-                  <div className="space-y-3">
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <Paperclip className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span className="text-xs font-medium">Attachments</span>
-                        </div>
-                        <label className="cursor-pointer">
-                          <input
-                            type="file"
-                            multiple
-                            className="hidden"
-                            onChange={handleAttachmentUpload}
-                            accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
-                            data-testid="input-attachments"
-                          />
-                          <Button variant="ghost" size="sm" asChild disabled={isUploadingAttachment}>
-                            <span>
-                              {isUploadingAttachment ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Plus className="h-3 w-3 mr-1" />}
-                              Add
-                            </span>
-                          </Button>
-                        </label>
-                      </div>
-                      {attachmentUrls.length > 0 ? (
-                        <div className="space-y-1">
-                          {attachmentUrls.map((url, idx) => {
-                            const path = url.split('?')[0].split('#')[0];
-                            const meta = attachmentMeta[url];
-                            const fileName = meta?.filename || path.split('/').pop() || `Attachment ${idx + 1}`;
-                            const extFromPath = path.split('.').pop()?.toLowerCase() || '';
-                            const extFromMeta = meta?.filename?.split('.').pop()?.toLowerCase() || '';
-                            const mimeFromMeta = meta?.mimeType || '';
-                            const isImage = /\.(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(path) || /^(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(extFromMeta) || mimeFromMeta.startsWith('image/');
-                            const isPdf = /\.(pdf)$/i.test(path) || extFromMeta === 'pdf' || mimeFromMeta === 'application/pdf';
-                            const canPreview = isImage || isPdf;
-                            return (
-                              <div key={idx} className="flex items-center justify-between gap-1.5 p-1.5 rounded-md border text-table">
-                                <button
-                                  type="button"
-                                  onClick={() => canPreview ? (setSheetPreviewUrl(url), setSheetPreviewFilename(fileName)) : window.open(url, '_blank')}
-                                  className="flex items-center gap-1.5 text-foreground hover:underline truncate text-left"
-                                >
-                                  {isImage ? (
-                                    <img src={url} alt="" className="h-5 w-5 rounded-sm object-cover shrink-0" />
-                                  ) : (
-                                    <FileText className="h-3 w-3 text-muted-foreground shrink-0" />
-                                  )}
-                                  <span className="truncate">{decodeURIComponent(fileName)}</span>
-                                </button>
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={async () => {
-                                      const prev = attachmentUrls;
-                                      setAttachmentUrls(curr => curr.filter((_, i) => i !== idx));
-                                      if (sheetPreviewUrl === url) setSheetPreviewUrl(null);
-                                      if (isEditMode && id) {
-                                        try {
-                                          await apiRequest(
-                                            `/api/bills/${id}/attachments?objectPath=${encodeURIComponent(url)}`,
-                                            "DELETE",
-                                          );
-                                          queryClient.invalidateQueries({ queryKey: ["/api/bills", id] });
-                                        } catch (err: unknown) {
-                                          setAttachmentUrls(prev);
-                                          const msg = err instanceof Error ? err.message : "Could not remove attachment";
-                                          toast({ variant: "destructive", title: "Remove failed", description: msg });
-                                        }
-                                      }
-                                    }}
-                                    data-testid={`button-remove-attachment-${idx}`}
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </Button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <EmptyState variant="inline" title="No attachments" className="py-3" />
-                      )}
-                    </div>
-
-                    <div className="border-t pt-2">
-                      <div className="flex items-center gap-1.5 mb-2">
-                        <RefreshCw className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span className="text-xs font-medium">AI Bill Reader</span>
-                      </div>
-                      <div className="space-y-2">
+  // One reader, drawn in exactly one place: above the invoice when it is open
+  // beside the bill, otherwise with the attachments.
+  const aiReader = (
+    <div className="space-y-2">
                         {(() => {
                           const firstProcessable = attachmentUrls.find((u) => {
                             const path = u.split("?")[0].split("#")[0];
@@ -3974,12 +3151,935 @@ export default function BillDetail() {
                           </Collapsible>
                         )}
                       </div>
-                    </div>
+  );
 
-                  </div>
-                </Card>
-              </div>
+  // Everything stopping a submit, as one line under the header — it was three
+  // red lines in the footer plus another inside the details card.
+  const isSubmittable = isEditMode && (bill?.status === "draft" || bill?.status === "needs_review");
+  const todoItems: string[] = isViewOnly
+    ? []
+    : isSubmittable
+      ? getSubmitForApprovalValidation().errors
+      : form.watch("sendToXero")
+        ? [
+            ...(!form.watch("supplierId") ? ["Please select a supplier"] : []),
+            ...(lineItems.some((item) => !item.costCodeId) ? ["Please set cost codes for all line items"] : []),
+          ]
+        : [];
+  const billTodo = todoItems.length > 0 && (
+    <div
+      className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+      style={{ borderColor: "hsl(var(--amber) / 0.4)", background: "hsl(var(--amber-light))" }}
+      data-testid="text-submit-validation-errors"
+    >
+      <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" style={{ color: "hsl(var(--amber))" }} />
+      <span>
+        <span className="font-medium">{isSubmittable ? "Before you submit: " : "For Xero: "}</span>
+        {todoItems
+          .map((t) => t.replace(/^Please (select|add|set) /, "").replace("line items", "cost lines").replace("cost codes for all cost lines", "a cost code on every line"))
+          .join(" · ")}
+      </span>
+    </div>
+  );
+
+  const headerSupplierId = form.watch("supplierId");
+  const headerProjectId = form.watch("projectId");
+  const headerSupplier =
+    suppliers.find((s: any) => s.id === headerSupplierId)?.name ?? (headerSupplierId ? (bill as any)?.supplierName : null);
+  const headerProject =
+    headerProjectId && businessProject?.id === headerProjectId
+      ? "Business"
+      : projects.find((p) => p.id === headerProjectId)?.name;
+  const isCredit = form.watch("billType") === "credit";
+
+  const billHeader = (
+    <DocumentHeader
+      onBack={() => { if (confirmLeave()) setLocation(projectId ? `/projects/${projectId}/bills` : "/bills"); }}
+      title={isEditMode ? form.watch("billNumber") || (isCredit ? "Credit note" : "Bill") : isCredit ? "New credit note" : "New bill"}
+      status={isEditMode && bill?.status ? (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded-full text-data font-medium flex-shrink-0 ${BILL_STATUS_CHIP[bill.status]?.className ?? "bg-muted text-muted-foreground"}`}
+          data-testid="chip-bill-status"
+        >
+          {BILL_STATUS_CHIP[bill.status]?.label ?? bill.status}
+        </span>
+      ) : undefined}
+      context={[isEditMode && isCredit ? "Credit note" : null, headerSupplier, headerProject].filter(Boolean).join(" · ") || null}
+      strip={[
+        { label: "Total", value: formatCurrency(total) },
+        { label: "Paid", value: formatCurrency(paid), className: paid ? undefined : "text-muted-foreground/60" },
+        ...(form.watch("dueDate") ? [{ label: "Due date", value: formatDate(form.watch("dueDate")) }] : []),
+      ]}
+      headline={{ label: "Amount due", value: formatCurrency(due) }}
+      data-testid="header-bill"
+      actions={
+        <>
+                    {isEditMode && (bill as any)?.xeroInvoiceId && (
+                      <div className="text-table text-muted-foreground" data-testid="text-xero-sync-status">
+                        {(bill as any)?.xeroLastSyncStatus === "success" && (bill as any)?.xeroLastSyncAt && (
+                          (bill as any)?.xeroLastSyncError ? (
+                            // Success with text in the error column = non-fatal
+                            // warning (e.g. pushed without job tracking).
+                            <span style={{ color: "hsl(var(--amber))" }} title={(bill as any).xeroLastSyncError}>
+                              Synced with warning: {String((bill as any).xeroLastSyncError).slice(0, 60)}
+                            </span>
+                          ) : (
+                            <span>Synced {format(new Date((bill as any).xeroLastSyncAt), "dd MMM HH:mm")}</span>
+                          )
+                        )}
+                        {(bill as any)?.xeroLastSyncStatus === "failed" && (
+                          <span className="text-destructive" title={(bill as any)?.xeroLastSyncError || ""}>
+                            Sync error: {((bill as any)?.xeroLastSyncError || "unknown").slice(0, 60)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+          {previewableUrl && !sheetPreviewUrl && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1"
+              onClick={() => openPreview(previewableUrl)}
+              data-testid="button-open-invoice"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Invoice
+            </Button>
+          )}
+                    {isEditMode && bill?.status === "awaiting_approval" && canApprove && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setRejectDialogOpen(true)}
+                          disabled={rejectMutation.isPending}
+                          data-testid="button-reject"
+                          className="gap-1"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Reject
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          onClick={() => approveWithSave(false)}
+                          disabled={approveBusy}
+                          data-testid="button-approve"
+                          className="gap-1"
+                        >
+                          {approveBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                          {updateMutation.isPending ? "Saving..." : approveMutation.isPending ? "Approving..." : hasUnsavedChanges ? "Save & approve" : "Approve"}
+                        </Button>
+                        {remainingInQueue.length > 0 && (
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            onClick={() => approveWithSave(true)}
+                            disabled={approveBusy}
+                            data-testid="button-approve-next"
+                            className="gap-1"
+                            title={`${remainingInQueue.length} more awaiting approval`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Approve &amp; next
+                            <span className="opacity-70">({remainingInQueue.length})</span>
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    {isEditMode && (bill?.status === "draft" || bill?.status === "needs_review") && (() => {
+                      const validation = getSubmitForApprovalValidation();
+                      const isNeedsReview = bill?.status === "needs_review";
+                      const handler = () =>
+                        isNeedsReview
+                          ? confirmExtractionMutation.mutate()
+                          : submitForApprovalMutation.mutate();
+                      const pending =
+                        isNeedsReview
+                          ? confirmExtractionMutation.isPending
+                          : submitForApprovalMutation.isPending;
+                      return (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          onClick={handler}
+                          disabled={!validation.isValid || pending}
+                          data-testid={isNeedsReview ? "button-confirm-extraction" : "button-submit-for-approval"}
+                          className="gap-1"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {pending
+                            ? (isNeedsReview ? "Confirming..." : "Submitting...")
+                            : (isNeedsReview ? "Confirm & Send for Approval" : "Submit for Approval")}
+                        </Button>
+                      );
+                    })()}
+        </>
+      }
+      primaryAction={
+        <div className="flex items-center gap-1 flex-shrink-0">
+                    {isViewOnly ? (
+                      <Button
+                        key="edit"
+                        type="button"
+                        size="sm"
+                        onClick={(e) => {
+                          // Edit and Save share this slot. React swaps the
+                          // button to type="submit" inside this click, and the
+                          // browser then completes the click as a submit — so
+                          // Edit saved the bill instantly. Cancel the default
+                          // and key the two buttons apart so neither can happen.
+                          e.preventDefault();
+                          setEditUnlocked(true);
+                        }}
+                        className="gap-1"
+                        data-testid="button-edit-bill"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </Button>
+                    ) : (
+                    <Button
+                      key="save"
+                      type="submit"
+                      size="sm"
+                      disabled={
+                        createMutation.isPending ||
+                        updateMutation.isPending ||
+                        isSyncingToXero ||
+                        ocrMutation.isPending ||
+                        isUploadingAttachment
+                      }
+                      data-testid="button-save"
+                    >
+                      {isSyncingToXero
+                        ? "Sending to Xero..."
+                        : createMutation.isPending || updateMutation.isPending
+                        ? "Saving..."
+                        : ocrMutation.isPending
+                        ? "Processing invoice..."
+                        : isUploadingAttachment
+                        ? "Uploading..."
+                        : "Save"}
+                    </Button>
+                    )}
+            {isEditMode && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" data-testid="button-bill-actions" aria-label="Bill actions">
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    onSelect={() => duplicateMutation.mutate()}
+                    disabled={duplicateMutation.isPending}
+                    data-testid="menu-duplicate-bill"
+                  >
+                    <Copy className="h-3.5 w-3.5 mr-2" />
+                    Duplicate
+                  </DropdownMenuItem>
+                  {xeroStatus?.connected && !(bill as any)?.xeroInvoiceId && (
+                    <DropdownMenuItem
+                      onSelect={() => setLinkXeroOpen(true)}
+                      data-testid="menu-link-xero-bill"
+                    >
+                      <Link2 className="h-3.5 w-3.5 mr-2" />
+                      Link to bill in Xero
+                    </DropdownMenuItem>
+                  )}
+                  {bill?.billType === "bill" && (
+                    <DropdownMenuItem
+                      onSelect={() => setConvertDialogOpen(true)}
+                      disabled={convertToCreditMutation.isPending}
+                      data-testid="menu-convert-to-credit"
+                    >
+                      <Undo2 className="h-3.5 w-3.5 mr-2" />
+                      Convert to credit note
+                    </DropdownMenuItem>
+                  )}
+                  {(bill as any)?.xeroInvoiceId && xeroStatus?.connected && (
+                    <DropdownMenuItem
+                      onSelect={() => syncBillPaymentMutation.mutate()}
+                      disabled={syncBillPaymentMutation.isPending}
+                      data-testid="button-sync-bill-from-xero"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 mr-2" />
+                      Sync from Xero
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onSelect={() => setDeleteDialogOpen(true)}
+                    data-testid="menu-delete-bill"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 mr-2" />
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+        </div>
+      }
+    />
+  );
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden" data-testid="page-bill-detail">
+      {/* ── PO search modal ──────────────────────────────────────────────── */}
+      {isEditMode && (
+        <Dialog open={poSearchOpen} onOpenChange={(open) => { setPoSearchOpen(open); if (!open) setPoSearchText(""); }}>
+          <DialogContent className="max-w-2xl" data-testid="dialog-po-search">
+            <DialogHeader>
+              <DialogTitle>Link Purchase Order</DialogTitle>
+              <DialogDescription>Search and select a purchase order to link to this bill.</DialogDescription>
+            </DialogHeader>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+              <Input
+                placeholder="Search by PO number, description, or supplier…"
+                value={poSearchText}
+                onChange={(e) => setPoSearchText(e.target.value)}
+                className="pl-9"
+                data-testid="input-po-search"
+                autoFocus
+              />
             </div>
+            <div className="border rounded-md overflow-hidden max-h-80 overflow-y-auto">
+              {(() => {
+                const q = poSearchText.toLowerCase();
+                const billTotal = total;
+                const isAmountMatch = (po: any) => Math.abs((po.total || 0) / 100 - billTotal) < 0.01 && billTotal > 0;
+                // Only restrict by project when the bill has a specific (non-business) project selected.
+                const isBusinessProjectSelected = !currentProjectId || currentProjectId === businessProject?.id;
+                const filtered = pickablePOs
+                  .filter((po: any) => {
+                    if (!isBusinessProjectSelected && po.projectId !== currentProjectId) return false;
+                    if (!q) return true;
+                    const supplierName = (suppliers.find((s: any) => s.id === po.supplierId) as any)?.name ?? po.supplierName ?? "";
+                    return (
+                      (po.poNumber ?? "").toLowerCase().includes(q) ||
+                      (po.description ?? "").toLowerCase().includes(q) ||
+                      (po.title ?? "").toLowerCase().includes(q) ||
+                      supplierName.toLowerCase().includes(q)
+                    );
+                  })
+                  .sort((a: any, b: any) => {
+                    const aMatch = isAmountMatch(a) ? 1 : 0;
+                    const bMatch = isAmountMatch(b) ? 1 : 0;
+                    return bMatch - aMatch;
+                  });
+                if (filtered.length === 0) {
+                  return (
+                    <EmptyState
+                      variant="inline"
+                      title={poSearchText ? "No purchase orders match your search." : "No open purchase orders found."}
+                      className="py-8"
+                    />
+                  );
+                }
+                return (
+                  <table className="w-full text-sm">
+                    <thead className="sticky top-0 z-10 bg-card border-b border-border">
+                      <tr>
+                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">PO Number</th>
+                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Description</th>
+                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Supplier</th>
+                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Date</th>
+                        <th className="text-right px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Total</th>
+                        <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.map((po: any, idx: number) => {
+                        const supplierName = (suppliers.find((s: any) => s.id === po.supplierId) as any)?.name ?? po.supplierName ?? "—";
+                        const description = po.description || po.title || "—";
+                        const matched = isAmountMatch(po);
+                        return (
+                          <tr
+                            key={po.id}
+                            className={`cursor-pointer hover-elevate border-t border-border ${matched ? "bg-primary/10" : idx % 2 === 0 ? "" : "bg-muted/20"}`}
+                            onClick={() => {
+                              linkSitePOMutation.mutate(po.id);
+                              setPoSearchOpen(false);
+                              setPoSearchText("");
+                            }}
+                            data-testid={`row-po-${po.id}`}
+                          >
+                            <td className="px-3 py-2 font-mono font-medium">{po.poNumber}</td>
+                            <td className="px-3 py-2 text-muted-foreground max-w-[180px] truncate">{description}</td>
+                            <td className="px-3 py-2 truncate max-w-[140px]">{supplierName}</td>
+                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatDate(po.poDate)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">
+                              {formatCurrency((po.total || 0) / 100)}
+                              {matched && (
+                                <Badge variant="secondary" className="ml-2 align-middle">Match</Badge>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 capitalize text-muted-foreground">{(po.status || "").replace(/_/g, " ")}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                );
+              })()}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      <div className="flex-1 flex overflow-hidden relative">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="flex-1 flex flex-col overflow-hidden">
+            <DetailFrame
+              data-testid="bill-frame"
+              header={<>{billHeader}{billTodo}</>}
+            >
+            {/* A Xero void is consequential enough to state outright on the bill,
+                and it outlives the review-queue entry that first surfaced it. */}
+            {!!(bill as any)?.xeroVoidedAt && (
+              <div
+                className="flex items-start gap-2 rounded-md border p-3 text-sm"
+                style={{
+                  backgroundColor: "hsl(var(--coral-light))",
+                  borderColor: "hsl(var(--coral))",
+                }}
+                data-testid="banner-xero-voided"
+              >
+                <Ban className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--coral))" }} />
+                <div>
+                  <p className="font-medium">Voided in Xero</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    This invoice was voided or deleted in Xero, but the bill still exists in Morada.
+                    Unlink it to keep the record without syncing, or delete it if it shouldn't be here.
+                  </p>
+                </div>
+              </div>
+            )}
+            {/* The header was overwritten (usually from Xero) but the lines were
+                kept, so they no longer add up. The Budget is built from the
+                lines, so it is wrong too until this is resolved. */}
+            {billLinesDisagree(storedLinesGapCents) && (
+              <div
+                className="flex items-start gap-2 rounded-md border p-3 text-sm"
+                style={{ backgroundColor: "hsl(var(--amber-light))", borderColor: "hsl(var(--amber))" }}
+                data-testid="banner-bill-lines-mismatch"
+              >
+                <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--amber))" }} />
+                <div className="flex-1">
+                  <p className="font-medium">The line items don't add up to this bill's total</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Lines come to {formatCents((bill as any)?.subtotal - storedLinesGapCents)} ex GST, but the bill says{" "}
+                    {formatCents((bill as any)?.subtotal ?? 0)}. The budget counts the lines, so it is out by{" "}
+                    {formatCents(Math.abs(storedLinesGapCents))}.
+                    {(bill as any)?.xeroInvoiceId
+                      ? " Sync from Xero to replace the lines with Xero's (cost codes are kept)."
+                      : " Check the GST setting (inclusive / exclusive) and the line amounts."}
+                  </p>
+                </div>
+                {(bill as any)?.xeroInvoiceId && xeroStatus?.connected && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => syncBillPaymentMutation.mutate()}
+                    disabled={syncBillPaymentMutation.isPending}
+                    className="gap-1.5 shrink-0"
+                    data-testid="button-mismatch-sync-from-xero"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Sync from Xero
+                  </Button>
+                )}
+              </div>
+            )}
+            {isPaidLocked && !isViewOnly && (
+              <div
+                className="flex items-start gap-2 rounded-md border p-3 text-sm"
+                style={{ backgroundColor: "hsl(var(--amber-light))", borderColor: "hsl(var(--amber))" }}
+                data-testid="banner-paid-locked"
+              >
+                <Lock className="w-4 h-4 mt-0.5 flex-shrink-0" style={{ color: "hsl(var(--amber))" }} />
+                <div>
+                  <p className="font-medium">A payment is recorded on this bill</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Amounts, lines, supplier, number and dates are locked, as in Xero. You can still change
+                    cost codes, allowances and the project. Remove the payment to change anything else.
+                  </p>
+                </div>
+              </div>
+            )}
+              {/* A disabled fieldset disables every native control and Radix
+                  trigger inside it — that is the whole of view mode for the
+                  bill's own fields. Attachments and payments stay live. */}
+              {isViewOnly ? (
+                <BillDocumentFields fields={documentFields} notes={form.getValues("notes")} />
+              ) : (
+              <fieldset className="contents" data-testid="fieldset-bill-header">
+              <Card className="p-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <fieldset disabled={isPaidLocked} className="contents">
+                  <FormField
+                    control={form.control}
+                    name="supplierId"
+                    render={({ field }) => {
+                      const selected = suppliers.find((s: any) => s.id === field.value);
+                      // The server resolves the payee by id and sends the name
+                      // with the bill, so the label survives even when the
+                      // contacts list cannot answer — a contact of some other
+                      // type, or simply a list that has not loaded yet. Same
+                      // pattern as the PO rows below.
+                      const selectedName =
+                        selected?.name ?? (field.value ? (bill as any)?.supplierName ?? null : null);
+                      return (
+                      <FormItem className="space-y-1 relative">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Pay to *</FormLabel>
+                        {selected && (
+                          <button
+                            type="button"
+                            className="absolute top-0 right-0 text-data text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5"
+                            onClick={() => {
+                              setSupplierDefaultsCostCode(selected.defaultCostCodeId || "");
+                              setSupplierDefaultsAccount(selected.xeroDefaultAccountCode || selected.xeroDefaultAccount || "");
+                              setSupplierDefaultsTerms(selected.paymentTerms || "");
+                              setSupplierDefaultsCostCodeDirty(false);
+                              setSupplierDefaultsAccountDirty(false);
+                              setSupplierDefaultsTermsDirty(false);
+                              setSupplierDefaultsOpen(true);
+                            }}
+                            data-testid="button-open-supplier-defaults"
+                          >
+                            <Settings className="h-3 w-3" /> Defaults
+                          </button>
+                        )}
+                        <Popover
+                          open={supplierPickerOpen}
+                          onOpenChange={(open) => {
+                            setSupplierPickerOpen(open);
+                            if (!open) setSupplierSearchText("");
+                          }}
+                        >
+                          <PopoverTrigger asChild>
+                            <FormControl>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                role="combobox"
+                                className="w-full h-9 justify-between border border-border bg-muted/30 text-sm font-normal overflow-hidden"
+                                data-testid="select-supplier"
+                              >
+                                <span className={`truncate flex-1 min-w-0 text-left ${selectedName ? "" : "text-muted-foreground"}`}>
+                                  {selectedName || "Select supplier..."}
+                                </span>
+                                <ChevronsUpDown className="h-3.5 w-3.5 opacity-50 shrink-0 ml-1" />
+                              </Button>
+                            </FormControl>
+                          </PopoverTrigger>
+                          <PopoverContent
+                            className="p-0 w-[--radix-popover-trigger-width] min-w-[320px]"
+                            align="start"
+                            data-testid="select-supplier-content"
+                          >
+                            <Command shouldFilter={true} filter={rankedCommandFilter}>
+                              <CommandInput
+                                placeholder="Search suppliers..."
+                                value={supplierSearchText}
+                                onValueChange={setSupplierSearchText}
+                                data-testid="input-supplier-search"
+                              />
+                              <CommandList className="max-h-[280px]">
+                                <CommandEmpty>No suppliers found.</CommandEmpty>
+                                <CommandGroup>
+                                  {dedupeSupplierOptions(suppliers, field.value).map((supplier: any) => (
+                                    <CommandItem
+                                      key={supplier.id}
+                                      value={supplier.name}
+                                      onSelect={() => {
+                                        field.onChange(supplier.id);
+                                        applySupplierDefaultsToAllLines(supplier);
+                                        setSupplierPickerOpen(false);
+                                        setSupplierSearchText("");
+                                      }}
+                                      data-testid={`option-supplier-${supplier.id}`}
+                                    >
+                                      <span className="truncate">{supplier.name}</span>
+                                    </CommandItem>
+                                  ))}
+                                </CommandGroup>
+                              </CommandList>
+                              <div className="border-t p-1 bg-popover sticky bottom-0">
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    // Seed prefill from typed search text when no
+                                    // OCR data is currently set.
+                                    if (!ocrSupplierData && supplierSearchText.trim()) {
+                                      setOcrSupplierData({ name: supplierSearchText.trim() });
+                                    }
+                                    setSupplierPickerOpen(false);
+                                    setAddSupplierDialogOpen(true);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-primary hover-elevate rounded-sm"
+                                  data-testid="button-add-supplier"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  {supplierSearchText.trim()
+                                    ? `Create "${supplierSearchText.trim()}"`
+                                    : "Create new contact"}
+                                </button>
+                              </div>
+                            </Command>
+                          </PopoverContent>
+                        </Popover>
+                        <FormMessage />
+                      </FormItem>
+                      );
+                    }}
+                  />
+                  </fieldset>
+
+                  <FormField
+                    control={form.control}
+                    name="projectId"
+                    render={({ field }) => {
+                      const allProjects = businessProject ? [businessProject, ...projects.filter(p => !(p as any).isBusiness)] : projects.filter(p => !(p as any).isBusiness);
+                      const selectedProject = allProjects.find(p => p.id === field.value);
+                      return (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Project *</FormLabel>
+                        <Select
+                          key={`project-${field.value}-${projects.length}-${businessProject?.id ?? ''}`}
+                          onValueChange={field.onChange}
+                          value={field.value}
+                          disabled={!isEditMode && !!projectId}
+                        >
+                          <FormControl>
+                            <SelectTrigger
+                              className="border border-border bg-muted/30 text-sm font-normal text-left"
+                              style={{ height: '36px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}
+                              data-testid="select-project"
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textAlign: 'left' }}>
+                                {selectedProject?.color && (
+                                  <span
+                                    className="rounded-full"
+                                    style={{ width: '10px', height: '10px', flexShrink: 0, backgroundColor: selectedProject.color }}
+                                  />
+                                )}
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
+                                  {selectedProject
+                                    ? selectedProject.name + ((selectedProject as any).isBusiness ? ' (Business)' : '')
+                                    : <span className="text-muted-foreground">Select project...</span>}
+                                </span>
+                              </div>
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {businessProject && (
+                              <>
+                                <SelectItem key={businessProject.id} value={businessProject.id}>
+                                  <span className="flex items-center gap-2">
+                                    {(businessProject as any).color && (
+                                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: (businessProject as any).color }} />
+                                    )}
+                                    {businessProject.name} (Business)
+                                  </span>
+                                </SelectItem>
+                                <div className="border-b border-border my-1" />
+                              </>
+                            )}
+                            {projects.filter(p => !(p as any).isBusiness).map((project) => (
+                              <SelectItem key={project.id} value={project.id}>
+                                <span className="flex items-center gap-2">
+                                  {(project as any).color && (
+                                    <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: (project as any).color }} />
+                                  )}
+                                  {project.name}
+                                </span>
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                      );
+                    }}
+                  />
+
+                  <fieldset disabled={isPaidLocked} className="contents">
+                  <FormField
+                    control={form.control}
+                    name="billReference"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Reference</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            placeholder="Enter reference..."
+                            className="bg-muted/30 border border-border text-sm"
+                            data-testid="input-bill-reference"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </fieldset>
+
+                  {/* ── Purchase Order field ──────────────────────────────── */}
+                  {isEditMode && (() => {
+                    const hasUnlinkedMatch = !matchedSitePOId && pickablePOs.some(
+                      (po: any) => total > 0 && Math.abs((po.total || 0) / 100 - total) < 0.01
+                    );
+                    return (
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Purchase Order</label>
+                        {matchedSitePOId && matchedSitePO ? (
+                          <div className="flex items-center gap-1.5 h-9 px-3 rounded-md border border-border bg-muted/30 text-sm">
+                            <Link2 className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                            <button
+                              type="button"
+                              onClick={() => setLocation(`/purchase-orders/${matchedSitePO.id}`)}
+                              className="font-mono font-medium hover:underline truncate flex-1 text-left"
+                              data-testid="link-matched-po"
+                            >
+                              {matchedSitePO.poNumber}
+                            </button>
+                            {matchedSitePO.description && (
+                              <span className="text-muted-foreground truncate text-xs max-w-[100px]">{matchedSitePO.description}</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => unlinkSitePOMutation.mutate()}
+                              disabled={unlinkSitePOMutation.isPending}
+                              className="flex-shrink-0 text-muted-foreground hover:text-foreground ml-auto"
+                              data-testid="button-unlink-po"
+                              title="Unlink PO"
+                            >
+                              {unlinkSitePOMutation.isPending
+                                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                : <X className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPoSearchOpen(true)}
+                            className={
+                              hasUnlinkedMatch
+                                ? "flex items-center gap-2 w-full h-9 px-3 rounded-md border border-primary bg-primary/10 text-sm text-primary hover-elevate text-left"
+                                : "flex items-center gap-2 w-full h-9 px-3 rounded-md border border-border bg-muted/30 text-sm text-muted-foreground hover-elevate text-left"
+                            }
+                            data-testid="button-link-po"
+                          >
+                            <Link2 className="h-3.5 w-3.5 flex-shrink-0" />
+                            <span className="truncate">Link a PO…</span>
+                            {hasUnlinkedMatch && (
+                              <Badge variant="secondary" className="ml-auto flex-shrink-0">Match</Badge>
+                            )}
+                          </button>
+                        )}
+                        {/* Part delivered / delivery problem: warn, never block approval. */}
+                        {matchedSitePOId && <BillDeliveryWarning poId={matchedSitePOId} />}
+                      </div>
+                    );
+                  })()}
+
+                  <fieldset disabled={isPaidLocked} className="contents">
+                  <FormField
+                    control={form.control}
+                    name="billDate"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Date *</FormLabel>
+                        <FormControl>
+                          <DatePicker
+                            value={field.value}
+                            onChange={field.onChange}
+                            placeholder="Select date"
+                            triggerClassName="bg-muted/30 border border-border text-sm h-9"
+                            data-testid="input-bill-date"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </fieldset>
+
+                  <fieldset disabled={isPaidLocked} className="contents">
+                  <FormField
+                    control={form.control}
+                    name="dueDate"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1 relative">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Due date *</FormLabel>
+                        {/* Terms shortcuts, same vocabulary and computeDueDate as
+                            the supplier-terms auto-fill so the two can't disagree.
+                            A menu on the label: as six chips they took two rows. */}
+                        {(() => {
+                          const billDate = new Date(form.watch("billDate"));
+                          if (isNaN(billDate.getTime())) return null;
+                          return (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="absolute top-0 right-0 text-data text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5 disabled:opacity-50"
+                                  data-testid="button-due-terms"
+                                >
+                                  Terms <ChevronDown className="h-3 w-3" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {PAYMENT_TERMS_OPTIONS.map((option) => {
+                                  const due = computeDueDate(billDate, option.value);
+                                  if (!due) return null;
+                                  return (
+                                    <DropdownMenuItem
+                                      key={option.value}
+                                      onSelect={() => {
+                                        dueDateManuallySet.current = true;
+                                        field.onChange(format(due, "yyyy-MM-dd"));
+                                      }}
+                                      className="justify-between gap-6"
+                                      data-testid={`button-due-terms-${option.value}`}
+                                    >
+                                      {option.label}
+                                      <span className="text-xs text-muted-foreground">{format(due, "d MMM yyyy")}</span>
+                                    </DropdownMenuItem>
+                                  );
+                                })}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          );
+                        })()}
+                        <FormControl>
+                          <DatePicker
+                            value={field.value}
+                            onChange={(v) => {
+                              dueDateManuallySet.current = true;
+                              field.onChange(v);
+                            }}
+                            placeholder="Select date"
+                            allowClear
+                            triggerClassName="bg-muted/30 border border-border text-sm h-9"
+                            data-testid="input-due-date"
+                          />
+                        </FormControl>
+                        {field.value && (() => {
+                          const supplier = suppliers.find((s: any) => s.id === form.watch("supplierId"));
+                          const supplierTerms = supplier?.paymentTerms;
+                          const label = describePaymentTerms(supplierTerms || companySettings?.defaultPaymentTerms);
+                          if (!label) return null;
+                          return (
+                            <p className="text-[10px] text-muted-foreground" data-testid="text-due-terms">
+                              {label} · {supplierTerms ? "from supplier" : "company default"}
+                            </p>
+                          );
+                        })()}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </fieldset>
+
+                  <fieldset disabled={isPaidLocked} className="contents">
+                  <FormField
+                    control={form.control}
+                    name="billType"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Type</FormLabel>
+                        {/* Locked once the bill exists: changing the type is a
+                            conversion, and it has to go through the endpoint
+                            that checks for recorded payments and Xero links.
+                            On a bill being created there is nothing to check,
+                            so the picker stays live there. */}
+                        <Select
+                          // Radix mirrors the value through a hidden native
+                          // <select> for form autofill, and dispatches a change
+                          // event whenever it moves. While the dropdown has
+                          // never been opened that native select has no <option>
+                          // registered for the incoming value, so the browser
+                          // lands on "" and Radix reports "" straight back —
+                          // wiping the field moments after hydration set it.
+                          // It only bites when the stored type differs from the
+                          // form default, which is why it went unnoticed until
+                          // the first vendor credit: the value went blank, the
+                          // header read "Edit Bill", and saving failed zod with
+                          // "Expected 'bill' | 'credit', received ''". No item
+                          // may have an empty value (Radix throws on one), so an
+                          // empty emission is never a real choice — drop it.
+                          onValueChange={(value) => {
+                            if (value) field.onChange(value);
+                          }}
+                          value={field.value}
+                          disabled={isEditMode}
+                        >
+                          <FormControl>
+                            <SelectTrigger
+                              className={cn(
+                                "h-9 border border-border bg-muted/30 text-sm font-normal",
+                                // disabled:opacity-100 because the picker is
+                                // locked on an existing bill — the state where
+                                // this most needs to be read, and where the
+                                // base disabled:opacity-50 washed it out.
+                                field.value === "credit" &&
+                                  "border-status-danger/50 bg-status-danger-bg text-status-danger font-semibold disabled:opacity-100",
+                              )}
+                              data-testid="select-bill-type"
+                            >
+                              <SelectValue placeholder="Select type..." />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="bill">Bill</SelectItem>
+                            <SelectItem value="credit">Credit Note</SelectItem>
+                            {field.value === "receipt" && (
+                              <SelectItem value="receipt">Receipt</SelectItem>
+                            )}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  </fieldset>
+
+                  <FormField
+                    control={form.control}
+                    name="sendToXero"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Xero</FormLabel>
+                        <FormControl>
+                          <div className="flex items-center gap-2 h-9 px-3 rounded-md border border-border bg-muted/30">
+                            <Checkbox
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                              data-testid="checkbox-send-to-xero"
+                            />
+                            <span className="text-sm text-muted-foreground">Sync with Xero</span>
+                          </div>
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </Card>
+              </fieldset>
+              )}
 
             {isViewOnly ? (
               <BillDocumentLines
@@ -3998,7 +4098,7 @@ export default function BillDetail() {
             <fieldset className="contents" data-testid="fieldset-bill-lines">
             <Card className="p-0 overflow-hidden">
               <div className="flex items-center justify-between px-3 py-2 border-b bg-muted/30">
-                <h3 className="text-xs font-semibold">Cost Lines</h3>
+                <h3 className="text-sm font-semibold">Cost lines</h3>
                 <div className="flex items-center gap-2">
                   <div className="relative">
                     <Button
@@ -4142,18 +4242,13 @@ export default function BillDetail() {
                 </div>
               )}
 
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" ref={linesBoxRef}>
                 <LineItemTable
                   fixedLayout
-                  resizeNamespace="bill-line-items"
-                  // The default --table-header-bg (#F8F7FC) is 2% off white and
-                  // vanishes against the card. Rather than a fill (an amber
-                  // tint read as too loud), the header earns its separation
-                  // through typography plus a rule below it.
-                  // NOTE: the rule MUST go on the th cells — the table is
-                  // `border-separate`, and in that border model borders on a
-                  // row group (thead) are never painted.
-                  headerClassName="bg-transparent [&_th]:border-b-2 [&_th]:border-border [&_th]:text-foreground/75 [&_th]:font-semibold"
+                  // v2: widths saved against the old nine equal columns would squash this one.
+                  resizeNamespace="bill-line-items-v2"
+                  size="sm"
+                  tableClassName={cn(LINES_TABLE_CLASS, compactLines ? "min-w-[780px]" : "min-w-[980px]")}
                   data={lineItems}
                   rowKey={(_item, index) => index}
                   rowTestId={(_item, index) => `row-line-item-${index}`}
@@ -4166,27 +4261,72 @@ export default function BillDetail() {
                   columns={(() => {
                     const cols: LineItemColumn<LineItem>[] = [
                       {
-                        key: "description", header: "Description", width: getColWidth("description"), truncate: false,
-                        cell: (item, index) => (
-                          <input
-                            value={item.description}
-                            onChange={(e) => updateLineItem(index, "description", e.target.value)}
-                            placeholder="Description..."
-                            className="w-full h-7 px-1.5 text-table bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
-                            data-testid={`input-description-${index}`}
-                          />
-                        ),
+                        key: "description", header: "Description", truncate: false,
+                        cell: (item, index) => {
+                          const allowance = allowances.find((a) => a.id === item.allowanceItemId);
+                          return (
+                            <div className="min-w-0">
+                              {/* Wraps instead of hiding the end of the text. Enter
+                                  moves on rather than submitting the bill. */}
+                              <AutoTextarea
+                                minRows={1}
+                                maxRows={6}
+                                value={item.description}
+                                disabled={isPaidLocked}
+                                onChange={(e) => updateLineItem(index, "description", e.target.value)}
+                                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur(); } }}
+                                placeholder="Description"
+                                className="px-1.5 py-1 text-xs leading-5 bg-transparent border-0 focus-visible:ring-1 rounded-sm disabled:opacity-100"
+                                data-testid={`input-description-${index}`}
+                              />
+                              {/* Most lines have no allowance, so it sits under the
+                                  description instead of holding a column of "None". */}
+                              {(allowances.length > 0 || item.allowanceItemId) && (
+                                <Select
+                                  value={item.allowanceItemId || "none"}
+                                  onValueChange={(value) => {
+                                    if (!value) return;
+                                    updateLineItem(index, "appliesToAllowances", value !== "none");
+                                    updateLineItem(index, "allowanceItemId", value === "none" ? undefined : value);
+                                  }}
+                                >
+                                  <SelectTrigger
+                                    className={cn(
+                                      "h-5 w-auto max-w-full gap-1 px-1.5 text-table border-0 shadow-none rounded-sm [&>svg]:h-3 [&>svg]:w-3",
+                                      item.allowanceItemId ? "bg-primary/10 text-primary" : "bg-transparent text-muted-foreground/60 hover:text-foreground",
+                                    )}
+                                    data-testid={`select-allowance-${index}`}
+                                  >
+                                    <span className="truncate">
+                                      {item.allowanceItemId
+                                        ? `Allowance: ${allowance?.name || allowance?.description || "selected"}`
+                                        : "Add allowance"}
+                                    </span>
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="none">None</SelectItem>
+                                    {allowances.map((a) => (
+                                      <SelectItem key={a.id} value={a.id}>
+                                        {a.name || a.description} ({a.itemType})
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            </div>
+                          );
+                        },
                       },
                       {
-                        key: "costCode", header: "Cost Code", width: getColWidth("costCode"), truncate: false,
+                        key: "costCode", header: "Cost code", width: getColWidth("costCode"), truncate: false,
                         cell: (item, index) => (
                           <div className="flex items-center gap-1">
                             <div className="flex-1 min-w-0">
                               <CostCodeSelect
                                 value={item.costCodeId || ""}
                                 onValueChange={(value) => updateLineItem(index, "costCodeId", value)}
-                                placeholder="Select..."
-                                triggerClassName="border-0 shadow-none bg-transparent text-table"
+                                placeholder="Cost code"
+                                triggerClassName={cn("!h-auto min-h-7 py-1 px-1.5 items-start border-0 shadow-none bg-transparent text-xs leading-5 text-left [&>span]:block [&>span]:whitespace-normal [&_svg]:h-3 [&_svg]:w-3 [&>div]:mt-1", !item.costCodeId && "text-muted-foreground/60")}
                                 data-testid={`select-cost-code-${index}`}
                               />
                             </div>
@@ -4194,70 +4334,6 @@ export default function BillDetail() {
                               <span className="text-label text-muted-foreground px-1 py-px rounded bg-muted/40 shrink-0" title="Supplier default" data-testid={`badge-cost-code-default-${index}`}>default</span>
                             )}
                           </div>
-                        ),
-                      },
-                      {
-                        key: "qty", header: "Qty", align: "right", width: getColWidth("qty"), truncate: false,
-                        cell: (item, index) => (
-                          <input
-                            type="number"
-                            // Bound to a draft string while the cell is focused. Binding
-                            // straight to the number meant clearing the field snapped it
-                            // back to 0, so you could only ever type after that 0.
-                            value={qtyDraft?.index === index ? qtyDraft.value : item.quantity}
-                            onFocus={(e) => {
-                              setQtyDraft({ index, value: String(item.quantity ?? "") });
-                              e.currentTarget.select();
-                            }}
-                            onChange={(e) => {
-                              setQtyDraft({ index, value: e.target.value });
-                              updateLineItem(index, "quantity", parseFloat(e.target.value) || 0);
-                            }}
-                            onBlur={() => setQtyDraft(null)}
-                            className="w-full h-7 px-1.5 text-table text-right bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
-                            data-testid={`input-quantity-${index}`}
-                          />
-                        ),
-                      },
-                      {
-                        key: "unit", header: "Unit", width: getColWidth("unit"), truncate: false,
-                        cell: (item, index) => (
-                          <UnitSelect
-                            value={item.unit}
-                            onValueChange={(value) => updateLineItem(index, "unit", value)}
-                            triggerClassName="w-full h-7 px-1.5 text-table bg-transparent border-0 focus:ring-1 focus:ring-ring rounded-sm"
-                            data-testid={`select-unit-${index}`}
-                          />
-                        ),
-                      },
-                      {
-                        // Sits directly after Unit — qty → unit → unit cost
-                        // reads as one thought before the tax/account coding.
-                        key: "unitCost",
-                        header: taxMode === "inclusive" ? "Unit Cost (inc GST)" : "Unit Cost (ex GST)",
-                        align: "right", width: getColWidth("unitCost"), truncate: false,
-                        cell: (item, index) => (
-                          <input
-                            type="number"
-                            value={item.unitPrice}
-                            onChange={(e) => updateLineItem(index, "unitPrice", parseFloat(e.target.value) || 0)}
-                            className="w-full h-7 px-1.5 text-table text-right bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
-                            data-testid={`input-amount-${index}`}
-                          />
-                        ),
-                      },
-                      {
-                        key: "tax", header: "Tax", width: getColWidth("tax"), truncate: false,
-                        cell: (item, index) => (
-                          <Select value={item.tax} onValueChange={(value) => updateLineItem(index, "tax", value)}>
-                            <SelectTrigger className="text-table border-0 shadow-none bg-transparent" data-testid={`select-tax-${index}`}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="GST on expenses">GST on Expenses</SelectItem>
-                              <SelectItem value="No GST">GST Free Expenses</SelectItem>
-                            </SelectContent>
-                          </Select>
                         ),
                       },
                       {
@@ -4276,14 +4352,14 @@ export default function BillDetail() {
                                   <PopoverTrigger asChild>
                                     <button
                                       type="button"
-                                      className="w-full h-7 px-1.5 text-table bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm text-left truncate hover-elevate"
+                                      className="w-full min-h-7 py-1 px-1.5 text-xs leading-5 bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm text-left hover-elevate"
                                       data-testid={`select-account-${index}`}
                                     >
                                       {(() => {
                                         const acc = xeroAccounts.find((a) => a.code === item.account);
                                         if (acc) return `${acc.code} - ${acc.name}`;
                                         return item.account || (
-                                          <span className="text-muted-foreground">Select account...</span>
+                                          <span className="text-muted-foreground">Account</span>
                                         );
                                       })()}
                                     </button>
@@ -4334,7 +4410,7 @@ export default function BillDetail() {
                                   value={item.account}
                                   onChange={(e) => updateLineItem(index, "account", e.target.value)}
                                   placeholder="Account"
-                                  className="w-full h-7 px-1.5 text-table bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
+                                  className="w-full h-7 px-1.5 text-xs bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
                                   data-testid={`input-account-${index}`}
                                 />
                               )}
@@ -4343,6 +4419,87 @@ export default function BillDetail() {
                               <span className="text-label text-muted-foreground px-1 py-px rounded bg-muted/40 shrink-0" title="Supplier default" data-testid={`badge-account-default-${index}`}>default</span>
                             )}
                           </div>
+                        ),
+                      },
+                      {
+                        key: "qty", header: "Qty", align: "right", width: getColWidth("qty"), truncate: false,
+                        cell: (item, index) => (
+                          <input
+                            type="number"
+                            // Bound to a draft string while the cell is focused. Binding
+                            // straight to the number meant clearing the field snapped it
+                            // back to 0, so you could only ever type after that 0.
+                            value={qtyDraft?.index === index ? qtyDraft.value : item.quantity}
+                            onFocus={(e) => {
+                              setQtyDraft({ index, value: String(item.quantity ?? "") });
+                              e.currentTarget.select();
+                            }}
+                            onChange={(e) => {
+                              setQtyDraft({ index, value: e.target.value });
+                              updateLineItem(index, "quantity", parseFloat(e.target.value) || 0);
+                            }}
+                            onBlur={() => setQtyDraft(null)}
+                            className="w-full h-7 px-1.5 text-xs text-right bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
+                            data-testid={`input-quantity-${index}`}
+                          />
+                        ),
+                      },
+                      {
+                        key: "unit", header: "Unit", width: getColWidth("unit"), truncate: false,
+                        cell: (item, index) => (
+                          <UnitSelect
+                            value={item.unit}
+                            onValueChange={(value) => updateLineItem(index, "unit", value)}
+                            triggerClassName="w-full h-7 px-1.5 text-xs bg-transparent border-0 [&>svg]:h-3 [&>svg]:w-3 focus:ring-1 focus:ring-ring rounded-sm"
+                            data-testid={`select-unit-${index}`}
+                          />
+                        ),
+                      },
+                      {
+                        // Sits directly after Unit — qty → unit → unit cost
+                        // reads as one thought before the tax/account coding.
+                        key: "unitCost",
+                        // Ex or inc is said once, by the toggle above the table.
+                        header: "Unit cost",
+                        align: "right", width: getColWidth("unitCost"), truncate: false,
+                        cell: (item, index) => (
+                          <input
+                            type="number"
+                            // Cents always showing at rest ("312.50"); the raw draft
+                            // while typing, as with quantity.
+                            value={
+                              priceDraft?.index === index
+                                ? priceDraft.value
+                                : Math.abs(item.unitPrice * 100 - Math.round(item.unitPrice * 100)) < 1e-6
+                                  ? item.unitPrice.toFixed(2)
+                                  : item.unitPrice
+                            }
+                            onFocus={(e) => {
+                              setPriceDraft({ index, value: e.currentTarget.value });
+                              e.currentTarget.select();
+                            }}
+                            onChange={(e) => {
+                              setPriceDraft({ index, value: e.target.value });
+                              updateLineItem(index, "unitPrice", parseFloat(e.target.value) || 0);
+                            }}
+                            onBlur={() => setPriceDraft(null)}
+                            className="w-full h-7 px-1.5 text-xs text-right bg-transparent border-0 outline-none focus:ring-1 focus:ring-ring rounded-sm"
+                            data-testid={`input-amount-${index}`}
+                          />
+                        ),
+                      },
+                      {
+                        key: "tax", header: "GST", width: getColWidth("tax"), truncate: false,
+                        cell: (item, index) => (
+                          <Select value={item.tax} onValueChange={(value) => updateLineItem(index, "tax", value)}>
+                            <SelectTrigger className="h-7 px-1.5 text-xs [&>svg]:h-3 [&>svg]:w-3 border-0 shadow-none bg-transparent" data-testid={`select-tax-${index}`}>
+                              <span>{item.tax === "GST on expenses" ? "GST" : "No GST"}</span>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="GST on expenses">GST on Expenses</SelectItem>
+                              <SelectItem value="No GST">GST Free Expenses</SelectItem>
+                            </SelectContent>
+                          </Select>
                         ),
                       },
                     ];
@@ -4368,34 +4525,25 @@ export default function BillDetail() {
                       });
                     }
                     cols.push({
-                      key: "allowance", header: "Allowance", width: getColWidth("allowance"), truncate: false,
-                      cell: (item, index) => (
-                        <Select
-                          value={item.allowanceItemId || "none"}
-                          onValueChange={(value) => {
-                            if (value === "none") {
-                              updateLineItem(index, "appliesToAllowances", false);
-                              updateLineItem(index, "allowanceItemId", undefined);
-                            } else {
-                              updateLineItem(index, "appliesToAllowances", true);
-                              updateLineItem(index, "allowanceItemId", value);
-                            }
-                          }}
-                        >
-                          <SelectTrigger className="text-table border-0 shadow-none bg-transparent" data-testid={`select-allowance-${index}`}>
-                            <SelectValue placeholder="None" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">None</SelectItem>
-                            {allowances.map((allowance) => (
-                              <SelectItem key={allowance.id} value={allowance.id}>
-                                {allowance.name || allowance.description} ({allowance.itemType})
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      ),
-                    });
+                        key: "amount", header: "Amount", align: "right", width: getColWidth("amount"), truncate: false,
+                        className: "!px-3 py-2",
+                        cell: (item) => <span className="money-figure leading-7 text-xs" data-testid="text-line-amount">{formatCurrency(item.total)}</span>,
+                      });
+                    if (compactLines) {
+                      const fold = (into: string, from: string, header: string) => {
+                        const target = cols.find((c) => c.key === into);
+                        const at = cols.findIndex((c) => c.key === from);
+                        if (!target || at < 0) return;
+                        const [folded] = cols.splice(at, 1);
+                        const top = target.cell;
+                        target.header = header;
+                        target.cell = (item, index) => (
+                          <div className="space-y-0.5">{top(item, index)}{folded.cell(item, index)}</div>
+                        );
+                      };
+                      fold("costCode", "account", "Cost code / account");
+                      fold("qty", "unit", "Qty");
+                    }
                     // Paid: every money column renders inside a disabled
                     // fieldset, so its controls are inert but still readable.
                     return isPaidLocked
@@ -4547,58 +4695,124 @@ export default function BillDetail() {
             </fieldset>
             )}
 
-                {isEditMode && approvals.length > 0 && (
-                  <Card className="p-3">
-                    <h3 className="text-xs font-semibold mb-2">Approval History</h3>
-                    <div className="space-y-1.5">
-                      {approvals.map((approval) => (
-                        <div
-                          key={approval.id}
-                          className="flex items-start gap-2 p-2 border rounded-md"
-                          data-testid={`approval-history-${approval.id}`}
-                        >
-                          <div className="flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-medium">
-                                {(approval as any).approvedByName || "Unknown user"}
-                              </span>
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-data font-medium ${
-                                  approval.status === "approved"
-                                    ? "bg-status-success-bg text-status-success"
-                                    : approval.status === "edited"
-                                    ? "bg-status-info-bg text-status-info"
-                                    : "bg-status-danger-bg text-status-danger"
-                                }`}
-                              >
-                                {approval.status === "approved"
-                                  ? "Approved"
-                                  : approval.status === "edited"
-                                  ? "Edited after approval"
-                                  : "Rejected"}
-                              </span>
-                            </div>
-                            {approval.comments && (
-                              <p className="text-table text-muted-foreground mt-0.5">
-                                {approval.comments}
-                              </p>
-                            )}
-                            <p className="text-data text-muted-foreground mt-0.5">
-                              {format(new Date(approval.createdAt), "PPp")}
-                            </p>
-                          </div>
+            <div className={cn("grid grid-cols-1 gap-3 items-start", isViewOnly ? "md:grid-cols-2" : "md:grid-cols-3")}>
+                <Card className="p-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <Paperclip className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span className="text-xs font-medium">Attachments</span>
                         </div>
-                      ))}
+                        <label className="cursor-pointer">
+                          <input
+                            type="file"
+                            multiple
+                            className="hidden"
+                            onChange={handleAttachmentUpload}
+                            accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
+                            data-testid="input-attachments"
+                          />
+                          <Button variant="ghost" size="sm" asChild disabled={isUploadingAttachment}>
+                            <span>
+                              {isUploadingAttachment ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Plus className="h-3 w-3 mr-1" />}
+                              Add
+                            </span>
+                          </Button>
+                        </label>
+                      </div>
+                      {attachmentUrls.length > 0 ? (
+                        <div className="space-y-1">
+                          {attachmentUrls.map((url, idx) => {
+                            const path = url.split('?')[0].split('#')[0];
+                            const meta = attachmentMeta[url];
+                            const fileName = meta?.filename || path.split('/').pop() || `Attachment ${idx + 1}`;
+                            const extFromPath = path.split('.').pop()?.toLowerCase() || '';
+                            const extFromMeta = meta?.filename?.split('.').pop()?.toLowerCase() || '';
+                            const mimeFromMeta = meta?.mimeType || '';
+                            const isImage = /\.(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(path) || /^(jpe?g|png|gif|webp|bmp|tiff?)$/i.test(extFromMeta) || mimeFromMeta.startsWith('image/');
+                            const isPdf = /\.(pdf)$/i.test(path) || extFromMeta === 'pdf' || mimeFromMeta === 'application/pdf';
+                            const canPreview = isImage || isPdf;
+                            return (
+                              <div key={idx} className="flex items-center justify-between gap-1.5 p-1.5 rounded-md border text-table">
+                                <button
+                                  type="button"
+                                  onClick={() => canPreview ? openPreview(url) : window.open(url, '_blank')}
+                                  className="flex items-center gap-1.5 text-foreground hover:underline truncate text-left"
+                                >
+                                  {isImage ? (
+                                    <img src={url} alt="" className="h-5 w-5 rounded-sm object-cover shrink-0" />
+                                  ) : (
+                                    <FileText className="h-3 w-3 text-muted-foreground shrink-0" />
+                                  )}
+                                  <span className="truncate">{decodeURIComponent(fileName)}</span>
+                                </button>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={async () => {
+                                      const prev = attachmentUrls;
+                                      setAttachmentUrls(curr => curr.filter((_, i) => i !== idx));
+                                      if (sheetPreviewUrl === url) setSheetPreviewUrl(null);
+                                      if (isEditMode && id) {
+                                        try {
+                                          await apiRequest(
+                                            `/api/bills/${id}/attachments?objectPath=${encodeURIComponent(url)}`,
+                                            "DELETE",
+                                          );
+                                          queryClient.invalidateQueries({ queryKey: ["/api/bills", id] });
+                                        } catch (err: unknown) {
+                                          setAttachmentUrls(prev);
+                                          const msg = err instanceof Error ? err.message : "Could not remove attachment";
+                                          toast({ variant: "destructive", title: "Remove failed", description: msg });
+                                        }
+                                      }
+                                    }}
+                                    data-testid={`button-remove-attachment-${idx}`}
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <EmptyState variant="inline" title="No attachments" className="py-3" />
+                      )}
                     </div>
+
+                  {!sheetPreviewUrl && !isViewOnly && <div className="border-t pt-2 mt-2">{aiReader}</div>}
+                </Card>
+
+                {!isViewOnly && (
+                  <Card className="p-3">
+                  <FormField
+                    control={form.control}
+                    name="notes"
+                    render={({ field }) => (
+                      <FormItem className="space-y-1">
+                        <FormLabel className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">Notes</FormLabel>
+                        <FormControl>
+                          <Textarea
+                            {...field}
+                            placeholder="Add notes..."
+                            rows={3}
+                            className="bg-muted/30 border border-border text-sm resize-none"
+                            data-testid="textarea-notes"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                   </Card>
                 )}
 
+                <div className="space-y-3 min-w-0">
                 {isEditMode && (
                   <Card className="p-3">
-                    {/* Collapsed by default — payment history is reference
-                        material, not something you read on every visit. The
-                        header carries the count and total so it stays useful
-                        while closed. */}
                     <Collapsible open={paymentsOpen} onOpenChange={setPaymentsOpen}>
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <CollapsibleTrigger asChild>
@@ -4711,209 +4925,78 @@ export default function BillDetail() {
                   </Card>
                 )}
 
-                </div>
-                {/* Action bar — a real footer outside the scroll area, so Save
-                    and Approve are always reachable on a long bill and no
-                    content can ever pass under or below them. */}
-                <div
-                  className="shrink-0 px-4 py-2 border-t bg-background flex items-center justify-between gap-3 flex-wrap"
-                  data-testid="bill-action-bar"
-                >
-                  <div>
-                    {isEditMode && bill?.status === "draft" && (() => {
-                      const validation = getSubmitForApprovalValidation();
-                      return !validation.isValid ? (
-                        <div className="text-table text-destructive space-y-0.5" data-testid="text-submit-validation-errors">
-                          {validation.errors.map((error, index) => (
-                            <div key={index}>{error}</div>
-                          ))}
+                {isEditMode && approvals.length > 0 && (
+                  <Card className="p-3">
+                    <h3 className="text-xs font-semibold mb-2">Approval History</h3>
+                    <div className="space-y-1.5">
+                      {approvals.map((approval) => (
+                        <div
+                          key={approval.id}
+                          className="flex items-start gap-2 p-2 border rounded-md"
+                          data-testid={`approval-history-${approval.id}`}
+                        >
+                          <div className="flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-medium">
+                                {(approval as any).approvedByName || "Unknown user"}
+                              </span>
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-data font-medium ${
+                                  approval.status === "approved"
+                                    ? "bg-status-success-bg text-status-success"
+                                    : approval.status === "edited"
+                                    ? "bg-status-info-bg text-status-info"
+                                    : "bg-status-danger-bg text-status-danger"
+                                }`}
+                              >
+                                {approval.status === "approved"
+                                  ? "Approved"
+                                  : approval.status === "edited"
+                                  ? "Edited after approval"
+                                  : "Rejected"}
+                              </span>
+                            </div>
+                            {approval.comments && (
+                              <p className="text-table text-muted-foreground mt-0.5">
+                                {approval.comments}
+                              </p>
+                            )}
+                            <p className="text-data text-muted-foreground mt-0.5">
+                              {format(new Date(approval.createdAt), "PPp")}
+                            </p>
+                          </div>
                         </div>
-                      ) : null;
-                    })()}
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {isEditMode && bill?.status === "awaiting_approval" && canApprove && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setRejectDialogOpen(true)}
-                          disabled={rejectMutation.isPending}
-                          data-testid="button-reject"
-                          className="gap-1"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          Reject
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          onClick={() => approveWithSave(false)}
-                          disabled={approveBusy}
-                          data-testid="button-approve"
-                          className="gap-1"
-                        >
-                          {approveBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                          {updateMutation.isPending ? "Saving..." : approveMutation.isPending ? "Approving..." : hasUnsavedChanges ? "Save & approve" : "Approve"}
-                        </Button>
-                        {remainingInQueue.length > 0 && (
-                          <Button
-                            type="button"
-                            variant="default"
-                            size="sm"
-                            onClick={() => approveWithSave(true)}
-                            disabled={approveBusy}
-                            data-testid="button-approve-next"
-                            className="gap-1"
-                            title={`${remainingInQueue.length} more awaiting approval`}
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Approve &amp; next
-                            <span className="opacity-70">({remainingInQueue.length})</span>
-                          </Button>
-                        )}
-                      </>
-                    )}
-                    {isEditMode && (bill as any)?.xeroInvoiceId && (
-                      <div className="text-table text-muted-foreground" data-testid="text-xero-sync-status">
-                        {(bill as any)?.xeroLastSyncStatus === "success" && (bill as any)?.xeroLastSyncAt && (
-                          (bill as any)?.xeroLastSyncError ? (
-                            // Success with text in the error column = non-fatal
-                            // warning (e.g. pushed without job tracking).
-                            <span style={{ color: "hsl(var(--amber))" }} title={(bill as any).xeroLastSyncError}>
-                              Synced with warning: {String((bill as any).xeroLastSyncError).slice(0, 60)}
-                            </span>
-                          ) : (
-                            <span>Synced {format(new Date((bill as any).xeroLastSyncAt), "dd MMM HH:mm")}</span>
-                          )
-                        )}
-                        {(bill as any)?.xeroLastSyncStatus === "failed" && (
-                          <span className="text-destructive" title={(bill as any)?.xeroLastSyncError || ""}>
-                            Sync error: {((bill as any)?.xeroLastSyncError || "unknown").slice(0, 60)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {isEditMode && (bill as any)?.xeroInvoiceId && xeroStatus?.connected && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => syncBillPaymentMutation.mutate()}
-                        disabled={syncBillPaymentMutation.isPending}
-                        className="gap-1.5"
-                        data-testid="button-sync-bill-from-xero"
-                      >
-                        {syncBillPaymentMutation.isPending ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        )}
-                        Sync from Xero
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => { if (confirmLeave()) setLocation(projectId ? `/projects/${projectId}/bills` : "/bills"); }}
-                      data-testid="button-cancel"
-                    >
-                      Cancel
-                    </Button>
-                    {isEditMode && (bill?.status === "draft" || bill?.status === "needs_review") && (() => {
-                      const validation = getSubmitForApprovalValidation();
-                      const isNeedsReview = bill?.status === "needs_review";
-                      const handler = () =>
-                        isNeedsReview
-                          ? confirmExtractionMutation.mutate()
-                          : submitForApprovalMutation.mutate();
-                      const pending =
-                        isNeedsReview
-                          ? confirmExtractionMutation.isPending
-                          : submitForApprovalMutation.isPending;
-                      return (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          onClick={handler}
-                          disabled={!validation.isValid || pending}
-                          data-testid={isNeedsReview ? "button-confirm-extraction" : "button-submit-for-approval"}
-                          className="gap-1"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          {pending
-                            ? (isNeedsReview ? "Confirming..." : "Submitting...")
-                            : (isNeedsReview ? "Confirm & Send for Approval" : "Submit for Approval")}
-                        </Button>
-                      );
-                    })()}
-                    {isViewOnly ? (
-                      <Button
-                        key="edit"
-                        type="button"
-                        size="sm"
-                        onClick={(e) => {
-                          // Edit and Save share this slot. React swaps the
-                          // button to type="submit" inside this click, and the
-                          // browser then completes the click as a submit — so
-                          // Edit saved the bill instantly. Cancel the default
-                          // and key the two buttons apart so neither can happen.
-                          e.preventDefault();
-                          setEditUnlocked(true);
-                        }}
-                        className="gap-1"
-                        data-testid="button-edit-bill"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        Edit
-                      </Button>
-                    ) : (
-                    <Button
-                      key="save"
-                      type="submit"
-                      size="sm"
-                      disabled={
-                        createMutation.isPending ||
-                        updateMutation.isPending ||
-                        isSyncingToXero ||
-                        ocrMutation.isPending ||
-                        isUploadingAttachment
-                      }
-                      data-testid="button-save"
-                    >
-                      {isSyncingToXero
-                        ? "Sending to Xero..."
-                        : createMutation.isPending || updateMutation.isPending
-                        ? "Saving..."
-                        : ocrMutation.isPending
-                        ? "Processing invoice..."
-                        : isUploadingAttachment
-                        ? "Uploading..."
-                        : "Save"}
-                    </Button>
-                    )}
-                  </div>
+                      ))}
+                    </div>
+                  </Card>
+                )}
+
                 </div>
+            </div>
+            </DetailFrame>
           </form>
         </Form>
         </div>
         {sheetPreviewUrl && (
-          <div className="w-[31vw] shrink-0 flex flex-col border-l bg-background">
+          <div
+            // Takes whatever the 1304px frame leaves free; on a narrower screen
+            // it takes 420px from the bill instead. Below lg it would leave
+            // neither usable, so it lies over the bill.
+            className="shrink-0 flex flex-col border-l bg-background max-lg:absolute max-lg:inset-0 max-lg:z-30 lg:w-[clamp(420px,calc(100%_-_1304px),46%)]"
+            data-testid="panel-invoice"
+          >
             <div className="flex items-center justify-between px-3 py-2 border-b shrink-0 gap-2">
               <span className="text-sm font-medium truncate flex-1">{sheetPreviewFilename || "Attachment"}</span>
               <div className="flex items-center gap-1 shrink-0">
                 <Button variant="ghost" size="icon" onClick={() => setModalPreviewFile({ url: sheetPreviewUrl, filename: sheetPreviewFilename, mimeType: attachmentMeta[sheetPreviewUrl]?.mimeType })}>
                   <Maximize2 className="h-4 w-4" />
                 </Button>
-                <Button variant="ghost" size="icon" onClick={() => setSheetPreviewUrl(null)}>
+                <Button variant="ghost" size="icon" onClick={closePreview} aria-label="Close invoice" data-testid="button-close-invoice">
                   <X className="h-4 w-4" />
                 </Button>
               </div>
             </div>
+            {!isViewOnly && <div className="px-3 py-2 border-b shrink-0 max-h-[45%] overflow-auto">{aiReader}</div>}
             <div className="flex-1 overflow-hidden">
               <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>}>
                 <DocumentPreview

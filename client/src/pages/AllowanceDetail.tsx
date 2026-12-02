@@ -28,6 +28,7 @@ import { describeAllowanceUse, isFinalisedAllowance, type AllowanceUse } from "@
 import { useAllowanceStatusOptions } from "@/hooks/useAllowanceStatusOptions";
 import { Users, CalendarDays, Hash } from "lucide-react";
 import { useResizableColumns, ColResizeHandle } from "@/components/useResizableColumns";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 import {
@@ -1469,7 +1470,11 @@ export default function AllowanceDetail() {
   return (
     <div className="flex h-full flex-col" data-testid="page-allowance-detail">
       {/* ── Header ── the same document header as POs, variations and RFQs. */}
-      <div className="mx-3 mt-3 flex-shrink-0">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="allowance-frame"
+        header={
+          <>
         <DocumentHeader
           backTo="/allowances"
           projectId={projectId}
@@ -1540,17 +1545,15 @@ export default function AllowanceDetail() {
           }
         />
         {/* How much of the allowance is spent — kept from the old summary card. */}
-        <div className="h-1 mt-2 mx-1 bg-muted rounded-full overflow-hidden" data-testid="allowance-progress">
+        <div className="h-1 mx-1 bg-muted rounded-full overflow-hidden" data-testid="allowance-progress">
           <div
             className="h-full rounded-full transition-all"
             style={{ width: `${Math.min(100, percentUsed)}%`, background: isOverBudget ? "hsl(var(--coral))" : "hsl(var(--primary))" }}
           />
         </div>
-      </div>
-
-      {/* ── Body ── */}
-      <div className="flex-1 overflow-auto">
-      <div className="max-w-6xl mx-auto px-3 py-3 space-y-3">
+          </>
+        }
+      >
 
         {isLocked && (
           <div
@@ -2384,7 +2387,7 @@ export default function AllowanceDetail() {
         )}
 
         </fieldset>
-      </div>
+      </DetailFrame>
 
       {/* ── MODALS ─────────────────────────────────────────────────────────── */}
 
@@ -2725,7 +2728,6 @@ export default function AllowanceDetail() {
         </DialogContent>
       </Dialog>
 
-      </div>
     </div>
   );
 }

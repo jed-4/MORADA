@@ -6,8 +6,8 @@
  * is deliberately shaped like a selection option — images first, then spec, then
  * cost — because that is what a product becomes the moment it is used.
  *
- * Layout and tokens follow the price list pages: page header at px-4 pt-3 pb-2,
- * cards as bg-card rounded-md border with --shadow-card, 6px controls.
+ * Layout sits on the shared detail-page frame (DetailFrame): header and cards
+ * share one centred 1280px column, like the bill, PO and variation pages.
  */
 import { PricingFields } from "@/components/selections/PricingFields";
 import { costIncGstCents, type PricingTriple } from "@shared/selectionPricing";
@@ -19,7 +19,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import {
-  ChevronLeft, Package, Trash2, Loader2, ImagePlus, X, Star, MoreVertical, Plus, Crosshair,
+  Package, Trash2, Loader2, ImagePlus, X, Star, MoreVertical, Plus, Crosshair,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,6 +34,9 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { ProductTaxonomyDialog } from "@/components/ProductTaxonomyDialog";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 
 interface ProductImage {
   id: number;
@@ -287,71 +290,58 @@ export default function ProductDetail() {
   const hero = images[Math.min(heroIdx, Math.max(images.length - 1, 0))];
 
   return (
-    <div className="flex h-full flex-col overflow-hidden" data-testid="product-detail-page">
-      {/* Header — same shape as the price list detail page. */}
-      <div className="flex-shrink-0 px-4 pt-3 pb-2 flex items-center gap-2 min-w-0">
-        <Link
-          href="/product-library"
-          className="self-center text-muted-foreground hover:text-foreground flex-shrink-0"
-          aria-label="Back to product library"
-          data-testid="link-back-to-library"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </Link>
-        <h1 className="text-lg font-semibold tracking-tight truncate" data-testid="text-product-name">
-          {form.name || product.name}
-        </h1>
-        {product.brand && (
-          <span className="text-xs text-muted-foreground truncate hidden lg:inline">{product.brand}</span>
-        )}
-        <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
-          <Button
-            size="sm"
-            className="h-6 px-2 text-xs"
-            disabled={!dirty || saveMutation.isPending}
-            onClick={() => saveMutation.mutate()}
-            data-testid="button-save-product"
-          >
-            {saveMutation.isPending && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-            {dirty ? "Save" : "Saved"}
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-6 w-6" data-testid="button-product-menu">
-                <MoreVertical className="h-3.5 w-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => {
-                  if (window.confirm(`Delete "${product.name}"? It stays on any selection already using it.`)) {
-                    deleteMutation.mutate();
-                  }
-                }}
-                data-testid="button-delete-product"
+    <div className="flex h-full flex-col" data-testid="product-detail-page">
+      {/* Same frame as the other detail pages: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="product-frame"
+        header={
+          <DocumentHeader
+            onBack={() => navigate("/product-library")}
+            title={form.name || product.name}
+            context={product.brand}
+            data-testid="header-product"
+            actions={
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="icon" className="h-7 w-7" data-testid="button-product-menu">
+                    <MoreVertical className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={() => {
+                      if (window.confirm(`Delete "${product.name}"? It stays on any selection already using it.`)) {
+                        deleteMutation.mutate();
+                      }
+                    }}
+                    data-testid="button-delete-product"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 mr-2" />
+                    Delete product
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            }
+            primaryAction={
+              <Button
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                disabled={!dirty || saveMutation.isPending}
+                onClick={() => saveMutation.mutate()}
+                data-testid="button-save-product"
               >
-                <Trash2 className="h-3.5 w-3.5 mr-2" />
-                Delete product
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-6">
+                {saveMutation.isPending && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
+                {dirty ? "Save" : "Saved"}
+              </Button>
+            }
+          />
+        }
+      >
         <div className="grid gap-3 lg:grid-cols-[320px_1fr] items-start">
           {/* ── Images ───────────────────────────────────────────────────── */}
-          <div
-            className="bg-card rounded-md border border-border overflow-hidden"
-            style={{ boxShadow: "var(--shadow-card)" }}
-            data-testid="section-product-images"
-          >
-            <div className="h-9 flex items-center px-3 border-b border-border">
-              <span className="text-xs font-medium">Images</span>
-              <span className="ml-auto text-[10px] text-muted-foreground">{images.length}</span>
-            </div>
-
+          <DocumentCard data-testid="section-product-images">
+            <DocumentSection title="Images" role="client" count={images.length} collapsible={false} divider={false}>
             <div className="p-3 space-y-2">
               <div className="group relative aspect-square w-full rounded-md border border-border bg-muted/30 overflow-hidden flex items-center justify-center" data-testid="img-product-hero">
                 {hero ? (
@@ -440,18 +430,13 @@ export default function ProductDetail() {
                 </p>
               )}
             </div>
-          </div>
+            </DocumentSection>
+          </DocumentCard>
 
           {/* ── Details ──────────────────────────────────────────────────── */}
-          <div className="space-y-3">
-            <div
-              className="bg-card rounded-md border border-border overflow-hidden"
-              style={{ boxShadow: "var(--shadow-card)" }}
-              data-testid="section-product-details"
-            >
-              <div className="h-9 flex items-center px-3 border-b border-border">
-                <span className="text-xs font-medium">Details</span>
-              </div>
+          <div className="flex flex-col gap-3 min-w-0">
+            <DocumentCard data-testid="section-product-details">
+              <DocumentSection title="Details" role="manual" collapsible={false} divider={false}>
               <div className="p-3 grid gap-3 sm:grid-cols-2">
                 <Field label="Name" className="sm:col-span-2">
                   <Input
@@ -589,28 +574,30 @@ export default function ProductDetail() {
                   />
                 </Field>
               </div>
-            </div>
+              </DocumentSection>
+            </DocumentCard>
 
             {/* ── Specifications ─────────────────────────────────────────── */}
-            <div
-              className="bg-card rounded-md border border-border overflow-hidden"
-              style={{ boxShadow: "var(--shadow-card)" }}
-              data-testid="section-product-specs"
-            >
-              <div className="h-9 flex items-center px-3 border-b border-border gap-2">
-                <span className="text-xs font-medium">Specifications</span>
-                <span className="text-[10px] text-muted-foreground">finish, size, material…</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="ml-auto h-6 px-2 text-xs"
-                  onClick={() => { setSpecRows((r) => [...r, { key: "", value: "" }]); setDirty(true); }}
-                  data-testid="button-add-spec"
-                >
-                  <Plus className="h-3 w-3 mr-1" />
-                  Add
-                </Button>
-              </div>
+            <DocumentCard data-testid="section-product-specs">
+              <DocumentSection
+                title="Specifications"
+                role="client"
+                summary="finish, size, material…"
+                collapsible={false}
+                divider={false}
+                actions={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => { setSpecRows((r) => [...r, { key: "", value: "" }]); setDirty(true); }}
+                    data-testid="button-add-spec"
+                  >
+                    <Plus className="h-3 w-3 mr-1" />
+                    Add
+                  </Button>
+                }
+              >
               <div className="p-3 space-y-1.5">
                 {specRows.length === 0 ? (
                   <p className="text-[11px] text-muted-foreground">
@@ -644,10 +631,11 @@ export default function ProductDetail() {
                   </div>
                 ))}
               </div>
-            </div>
+              </DocumentSection>
+            </DocumentCard>
           </div>
         </div>
-      </div>
+      </DetailFrame>
 
       {hero && (
         <FocalPointPicker
