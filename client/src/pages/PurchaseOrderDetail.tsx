@@ -86,6 +86,7 @@ import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { PODocumentFields, PODocumentLines } from "@/components/purchase-orders/PODocumentView";
 import { XeroContactLinkModal } from "@/components/invoices/XeroContactLinkModal";
 import { SiXero } from "react-icons/si";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 import { MoneySummary } from "@/components/detail/MoneySummary";
@@ -1757,8 +1758,10 @@ export default function PurchaseOrderDetail() {
 
   return (
     <div className="flex h-full flex-col" data-testid="page-po-detail">
-      {/* ── Header ── */}
-      <div className="mx-3 mt-3 flex-shrink-0">
+      {/* Same frame as the bill page: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="po-frame"
+        header={
         <DocumentHeader
           onBack={handleGoBack}
           title={purchaseOrder.poNumber}
@@ -1973,11 +1976,8 @@ export default function PurchaseOrderDetail() {
             </div>
           }
         />
-      </div>
-
-      {/* ── Body ── */}
-      <div className="flex-1 overflow-auto">
-        <div className="max-w-6xl mx-auto px-3 py-3 space-y-3">
+        }
+      >
           {/* ── Progress ── */}
           <DocumentCard data-testid="section-progress">
             <DocumentSection
@@ -2531,8 +2531,7 @@ export default function PurchaseOrderDetail() {
               )}
             </DocumentSection>
           </DocumentCard>
-        </div>
-      </div>
+      </DetailFrame>
 
       {/* ---------- Dialogs ---------- */}
 

@@ -77,7 +77,7 @@ export function DocumentHeader({
     >
       <div
         className={cn(
-          "h-11 px-3.5 flex items-center gap-2.5",
+          "min-h-11 px-3.5 flex items-center gap-2.5 max-md:flex-wrap max-md:py-2",
           (strip || headline) && "border-b border-border/60",
         )}
       >

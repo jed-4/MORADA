@@ -64,11 +64,22 @@ const AutoTextarea = React.forwardRef<HTMLTextAreaElement, AutoTextareaProps>(
     React.useEffect(() => {
       const el = innerRef.current;
       if (!el || typeof ResizeObserver === "undefined") return;
+      // Only a WIDTH change re-wraps the text, and it waits a frame: setting the
+      // height inside the callback re-fires the observer, which the browser
+      // reports as a "ResizeObserver loop" error.
+      let lastWidth = el.offsetWidth;
+      let frame = 0;
       const ro = new ResizeObserver(() => {
-        if (el.offsetParent !== null) resize();
+        if (el.offsetParent === null || el.offsetWidth === lastWidth) return;
+        lastWidth = el.offsetWidth;
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(resize);
       });
       ro.observe(el);
-      return () => ro.disconnect();
+      return () => {
+        cancelAnimationFrame(frame);
+        ro.disconnect();
+      };
     }, [resize]);
 
     return (
