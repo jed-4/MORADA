@@ -1,3 +1,4 @@
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invoices/InvoiceDocumentView";
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
@@ -2501,8 +2502,11 @@ function ClientInvoiceDetailInner() {
     <div className="flex flex-col h-full" data-testid="page-client-invoice-detail">
       <Form {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col h-full">
-          {/* Unified header card */}
-          <div className="mx-3 mt-3 rounded-lg border border-border bg-card flex-shrink-0 overflow-hidden">
+          {/* Shared detail frame: header and cards share one 1280px column. */}
+          <DetailFrame
+            data-testid="client-invoice-frame"
+            header={
+          <div className="rounded-lg border border-border bg-card overflow-hidden">
 
             {/* Row 1 — Title & Actions */}
             <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
@@ -2811,11 +2815,9 @@ function ClientInvoiceDetailInner() {
               </div>
             </div>
 
-          </div>{/* end unified header card */}
-
-          {/* Main Content */}
-          <div className="flex-1 overflow-auto">
-            <div className="max-w-4xl mx-auto px-3 py-3 space-y-3">
+          </div>
+            }
+          >
 
                 {/* The claim has moved away from what the client was told.
                     Deliberately a builder-only banner: the client is NOT shown
@@ -4667,10 +4669,7 @@ function ClientInvoiceDetailInner() {
                   )}
                 </div>
               </div>{/* end Act 3: Presentation */}
-
-
-            </div>
-          </div>
+          </DetailFrame>
 
           {/* Footer for sent/partial */}
           {isEditMode && (invoice?.status === "sent" || invoice?.status === "partial") && (
