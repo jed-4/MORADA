@@ -1,5 +1,5 @@
 import { Switch, Route } from "wouter";
-import { queryClient } from "./lib/queryClient";
+import { queryClient, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { DashboardTheme } from "@shared/schema";
 import { Toaster } from "@/components/ui/toaster";
@@ -439,7 +439,11 @@ function AuthWrapper() {
   
   // Fetch user's dashboard theme for page background color
   const { data: userTheme } = useQuery<DashboardTheme | null>({
-    queryKey: ["/api/dashboard-themes/user"],
+    // Colours only (?lite=1): the full theme carries the dashboard's background
+    // image, ~450 kB, and this runs on every page load. The key stays under
+    // "/api/dashboard-themes/user" so saving a theme still refreshes it.
+    queryKey: ["/api/dashboard-themes/user", "lite"],
+    queryFn: () => apiRequest("/api/dashboard-themes/user?lite=1", "GET"),
     // Themes are a team feature; a client session is refused the route.
     enabled: isAuthenticated && !!user?.companyId && (user as any)?.userCategory !== "client",
   });

@@ -16196,6 +16196,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         dashboardType,
         projectId as string | undefined
       );
+      // ?lite=1: the app frame reads only the page colours on every page load;
+      // the background image is an inline data URL that can run to ~450 kB.
+      if (theme && req.query.lite === "1") {
+        const { backgroundImage: _image, ...rest } = theme as any;
+        return res.json(rest);
+      }
       res.json(theme || null);
     } catch (error) {
       console.error("Error fetching dashboard theme:", error);
@@ -43589,6 +43595,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const category = req.query.category as string | undefined;
       const templates = await storage.getEstimateTemplates(user.companyId, category);
+      // ?summary=1: the "Load from template" picker needs names and counts,
+      // not every line — one template's lines can run to ~700 kB.
+      if (req.query.summary === "1") {
+        return res.json(templates.map(({ templateData, ...t }: any) => {
+          const lines = Array.isArray(templateData) ? templateData : [];
+          return {
+            ...t,
+            itemCount: lines.filter((i: any) => !i?.isGroup).length,
+            groupCount: lines.filter((i: any) => i?.isGroup).length,
+          };
+        }));
+      }
       res.json(templates);
     } catch (error: any) {
       res.status(500).json({ 
