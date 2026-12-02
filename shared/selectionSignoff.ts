@@ -11,17 +11,35 @@
  *   pending_builder waiting on the team
  *   approved        both signed the same option; locked
  *
- * `ordered` / `received` are procurement states still held in the same column.
- * They count as approved here and nothing in this file moves them.
+ * Where an approved selection is up to after that (ordered, on site, installed)
+ * is a separate, team-only status: `procurement`. Before migration 0148 ordered
+ * and received sat in `status`, and both still count as approved and ordered.
  */
 
 export const SELECTION_SIGNOFF_STATUSES = ["draft", "open", "pending_client", "pending_builder", "approved"] as const;
 export type SelectionSignoffStatus = (typeof SELECTION_SIGNOFF_STATUSES)[number];
 
-const PROCUREMENT = ["ordered", "received"];
+export const PROCUREMENT_STATUSES = ["not_ordered", "ordered", "on_site", "installed"] as const;
+export type ProcurementStatus = (typeof PROCUREMENT_STATUSES)[number];
+
+export const PROCUREMENT_LABEL: Record<ProcurementStatus, string> = {
+  not_ordered: "Not ordered",
+  ordered: "Ordered",
+  on_site: "On site",
+  installed: "Installed",
+};
+
+const LEGACY_PROCUREMENT: Record<string, ProcurementStatus> = { ordered: "ordered", received: "on_site" };
+
+/** Anything unrecognised reads as not ordered. */
+export const procurementOf = (s: { status?: string | null; procurementStatus?: string | null }): ProcurementStatus =>
+  LEGACY_PROCUREMENT[s.status ?? ""]
+    ?? PROCUREMENT_STATUSES.find((p) => p === s.procurementStatus)
+    ?? "not_ordered";
 
 export interface SignoffState {
   status: string;
+  procurementStatus: string;
   clientOptionId: string | null;
   teamOptionId: string | null;
 }
@@ -37,15 +55,26 @@ export type SignoffEvent =
   | "team_approved"
   | "client_approved_on_behalf"
   | "client_signoff_cleared_by_edit"
-  | "approval_undone";
+  | "approval_undone"
+  | "procurement_changed";
 
 const fail = (code: 400 | 404 | 409, error: string): SignoffResult => ({ ok: false, code, error });
 
-export const isOrderedOrLater = (status: string): boolean => PROCUREMENT.includes(status);
+export const isOrderedOrLater = (s: { status?: string | null; procurementStatus?: string | null }): boolean =>
+  procurementOf(s) !== "not_ordered";
 
-/** `completed` predates this model and always meant signed off. */
-export const isFinalised = (status: string): boolean =>
-  status === "approved" || status === "completed" || isOrderedOrLater(status);
+/** Signed off by both sides. All but `approved` predate this model (see 0148). */
+export const FINALISED_STATUSES = ["approved", "completed", "ordered", "received"];
+
+export const isFinalised = (status: string): boolean => FINALISED_STATUSES.includes(status);
+
+/**
+ * The status a client is sent. Ordering is the team's business, but whether an
+ * order exists decides if they can still ask for a change, so anything ordered
+ * or later reads as `ordered`, as it always has for the app they have installed.
+ */
+export const clientStatusOf = (s: { status: string; procurementStatus?: string | null }): string =>
+  isFinalised(s.status) && isOrderedOrLater(s) ? "ordered" : s.status;
 
 /**
  * The one test for whether a client may know a selection exists. Fails closed:
@@ -60,7 +89,7 @@ export function openSelection(s: SignoffState): SignoffResult {
     ok: true,
     approved: false,
     event: "opened",
-    next: { status: "open", clientOptionId: null, teamOptionId: null },
+    next: { ...s, status: "open", clientOptionId: null, teamOptionId: null },
   };
 }
 
@@ -84,6 +113,7 @@ export function clientSign(s: SignoffState, optionId: string): SignoffResult {
     approved,
     event: "client_approved",
     next: {
+      ...s,
       status: approved ? "approved" : "pending_builder",
       clientOptionId: optionId,
       // A different option answers the team's recommendation: theirs lapses.
@@ -103,6 +133,7 @@ export function teamSign(s: SignoffState, optionId: string): SignoffResult {
     approved,
     event: "team_approved",
     next: {
+      ...s,
       status: approved ? "approved" : "pending_client",
       teamOptionId: optionId,
       clientOptionId: approved ? optionId : null,
@@ -119,7 +150,7 @@ export function signOnBehalf(s: SignoffState, optionId: string, note: string | n
     ok: true,
     approved: true,
     event: "client_approved_on_behalf",
-    next: { status: "approved", clientOptionId: optionId, teamOptionId: optionId },
+    next: { ...s, status: "approved", clientOptionId: optionId, teamOptionId: optionId },
   };
 }
 
@@ -128,8 +159,8 @@ export function signOnBehalf(s: SignoffState, optionId: string, note: string | n
  * client who changes their mind before the team signs isn't stuck.
  */
 export function undoApproval(s: SignoffState, reason: string | null | undefined): SignoffResult {
-  if (isOrderedOrLater(s.status)) {
-    return fail(409, "This selection has been ordered, so its approval can't be removed.");
+  if (isOrderedOrLater(s)) {
+    return fail(409, "This selection has been ordered. Set it back to Not ordered before removing its approval.");
   }
   if (!isFinalised(s.status) && !s.clientOptionId && !s.teamOptionId) {
     return fail(409, "Nobody has approved an option yet.");
@@ -139,8 +170,22 @@ export function undoApproval(s: SignoffState, reason: string | null | undefined)
     ok: true,
     approved: false,
     event: "approval_undone",
-    next: { status: "open", clientOptionId: null, teamOptionId: null },
+    next: { ...s, status: "open", clientOptionId: null, teamOptionId: null },
   };
+}
+
+/** Where an approved selection is up to. Any step can follow any other. */
+export function setProcurement(
+  s: SignoffState & { changeRequestedAt?: unknown },
+  to: unknown,
+): { ok: true; to: ProcurementStatus } | { ok: false; code: 400 | 409; error: string } {
+  const target = PROCUREMENT_STATUSES.find((p) => p === to);
+  if (!target) return { ok: false, code: 400, error: "That isn't an ordering status." };
+  if (!isFinalised(s.status)) return { ok: false, code: 409, error: "Both sides need to approve this selection first." };
+  if (s.changeRequestedAt && !isOrderedOrLater(s) && target !== "not_ordered") {
+    return { ok: false, code: 409, error: "The client has asked for a change. Accept or decline it first." };
+  }
+  return { ok: true, to: target };
 }
 
 /** Null when the client may ask to change their approval; otherwise why not. */
@@ -149,7 +194,7 @@ export function changeRequestRefusal(
   reason: string | null | undefined,
 ): { code: 400 | 404 | 409; error: string } | null {
   if (!isVisibleToClient(s)) return { code: 404, error: "Selection not found" };
-  if (isOrderedOrLater(s.status)) return { code: 409, error: "This has already been ordered. Please contact your builder." };
+  if (isOrderedOrLater(s)) return { code: 409, error: "This has already been ordered. Please contact your builder." };
   if (!isFinalised(s.status) && !s.clientOptionId) return { code: 409, error: "You haven't approved an option yet." };
   if (s.changeRequestedAt) return { code: 409, error: "You've already asked for a change. Your builder will get back to you." };
   if (!reason?.trim()) return { code: 400, error: "Tell your builder what you'd like to change." };
@@ -210,13 +255,13 @@ export function afterOptionEdit(
 /**
  * The team's reason for saying no to the client's latest change request, while
  * it is still the last word. A newer request or approval retires it. The team
- * approving the option the client already holds does not.
+ * approving the option the client already holds does not, nor does ordering it.
  */
 export function declinedChangeReason(
   s: SignoffState & { changeRequestedAt?: Date | string | null },
   events: { type: string; note?: string | null }[],
 ): string | null {
   if (s.changeRequestedAt || (!isFinalised(s.status) && !s.clientOptionId)) return null;
-  const last = events.filter((e) => e.type !== "team_approved").at(-1);
+  const last = events.filter((e) => e.type !== "team_approved" && e.type !== "procurement_changed").at(-1);
   return last?.type === "change_request_declined" ? last.note?.trim() || null : null;
 }

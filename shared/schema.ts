@@ -1886,10 +1886,12 @@ export const selections = pgTable("selections", {
   room: text("room"), // "Kitchen"
   description: text("description"),
   selectionType: text("selection_type").notNull().default("selection"), // "selection" or "design" - selections are project-specific, design are standard options
-  // draft | open | pending_client | pending_builder | approved, then ordered |
-  // received. Moved ONLY by server/services/selectionSignoff.ts (and the PO
-  // routes) — see shared/selectionSignoff.ts for the rules.
+  // draft | open | pending_client | pending_builder | approved. Moved ONLY by
+  // server/services/selectionSignoff.ts; rules in shared/selectionSignoff.ts.
   status: text("status").notNull().default("draft"),
+  // not_ordered | ordered | on_site | installed (migration 0148). Team only, and
+  // written only by the same service.
+  procurementStatus: text("procurement_status").notNull().default("not_ordered"),
   deadline: timestamp("deadline"),
   allowance: integer("allowance"), // Budget allowance in cents
   // "PC" | "PS" | null. Mirrors selection_templates.allowance_type so /apply is
@@ -1907,8 +1909,9 @@ export const selections = pgTable("selections", {
   clientCanAddOption: boolean("client_can_add_option").notNull().default(false),
   estimateItemId: varchar("estimate_item_id").references(() => estimateItems.id, { onDelete: "set null" }), // Source estimate item if created via "Create Selection" in estimate
   purchaseOrderId: varchar("purchase_order_id").references(() => purchaseOrders.id, { onDelete: "set null" }), // Set when converted to a PO
-  orderedAt: timestamp("ordered_at"), // Set when status becomes "ordered"
-  receivedAt: timestamp("received_at"), // Set when status becomes "received"
+  orderedAt: timestamp("ordered_at"),
+  receivedAt: timestamp("received_at"), // Arrived on site
+  installedAt: timestamp("installed_at"),
   createdBy: varchar("created_by").references(() => users.id),
   portalToken: varchar("portal_token").unique(), // UUID used for /portal/selections/:token, generated lazily
   portalSentAt: timestamp("portal_sent_at"), // when portal link was last sent to client
@@ -1936,6 +1939,8 @@ export const selections = pgTable("selections", {
 // Sign-offs are written by the sign-off service, never from a request body.
 export const insertSelectionSchema = createInsertSchema(selections).omit({
   id: true,
+  procurementStatus: true,
+  installedAt: true,
   clientSignedOptionId: true,
   clientSignedAt: true,
   clientSignedBy: true,

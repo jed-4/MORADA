@@ -12,6 +12,7 @@ import {
   formatQuantity,
   getChosenOption,
   getSelectionState,
+  getProcurement,
   groupByCategory,
   groupByRoom,
   isSettled,
@@ -79,9 +80,13 @@ check('a restricted stub always reads as awaiting', () => {
   assert.equal(getSelectionState(selection({ restricted: true, options: [] })), 'awaiting');
 });
 
-check('ordered and received outrank option state', () => {
+check('ordering shows once approved, and an older server still reads right', () => {
+  assert.equal(getSelectionState(selection({ status: 'approved', procurementStatus: 'on_site' })), 'on_site');
+  assert.equal(getSelectionState(selection({ status: 'approved', procurementStatus: 'installed' })), 'installed');
   assert.equal(getSelectionState(selection({ status: 'ordered' })), 'ordered');
-  assert.equal(getSelectionState(selection({ status: 'received' })), 'received');
+  assert.equal(getSelectionState(selection({ status: 'received' })), 'on_site');
+  assert.equal(getProcurement(selection({ status: 'approved' })), 'not_ordered');
+  assert.equal(getProcurement(selection({ status: 'open', procurementStatus: 'ordered' })), null);
 });
 
 check('nothing chosen reads as open', () => {

@@ -24,6 +24,7 @@ import {
   isRestricted,
   OptionThumbStack,
   BudgetCell,
+  ProcurementPill,
   RestrictedPill,
   SelectionStatusPill,
 } from "./selectionHelpers";
@@ -155,9 +156,9 @@ export function SelectionRow({
         <div className="text-[11px] text-muted-foreground truncate">{selection.room || ""}</div>
       )}
 
-      {/* Status pill (+ PO link when ordered) */}
-      <div className="min-w-0 flex items-center gap-1.5">
-        {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={derived} />}
+      {/* Approval, then where the order is up to (+ PO link) */}
+      <div className="min-w-0 flex items-center gap-x-1.5 gap-y-0.5 flex-wrap">
+        {restricted ? <RestrictedPill /> : <><SelectionStatusPill derived={derived} /><ProcurementPill selection={selection} /></>}
         {purchaseOrderId && (
           <a
             href={`/projects/${projectId}/purchase-orders/${purchaseOrderId}`}

@@ -8,6 +8,7 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useProject } from "@/contexts/ProjectContext";
 import { useClientPortal } from "@/hooks/use-client-portal";
 import { cn } from "@/lib/utils";
+import { PROCUREMENT_LABEL, PROCUREMENT_STATUSES, type ProcurementStatus } from "@shared/selectionSignoff";
 import { DndContext, closestCenter, DragEndEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -94,6 +95,7 @@ import { format, differenceInCalendarDays } from "date-fns";
 import {
   type DerivedStatus,
   getDerivedStatus,
+  getProcurement,
   getSelectedOption,
   getActualCents,
   formatMoneyCents,
@@ -153,11 +155,13 @@ function StatCard({ value, label, variant, active = false, onClick, testId }: St
 // Main page
 // ───────────────────────────────────────────────────────────────────────
 
+type StatusTab = "all" | DerivedStatus | ProcurementStatus;
+
 export default function Selections() {
   const { exportPdf, isExporting: isExportingPdf } = useSelectionPdfExport();
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("");
-  const [statusTab, setStatusTab] = useState<"all" | DerivedStatus>("all");
+  const [statusTab, setStatusTab] = useState<StatusTab>("all");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [showCreatePOModal, setShowCreatePOModal] = useState(false);
   const [createPOSupplierId, setCreatePOSupplierId] = useState<string>("");
@@ -451,14 +455,30 @@ export default function Selections() {
         : { title: `${opened} of ${total} opened`, description: "Some couldn't be opened. Check your permission and try again.", variant: "destructive" as const });
     },
   });
+  // Move the ticked, approved selections along: ordered, on site, installed.
+  const procurementMutation = useMutation({
+    mutationFn: async ({ ids, status }: { ids: string[]; status: ProcurementStatus }) => {
+      const results = await Promise.allSettled(ids.map((id) => apiRequest(`/api/selections/${id}/procurement`, "PATCH", { status })));
+      return { moved: results.filter((r) => r.status === "fulfilled").length, total: ids.length, status };
+    },
+    onSuccess: ({ moved, total, status }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
+      setCheckedIds(new Set());
+      toast(moved === total
+        ? { title: `${moved} set to ${PROCUREMENT_LABEL[status]}` }
+        : { title: `${moved} of ${total} set to ${PROCUREMENT_LABEL[status]}`, description: "Some couldn't be changed. Check your permission, and for change requests waiting on you.", variant: "destructive" as const });
+    },
+  });
   // Only what is approved by both sides can be ordered.
   const checkedApproved = selectionsWithOptions
-    .filter((s) => checkedIds.has(s.id) && getDerivedStatus(s) === "approved" && !(s as any).purchaseOrderId).map((s) => s.id);
+    .filter((s) => checkedIds.has(s.id) && getProcurement(s) === "not_ordered" && !s.purchaseOrderId && !s.changeRequestedAt).map((s) => s.id);
+  const checkedFinalised = selectionsWithOptions.filter((s) => checkedIds.has(s.id) && getProcurement(s)).map((s) => s.id);
   const checkedDrafts = selectionsWithOptions.filter((s) => checkedIds.has(s.id) && s.status === "draft").map((s) => s.id);
 
   // Computed stats (across the unfiltered set so they're stable)
   const stats = useMemo(() => {
-    let draft = 0, open = 0, pendingClient = 0, pendingBuilder = 0, approved = 0, overdue = 0, ordered = 0;
+    let draft = 0, open = 0, pendingClient = 0, pendingBuilder = 0, approved = 0, overdue = 0;
+    const procurement: Record<ProcurementStatus, number> = { not_ordered: 0, ordered: 0, on_site: 0, installed: 0 };
     let totalAllowance = 0, totalActual = 0, pendingAmount = 0;
     let openCount = 0;
     selectionsWithOptions.forEach((sel) => {
@@ -469,7 +489,8 @@ export default function Selections() {
       if (d === "pending_builder") pendingBuilder++;
       if (d === "approved") approved++;
       if (d === "overdue") overdue++;
-      if (d === "ordered" || d === "received") ordered++;
+      const p = getProcurement(sel);
+      if (p) procurement[p]++;
       if (sel.allowance) totalAllowance += sel.allowance;
       const a = getActualCents(sel);
       if (a !== null) totalActual += a;
@@ -483,7 +504,7 @@ export default function Selections() {
       pendingBuilder,
       approved,
       overdue,
-      ordered,
+      procurement,
       totalAllowance,
       totalActual,
       variance: totalActual - totalAllowance,
@@ -500,12 +521,7 @@ export default function Selections() {
       : selectionsWithOptions;
     return ordered.filter((sel) => {
       const d = getDerivedStatus(sel);
-      // "ordered" tab shows both ordered + received
-      if (statusTab === "ordered") {
-        if (d !== "ordered" && d !== "received") return false;
-      } else if (statusTab !== "all" && statusTab !== d) {
-        return false;
-      }
+      if (statusTab !== "all" && statusTab !== d && statusTab !== getProcurement(sel)) return false;
       if (categoryFilter && sel.category !== categoryFilter) return false;
       if (searchTerm) {
         const t = searchTerm.toLowerCase();
@@ -523,7 +539,7 @@ export default function Selections() {
 
   // Header sort — applied on top of the manual drag order when active
   const STATUS_SORT_ORDER: Record<DerivedStatus, number> = {
-    overdue: 0, pending_builder: 1, pending_client: 2, open: 3, draft: 4, approved: 5, ordered: 6, received: 7,
+    overdue: 0, pending_builder: 1, pending_client: 2, open: 3, draft: 4, approved: 5,
   };
   const sorted = useMemo(() => {
     if (!sortBy) return filtered;
@@ -533,12 +549,15 @@ export default function Selections() {
         case "name": return sel.name.toLowerCase();
         case "category": return (sel.category ?? "").toLowerCase();
         case "location": return (sel.room ?? "").toLowerCase();
-        case "status": return STATUS_SORT_ORDER[getDerivedStatus(sel)];
+        case "status": {
+          const p = getProcurement(sel);
+          return STATUS_SORT_ORDER[getDerivedStatus(sel)] + (p ? PROCUREMENT_STATUSES.indexOf(p) : 0);
+        }
         case "budget": return getActualCents(sel) ?? sel.allowance ?? -1;
         case "due": {
           // Decided items sort last; missing deadlines just before them
           const d = getDerivedStatus(sel);
-          if (d === "approved" || d === "ordered" || d === "received") return Number.MAX_SAFE_INTEGER;
+          if (d === "approved") return Number.MAX_SAFE_INTEGER;
           return sel.deadline ? new Date(sel.deadline).getTime() : Number.MAX_SAFE_INTEGER - 1;
         }
       }
@@ -682,7 +701,7 @@ export default function Selections() {
   }
 
   // Status tab definition
-  const tabs: { key: "all" | DerivedStatus; label: string; count: number }[] = [
+  const tabs: { key: StatusTab; label: string; count: number }[] = [
     { key: "all", label: "All", count: stats.total },
     { key: "draft", label: "Draft", count: stats.draft },
     { key: "open", label: "Open", count: stats.open },
@@ -690,7 +709,7 @@ export default function Selections() {
     { key: "pending_builder", label: "Pending builder", count: stats.pendingBuilder },
     { key: "approved", label: "Approved", count: stats.approved },
     { key: "overdue", label: "Overdue", count: stats.overdue },
-    { key: "ordered", label: "Ordered", count: stats.ordered },
+    ...PROCUREMENT_STATUSES.map((p) => ({ key: p, label: PROCUREMENT_LABEL[p], count: stats.procurement[p] })),
   ];
 
   const varianceMeta = formatVarianceCents(stats.variance);
@@ -760,7 +779,7 @@ export default function Selections() {
               testId="stat-overdue"
             />
             <StatCard
-              value={stats.ordered}
+              value={stats.procurement.ordered}
               label="Ordered"
               variant="primary"
               active={statusTab === "ordered"}
@@ -1312,6 +1331,23 @@ export default function Selections() {
               >
                 Open {checkedDrafts.length} to client
               </Button>
+            )}
+            {checkedFinalised.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm" disabled={procurementMutation.isPending} data-testid="button-bulk-procurement">
+                    Set {checkedFinalised.length} approved to…
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {/* Back to Not ordered lets go of a purchase order, so that's done one at a time. */}
+                  {PROCUREMENT_STATUSES.filter((p) => p !== "not_ordered").map((p) => (
+                    <DropdownMenuItem key={p} onClick={() => procurementMutation.mutate({ ids: checkedFinalised, status: p })} data-testid={`bulk-procurement-${p}`}>
+                      {PROCUREMENT_LABEL[p]}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
             {checkedApproved.length > 0 && (
               <Button

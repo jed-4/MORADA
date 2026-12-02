@@ -9,9 +9,10 @@ import { cn } from "@/lib/utils";
 import { Image as ImageIcon, Lock } from "lucide-react";
 import { format, differenceInCalendarDays } from "date-fns";
 import type { SelectionWithOptions, SelectionOption, OptionAttachment } from "@shared/schema";
+import { isFinalised, procurementOf, PROCUREMENT_LABEL, type ProcurementStatus } from "@shared/selectionSignoff";
 
 export type DerivedStatus =
-  | "draft" | "open" | "pending_client" | "pending_builder" | "approved" | "overdue" | "ordered" | "received";
+  | "draft" | "open" | "pending_client" | "pending_builder" | "approved" | "overdue";
 
 export const CATEGORY_DOT_COLOURS: Record<string, string> = {
   Tiles: "#7C5CBF",
@@ -89,11 +90,9 @@ export function RestrictedNotice({ className }: { className?: string }) {
 }
 
 export function getDerivedStatus(sel: SelectionWithOptions): DerivedStatus {
-  if ((sel as any).status === "received") return "received";
-  if ((sel as any).status === "ordered") return "ordered";
   // Approval is a fact on the option — the stored selection status can lag
   // behind it (e.g. an option approved before the status writer existed)
-  if (sel.status === "approved" || sel.status === "completed" || sel.options?.some((o) => o.approvedAt)) {
+  if (isFinalised(sel.status) || sel.options?.some((o) => o.approvedAt)) {
     return "approved";
   }
   if (sel.status === "draft") return "draft";
@@ -146,7 +145,7 @@ export function getDeadlineMeta(deadline: Date | null | undefined, derived: Deri
 
 // A selection is "decided" once the client has chosen (or beyond)
 export function isDecided(derived: DerivedStatus): boolean {
-  return derived === "pending_builder" || derived === "approved" || derived === "ordered" || derived === "received";
+  return derived === "pending_builder" || derived === "approved";
 }
 
 export const STATUS_LABEL: Record<DerivedStatus, string> = {
@@ -156,8 +155,6 @@ export const STATUS_LABEL: Record<DerivedStatus, string> = {
   pending_builder: "Pending builder",
   approved: "Approved",
   overdue: "Overdue",
-  ordered: "Ordered",
-  received: "Received",
 };
 
 // House pill standard: Badge's compact status-* variants (BuildPro
@@ -169,8 +166,6 @@ const STATUS_BADGE_VARIANT: Record<DerivedStatus, "outline" | "status-action" | 
   pending_builder: "status-warning",
   approved: "status-success",
   overdue: "status-danger",
-  ordered: "status-info",
-  received: "status-success",
 };
 
 export function SelectionStatusPill({ derived, className }: { derived: DerivedStatus; className?: string }) {
@@ -178,6 +173,34 @@ export function SelectionStatusPill({ derived, className }: { derived: DerivedSt
   return (
     <Badge variant={STATUS_BADGE_VARIANT[derived]} className={cn("rounded-[5px]", className)}>
       {STATUS_LABEL[derived]}
+    </Badge>
+  );
+}
+
+/** Null until the selection is approved by both sides. */
+export function getProcurement(sel: SelectionWithOptions): ProcurementStatus | null {
+  return isFinalised(sel.status) ? procurementOf(sel) : null;
+}
+
+const PROCUREMENT_BADGE_VARIANT: Record<ProcurementStatus, "outline" | "status-info" | "status-warning" | "status-success"> = {
+  not_ordered: "outline",
+  ordered: "status-info",
+  on_site: "status-warning",
+  installed: "status-success",
+};
+
+/** The team's ordering status, beside the approval rather than in place of it. */
+export function ProcurementPill({ selection, className }: { selection: SelectionWithOptions; className?: string }) {
+  const status = getProcurement(selection);
+  if (!status) return null;
+  return (
+    <Badge
+      variant={PROCUREMENT_BADGE_VARIANT[status]}
+      // The stock outline badge is full size; match the compact status pills beside it.
+      className={cn("rounded-[5px]", status === "not_ordered" && "h-[18px] px-[7px] py-0 text-data font-medium text-muted-foreground shadow-none", className)}
+      data-testid="pill-procurement"
+    >
+      {PROCUREMENT_LABEL[status]}
     </Badge>
   );
 }

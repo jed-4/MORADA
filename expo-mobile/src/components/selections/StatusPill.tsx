@@ -12,8 +12,9 @@ export default function StatusPill({ state }: { state: SelectionState }) {
 
   const palette: Record<SelectionState, { bg: string; fg: string }> = {
     approved: { bg: theme.statusSuccessBg, fg: theme.statusSuccess },
-    received: { bg: theme.statusSuccessBg, fg: theme.statusSuccess },
+    installed: { bg: theme.statusSuccessBg, fg: theme.statusSuccess },
     ordered: { bg: theme.statusInfoBg, fg: theme.statusInfo },
+    on_site: { bg: theme.statusWarningBg, fg: theme.statusWarning },
     awaiting: { bg: theme.statusWarningBg, fg: theme.statusWarning },
     open: { bg: theme.subtle, fg: theme.textSecondary },
     draft: { bg: theme.subtle, fg: theme.textMuted },

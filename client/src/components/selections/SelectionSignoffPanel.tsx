@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatCents } from "@shared/money";
+import { isOrderedOrLater, PROCUREMENT_LABEL } from "@shared/selectionSignoff";
 import type { SelectionEvent, SelectionWithOptions } from "@shared/schema";
 import { ReasonDialog } from "./ReasonDialog";
 
@@ -25,7 +26,8 @@ const EVENT_LABEL: Record<string, string> = {
   approval_undone: "Approval removed",
   change_requested: "Client asked for a change",
   change_request_declined: "Change request declined",
-  migrated: "Moved to the two-approval flow",
+  procurement_changed: "Ordering updated",
+  migrated: "Moved by a Morada update",
 };
 
 const VIA_LABEL: Record<string, string> = { portal: "client portal", link: "emailed link", on_behalf: "on client's behalf" };
@@ -33,6 +35,7 @@ const VIA_LABEL: Record<string, string> = { portal: "client portal", link: "emai
 const show = (field: string, v: unknown) =>
   v === null || v === undefined || v === "" ? "—"
     : field === "clientPrice" && typeof v === "number" ? formatCents(v)
+    : field === "procurementStatus" ? PROCUREMENT_LABEL[v as keyof typeof PROCUREMENT_LABEL] ?? String(v)
     : typeof v === "object" ? JSON.stringify(v) : String(v);
 
 function SignoffLine({ label, optionName, by, at }: { label: string; optionName?: string; by?: string | null; at?: string | Date | null }) {
@@ -93,7 +96,7 @@ export function SelectionSignoffPanel({ selection, canEdit, canApprove, onChange
   const base = `/api/selections/${selection.id}`;
   const signedOption = selection.options?.find((o) => o.approvedAt)
     ?? selection.options?.find((o) => o.id === (selection.clientSignedOptionId ?? selection.teamSignedOptionId));
-  const canUndo = canApprove && !!signedOption && !["draft", "open", "ordered", "received"].includes(selection.status);
+  const canUndo = canApprove && !!signedOption && !["draft", "open"].includes(selection.status) && !isOrderedOrLater(selection);
 
   return (
     <div className="surface-panel p-3 space-y-3" data-testid="selection-signoff">
@@ -167,7 +170,7 @@ export function SelectionSignoffPanel({ selection, canEdit, canApprove, onChange
                 </div>
                 {Array.isArray(e.changes) && (e.changes as any[]).map((c) => (
                   <div key={c.field} className="text-xs text-muted-foreground">
-                    {c.field === "clientPrice" ? "Client price" : c.field}: {show(c.field, c.from)} → {show(c.field, c.to)}
+                    {c.field === "clientPrice" ? "Client price" : c.field === "procurementStatus" ? "Ordering" : c.field}: {show(c.field, c.from)} → {show(c.field, c.to)}
                   </div>
                 ))}
                 {e.note && <div className="text-xs whitespace-pre-wrap">{e.note}</div>}

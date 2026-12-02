@@ -442,3 +442,19 @@ export function resolveClientNotificationTarget(
   }
   return { screen: 'ClientRoot' };
 }
+
+/**
+ * What the options list shows. Until the selection is confirmed everything is
+ * shown; after that the options that weren't picked are put away, unless the
+ * person asks otherwise (`choice`). Display only.
+ */
+export function splitOtherOptions<T extends { id: string; approvedAt?: string | null }>(
+  options: T[],
+  pickedId: string | null | undefined,
+  choice: boolean | null,
+): { visible: T[]; otherCount: number; show: boolean } {
+  const picked = options.filter((o) => o.id === pickedId);
+  const otherCount = picked.length > 0 ? options.length - picked.length : 0;
+  const show = choice ?? !options.some((o) => o.approvedAt);
+  return { visible: otherCount > 0 && !show ? picked : options, otherCount, show };
+}

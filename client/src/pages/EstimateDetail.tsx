@@ -1,7 +1,7 @@
 import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useCallback, useState, useEffect, useMemo, useRef } from "react";
+import { useCallback, useDeferredValue, useState, useEffect, useMemo, useRef } from "react";
 import { defaultStatusKey } from "@/lib/statusChip";
 import { useCommitOnDismiss } from "@/hooks/useCommitOnDismiss";
 
@@ -117,7 +117,10 @@ import { linesForApply } from "@/components/estimates/templateGroupTree";
 import { templateLoadedToast } from "@/components/estimates/templateLoadedToast";
 import { startTakeoffPicks, recordTakeoffPick, takeoffTextToFormula, type TakeoffPicks } from "@shared/takeoffPicks";
 import {
-  renderEstimateItemWithSubItems,
+  EstimateItemRows,
+  useStableGridCtx,
+  useGridScrollWatcher,
+  GridScrollRootContext,
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
@@ -299,6 +302,11 @@ interface SortableGroupProps {
   className?: string;
 }
 
+// One shared "nothing yet" list. `data: x = []` makes a NEW array on every
+// render while a query is loading or disabled, which reads as "changed" to
+// every memo downstream — the grid rows included.
+const EMPTY_LIST: never[] = [];
+
 const SortableGroup = React.memo(({ id, children, className }: SortableGroupProps) => {
   const {
     attributes,
@@ -401,6 +409,11 @@ export default function EstimateDetail() {
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
   const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>('estimate');
+  // The other tabs are built the first time they're opened, then kept (so
+  // switching back keeps their scroll and state). Building them hidden on
+  // every open cost a dozen extra requests, contacts and labour included.
+  const visitedTabsRef = useRef(new Set<string>());
+  visitedTabsRef.current.add(estimateTab);
   /* Measuring on the Takeoff tab changes lines here on the server — a
      re-measure re-prices them, a new item links lines that were waiting for
      it — and this page's queries never go stale on their own. Coming back to
@@ -595,7 +608,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch estimate items
-  const { data: items = [], isLoading: itemsLoading } = useQuery<EstimateItem[]>({
+  const { data: items = EMPTY_LIST, isLoading: itemsLoading } = useQuery<EstimateItem[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "items"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -611,11 +624,11 @@ export default function EstimateDetail() {
   /* Take-off measurements are project-wide, so any estimate or revision in the
      project can build a quantity on them. Read-only here: the numbers are the
      take-off's, and this page only references them. */
-  const { data: takeoffMeasurements = [] } = useQuery<TakeoffMeasurement[]>({
+  const { data: takeoffMeasurements = EMPTY_LIST } = useQuery<TakeoffMeasurement[]>({
     queryKey: ["/api/projects", projectId, "takeoff/measurements"],
     enabled: !!projectId,
   });
-  const { data: takeoffCategories = [] } = useQuery<TakeoffCategory[]>({
+  const { data: takeoffCategories = EMPTY_LIST } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
     enabled: !!projectId,
   });
@@ -670,7 +683,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch project selections to detect which estimate items already have a linked selection
-  const { data: projectSelections = [] } = useQuery<Selection[]>({
+  const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
     queryKey: ["/api/selections", projectId],
     queryFn: () => fetch(`/api/selections?projectId=${projectId}`, { credentials: "include" }).then(r => r.json()),
     enabled: !!projectId && !isNewEstimate,
@@ -707,7 +720,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch estimate groups
-  const { data: groups = [], isLoading: groupsLoading } = useQuery<EstimateGroup[]>({
+  const { data: groups = EMPTY_LIST, isLoading: groupsLoading } = useQuery<EstimateGroup[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "groups"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -740,7 +753,7 @@ export default function EstimateDetail() {
     poNumber: string;
     poStatus: string;
   }
-  const { data: poLinks = [] } = useQuery<POLink[]>({
+  const { data: poLinks = EMPTY_LIST } = useQuery<POLink[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "po-links"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -762,7 +775,7 @@ export default function EstimateDetail() {
     () => Array.from(new Set(items.map(i => i.priceListItemId).filter(Boolean) as string[])).sort(),
     [items],
   );
-  const { data: linkedPriceListItems = [] } = useQuery<PriceListLookupItem[]>({
+  const { data: linkedPriceListItems = EMPTY_LIST } = useQuery<PriceListLookupItem[]>({
     queryKey: ["/api/price-list/items/by-ids", linkedPriceListIds.join(",")],
     queryFn: async () => {
       const res = await fetch(
@@ -870,24 +883,29 @@ export default function EstimateDetail() {
   });
 
   // Fetch cost codes
-  const { data: costCodes = [], isLoading: isLoadingCostCodes } = useQuery<CostCode[]>({
+  const { data: costCodes = EMPTY_LIST, isLoading: isLoadingCostCodes } = useQuery<CostCode[]>({
     queryKey: ["/api/cost-codes"],
   });
 
   // Fetch cost categories
-  const { data: costCategories = [] } = useQuery<CostCategory[]>({
+  const { data: costCategories = EMPTY_LIST } = useQuery<CostCategory[]>({
     queryKey: ["/api/cost-categories"],
   });
 
   // Fetch estimate templates (for "Load from template" picker)
-  const { data: estimateTemplates = [] } = useQuery<EstimateTemplate[]>({
-    queryKey: ["/api/estimate-templates"],
+  // Names and counts only, and only once the picker opens. The chosen
+  // template's lines are fetched when it's applied.
+  type TemplateSummary = Omit<EstimateTemplate, "templateData"> & { itemCount: number; groupCount: number };
+  const { data: estimateTemplates = EMPTY_LIST, isLoading: templatesLoading } = useQuery<TemplateSummary[]>({
+    queryKey: ["/api/estimate-templates?summary=1"],
+    enabled: isTemplatePickerOpen,
+    staleTime: 0,
   });
 
   // Apply estimate template mutation
   const applyTemplateMutation = useMutation({
     mutationFn: async (templateId: string) => {
-      const template = estimateTemplates.find(t => t.id === templateId);
+      const template: EstimateTemplate | null = await apiRequest(`/api/estimate-templates/${templateId}`, "GET");
       if (!template) throw new Error("Template not found");
       const templateData = (template.templateData as any[]) || [];
       // Each line's group goes as a PATH ("Kitchen > Joinery"), which the
@@ -982,6 +1000,9 @@ export default function EstimateDetail() {
   const [filterType, setFilterType] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  // The box updates on every key; the grid filters a beat behind, so typing
+  // never waits on hundreds of rows re-filtering.
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Track active drag item
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -4005,8 +4026,8 @@ export default function EstimateDetail() {
       }
       
       // Search filter - search by name, description, or cost code
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const query = deferredSearchQuery.toLowerCase().trim();
         const nameMatch = item.name?.toLowerCase().includes(query);
         const descriptionMatch = item.description?.toLowerCase().includes(query);
         const costCodeMatch = item.costCode?.toLowerCase().includes(query);
@@ -4112,14 +4133,27 @@ export default function EstimateDetail() {
   const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i] as const)), [items]);
   const getItem = (itemId: string) => itemsById.get(itemId);
 
-  const getSubItems = (parentItemId: string): EstimateItem[] => {
-    const subItems = items.filter(item => item.parentItemId === parentItemId);
-    return subItems.sort((a, b) => {
+  // Sub-items bucketed once per items change. getSubItems used to filter the
+  // whole list per call — once per row, several times a render — and returned
+  // a fresh array each time, which also defeated the row memo below.
+  const subItemsByParent = useMemo(() => {
+    const map = new Map<string, EstimateItem[]>();
+    for (const item of items) {
+      if (!item.parentItemId) continue;
+      const list = map.get(item.parentItemId);
+      if (list) list.push(item);
+      else map.set(item.parentItemId, [item]);
+    }
+    map.forEach((list) => list.sort((a, b) => {
       const orderDiff = (a.order || 0) - (b.order || 0);
       if (orderDiff !== 0) return orderDiff;
       return a.id.localeCompare(b.id); // Stable sort by ID when order is same
-    });
-  };
+    }));
+    return map;
+  }, [items]);
+  const NO_SUB_ITEMS = useMemo<EstimateItem[]>(() => [], []);
+  const getSubItems = (parentItemId: string): EstimateItem[] =>
+    subItemsByParent.get(parentItemId) ?? NO_SUB_ITEMS;
 
   // Toggle parent item collapse
   const handleToggleItemCollapse = (itemId: string) => {
@@ -4606,7 +4640,7 @@ export default function EstimateDetail() {
   const organizedView = useMemo(
     () => organizeItemsByGroups(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, groups, filterType, filterStatus, filterGroup, searchQuery],
+    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery],
   );
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
@@ -4615,8 +4649,12 @@ export default function EstimateDetail() {
   // listener whenever the container mounts (e.g. after switching to this tab).
   const scrollAutohideCleanup = React.useRef<(() => void) | null>(null);
   const gridEl = React.useRef<HTMLDivElement | null>(null);
+  // The scroll box as state, so off-screen rows can watch it (LazyRows).
+  const [gridScrollEl, setGridScrollEl] = useState<HTMLDivElement | null>(null);
+  const gridScrollWatcher = useGridScrollWatcher(gridScrollEl);
   const gridScrollRef = React.useCallback((el: HTMLDivElement | null) => {
     gridEl.current = el;
+    setGridScrollEl(el);
     if (scrollAutohideCleanup.current) {
       scrollAutohideCleanup.current();
       scrollAutohideCleanup.current = null;
@@ -4762,13 +4800,42 @@ export default function EstimateDetail() {
     },
   };
 
+  // Rows are memoised (EstimateItemRows): each one redraws only when its own
+  // line, its cursor/selection slice, or something in `rowShared` changes.
+  // Anything a cell DRAWS from must be listed here, or the row shows it stale.
+  const stableGridCtx = useStableGridCtx(gridCtx);
+  const rowShared = [
+    estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
+    selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
+    driftByItem, takeoffMeasurements, takeoffCategories, takeoffNames, quantityPreview,
+    activeId, createSelectionFromItemMutation.isPending,
+  ];
+
   const renderItemWithSubItems = (
     item: EstimateItem,
     groupContext?: { isInGroup?: boolean; isLastInGroup?: boolean },
     gridTemplate?: string,
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
-  ) => renderEstimateItemWithSubItems(gridCtx, item, groupContext, gridTemplate, visibleCols, rowIndex);
+  ) => (
+    <EstimateItemRows
+      key={item.id}
+      ctx={stableGridCtx}
+      item={item}
+      subItems={getSubItems(item.id)}
+      groupContext={groupContext}
+      gridTemplate={gridTemplate}
+      visibleCols={visibleCols}
+      rowIndex={rowIndex}
+      shared={rowShared}
+      editingCell={editingCell}
+      activeCell={activeCell}
+      editingValue={editingValue}
+      selectedItems={selectedItems}
+      collapsedItems={collapsedItems}
+      dropTarget={dropTarget}
+    />
+  );
 
 
   if (estimateLoading) {
@@ -5484,7 +5551,7 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {effectiveEstimateId && !isNewEstimate ? (
+          {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
             <EstimateEnotes estimateId={effectiveEstimateId} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to access Details.</div>
@@ -5492,7 +5559,7 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {project?.id ? (
+          {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
             <LabourEstimatePanel projectId={project.id} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
@@ -5500,7 +5567,7 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'takeoff' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {project?.id ? (
+          {!visitedTabsRef.current.has('takeoff') ? null : project?.id ? (
             <Takeoff projectId={project.id} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
@@ -5694,6 +5761,7 @@ export default function EstimateDetail() {
           onKeyDown={handleGridKeyDown}
           data-testid="estimate-grid-scroll"
         >
+          <GridScrollRootContext.Provider value={gridScrollWatcher}>
           <div className="inline-block min-w-full">
             <div className="bg-background">
               {itemsLoading || groupsLoading ? (
@@ -5895,6 +5963,7 @@ export default function EstimateDetail() {
               )}
             </div>{/* end table card */}
           </div>
+          </GridScrollRootContext.Provider>
         </div>
         </div>
       </div>
@@ -7375,8 +7444,8 @@ export default function EstimateDetail() {
                 ))
                 .sort((a, b) => a.name.localeCompare(b.name))
                 .map(template => {
-                  const itemCount = ((template.templateData as any[]) || []).filter((i: any) => !i.isGroup).length;
-                  const groupCount = ((template.templateData as any[]) || []).filter((i: any) => i.isGroup).length;
+                  const itemCount = template.itemCount ?? 0;
+                  const groupCount = template.groupCount ?? 0;
                   // Applying is a long round trip for a big template, and the
                   // picker used to show nothing while it ran — the screen looked
                   // frozen (#17). The template being applied says so; the rest
@@ -7421,7 +7490,10 @@ export default function EstimateDetail() {
                     </button>
                   );
                 })}
-              {estimateTemplates.filter(t => !t.isArchived).length === 0 && (
+              {templatesLoading && (
+                <p className="text-sm text-muted-foreground text-center py-6">Loading templates…</p>
+              )}
+              {!templatesLoading && estimateTemplates.filter(t => !t.isArchived).length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-6">No estimate templates found.</p>
               )}
               {estimateTemplates.filter(t => !t.isArchived).length > 0 &&

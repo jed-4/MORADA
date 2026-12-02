@@ -192,6 +192,13 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
     .sort((a, b) => (a.order || 0) - (b.order || 0));
 
   const isExpanded = !group.isCollapsed;
+  // A collapsed group's rows used to be built anyway and squeezed to 0 height:
+  // on a 600-line estimate that was most of the page's work for rows nobody can
+  // see. Build them the first time the group opens, then keep them so the
+  // collapse animation still has something to slide shut.
+  const hasOpenedRef = React.useRef(isExpanded);
+  if (isExpanded) hasOpenedRef.current = true;
+  const renderBody = hasOpenedRef.current;
   const groupItems = groupedItems[group.id] || [];
   
   const visibleCols = parentVisibleCols || columns.filter(col => col.visible);
@@ -638,7 +645,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
         style={{ gridTemplateRows: isExpanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden">
-          {groupItems.length > 0 && (
+          {renderBody && groupItems.length > 0 && (
             <div 
               role="rowgroup"
               style={{ width: `${tableWidth}px`, minWidth: `${tableWidth}px` }}
@@ -650,7 +657,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             </div>
           )}
 
-          {!isLocked && !hideAddLines && (
+          {renderBody && !isLocked && !hideAddLines && (
             <div 
               role="row"
               style={{ 
@@ -678,7 +685,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             </div>
           )}
 
-          {childSubgroups.map((childGroup, childIndex) => (
+          {renderBody && childSubgroups.map((childGroup, childIndex) => (
             // No rule here: the nested header draws its own, and two stacked
             // borders read as a double line.
             <div key={`subgroup-${childGroup.id}`}>

@@ -15,6 +15,8 @@ import {
   totalQuantity,
   unitForLinear,
   computeQuantity,
+  markContribution,
+  canDeduct,
 } from "../../client/src/components/takeoff/useTakeoffGeometry";
 
 let passed = 0;
@@ -153,6 +155,64 @@ check("the same shape measures differently on a 1:50 page than a 1:100 page", ()
     "p1",
   );
   assert.strictEqual(totalQuantity(mixed, "linear"), 15.75);
+});
+
+check("a deduction is kept on read and comes OFF the total (area)", () => {
+  const entries = normalizeEntries(
+    [
+      { pageId: "p1", points: sq(0), qty: 50 },
+      { pageId: "p1", points: sq(0), qty: 4.5, deduct: true },
+    ],
+    "p1",
+  );
+  assert.strictEqual(entries[1].deduct, true);
+  assert.strictEqual(entries[0].deduct, undefined);
+  assert.strictEqual(totalQuantity(entries, "area"), 45.5);
+  assert.strictEqual(markContribution(entries[1], "area"), -4.5);
+});
+
+check("a wall opening comes off at ITS height, not the wall's", () => {
+  // 10 m of wall at 2.4 m = 24 m²; a 1.8 m window 1.2 m high = 2.16 m².
+  const entries = normalizeEntries(
+    [
+      { pageId: "p1", points: sq(0), qty: 10 },
+      { pageId: "p1", points: sq(0), qty: 1.8, deduct: true, heightMm: 1200 },
+    ],
+    "p1",
+  );
+  assert.strictEqual(entries[1].heightMm, 1200);
+  assert.strictEqual(totalQuantity(entries, "wall", 2400), 21.84);
+  assert.strictEqual(markContribution(entries[1], "wall", 2400), -2.16);
+  assert.strictEqual(markContribution(entries[0], "wall", 2400), 24);
+});
+
+check("a wall opening with no height of its own is full height (a doorway)", () => {
+  const entries = [
+    { pageId: "p1", points: sq(0), qty: 10 },
+    { pageId: "p1", points: sq(0), qty: 0.9, deduct: true as const },
+  ];
+  assert.strictEqual(totalQuantity(entries, "wall", 2400), 21.84);
+});
+
+check("a linear deduction takes length off (skirting across a doorway)", () => {
+  const entries = [
+    { pageId: "p1", points: sq(0), qty: 20 },
+    { pageId: "p1", points: sq(0), qty: 0.82, deduct: true as const },
+  ];
+  assert.strictEqual(totalQuantity(entries, "linear"), 19.18);
+});
+
+check("cutting out more than was drawn gives 0, never a negative", () => {
+  const entries = [
+    { pageId: "p1", points: sq(0), qty: 2 },
+    { pageId: "p1", points: sq(0), qty: 5, deduct: true as const },
+  ];
+  assert.strictEqual(totalQuantity(entries, "area"), 0);
+});
+
+check("scissors work on areas, runs and walls only", () => {
+  assert.ok(canDeduct("area") && canDeduct("linear") && canDeduct("wall"));
+  assert.ok(!canDeduct("count") && !canDeduct("manual"));
 });
 
 console.log(`\ntakeoff-geometry: ${passed} checks passed\n`);
