@@ -30,11 +30,11 @@ import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
 import {
-  afterOptionEdit, clientSign, declinedChangeReason, isFinalised, isVisibleToClient, materialChanges,
-  openSelection, returnToDraft, signOnBehalf, teamSign, undoApproval, type MaterialChange,
+  afterOptionEdit, clientSign, clientStatusOf, declinedChangeReason, FINALISED_STATUSES, isFinalised, isOrderedOrLater,
+  isVisibleToClient, materialChanges, openSelection, returnToDraft, signOnBehalf, teamSign, undoApproval, type MaterialChange,
 } from "@shared/selectionSignoff";
 import {
-  applySignoff, declineChange, getSelectionEvents, requestChange, signoffStateOf, type SignoffActor,
+  applyProcurement, applySignoff, declineChange, getSelectionEvents, requestChange, signoffStateOf, type SignoffActor,
 } from "./services/selectionSignoff";
 import { db, pool } from "./db";
 import { google } from "googleapis";
@@ -18574,8 +18574,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         portalToken: randomUUID(),
         portalSentAt: null,
         purchaseOrderId: null,
+        procurementStatus: "not_ordered",
         orderedAt: null,
         receivedAt: null,
+        installedAt: null,
         clientSignedOptionId: null,
         clientSignedAt: null,
         clientSignedBy: null,
@@ -18727,10 +18729,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const sel = await storage.getSelectionWithOptions(selId);
         // Tenant isolation: every selection must belong to the verified project
         if (!sel || sel.projectId !== projectId) { skipped.push({ id: selId, reason: "Not found" }); continue; }
-        if (sel.status === "ordered" || sel.status === "received" || sel.purchaseOrderId) {
+        if (isOrderedOrLater(sel) || sel.purchaseOrderId) {
           skipped.push({ id: selId, reason: "Already ordered" });
           continue;
         }
+        if (sel.changeRequestedAt) { skipped.push({ id: selId, reason: "The client has asked for a change" }); continue; }
         // Both sides have approved it; a pick alone is not something to order.
         if (!isFinalised(sel.status)) { skipped.push({ id: selId, reason: "Not approved yet" }); continue; }
         const chosenOption = sel.options?.find((o: any) => o.isSelectedByClient);
@@ -18739,7 +18742,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (eligible.length === 0) {
-        return res.status(400).json({ error: "Nothing to order: selections must be approved by both sides first.", skipped });
+        return res.status(400).json({ error: `Nothing to order: ${Array.from(new Set(skipped.map((s) => s.reason.toLowerCase()))).join(", ")}.`, skipped });
       }
 
       // Generate PO number
@@ -18786,6 +18789,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Create one line item per selection and update the selection status
       const updatedSelections: any[] = [];
+      const orderer = await resolveApprover(req);
       for (let i = 0; i < eligible.length; i++) {
         const { selection, chosenOption } = eligible[i];
         const rawUnit = chosenOption.unitCost ?? 0;
@@ -18813,12 +18817,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           console.warn("Skipping invalid PO item:", fromZodError(itemValidation.error).toString());
         }
 
-        const updated = await storage.updateSelection(selection.id, {
-          status: "ordered",
-          purchaseOrderId: po.id,
-          orderedAt: new Date(),
-        } as any);
-        if (updated) updatedSelections.push(updated);
+        const outcome = await applyProcurement({
+          selectionId: selection.id, to: "ordered", purchaseOrderId: po.id, note: `Purchase order ${po.poNumber}`,
+          actor: { side: "team", via: "app", id: orderer?.id ?? null, name: orderer?.name ?? "Your team" },
+        });
+        if (outcome.ok) updatedSelections.push(outcome.selection);
+        else console.warn("[selection PO] not marked ordered:", selection.id, outcome.error);
       }
 
       const viewer = await resolveSelectionViewer(req);
@@ -18833,27 +18837,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Mark an ordered selection as received
-  app.patch("/api/selections/:id/mark-received", requireAuth, requireTeamMember, async (req, res) => {
+  // Where an approved selection is up to: not ordered, ordered, on site, installed.
+  // Team only; the client is never told.
+  app.patch("/api/selections/:id/procurement", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res) => {
     try {
-      if (!req.user) return res.status(401).json({ error: "Not authenticated" });
-
-      const selection = await storage.getSelectionWithOptions(req.params.id);
-      if (!selection) return res.status(404).json({ error: "Selection not found" });
-      if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
-      if (selection.status !== "ordered") {
-        return res.status(400).json({ error: "Selection must be in 'ordered' status to mark as received" });
-      }
-
-      const updated = await storage.updateSelection(req.params.id, {
-        status: "received",
-        receivedAt: new Date(),
-      } as any);
-
-      res.json(redactSelectionForViewer(updated as any, await resolveSelectionViewer(req)));
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const who = await resolveApprover(req);
+      const outcome = await applyProcurement({
+        selectionId: selection.id,
+        to: req.body?.status,
+        actor: { side: "team", via: "app", id: who?.id ?? null, name: who?.name ?? "Your team" },
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
     } catch (error) {
-      console.error("Error marking selection as received:", error);
-      res.status(500).json({ error: "Failed to mark selection as received" });
+      console.error("Selection procurement error:", error);
+      res.status(500).json({ error: "Failed to update the ordering status" });
     }
   });
 
@@ -19137,7 +19137,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   async function undoSelectionApproval(req: any, res: any, selection: any, actor: SignoffActor, reason: unknown) {
     const note = typeof reason === "string" ? reason : null;
     const check = undoApproval(
-      { status: selection.status, clientOptionId: selection.clientSignedOptionId, teamOptionId: selection.teamSignedOptionId },
+      signoffStateOf(selection),
       note,
     );
     if (!check.ok) return void res.status(check.code).json({ error: check.error });
@@ -22662,7 +22662,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         category: (sel as any).category,
         room: (sel as any).room,
         description: (sel as any).description,
-        status: (sel as any).status,
+        status: clientStatusOf(sel),
         deadline: (sel as any).deadline,
         clientCanChange: (sel as any).clientCanChange,
         clientCanAddOption: !!(sel as any).clientCanAddOption,
@@ -30355,6 +30355,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   /**
+   * Only an option both sides have approved, on this project, can be billed.
+   * Ones already on this invoice are left alone (older invoices may hold picks
+   * from before this rule).
+   */
+  async function checkInvoiceSelectionsApproved(
+    res: any,
+    projectId: string,
+    optionIds: string[],
+    alreadyOnInvoice: Set<string> = new Set(),
+  ): Promise<boolean> {
+    const added = Array.from(new Set(optionIds)).filter((id) => id && !alreadyOnInvoice.has(id));
+    if (added.length === 0) return true;
+    const rows = await db.select({
+      name: schema.selections.name,
+      status: schema.selections.status,
+      picked: schema.selectionOptions.isSelectedByClient,
+    })
+      .from(schema.selectionOptions)
+      .innerJoin(schema.selections, eq(schema.selectionOptions.selectionId, schema.selections.id))
+      .where(and(inArray(schema.selectionOptions.id, added), eq(schema.selections.projectId, projectId)));
+    if (rows.length !== added.length) {
+      res.status(404).json({ error: "Selection option not found" });
+      return false;
+    }
+    const notApproved = rows.filter((r) => !r.picked || !isFinalised(r.status));
+    if (notApproved.length > 0) {
+      res.status(409).json({
+        error: `Only selections approved by both sides can be invoiced. Not approved yet: ${notApproved.map((r) => r.name).join(", ")}.`,
+        code: "SELECTION_NOT_APPROVED",
+      });
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Only a finalised allowance can be claimed on a client invoice. Allowances
    * already on this invoice are left alone (they are locked at finalised, and
    * older invoices may hold unfinalised ones from before this rule).
@@ -30405,6 +30441,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (totalsMismatch) return res.status(400).json({ error: totalsMismatch });
       if (!(await verifyInvoiceChildrenOwnership(req, res, children))) return;
       if (!(await checkInvoiceAllowancesFinalised(res, (children.allowances ?? []).map((a: any) => a.estimateItemId)))) return;
+      if (!(await checkInvoiceSelectionsApproved(res, data.projectId, children.selections))) return;
 
       // Same self-healing invoice-number retry as the plain create route.
       let payload = data;
@@ -30466,6 +30503,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       {
         const onThisInvoice = new Set((await storage.getInvoiceAllowances(req.params.id)).map((a: any) => a.estimateItemId));
         if (!(await checkInvoiceAllowancesFinalised(res, (children.allowances ?? []).map((a: any) => a.estimateItemId), onThisInvoice))) return;
+        const selectionsOnThisInvoice = new Set((await storage.getInvoiceSelections(req.params.id)).map((s: any) => s.selectionOptionId));
+        if (!(await checkInvoiceSelectionsApproved(res, (owned as any).projectId, children.selections, selectionsOnThisInvoice))) return;
       }
 
       // Leaving draft locks the invoice to the contract price at that moment.
@@ -31055,6 +31094,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!optionSelection || optionSelection.projectId !== (ownedInvoice as any).projectId) {
         return res.status(404).json({ error: "Selection option not found" });
       }
+      if (!(await checkInvoiceSelectionsApproved(res, optionSelection.projectId, [option!.id]))) return;
       // Block double-billing: the option must not already sit on a live invoice
       const [existingLink] = await db.select({ id: schema.invoiceSelections.id })
         .from(schema.invoiceSelections)
@@ -31229,6 +31269,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .where(
           and(
             eq(schema.selections.projectId, projectId),
+            // Only what both sides have approved can be billed.
+            inArray(schema.selections.status, FINALISED_STATUSES),
             eq(schema.selectionOptions.isSelectedByClient, true),
             gt(schema.selectionOptions.totalCost, 0),
             // Exclude options already on a live (non-void) invoice so the

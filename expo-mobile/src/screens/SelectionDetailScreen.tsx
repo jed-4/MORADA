@@ -44,7 +44,10 @@ import {
   firstImage,
   getChosenOption,
   specLine,
+  getProcurement,
   getSelectionState,
+  PROCUREMENT_LABEL,
+  PROCUREMENT_STATUSES,
   isSettled,
   prettifySpecKey,
   type OptionAttachment,
@@ -111,6 +114,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   const [viewerPhotos, setViewerPhotos] = useState<OptionAttachment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [sendingComment, setSendingComment] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   // Spec sheets for the chosen product — what a trade on site actually needs.
   const [openDoc, setOpenDoc] = useState<ViewableDocument | null>(null);
@@ -195,6 +199,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   // A draft is opened on the web first; a client change request is answered there.
   const canSign = canApprove && selection?.status !== 'draft' && !selection?.changeRequestedAt;
   const settled = isSettled(state);
+  const procurement = selection ? getProcurement(selection) : null;
   const chosen = selection ? getChosenOption(selection) : undefined;
 
   const photos = useMemo(
@@ -260,6 +265,33 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
             }
           },
         },
+      ],
+    );
+  };
+
+  /** Team only: ordered, on site, installed. */
+  const setProcurement = async (status: (typeof PROCUREMENT_STATUSES)[number]) => {
+    setSavingOrder(true);
+    try {
+      await apiRequest(`/api/selections/${selectionId}/procurement`, 'PATCH', { status });
+      haptic.success();
+      toast.success(PROCUREMENT_LABEL[status]);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update it.');
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const chooseProcurement = (status: (typeof PROCUREMENT_STATUSES)[number]) => {
+    if (status !== 'not_ordered' || !selection?.purchaseOrderId) return setProcurement(status);
+    Alert.alert(
+      'Set back to Not ordered?',
+      'This unlinks the purchase order from this selection. The purchase order itself isn’t changed or cancelled.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Not ordered', onPress: () => setProcurement(status) },
       ],
     );
   };
@@ -515,6 +547,29 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
                   </Text>
                 </Pressable>
               ))}
+            </View>
+          )}
+
+          {procurement && canEdit && (
+            <View style={styles.orderRow}>
+              {PROCUREMENT_STATUSES.map((s) => {
+                const on = s === procurement;
+                return (
+                  <TouchableOpacity
+                    key={s}
+                    disabled={savingOrder || on}
+                    onPress={() => chooseProcurement(s)}
+                    style={[
+                      styles.orderChip,
+                      { borderColor: on ? theme.primary : theme.border, backgroundColor: on ? theme.primary : theme.card, opacity: savingOrder ? 0.6 : 1 },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on, disabled: savingOrder || on }}
+                  >
+                    <Text style={[styles.orderChipText, { color: on ? '#FFFFFF' : theme.textSecondary }]}>{PROCUREMENT_LABEL[s]}</Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           )}
 
@@ -952,6 +1007,9 @@ const styles = StyleSheet.create({
   actionText: { color: '#FFFFFF', fontSize: fontSize.sm, fontWeight: fontWeight.bold },
 
   zoomBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)' },
+  orderRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  orderChip: { minHeight: 44, justifyContent: 'center', borderWidth: 1, borderRadius: radius.md, paddingHorizontal: 12 },
+  orderChipText: { fontSize: fontSize.label, fontWeight: fontWeight.bold },
   approveBtn: {
     height: 44,
     borderRadius: radius.xl,
