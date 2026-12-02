@@ -28,6 +28,7 @@ import {
   type DefectDetailView,
   type DefectEventView,
   type DefectPhotoKind,
+  type DefectResponsible,
   type DefectStage,
   type DefectView,
 } from "@shared/defects";
@@ -43,6 +44,7 @@ import {
 import { useDefectPermissions, useTeamUsers, type TeamUserOption } from "./defectHooks";
 import { DefectLocationPicker } from "./DefectLocationPicker";
 import { DefectTradeSection, DefectBackchargeSection } from "./DefectTradeSection";
+import { ResponsibleField } from "./DefectResponsibleField";
 
 interface DefectDrawerProps {
   defect: DefectView | null;
@@ -59,6 +61,9 @@ type Draft = {
   trade: string;
   jobStage: string;
   ownerUserId: string | null;
+  responsible: DefectResponsible | null;
+  assignedContactId: string | null;
+  responsibleUserId: string | null;
   locationId: string | null;
   location: string | null;
   dueDate: string;
@@ -76,6 +81,9 @@ function draftFrom(d: DefectView): Draft {
     trade: d.trade ?? "",
     jobStage: d.jobStage,
     ownerUserId: d.ownerUserId,
+    responsible: d.responsible ?? (d.assignedContactId ? "trade" : null),
+    assignedContactId: d.assignedContactId,
+    responsibleUserId: d.responsibleUserId ?? null,
     locationId: d.locationId,
     location: d.location,
     dueDate: toDateInput(d.dueDate),
@@ -159,6 +167,15 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
     if (draft.trade !== base.trade) p.trade = draft.trade || null;
     if (draft.jobStage !== base.jobStage) p.jobStage = draft.jobStage;
     if (draft.ownerUserId !== base.ownerUserId) p.ownerUserId = draft.ownerUserId;
+    if (
+      draft.responsible !== base.responsible ||
+      draft.assignedContactId !== base.assignedContactId ||
+      draft.responsibleUserId !== base.responsibleUserId
+    ) {
+      p.responsible = draft.responsible;
+      p.assignedContactId = draft.responsible === "trade" ? draft.assignedContactId : null;
+      p.responsibleUserId = draft.responsible === "team" ? draft.responsibleUserId : null;
+    }
     if (draft.locationId !== base.locationId) p.locationId = draft.locationId;
     if (draft.dueDate !== base.dueDate) p.dueDate = draft.dueDate ? new Date(`${draft.dueDate}T00:00:00`).toISOString() : null;
     return p;
@@ -302,6 +319,50 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
             </div>
           )}
 
+          {/* Who fixes it — and, for a trade, sending it to them */}
+          <div className="space-y-2">
+            <SectionLabel>Who fixes it</SectionLabel>
+            <ResponsibleField
+              value={{ responsible: draft.responsible, assignedContactId: draft.assignedContactId, responsibleUserId: draft.responsibleUserId }}
+              onChange={(v) => setDraft({ ...draft, ...v })}
+              teamUsers={teamUsers}
+              fallbackContactName={defect.assignedContactName}
+              fallbackUserName={defect.responsibleUserName}
+              disabled={!canEdit}
+              testIdPrefix="drawer-responsible"
+            />
+            {draft.responsible === "trade" && (
+              <DefectTradeSection defect={defect} canEdit={canEdit} contactId={draft.assignedContactId} />
+            )}
+          </div>
+
+          {/* Checked by / Job stage */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <SectionLabel>Checked by</SectionLabel>
+              <OwnerSelect
+                users={teamUsers}
+                value={draft.ownerUserId}
+                fallbackName={defect.ownerName}
+                disabled={!canEdit}
+                onChange={(v) => setDraft({ ...draft, ownerUserId: v })}
+              />
+            </div>
+            <div className="space-y-2">
+              <SectionLabel>Job stage</SectionLabel>
+              <Select value={draft.jobStage} onValueChange={(v) => setDraft({ ...draft, jobStage: v })} disabled={!canEdit}>
+                <SelectTrigger className="h-9" data-testid="drawer-job-stage">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DEFECT_JOB_STAGES.map((js) => (
+                    <SelectItem key={js} value={js}>{DEFECT_JOB_STAGE_LABELS[js]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
           {/* Priority */}
           <div className="space-y-2">
             <SectionLabel>Priority</SectionLabel>
@@ -328,33 +389,6 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
             </div>
           </div>
 
-          {/* Owner / Job stage */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <SectionLabel>Owner</SectionLabel>
-              <OwnerSelect
-                users={teamUsers}
-                value={draft.ownerUserId}
-                fallbackName={defect.ownerName}
-                disabled={!canEdit}
-                onChange={(v) => setDraft({ ...draft, ownerUserId: v })}
-              />
-            </div>
-            <div className="space-y-2">
-              <SectionLabel>Job stage</SectionLabel>
-              <Select value={draft.jobStage} onValueChange={(v) => setDraft({ ...draft, jobStage: v })} disabled={!canEdit}>
-                <SelectTrigger className="h-9" data-testid="drawer-job-stage">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {DEFECT_JOB_STAGES.map((js) => (
-                    <SelectItem key={js} value={js}>{DEFECT_JOB_STAGE_LABELS[js]}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
           {/* Type / Trade */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
@@ -371,7 +405,7 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
               </Select>
             </div>
             <div className="space-y-2">
-              <SectionLabel>Trade</SectionLabel>
+              <SectionLabel>Trade type</SectionLabel>
               <Select
                 value={draft.trade || NONE}
                 onValueChange={(v) => setDraft({ ...draft, trade: v === NONE ? "" : v })}
@@ -450,7 +484,6 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
               {defect.dateIdentified ? format(new Date(defect.dateIdentified), "MMM d, yyyy") : "—"}
               {defect.createdByName ? ` · ${defect.createdByName}` : ""}
             </Fact>
-            <Fact label="Trade contact">{defect.assignedContactName || "—"}</Fact>
             {defect.closedAt && (
               <Fact label="Closed">
                 {format(new Date(defect.closedAt), "MMM d, yyyy")}
@@ -459,8 +492,7 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
             )}
           </div>
 
-          {/* Trade (stage 2) and backcharge (stage 3, Bills permission only) */}
-          <DefectTradeSection defect={defect} canEdit={canEdit} />
+          {/* Backcharge (stage 3, Bills permission only) */}
           <DefectBackchargeSection defect={defect} canEdit={canEdit} />
 
           {/* History + comments */}
@@ -542,10 +574,10 @@ export function OwnerSelect({
   return (
     <Select value={value ?? NONE} onValueChange={(v) => onChange(v === NONE ? null : v)} disabled={disabled}>
       <SelectTrigger className="h-9" data-testid={testId}>
-        <SelectValue placeholder="No owner" />
+        <SelectValue placeholder="No one yet" />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={NONE}>No owner</SelectItem>
+        <SelectItem value={NONE}>No one yet</SelectItem>
         {value && !users.some((u) => u.id === value) && (
           <SelectItem value={value}>{fallbackName || "Former team member"}</SelectItem>
         )}
@@ -654,8 +686,9 @@ function PhotosSection({
 
 const FIELD_LABELS: Record<string, string> = {
   title: "title", description: "description", location: "location", locationId: "location",
-  type: "type", priority: "priority", trade: "trade", assignedContactId: "trade contact",
-  assignedContactName: "trade contact", ownerUserId: "owner", ownerName: "owner", jobStage: "job stage",
+  type: "type", priority: "priority", trade: "trade type", assignedContactId: "trade",
+  assignedContactName: "trade", responsible: "who fixes it", responsibleUserId: "who fixes it",
+  responsibleUserName: "who fixes it", ownerUserId: "checked by", ownerName: "checked by", jobStage: "job stage",
   dueDate: "due date", dateIdentified: "date reported", notes: "notes",
 };
 

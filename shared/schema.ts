@@ -5380,6 +5380,12 @@ export const defects = pgTable("defects", {
   backchargeCostCodeId: varchar("backcharge_cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   backchargedBy: varchar("backcharged_by").references(() => users.id, { onDelete: "set null" }),
   backchargedByName: text("backcharged_by_name"),
+
+  // ── Who fixes it (migration 0149). 'team' | 'trade' | 'client' | null.
+  // 'trade' → assignedContactId; 'team' → optionally responsibleUserId.
+  responsible: text("responsible"),
+  responsibleUserId: varchar("responsible_user_id").references(() => users.id, { onDelete: "set null" }),
+  responsibleUserName: text("responsible_user_name"),
 }, (table) => ({
   tradeContactIdx: index("defects_trade_contact_idx").on(table.projectId, table.assignedContactId, table.stage),
   companyProjectStageIdx: index("defects_company_project_stage_idx").on(table.companyId, table.projectId, table.stage),

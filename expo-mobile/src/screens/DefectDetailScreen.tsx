@@ -47,6 +47,7 @@ import {
   mentionSuggestions,
   sendDefectToTrade,
   tradeStatusLine,
+  responsibleText,
   userName,
   TRANSITIONS,
   defectRef,
@@ -489,12 +490,10 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
   const dueOverdue = !!defect.overdue && defect.stage !== 'closed';
   const fieldRows: { label: string; value: string; tone?: string }[] = [
     { label: 'Location', value: defect.location || '' },
-    {
-      label: 'Trade',
-      value: [defect.assignedContactName, defect.trade ? tradeNames[defect.trade] ?? defect.trade : null].filter(Boolean).join(' · '),
-    },
+    { label: 'Fixing it', value: responsibleText(defect) },
+    { label: 'Trade type', value: defect.trade ? tradeNames[defect.trade] ?? defect.trade : '' },
     { label: 'Job stage', value: JOB_STAGE_LABEL[defect.jobStage] ?? defect.jobStage ?? '' },
-    { label: 'Owner', value: defect.ownerName || '' },
+    { label: 'Checked by', value: defect.ownerName || '' },
     { label: 'Due', value: fmtDate(defect.dueDate) + (dueOverdue ? ' · overdue' : ''), tone: dueOverdue ? theme.statusDanger : undefined },
     { label: 'Raised', value: [fmtDate(defect.dateIdentified || defect.createdAt), defect.createdByName].filter(Boolean).join(' · ') },
     ...(defect.closedAt ? [{ label: 'Closed', value: [fmtDate(defect.closedAt), defect.closedByName].filter(Boolean).join(' · ') }] : []),

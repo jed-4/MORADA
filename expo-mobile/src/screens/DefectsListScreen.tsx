@@ -41,6 +41,7 @@ import {
   defectRef,
   filterQuery,
   groupByStage,
+  responsibleText,
   loadDefectRefs,
   photosByKind,
   readDefectRefs,
@@ -349,7 +350,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
             {item.title}
           </Text>
           <Text style={[styles.rowMeta, { color: theme.textSecondary }]} numberOfLines={1}>
-            {[item.location, item.assignedContactName || (item.trade ? tradeNames[item.trade] ?? item.trade : null), item.ownerName].filter(Boolean).join(' · ') || JOB_STAGE_LABEL[item.jobStage]}
+            {[item.location, responsibleText(item) || (item.trade ? tradeNames[item.trade] ?? item.trade : null), item.ownerName].filter(Boolean).join(' · ') || JOB_STAGE_LABEL[item.jobStage]}
           </Text>
           <View style={styles.rowFoot}>
             <StageChip stage={item.stage} small />
