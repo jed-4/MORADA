@@ -1798,3 +1798,198 @@ export function renderEstimateItemWithSubItems(
     
     return rows;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Memoised rows                                                             */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Wrap the grid context so every function on it is a STABLE wrapper that
+ * calls the latest version. A row that skips a render (see EstimateItemRows)
+ * keeps the click/key handlers from its last render; through this proxy those
+ * handlers still reach the current state instead of a stale closure.
+ *
+ * Plain values are read live at render time. A row only renders when its own
+ * slice or `shared` changed, so any value a row draws from must be in `shared`.
+ */
+export function useStableGridCtx(ctx: EstimateGridCtx): EstimateGridCtx {
+  const ref = React.useRef(ctx);
+  ref.current = ctx;
+  const proxy = React.useMemo(() => {
+    const fns = new Map<PropertyKey, (...a: any[]) => any>();
+    return new Proxy({} as EstimateGridCtx, {
+      get(_t, key) {
+        const v = (ref.current as any)[key];
+        if (typeof v !== "function") return v;
+        let f = fns.get(key);
+        if (!f) {
+          f = (...a: any[]) => (ref.current as any)[key](...a);
+          fns.set(key, f);
+        }
+        return f;
+      },
+    });
+  }, []);
+  return proxy;
+}
+
+export interface EstimateItemRowsProps {
+  ctx: EstimateGridCtx;
+  item: EstimateItem;
+  subItems: EstimateItem[];
+  groupContext?: { isInGroup?: boolean; isLastInGroup?: boolean };
+  gridTemplate?: string;
+  visibleCols?: ColumnConfig[];
+  rowIndex: number;
+  /**
+   * Everything (besides the props above) a row draws from, compared by
+   * identity: estimate, columns, lookup maps, drag state… Change one and every
+   * row redraws, which is correct — they all show it.
+   */
+  shared: readonly unknown[];
+  // Per-row state, passed whole and narrowed to this row in the comparator.
+  editingCell: EstimateGridCtx["editingCell"];
+  activeCell: EstimateGridCtx["activeCell"];
+  editingValue: string;
+  selectedItems: Set<string>;
+  collapsedItems: Set<string>;
+  dropTarget: DropTarget | null;
+}
+
+const sameArray = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+function rowsPropsEqual(p: EstimateItemRowsProps, n: EstimateItemRowsProps): boolean {
+  if (p.item !== n.item || p.rowIndex !== n.rowIndex || p.gridTemplate !== n.gridTemplate) return false;
+  if (!sameArray(p.subItems, n.subItems)) return false;
+  if (!sameArray(p.visibleCols, n.visibleCols)) return false;
+  if (!sameArray(p.shared, n.shared)) return false;
+  if (p.groupContext?.isInGroup !== n.groupContext?.isInGroup) return false;
+  if (p.groupContext?.isLastInGroup !== n.groupContext?.isLastInGroup) return false;
+
+  const ids = [n.item.id, ...n.subItems.map((s) => s.id)];
+  const mine = (id: string | undefined | null) => !!id && ids.includes(id);
+
+  // Cell cursor + open editor: only the rows it leaves or lands on redraw.
+  if (p.editingCell !== n.editingCell && (mine(p.editingCell?.itemId) || mine(n.editingCell?.itemId))) {
+    if (p.editingCell?.itemId !== n.editingCell?.itemId || p.editingCell?.field !== n.editingCell?.field) return false;
+  }
+  if (mine(n.editingCell?.itemId) && p.editingValue !== n.editingValue) return false;
+  if (p.activeCell !== n.activeCell && (mine(p.activeCell?.itemId) || mine(n.activeCell?.itemId))) {
+    if (p.activeCell?.itemId !== n.activeCell?.itemId || p.activeCell?.field !== n.activeCell?.field) return false;
+  }
+
+  if (p.selectedItems !== n.selectedItems) {
+    for (const id of ids) if (p.selectedItems.has(id) !== n.selectedItems.has(id)) return false;
+  }
+  if (p.collapsedItems !== n.collapsedItems && p.collapsedItems.has(n.item.id) !== n.collapsedItems.has(n.item.id)) {
+    return false;
+  }
+  if (p.dropTarget !== n.dropTarget) {
+    const before = mine(p.dropTarget?.id) ? `${p.dropTarget!.id}:${p.dropTarget!.position}` : "";
+    const after = mine(n.dropTarget?.id) ? `${n.dropTarget!.id}:${n.dropTarget!.position}` : "";
+    if (before !== after) return false;
+  }
+  return true;
+}
+
+/**
+ * One line and its sub-items. Memoised so a keystroke, a click or a selection
+ * redraws only the rows it touches — not all 600 on a large estimate. The
+ * output is identical to renderEstimateItemWithSubItems; only WHEN it runs
+ * changes.
+ */
+export const EstimateItemRows = React.memo(function EstimateItemRows(props: EstimateItemRowsProps) {
+  const ids = [props.item.id, ...props.subItems.map((s) => s.id)];
+  const hot = ids.includes(props.editingCell?.itemId ?? "") || ids.includes(props.activeCell?.itemId ?? "");
+  const shownSubItems = props.collapsedItems.has(props.item.id) ? 0 : props.subItems.length;
+  return (
+    <LazyRows rowCount={1 + shownSubItems} forceMount={hot}>
+      {renderEstimateItemWithSubItems(props.ctx, props.item, props.groupContext, props.gridTemplate, props.visibleCols, props.rowIndex)}
+    </LazyRows>
+  );
+}, rowsPropsEqual);
+
+/* ------------------------------------------------------------------------ */
+/* Off-screen rows                                                           */
+/* ------------------------------------------------------------------------ */
+
+type Watcher = { observe: (el: Element, onNear: () => void) => () => void };
+
+/**
+ * Provided by the grid's scroll container. Without it (template grid, tests)
+ * LazyRows renders straight away, so the behaviour is opt-in.
+ */
+export const GridScrollRootContext = React.createContext<Watcher | null>(null);
+
+/** Scroll box not attached yet: hold everything back until it is. */
+const PENDING_WATCHER: Watcher = { observe: () => () => {} };
+/** No IntersectionObserver (very old browser): build every row. */
+const IMMEDIATE_WATCHER: Watcher = { observe: (_el, onNear) => { onNear(); return () => {}; } };
+
+/** One IntersectionObserver for the whole grid, rooted at its scroll box. */
+export function useGridScrollWatcher(root: HTMLElement | null): Watcher {
+  return React.useMemo(() => {
+    if (!root) return PENDING_WATCHER;
+    if (typeof IntersectionObserver === "undefined") return IMMEDIATE_WATCHER;
+    const callbacks = new Map<Element, () => void>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          const cb = callbacks.get(e.target);
+          if (cb) {
+            callbacks.delete(e.target);
+            io.unobserve(e.target);
+            cb();
+          }
+        }
+      },
+      // About two screens of rows above and below are built ahead of the scroll,
+      // so arrow keys and normal scrolling never meet an empty slot.
+      { root, rootMargin: "1500px 0px 1500px 0px" },
+    );
+    return {
+      observe(el, onNear) {
+        callbacks.set(el, onNear);
+        io.observe(el);
+        return () => {
+          callbacks.delete(el);
+          io.unobserve(el);
+        };
+      },
+    };
+  }, [root]);
+}
+
+/** Matches h-9 rows; only sizes the stand-in, real rows measure themselves. */
+const ROW_PX = 36;
+
+/**
+ * Builds its rows only once they come within ~two screens of view, then keeps
+ * them. Until then it holds their space with an empty block, so the scrollbar
+ * and everything below stay put. `forceMount` builds immediately — used when
+ * the cell cursor or an editor lands in these rows.
+ */
+export function LazyRows({ rowCount, forceMount, children }: { rowCount: number; forceMount?: boolean; children: React.ReactNode }) {
+  const watcher = React.useContext(GridScrollRootContext);
+  const [near, setNear] = React.useState(!watcher);
+  const holder = React.useRef<HTMLDivElement | null>(null);
+  const mounted = near || !!forceMount;
+
+  React.useEffect(() => {
+    if (mounted || !watcher || !holder.current) return;
+    return watcher.observe(holder.current, () => setNear(true));
+  }, [mounted, watcher]);
+
+  React.useEffect(() => {
+    if (forceMount) setNear(true);
+  }, [forceMount]);
+
+  if (mounted) return <>{children}</>;
+  return <div ref={holder} aria-hidden style={{ height: rowCount * ROW_PX }} />;
+}
