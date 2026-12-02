@@ -36,7 +36,8 @@
  */
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { CroppedImage } from "@/components/CroppedImage";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useOtherOptions } from "@/components/selections/useOtherOptions";
+import { useRef, useState, type ReactNode } from "react";
 import {
   Camera, EyeOff, Eye, Lock, CheckCircle, ExternalLink,
   Package, LayoutGrid, LayoutList, Search, X,
@@ -140,6 +141,8 @@ export interface OptionViewProps {
 
 const isApprovedOf = (o: OptionView) => !!o.approvedAt;
 const isLockedOf = (o: OptionView) => !!o.lockedAt;
+const isPickedOf = (o: OptionView) => !!o.isSelectedByClient || isApprovedOf(o);
+const FADED = "opacity-55 saturate-50 hover:opacity-100 hover:saturate-100";
 
 /** Gallery view. */
 export function OptionGrid({
@@ -173,8 +176,7 @@ export function OptionGrid({
               "transition-all duration-200 group hover-elevate cursor-pointer",
               option.isSelectedByClient && !isApproved && "ring-1 ring-[hsl(var(--amber))]",
               isApproved && "ring-1 ring-[hsl(var(--sage))]",
-              hasDecision && !option.isSelectedByClient && !isApproved &&
-                "opacity-55 saturate-50 hover:opacity-100 hover:saturate-100",
+              hasDecision && !isPickedOf(option) && FADED,
             )}
             onClick={() => onOpen(option)}
             data-testid={`card-option-${option.id}`}
@@ -319,6 +321,7 @@ export function OptionTable({
   onOpen,
   renderMenu,
   chosenLabel = "Selected",
+  hasDecision = false,
 }: OptionViewProps) {
   return (
     <div className="border rounded-lg overflow-hidden">
@@ -328,7 +331,11 @@ export function OptionTable({
         rowKey={(o) => o.id}
         rowTestId={(o) => `row-option-${o.id}`}
         onRowClick={(o) => onOpen(o)}
-        rowClassName={(_o, idx) => cn("hover-elevate", idx % 2 === 0 ? "bg-background" : "bg-muted/20")}
+        rowClassName={(o, idx) => cn(
+          "hover-elevate",
+          idx % 2 === 0 ? "bg-background" : "bg-muted/20",
+          hasDecision && !isPickedOf(o) && FADED,
+        )}
         columns={[
           {
             key: "image",
@@ -508,13 +515,14 @@ export function OptionsSection({
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const filtered = useMemo(() => {
-    const t = search.trim().toLowerCase();
-    if (!t) return options;
-    return options.filter((o) =>
-      [o.name, o.description, o.brand, o.sku].some((f) => (f ?? "").toLowerCase().includes(t)),
-    );
-  }, [options, search]);
+  // A template's default is not a decision, so nothing is put away there.
+  const others = useOtherOptions(options, (o) => !!viewProps.hasDecision && isPickedOf(o), options.some(isApprovedOf));
+
+  const t = search.trim().toLowerCase();
+  // A search looks through everything, including options that are put away.
+  const filtered = !t ? others.visible : options.filter((o) =>
+    [o.name, o.description, o.brand, o.sku].some((f) => (f ?? "").toLowerCase().includes(t)),
+  );
 
   const body = bodyOverride ?? (
     filtered.length === 0 ? (
@@ -543,6 +551,18 @@ export function OptionsSection({
           Options ({options.length})
         </h2>
         <div className="flex items-center gap-1.5">
+          {others.otherCount > 0 && !bodyOverride && (
+            <button
+              type="button"
+              onClick={others.toggle}
+              className="h-7 px-2 flex items-center gap-1 rounded-md text-xs text-muted-foreground hover-elevate active-elevate-2"
+              aria-expanded={others.show}
+              data-testid="button-toggle-other-options"
+            >
+              {others.show ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {others.label}
+            </button>
+          )}
           <div className="flex items-center border border-border rounded-md overflow-hidden">
             <button
               onClick={() => setViewPersisted("grid")}

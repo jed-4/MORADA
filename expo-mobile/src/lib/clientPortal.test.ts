@@ -11,6 +11,7 @@ import {
   groupInvoices,
   outstandingBalance,
   resolveClientNotificationTarget,
+  splitOtherOptions,
   formatDaysChanged,
   groupVariations,
   buildSelectionGallery,
@@ -238,6 +239,20 @@ check('claims: overdue first, then by due date; paid last, newest first', () => 
   assert.deepStrictEqual(groups[1].data.map((i) => i.id), ['p2', 'p1']);
   // Balance where there is one, the total where there isn't, paid excluded.
   assert.strictEqual(outstandingBalance(inv), 200 + 500 + 400);
+});
+
+check('unpicked options are put away once confirmed, and can be brought back', () => {
+  const open = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const done = [{ id: 'a', approvedAt: '2026-11-30' }, { id: 'b' }, { id: 'c' }];
+  const ids = (r: { visible: Array<{ id: string }> }) => r.visible.map((o) => o.id);
+  assert.deepStrictEqual(ids(splitOtherOptions(open, null, null)), ['a', 'b', 'c']);
+  assert.strictEqual(splitOtherOptions(open, null, false).otherCount, 0);
+  assert.deepStrictEqual(ids(splitOtherOptions(open, null, false)), ['a', 'b', 'c']);
+  assert.deepStrictEqual(ids(splitOtherOptions(open, 'a', null)), ['a', 'b', 'c']);
+  assert.deepStrictEqual(ids(splitOtherOptions(open, 'a', false)), ['a']);
+  assert.deepStrictEqual(ids(splitOtherOptions(done, 'a', null)), ['a']);
+  assert.strictEqual(splitOtherOptions(done, 'a', null).otherCount, 2);
+  assert.deepStrictEqual(ids(splitOtherOptions(done, 'a', true)), ['a', 'b', 'c']);
 });
 
 check('notification taps route to client screens', () => {
