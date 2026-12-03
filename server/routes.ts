@@ -51,6 +51,8 @@ import {
   defectListQuerySchema,
   createDefectSchema,
   transitionSchema,
+  bulkClientVisibilitySchema,
+  setClientVisibilityBulk,
   commentSchema,
   photosSchema,
   createLocationSchema,
@@ -102,6 +104,7 @@ import {
   clientMarkDone,
   clientReportSchema,
   listClientDefects,
+  listClientLocations,
   reportClientDefect,
 } from "./services/defectClient";
 import { registerDeliveryRoutes, deliverySummaryFor } from "./deliveries";
@@ -4738,6 +4741,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return defectCreate(req, res, req.params.projectId);
   });
 
+  // Bulk "Visible to client" from the list's row selection.
+  app.post("/api/projects/:projectId/defects/client-visibility", requireAuth, requireTeamMember, requirePermission("projects.defects", "edit"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = bulkClientVisibilitySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Validation failed" });
+      res.json(await setClientVisibilityBulk({ companyId, projectId: req.params.projectId, actor: actorFromReq(req), body: parsed.data }));
+    } catch (error) {
+      defectFail(res, error, "Failed to change who can see them");
+    }
+  });
+
   // Legacy list (dashboard widgets, pinned items): a plain array, every row.
   // Same shape per row as the v2 list, which still carries `status`.
   app.get("/api/defects", requireAuth, requireTeamMember, requirePermission("projects.defects", "view"), async (req, res) => {
@@ -5108,6 +5125,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.status(403).json({ error: "This is the client's view of defects" });
     return false;
   };
+
+  app.get("/api/projects/:projectId/client-defects/locations", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await listClientLocations(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load rooms");
+    }
+  });
 
   app.get("/api/projects/:projectId/client-defects", requireAuth, requireTeamMemberOrClient, async (req, res) => {
     try {

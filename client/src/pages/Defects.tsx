@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Plus,
   LayoutList,
@@ -41,6 +42,7 @@ import {
   HardHat,
   FileCheck2,
   Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   DEFECT_JOB_STAGES,
@@ -588,6 +590,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
             tradeOptions={tradeOptions}
             showProject={!projectId}
             onOpen={setOpenDefect}
+            bulkProjectId={projectId && perms.edit ? projectId : undefined}
           />
         ) : (
           <div className="h-full pt-3">
@@ -779,6 +782,8 @@ function StatCard({ label, value, variant, testId, onClick }: StatCardProps) {
 }
 
 const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
+/** Same, with room for a select tick before the ref. */
+const GRID_SELECT = "grid-cols-[88px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
 
 /** What can be shown as a picture. Older photos carry no type, so only a type
  *  that says otherwise rules one out. */
@@ -791,13 +796,62 @@ function DefectListTable({
   tradeOptions,
   showProject,
   onOpen,
+  bulkProjectId,
 }: {
   defects: DefectView[];
   priorityOptions: Array<{ key: string; name: string }>;
   tradeOptions: Array<{ value: string; label: string }>;
   showProject: boolean;
   onOpen: (defect: DefectView) => void;
+  /** One project's list, and the user can edit: rows can be ticked for bulk Show / Hide. */
+  bulkProjectId?: string;
 }) {
+  const { toast } = useToast();
+  const selectable = !!bulkProjectId;
+  const grid = selectable ? GRID_SELECT : GRID;
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  // Drop ticks for rows a filter or reload took away.
+  useEffect(() => {
+    setSelected((prev) => {
+      const ids = new Set(defects.map((d) => d.id));
+      const next = new Set(Array.from(prev).filter((id) => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [defects]);
+  const allTicked = defects.length > 0 && defects.every((d) => selected.has(d.id));
+  const someTicked = selected.size > 0 && !allTicked;
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const bulkVisibility = useMutation({
+    mutationFn: (visible: boolean) =>
+      apiRequest(`/api/projects/${bulkProjectId}/defects/client-visibility`, "POST", {
+        ids: Array.from(selected),
+        visible,
+      }) as Promise<{ changed: number; unchanged: number; locked: number }>,
+    onSuccess: (r, visible) => {
+      invalidateDefectQueries(queryClient);
+      setSelected(new Set());
+      const n = (k: number) => `${k} defect${k === 1 ? "" : "s"}`;
+      toast({
+        title: visible
+          ? `${n(r.changed)} now visible to the client`
+          : `${n(r.changed)} hidden from the client`,
+        description: r.locked
+          ? `${n(r.locked)} stayed visible: the client reported ${r.locked === 1 ? "it or is fixing it" : "them or is fixing them"}.`
+          : r.unchanged
+            ? `${n(r.unchanged)} already ${visible ? "visible" : "hidden"}.`
+            : undefined,
+      });
+    },
+    onError: (e: any) =>
+      toast({ title: "Couldn't change who can see them", description: e?.payload?.error || e?.message, variant: "destructive" }),
+  });
   const [viewer, setViewer] = useState<{ defectId: string; index: number } | null>(null);
   const viewed = viewer ? defects.find((d) => d.id === viewer.defectId) : undefined;
   const viewedPhotos = useMemo(
@@ -812,8 +866,55 @@ function DefectListTable({
         index={viewer?.index ?? null}
         onIndexChange={(i) => setViewer((v) => (v && i !== null ? { ...v, index: i } : null))}
       />
-      <div className={`h-[34px] bg-muted/30 grid ${GRID} items-center px-6 gap-3 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border sticky top-0 z-10`}>
-        <div>Ref</div>
+      {selectable && selected.size > 0 && (
+        <div
+          className="sticky top-0 z-20 h-10 flex items-center gap-2 px-6 bg-primary/10 border-b border-primary/30 text-xs"
+          role="toolbar"
+          aria-label="Selected defects"
+          data-testid="defect-bulk-bar"
+        >
+          <span className="font-semibold text-foreground">{selected.size} selected</span>
+          <span className="text-muted-foreground">·</span>
+          <button
+            type="button"
+            className="h-7 px-2.5 rounded-md border border-border bg-card inline-flex items-center gap-1.5 hover-elevate disabled:opacity-50"
+            disabled={bulkVisibility.isPending}
+            onClick={() => bulkVisibility.mutate(true)}
+            data-testid="defect-bulk-show"
+          >
+            <Eye className="h-3.5 w-3.5 text-primary" /> Show to client
+          </button>
+          <button
+            type="button"
+            className="h-7 px-2.5 rounded-md border border-border bg-card inline-flex items-center gap-1.5 hover-elevate disabled:opacity-50"
+            disabled={bulkVisibility.isPending}
+            onClick={() => bulkVisibility.mutate(false)}
+            data-testid="defect-bulk-hide"
+          >
+            <EyeOff className="h-3.5 w-3.5" /> Hide from client
+          </button>
+          <button
+            type="button"
+            className="ml-auto h-7 px-2 text-muted-foreground hover:text-foreground"
+            onClick={() => setSelected(new Set())}
+            data-testid="defect-bulk-clear"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+      <div className={`h-[34px] bg-muted/30 grid ${grid} items-center px-6 gap-3 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border sticky ${selectable && selected.size > 0 ? "top-10" : "top-0"} z-10`}>
+        <div className="flex items-center gap-2">
+          {selectable && (
+            <Checkbox
+              checked={allTicked ? true : someTicked ? "indeterminate" : false}
+              onCheckedChange={() => setSelected(allTicked ? new Set() : new Set(defects.map((d) => d.id)))}
+              aria-label={allTicked ? "Untick all defects" : "Tick all defects"}
+              data-testid="defect-select-all"
+            />
+          )}
+          Ref
+        </div>
         <div>Photo</div>
         <div>Defect</div>
         <div>Stage</div>
@@ -835,12 +936,22 @@ function DefectListTable({
           <div
             key={defect.id}
             onClick={() => onOpen(defect)}
-            className={`h-11 grid ${GRID} items-center px-6 gap-3 border-b border-border/40 cursor-pointer hover-elevate ${
-              idx % 2 === 1 ? "bg-muted/10" : "bg-card"
+            className={`h-11 grid ${grid} items-center px-6 gap-3 border-b border-border/40 cursor-pointer hover-elevate ${
+              selected.has(defect.id) ? "bg-primary/5" : idx % 2 === 1 ? "bg-muted/10" : "bg-card"
             }`}
             data-testid={`defect-row-${defect.id}`}
           >
             <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+              {selectable && (
+                <span className="mr-1 inline-flex" onClick={(e) => e.stopPropagation()}>
+                  <Checkbox
+                    checked={selected.has(defect.id)}
+                    onCheckedChange={() => toggle(defect.id)}
+                    aria-label={`Tick ${defect.ref}`}
+                    data-testid={`defect-select-${defect.id}`}
+                  />
+                </span>
+              )}
               {defect.ref}
               {defect.clientVisible && (
                 <span

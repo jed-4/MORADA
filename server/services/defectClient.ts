@@ -28,7 +28,7 @@ import {
 } from "@shared/defects";
 import { clientShowsAfterPhotos, toClientDefect } from "@shared/defectClientView";
 import { notifyDefectUsers } from "../utils/domainNotifications";
-import { DefectError, createDefect, logEvent, watcherIds } from "./defects";
+import { DefectError, createDefect, listLocations, logEvent, watcherIds } from "./defects";
 
 type Actor = { id: string | null; name: string; companyId: string };
 type Photo = { url: string; name?: string; type?: string; kind?: string };
@@ -54,6 +54,16 @@ async function visibleDefect(companyId: string, projectId: string, defectId: str
     )).limit(1);
   if (!d) throw new DefectError(404, "Defect not found");
   return d;
+}
+
+/**
+ * Rooms / areas for "Report an issue": names and paths only ("Level 1 ›
+ * Kitchen"), in the team's order. Read-only: clients can't add rooms.
+ */
+export async function listClientLocations(companyId: string, projectId: string) {
+  await ownedProject(companyId, projectId);
+  const rows = await listLocations(companyId, projectId);
+  return rows.map((l) => ({ id: l.id, path: l.path }));
 }
 
 export async function listClientDefects(companyId: string, projectId: string) {

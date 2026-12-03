@@ -823,6 +823,53 @@ export async function transitionDefect(params: {
   return getDefectDetail(id, companyId, actor.id);
 }
 
+// ── client visibility, many at once ─────────────────────────────────────────
+
+export const bulkClientVisibilitySchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(500),
+  visible: z.boolean(),
+});
+
+/**
+ * Show / hide several defects in the client portal. Defects the client
+ * reported or is fixing can't be hidden — they're counted as `locked` and left
+ * on. Ids from another project or company are ignored (`missing`).
+ */
+export async function setClientVisibilityBulk(params: {
+  companyId: string;
+  projectId: string;
+  actor: Actor;
+  body: z.infer<typeof bulkClientVisibilitySchema>;
+}): Promise<{ changed: number; unchanged: number; locked: number; missing: number }> {
+  const { companyId, projectId, actor, body } = params;
+  const ids = Array.from(new Set(body.ids));
+  const rows = await db.select({
+    id: defects.id,
+    clientVisible: defects.clientVisible,
+    raisedByClient: defects.raisedByClient,
+    responsible: defects.responsible,
+    assignedContactId: defects.assignedContactId,
+  }).from(defects)
+    .where(and(inArray(defects.id, ids), eq(defects.projectId, projectId), eq(defects.companyId, companyId)));
+
+  const toChange: string[] = [];
+  let locked = 0;
+  let unchanged = 0;
+  for (const r of rows) {
+    const next = resolveClientVisible(r.clientVisible, r, body.visible);
+    if (!body.visible && next) locked++;
+    else if (next === r.clientVisible) unchanged++;
+    else toChange.push(r.id);
+  }
+  if (toChange.length) {
+    await db.update(defects)
+      .set({ clientVisible: body.visible, updatedAt: new Date() })
+      .where(and(inArray(defects.id, toChange), eq(defects.companyId, companyId)));
+    await Promise.all(toChange.map((id) => logEvent(companyId, id, "client_visibility", actor, { visible: body.visible, bulk: true })));
+  }
+  return { changed: toChange.length, unchanged, locked, missing: ids.length - rows.length };
+}
+
 // ── comments / photos / watch ───────────────────────────────────────────────
 
 export async function commentOnDefect(params: {

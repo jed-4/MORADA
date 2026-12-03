@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { EmptyState } from "@/components/EmptyState";
 import { ClientListPage, ClientGroupHeader } from "@/components/client/ClientListPage";
 import { usePermission } from "@/hooks/use-permission";
@@ -193,6 +194,15 @@ function ReportIssueDialog({ open, onOpenChange, url }: { open: boolean; onOpenC
   const fileRef = useRef<HTMLInputElement>(null);
   const [description, setDescription] = useState("");
   const [location, setLocation] = useState("");
+  // A room from the builder's list; typing one instead clears it.
+  const [locationId, setLocationId] = useState<string | null>(null);
+  const [typing, setTyping] = useState(false);
+  const { data: rooms = [] } = useQuery<Array<{ id: string; path: string }>>({
+    queryKey: [`${url}/locations`],
+    enabled: open,
+    retry: false,
+  });
+  const showPicker = rooms.length > 0 && !typing;
   const [photos, setPhotos] = useState<Array<{ url: string; name: string; type?: string; preview: string }>>([]);
   // One request id per report, so a double tap or a retry can't make two.
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
@@ -201,6 +211,8 @@ function ReportIssueDialog({ open, onOpenChange, url }: { open: boolean; onOpenC
     if (open) return;
     setDescription("");
     setLocation("");
+    setLocationId(null);
+    setTyping(false);
     setPhotos((prev) => {
       prev.forEach((p) => URL.revokeObjectURL(p.preview));
       return [];
@@ -226,7 +238,8 @@ function ReportIssueDialog({ open, onOpenChange, url }: { open: boolean; onOpenC
     mutationFn: () =>
       apiRequest(url, "POST", {
         description: description.trim(),
-        location: location.trim() || null,
+        // A picked room: the server fills in its full path.
+        ...(showPicker && locationId ? { locationId } : { location: location.trim() || null }),
         photos: photos.map(({ url: u, name, type }) => ({ url: u, name, type })),
         clientRequestId: requestId,
       }),
@@ -257,14 +270,43 @@ function ReportIssueDialog({ open, onOpenChange, url }: { open: boolean; onOpenC
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="client-defect-location">Where is it?</Label>
-            <Input
-              id="client-defect-location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              placeholder="e.g. Ensuite"
-              data-testid="client-defect-location"
-            />
+            <div className="flex items-baseline justify-between gap-2">
+              <Label htmlFor="client-defect-location">Where is it?</Label>
+              {rooms.length > 0 && (
+                <button
+                  type="button"
+                  className="text-[11px] text-primary hover:underline"
+                  onClick={() => {
+                    setTyping(!typing);
+                    setLocationId(null);
+                    setLocation("");
+                  }}
+                  data-testid="client-defect-location-mode"
+                >
+                  {typing ? "Pick from the list" : "Not listed? Type it"}
+                </button>
+              )}
+            </div>
+            {showPicker ? (
+              <SearchableSelect
+                options={rooms.map((r) => ({ value: r.id, label: r.path }))}
+                value={locationId ?? undefined}
+                onValueChange={(v) => setLocationId(v || null)}
+                placeholder="Pick a room"
+                searchPlaceholder="Search rooms…"
+                emptyMessage="No room by that name. Use “Not listed? Type it”."
+                allowClear
+                data-testid="client-defect-room"
+              />
+            ) : (
+              <Input
+                id="client-defect-location"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="e.g. Ensuite"
+                data-testid="client-defect-location"
+              />
+            )}
           </div>
           <div className="space-y-1.5">
             <Label>Photos</Label>

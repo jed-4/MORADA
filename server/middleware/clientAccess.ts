@@ -627,6 +627,13 @@ const ALLOW_RULES: AllowRule[] = [
     permission: [PORTAL_KEYS.defects, "view"],
     project: projectParam,
   },
+  // Room names for "Report an issue" (paths only, read-only).
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/locations$/,
+    permission: [PORTAL_KEYS.defects, "add"],
+    project: projectParam,
+  },
   {
     methods: ["POST"],
     pattern: /^\/projects\/[^/]+\/client-defects$/,
