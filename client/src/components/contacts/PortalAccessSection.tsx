@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Eye, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { announceViewAsClientChange } from "@/components/ImpersonationBanner";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
@@ -74,6 +75,8 @@ export function PortalAccessSection({ contact }: { contact: Contact }) {
   const viewAsMutation = useMutation({
     mutationFn: () => apiRequest("/api/impersonation/start", "POST", { contactId: contact.id }),
     onSuccess: () => {
+      // Every tab shares this sign-in, so the others switch too: tell them.
+      announceViewAsClientChange();
       // Full reload: the session is now the client's, and every cached query
       // was fetched as staff.
       window.location.assign("/");
