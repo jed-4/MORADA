@@ -6,6 +6,7 @@ import { DetailFrame } from "@/components/detail/DetailFrame";
 import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invoices/InvoiceDocumentView";
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
+import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
 import { EmptyState } from "@/components/EmptyState";
@@ -1718,7 +1719,7 @@ function ClientInvoiceDetailInner() {
 
       // Clamp to the outstanding balance — an overpayment is almost always a
       // typo, and it would flip the invoice to "paid" with a negative residual.
-      const outstandingCents = Math.max(0, (invoice?.totalAmount || 0) - (invoice?.paidAmount || 0));
+      const outstandingCents = Math.max(0, invoice ? invoiceBalanceCents(invoice) : 0);
       if (paymentData.amount > outstandingCents) {
         throw new Error(`Payment is more than the outstanding balance (${formatCurrency(outstandingCents / 100)})`);
       }
@@ -5453,7 +5454,7 @@ function ClientInvoiceDetailInner() {
                 control={paymentForm.control}
                 name="amount"
                 render={({ field }) => {
-                  const outstandingCents = Math.max(0, (invoice?.totalAmount || 0) - (invoice?.paidAmount || 0));
+                  const outstandingCents = Math.max(0, invoice ? invoiceBalanceCents(invoice) : 0);
                   return (
                     <FormItem>
                       <FormLabel>Amount (AUD)*</FormLabel>
