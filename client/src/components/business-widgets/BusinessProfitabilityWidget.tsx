@@ -25,9 +25,15 @@ interface ProjectMargin {
   costsEx?: number;
   costsInc?: number;
   labourCost?: number;
-  /** Always ex GST: invoiced vs bills + labour (the Budget page's Spent), all time. */
-  margin: number;
+  /**
+   * Always ex GST: invoiced vs bills + labour (the Budget page's Spent), all
+   * time. Null when the job has costs but nothing invoiced yet.
+   */
+  margin: number | null;
 }
+
+/** Worst first from the server; the card has room for this many. */
+const SHOWN = 8;
 
 const money = (v: number) => `$${v.toLocaleString("en-AU", { maximumFractionDigits: 0 })}`;
 
@@ -35,7 +41,8 @@ interface ProfitabilityResponse {
   projects: ProjectMargin[];
 }
 
-function marginColour(margin: number): string {
+function marginColour(margin: number | null): string {
+  if (margin === null) return "hsl(var(--bp-coral))";
   if (margin >= 20) return "hsl(var(--bp-green))";
   if (margin >= 10) return "hsl(var(--bp-amber))";
   return "hsl(var(--bp-coral))";
@@ -47,7 +54,7 @@ function CustomTooltip({ active, payload }: any) {
   return (
     <div className="bg-bp-card border border-bp-border rounded-md shadow-sm p-2 text-[11px]">
       <p className="font-semibold text-bp-card-foreground">{row.name}</p>
-      <p className="text-bp-muted">Margin: <span className="font-semibold text-bp-card-foreground">{row.margin.toFixed(1)}%</span></p>
+      <p className="text-bp-muted">Margin: <span className="font-semibold text-bp-card-foreground">{row.margin === null ? "Not invoiced yet" : `${row.margin.toFixed(1)}%`}</span></p>
       <p className="text-bp-muted">Invoiced: <span className="text-bp-card-foreground">{money(row.revenue)}</span></p>
       <p className="text-bp-muted">Costs: <span className="text-bp-card-foreground">{money(row.costs)}</span></p>
       {row.labourCost ? (
@@ -71,14 +78,22 @@ export default function BusinessProfitabilityWidget({}: WidgetProps) {
   if (isLoading) return <WidgetSkeleton />;
   if (isError) return <WidgetError onRetry={() => refetch()} message="Couldn't load profitability." />;
 
-  const projects = (data?.projects ?? []).map((p) => ({
+  const all = data?.projects ?? [];
+  const projects = all.slice(0, SHOWN).map((p) => ({
     ...p,
     revenue: pickBasis(basis, p.revenueEx, p.revenueInc, p.revenue) ?? 0,
     costs: pickBasis(basis, p.costsEx, p.costsInc, p.costs) ?? 0,
+    // The bar's length; the label says "Not invoiced" when margin is null.
+    bar: p.margin ?? 0,
+    // Recharts drops a label whose value is null, so the text is precomputed.
+    label: p.margin === null ? "Not invoiced" : `${p.margin.toFixed(1)}%`,
   }));
   if (projects.length === 0) {
-    return <WidgetEmpty message="No project profitability data yet — needs issued invoices" />;
+    return <WidgetEmpty message="No project profitability data yet — needs invoices or bills on a job" />;
   }
+  const hidden = all.length - projects.length;
+  // A loss is a negative margin: give it room left of zero.
+  const lowest = Math.min(0, ...projects.map((p) => p.bar));
 
   const chartHeight = projects.length * 36 + 16;
 
@@ -91,7 +106,7 @@ export default function BusinessProfitabilityWidget({}: WidgetProps) {
             data={projects}
             margin={{ left: 0, right: 40, top: 4, bottom: 4 }}
           >
-            <XAxis type="number" domain={[0, 100]} hide />
+            <XAxis type="number" domain={[Math.floor(lowest), 100]} hide />
             <YAxis
               type="category"
               dataKey="name"
@@ -104,14 +119,13 @@ export default function BusinessProfitabilityWidget({}: WidgetProps) {
               content={<CustomTooltip />}
               cursor={{ fill: "hsl(var(--bp-subtle))" }}
             />
-            <Bar dataKey="margin" radius={[0, 4, 4, 0]} minPointSize={4}>
+            <Bar dataKey="bar" radius={[0, 4, 4, 0]} minPointSize={4}>
               {projects.map((p) => (
                 <Cell key={p.id} fill={marginColour(p.margin)} />
               ))}
               <LabelList
-                dataKey="margin"
+                dataKey="label"
                 position="right"
-                formatter={(v: any) => `${Number(v).toFixed(1)}%`}
                 style={{ fontSize: 10, fontWeight: 500, fill: "hsl(var(--bp-card-foreground))" }}
               />
             </Bar>
@@ -119,6 +133,9 @@ export default function BusinessProfitabilityWidget({}: WidgetProps) {
         </ResponsiveContainer>
       </div>
 
+      <p className="text-[10px] text-bp-muted px-5 pb-1">
+        Lowest margin first, each job all time{hidden > 0 ? ` · ${hidden} more job${hidden === 1 ? "" : "s"} not shown` : ""}
+      </p>
       {/* Legend */}
       <div className="text-[10px] text-bp-muted flex gap-4 px-5 pb-3">
         <span className="flex items-center gap-1">

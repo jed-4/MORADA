@@ -518,8 +518,7 @@ function KPICell({
     def.key !== "overdue_tasks" &&
     def.key !== "outstanding_buildpro" &&
     def.key !== "outstanding_xero" &&
-    def.key !== "variations_pending" &&
-    def.key !== "budget_variance";
+    def.key !== "variations_pending";
 
   const trendPoints: Array<{ value: number }> = !gated && !xeroGated && data?.trend
     ? data.trend

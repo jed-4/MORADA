@@ -213,6 +213,10 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
           <p className="text-[20px] font-bold text-bp-coral leading-tight">
             {formatCurrency(totals.totalOut)}
           </p>
+          {/* Out is bill payments only: say so, or the net reads healthier than it is. */}
+          <p className="text-[10px] text-bp-muted" data-testid="text-cash-out-scope">
+            Bills paid (jobs + business) · excludes wages
+          </p>
         </div>
         <div className="w-px self-stretch bg-bp-border" />
         <div>

@@ -34,6 +34,7 @@ import {
   exGstShareCents,
   monthKey as moneyMonthKey,
   ZERO_PAIR as ZERO_MONEY,
+  compareWorstMarginFirst,
   type MoneyPair,
 } from "@shared/businessMoney";
 import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod } from "@shared/businessPeriod";
@@ -16666,99 +16667,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // ---- Composite endpoints -------------------------------------------
 
-  app.get("/api/kpis/budget-variance", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { bills: billsTbl, budgets: budgetsTbl } = await import("@shared/schema");
-
-      const projectRows = await db
-        .select()
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeProjectIds = new Set(
-        projectRows.filter((p: any) => p.status === "active").map((p: any) => p.id),
-      );
-      if (activeProjectIds.size === 0) return res.json({ value: null, trend: [] });
-
-      const activeIdsArr = Array.from(activeProjectIds);
-      const [billRows, budgetRows] = await Promise.all([
-        db
-          .select({ projectId: billsTbl.projectId, status: billsTbl.status, paidAmount: billsTbl.paidAmount, billDate: billsTbl.billDate })
-          .from(billsTbl)
-          .where(and(inArray(billsTbl.projectId, activeIdsArr), eq(billsTbl.status, "paid"))),
-        db
-          .select({ revisedAmount: budgetsTbl.revisedAmount })
-          .from(budgetsTbl)
-          .where(inArray(budgetsTbl.projectId, activeIdsArr)),
-      ]);
-
-      const totalRevisedCents = budgetRows.reduce(
-        (s: number, b: any) => s + (Number(b.revisedAmount) || 0),
-        0,
-      );
-
-      // Pro-rate the annual budget down to the period length so the variance
-      // is comparable to the actual spend over the same window.
-      const periodMs = Math.max(1, end.getTime() - start.getTime());
-      const yearMs = 365 * 24 * 60 * 60 * 1000;
-      const proRataFactor = Math.min(1, periodMs / yearMs);
-      const proRatedBudgetDollars = (totalRevisedCents * proRataFactor) / 100;
-
-      const periodPaidCents = billRows
-        .filter((b: any) => {
-          const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-          return t >= start.getTime() && t <= end.getTime();
-        })
-        .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-      const periodActualDollars = periodPaidCents / 100;
-
-      const variancePercent =
-        proRatedBudgetDollars > 0
-          ? ((proRatedBudgetDollars - periodActualDollars) / proRatedBudgetDollars) * 100
-          : null;
-
-      // Trend: last 6 months of (budget - actual) / budget * 100, where the
-      // budget for each month is the company-wide revised budget pro-rated to
-      // 1/12. Returns at most as many months as we have any bill data for.
-      const monthlyBudgetDollars = totalRevisedCents / 12 / 100;
-      const trend: { month: string; variance: number }[] = [];
-      const now = end;
-      let monthsWithBills = 0;
-      for (let i = 5; i >= 0; i--) {
-        const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-        const monthPaidCents = billRows
-          .filter((b: any) => {
-            const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-            return t >= mStart.getTime() && t < mEnd.getTime();
-          })
-          .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-        if (monthPaidCents > 0) monthsWithBills += 1;
-        const monthActual = monthPaidCents / 100;
-        const monthVariance =
-          monthlyBudgetDollars > 0
-            ? ((monthlyBudgetDollars - monthActual) / monthlyBudgetDollars) * 100
-            : 0;
-        trend.push({
-          month: mStart.toLocaleDateString("en", { month: "short" }),
-          variance: monthVariance,
-        });
-      }
-
-      if (monthsWithBills < 2) {
-        return res.json({ value: null, trend: [] });
-      }
-
-      res.json({ value: variancePercent, trend });
-    } catch (err) {
-      console.error("[/api/kpis/budget-variance] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/budget-variance retired 12-04 (see kpiDefinitions.ts): paid
+  // bills only, no labour, whole-job budgets spread over 365 days.
 
   app.get("/api/kpis/avg-margin", requireAuth, requireBudgetAccess("full"), async (req, res) => {
     try {
@@ -17202,10 +17112,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
       const { projects: projectsTbl } = await import("@shared/schema");
+      // Archived jobs are history: leave them off. Every other job with money
+      // on it is listed, whatever its phase.
       const projectRows = await db
         .select({ id: projectsTbl.id, name: projectsTbl.name })
         .from(projectsTbl)
-        .where(eq(projectsTbl.companyId, companyId));
+        .where(
+          and(
+            eq(projectsTbl.companyId, companyId),
+            sql`coalesce(${projectsTbl.currentSystemPhase}, '') <> 'archive'`,
+          ),
+        );
       const projectsMap = new Map(projectRows.map((p) => [p.id, p.name as string]));
 
       // All time, per job (shared/businessMoney.ts). Cost is the Budget page's
@@ -17217,13 +17134,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const labourBy = sumMoneyByProject(money.labour);
       const dollars = (c: number) => c / 100;
 
-      const items = Array.from(revenueBy.entries())
-        .filter(([, rev]) => rev.exGstCents > 0)
-        .map(([projectId, rev]) => {
+      // A job is listed once it has invoices OR costs: a job with bills and
+      // nothing invoiced yet is the one most worth seeing, not one to hide.
+      const items = projectRows
+        .map((p) => p.id)
+        .filter((projectId) => revenueBy.has(projectId) || billsBy.has(projectId) || labourBy.has(projectId))
+        .map((projectId) => {
+          const rev = revenueBy.get(projectId) ?? ZERO_MONEY;
           const bill = billsBy.get(projectId) ?? ZERO_MONEY;
           const labour = labourBy.get(projectId) ?? ZERO_MONEY;
           const cost = addMoneyPair(bill, labour);
-          const margin = marginPercent(rev.exGstCents, cost.exGstCents) ?? 0;
+          // null = nothing invoiced yet, so no margin to speak of.
+          const margin = rev.exGstCents > 0 ? marginPercent(rev.exGstCents, cost.exGstCents) : null;
           return {
             id: projectId,
             name: projectsMap.get(projectId) || "Unknown",
@@ -17234,12 +17156,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
             costsEx: dollars(cost.exGstCents),
             costsInc: dollars(cost.incGstCents),
             labourCost: dollars(labour.exGstCents),
-            /** Always ex GST. */
-            margin: Math.round(margin * 10) / 10,
+            /** Always ex GST. Null when nothing has been invoiced. */
+            margin: margin === null ? null : Math.round(margin * 10) / 10,
           };
         })
-        .sort((a, b) => b.margin - a.margin)
-        .slice(0, 8);
+        .filter((p) => p.revenue !== 0 || p.costs !== 0)
+        .sort(compareWorstMarginFirst);
 
       res.json({ projects: items });
     } catch (err) {
@@ -17506,7 +17428,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl } = await import("@shared/schema");
+      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl, variationSends: variationSendsTbl } = await import("@shared/schema");
       // Scoped to this company's projects and users in SQL — previously both
       // tables were read in full and filtered in JS, so the query grew with
       // every other tenant's data.
@@ -17515,9 +17437,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(projectsTbl)
         .where(eq(projectsTbl.companyId, companyId));
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
-      if (projectsMap.size === 0) return res.json({ variations: [], totalValue: 0, count: 0 });
+      if (projectsMap.size === 0) {
+        return res.json({ variations: [], totalValue: 0, totalValueEx: 0, totalValueInc: 0, count: 0 });
+      }
 
-      const [variationRows, userRows] = await Promise.all([
+      const [variationRows, userRows, sendRows] = await Promise.all([
         db
           .select()
           .from(variationsTbl)
@@ -17531,13 +17455,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
           .from(usersTbl)
           .where(eq(usersTbl.companyId, companyId)),
+        // Latest send per variation: the client has been sitting on it since then.
+        db
+          .select({ variationId: variationSendsTbl.variationId, lastSentAt: sql<string>`max(${variationSendsTbl.sentAt})` })
+          .from(variationSendsTbl)
+          .where(eq(variationSendsTbl.companyId, companyId))
+          .groupBy(variationSendsTbl.variationId),
       ]);
 
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      const lastSentBy = new Map(sendRows.map((r: any) => [r.variationId, r.lastSentAt]));
       const now = Date.now();
+      // Waiting since it was last sent (send log, else the portal send date);
+      // a variation never sent counts from when it was created.
+      const waitingSince = (v: any): Date => new Date(lastSentBy.get(v.id) ?? v.portalSentAt ?? v.createdAt);
 
       const pending = [...variationRows].sort(
-        (a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        (a: any, b: any) => waitingSince(a).getTime() - waitingSince(b).getTime(),
       );
 
       const variations = pending.map((v: any) => {
@@ -17551,18 +17485,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
           id: v.id,
           ref: v.variationNumber,
           title: v.name,
+          projectId: v.projectId,
           projectName: projectsMap.get(v.projectId) || "Unknown project",
+          // Dollars. `amount` stays inc GST for any older client; the pair
+          // feeds the dashboard's Ex/Inc GST switch.
           amount: (Number(v.totalAmount) || 0) / 100,
-          daysWaiting: Math.max(0, Math.floor((now - new Date(v.createdAt).getTime()) / (1000 * 60 * 60 * 24))),
+          amountEx: (Number(v.subtotal) || 0) / 100,
+          amountInc: (Number(v.totalAmount) || 0) / 100,
+          sent: Boolean(lastSentBy.get(v.id) ?? v.portalSentAt),
+          daysWaiting: Math.max(0, Math.floor((now - waitingSince(v).getTime()) / (1000 * 60 * 60 * 24))),
           submittedBy,
         };
       });
 
-      const totalValue = variations.reduce((s, v) => s + v.amount, 0);
+      const sum = (key: "amount" | "amountEx" | "amountInc") =>
+        Math.round(variations.reduce((s, v) => s + v[key], 0) * 100) / 100;
 
       res.json({
         variations,
-        totalValue: Math.round(totalValue * 100) / 100,
+        totalValue: sum("amount"),
+        totalValueEx: sum("amountEx"),
+        totalValueInc: sum("amountInc"),
         count: variations.length,
       });
     } catch (err) {

@@ -18,6 +18,7 @@ import {
   exGstShareCents,
   addPair,
   subPair,
+  compareWorstMarginFirst,
   type MoneyRow,
 } from "@shared/businessMoney";
 import {
@@ -261,6 +262,20 @@ check("an unknown period means YTD", () => {
   assert.strictEqual(parseBusinessPeriod(undefined), "ytd");
   assert.strictEqual(parseBusinessPeriod("calendar"), "ytd");
   assert.strictEqual(parseBusinessPeriod("year"), "year");
+});
+
+check("Profitability lists the worst jobs first, uninvoiced jobs at the top", () => {
+  const jobs = [
+    { name: "healthy", margin: 32, costs: 100 },
+    { name: "loss", margin: -12.5, costs: 50 },
+    { name: "uninvoiced small", margin: null, costs: 10 },
+    { name: "uninvoiced big", margin: null, costs: 900 },
+    { name: "thin", margin: 4, costs: 70 },
+  ];
+  assert.deepStrictEqual(
+    [...jobs].sort(compareWorstMarginFirst).map((j) => j.name),
+    ["uninvoiced big", "uninvoiced small", "loss", "thin", "healthy"],
+  );
 });
 
 console.log(`\nbusiness-money: ${passed} passed`);

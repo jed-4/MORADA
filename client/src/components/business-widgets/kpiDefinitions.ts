@@ -8,7 +8,6 @@ export type KPIKey =
   | "variations_pending"
   | "variations_approved"
   | "overdue_tasks"
-  | "budget_variance"
   | "cash_xero"
   | "avg_margin"
   | "pipeline_value";
@@ -139,17 +138,10 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     periodFilter: true,
     endpoint: "/api/kpis/overdue-tasks",
   },
-  budget_variance: {
-    key: "budget_variance",
-    label: "Budget Variance",
-    description: "Average variance between actual costs and budget across active projects",
-    format: "percent",
-    accent: "amber",
-    financialGated: true,
-    periodFilter: true,
-    endpoint: "/api/kpis/budget-variance",
-    showTrend: true,
-  },
+  // "Budget Variance" was retired (12-04): it compared PAID bills, without
+  // labour, to whole-job budgets spread over 365 days, so the figure meant
+  // nothing and disagreed with the Budget page. Saved tiles drop out because
+  // the widget keeps only keys defined here.
   cash_xero: {
     key: "cash_xero",
     label: "Cash Position",
@@ -196,7 +188,6 @@ export const KPI_KEY_ORDER: KPIKey[] = [
   "variations_pending",
   "variations_approved",
   "overdue_tasks",
-  "budget_variance",
   "cash_xero",
   "avg_margin",
 ];

@@ -394,7 +394,6 @@
     "server/routes.ts GET /api/invoice-variations/by-project",
     "server/routes.ts GET /api/job-numbers/preview",
     "server/routes.ts GET /api/kpis/avg-margin",
-    "server/routes.ts GET /api/kpis/budget-variance",
     "server/routes.ts GET /api/kpis/cash-xero",
     "server/routes.ts GET /api/kpis/in-construction",
     "server/routes.ts GET /api/kpis/outstanding-buildpro",
