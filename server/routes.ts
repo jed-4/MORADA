@@ -38,6 +38,7 @@ import {
 } from "@shared/businessMoney";
 import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod } from "@shared/businessPeriod";
 import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents } from "@shared/invoiceMetrics";
+import { timesheetLabourCents } from "@shared/projectCost";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
 import { subPoLineParts } from "@shared/subPoLines";
@@ -16673,7 +16674,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
       const period = parseKpiPeriod(req.query.period);
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { bills: billsTbl, budgets: budgetsTbl } = await import("@shared/schema");
+      const { budgets: budgetsTbl } = await import("@shared/schema");
 
       const projectRows = await db
         .select()
@@ -16685,11 +16686,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (activeProjectIds.size === 0) return res.json({ value: null, trend: [] });
 
       const activeIdsArr = Array.from(activeProjectIds);
-      const [billRows, budgetRows] = await Promise.all([
-        db
-          .select({ projectId: billsTbl.projectId, status: billsTbl.status, paidAmount: billsTbl.paidAmount, billDate: billsTbl.billDate })
-          .from(billsTbl)
-          .where(and(inArray(billsTbl.projectId, activeIdsArr), eq(billsTbl.status, "paid"))),
+      // Cost = bills + labour, ex GST, every bill status — the same rows the
+      // Budget page and the company dashboard count (shared/projectCost.ts via
+      // loadCompanyMoneyRows). Was: paidAmount of status=paid bills only, inc
+      // GST, no labour — compared against an ex-GST cost budget.
+      // Loaded back to the start of the 6-month trend as well as the period.
+      const trendFrom = new Date(end.getFullYear(), end.getMonth() - 5, 1);
+      const costFrom = start.getTime() < trendFrom.getTime() ? start : trendFrom;
+      const [moneyRows, budgetRows] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: costFrom, to: end }, { projectIds: activeIdsArr }),
         db
           .select({ revisedAmount: budgetsTbl.revisedAmount })
           .from(budgetsTbl)
@@ -16708,13 +16713,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const proRataFactor = Math.min(1, periodMs / yearMs);
       const proRatedBudgetDollars = (totalRevisedCents * proRataFactor) / 100;
 
-      const periodPaidCents = billRows
-        .filter((b: any) => {
-          const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-          return t >= start.getTime() && t <= end.getTime();
-        })
-        .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-      const periodActualDollars = periodPaidCents / 100;
+      const costRows = [...moneyRows.bills, ...moneyRows.labour];
+      const costCentsBetween = (from: Date, to: Date, endInclusive: boolean) =>
+        costRows
+          .filter((r) => {
+            const t = r.date.getTime();
+            return t >= from.getTime() && (endInclusive ? t <= to.getTime() : t < to.getTime());
+          })
+          .reduce((s, r) => s + r.exGstCents, 0);
+      const periodActualDollars = costCentsBetween(start, end, true) / 100;
 
       const variancePercent =
         proRatedBudgetDollars > 0
@@ -16731,14 +16738,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       for (let i = 5; i >= 0; i--) {
         const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
         const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-        const monthPaidCents = billRows
-          .filter((b: any) => {
-            const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-            return t >= mStart.getTime() && t < mEnd.getTime();
-          })
-          .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-        if (monthPaidCents > 0) monthsWithBills += 1;
-        const monthActual = monthPaidCents / 100;
+        const monthCostCents = costCentsBetween(mStart, mEnd, false);
+        if (monthCostCents !== 0) monthsWithBills += 1;
+        const monthActual = monthCostCents / 100;
         const monthVariance =
           monthlyBudgetDollars > 0
             ? ((monthlyBudgetDollars - monthActual) / monthlyBudgetDollars) * 100
@@ -53183,12 +53185,32 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       ]);
 
       const invoiceIds = invoiceRows.map((i: any) => i.id);
-      const paymentRows = invoiceIds.length
-        ? await db
-            .select()
-            .from(paymentsTbl)
-            .where(and(inArray(paymentsTbl.invoiceId, invoiceIds), eq(paymentsTbl.isVoided, false)))
-        : [];
+      const billIds = billRows.map((b: any) => b.id);
+      const { loadProjectCost } = await import("./services/projectCostService");
+      const [paymentRows, billPaymentRows, projectCost] = await Promise.all([
+        invoiceIds.length
+          ? db
+              .select()
+              .from(paymentsTbl)
+              .where(and(inArray(paymentsTbl.invoiceId, invoiceIds), eq(paymentsTbl.isVoided, false)))
+          : Promise.resolve([] as any[]),
+        // Money actually paid to suppliers, on the day it was paid (Xero
+        // payments are mirrored into this table). Was: bills.paidAmount of
+        // status=paid bills only, dated by BILL date — part-paid bills never
+        // showed, and every payment landed in the month the bill was raised.
+        billIds.length
+          ? db
+              .select({ billId: schema.billPayments.billId, amount: schema.billPayments.amount, paymentDate: schema.billPayments.paymentDate })
+              .from(schema.billPayments)
+              .where(and(inArray(schema.billPayments.billId, billIds), eq(schema.billPayments.isVoided, false)))
+          : Promise.resolve([] as any[]),
+        // Cost to date exactly as the Budget page counts it (every bill status,
+        // ex GST, credits negative; labour excluding PO-costed timesheets).
+        loadProjectCost(projectId),
+      ]);
+      const billSignById = new Map<string, number>(
+        (billRows as any[]).map((b) => [b.id, b.billType === "credit" ? -1 : 1]),
+      );
 
       const now = new Date();
       let rangeStart: Date;
@@ -53217,6 +53239,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           if (r.dueDate) collected.push(new Date(r.dueDate));
         }
         for (const r of paymentRows as any[]) {
+          if (r.paymentDate) collected.push(new Date(r.paymentDate));
+        }
+        for (const r of billPaymentRows as any[]) {
           if (r.paymentDate) collected.push(new Date(r.paymentDate));
         }
         const valid = collected.filter((d) => !isNaN(d.getTime()));
@@ -53277,11 +53302,13 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       for (const p of paymentRows as any[]) {
         addToBucket(p.paymentDate, "moneyIn", Number(p.amount) || 0);
       }
+      for (const p of billPaymentRows as any[]) {
+        addToBucket(p.paymentDate, "moneyOut", (Number(p.amount) || 0) * (billSignById.get(p.billId) ?? 1));
+      }
       for (const b of billRows as any[]) {
-        if (b.status === "paid") {
-          addToBucket(b.billDate, "moneyOut", Number(b.paidAmount) || 0);
-        }
-        if (["awaiting_payment", "awaiting_approval", "needs_review"].includes(b.status)) {
+        // Every unpaid bill is money owed — drafts included, the same "every
+        // status" rule as cost. Credit notes are money back, never owed.
+        if (b.status !== "paid" && b.billType !== "credit") {
           const remaining = (Number(b.total) || 0) - (Number(b.paidAmount) || 0);
           if (remaining > 0) addToBucket(b.dueDate || b.billDate, "committedNotPaid", remaining);
         }
@@ -53294,8 +53321,10 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       }
       // Approved timesheet labour is cash out too (wages, ex GST — no GST on
       // wages). Bucketed by the timesheet date as the closest cash proxy.
+      // Timesheets on a PO are paid through the subbie's bill, so they count $0
+      // here (timesheetLabourCents) — counting them too paid the subbie twice.
       for (const ts of timesheetRows as any[]) {
-        addToBucket((ts as any).date, "labourOut", timesheetTotalExGstCents(ts as any));
+        addToBucket((ts as any).date, "labourOut", timesheetLabourCents(ts as any));
       }
 
       // The frozen contract sum wins outright on a contracted job — the ceiling
@@ -53412,18 +53441,22 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         }));
 
       const totalMoneyIn = (paymentRows as any[]).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const totalMoneyOut = (billRows as any[])
-        .filter((b) => b.status === "paid")
-        .reduce((s, b) => s + (Number(b.paidAmount) || 0), 0);
+      const totalMoneyOut = (billPaymentRows as any[]).reduce(
+        (s, p) => s + (Number(p.amount) || 0) * (billSignById.get(p.billId) ?? 1),
+        0,
+      );
       const totalLabour = (timesheetRows as any[]).reduce(
-        (s, ts) => s + timesheetTotalExGstCents(ts),
+        (s, ts) => s + timesheetLabourCents(ts),
         0,
       );
-      const totalInvoiced = (invoiceRows as any[]).reduce(
-        (s, i) => s + (Number(i.totalAmount) || 0),
-        0,
-      );
-      const totalBilled = (billRows as any[]).reduce((s, b) => s + (Number(b.total) || 0), 0);
+      // Profit to date, ALWAYS ex GST: invoices issued to the client (never
+      // drafts or cancelled) minus cost to date as the Budget page counts it.
+      // Was: every invoice inc GST (drafts + cancelled too) − every bill inc GST
+      // (credit notes ADDED) − labour including PO-costed subbie time.
+      const invoicedExGstCents = (invoiceRows as any[])
+        .filter((i) => ISSUED_INVOICE_STATUS_SET.has(i.status))
+        .reduce((s, i) => s + (Number(i.totalAmount) || 0) - (Number(i.gstAmount) || 0), 0);
+      const costToDateExGstCents = projectCost?.totals.spentCents ?? 0;
 
       res.json({
         periods: periodsOut,
@@ -53435,8 +53468,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           totalMoneyOut,
           totalLabour,
           netPosition: totalMoneyIn - totalMoneyOut - totalLabour,
-          totalInvoiced,
-          totalBilled,
+          invoicedExGstCents,
+          costToDateExGstCents,
+          profitToDateExGstCents: invoicedExGstCents - costToDateExGstCents,
         },
       });
     } catch (err: any) {

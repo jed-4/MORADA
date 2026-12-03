@@ -3,7 +3,8 @@ import { useProject } from "@/contexts/ProjectContext";
 import { usePermission } from "@/hooks/use-permission";
 import type { Estimate, Bill, Variation, ClientInvoice } from "@shared/schema";
 import { computeContractMetrics, frozenContractTotalFrom, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
-import { timesheetTotalExGstCents, exGstFromInc } from "@shared/money";
+import { exGstFromInc } from "@shared/money";
+import { billWithoutLinesCostExGstCents, timesheetLabourCents } from "@shared/projectCost";
 import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice } from "@shared/invoiceMetrics";
 
 export interface ProjectMetric {
@@ -128,6 +129,8 @@ interface TimesheetRow {
   id: string;
   /** Absent when this user may not see pay. */
   total?: string | number | null;
+  /** Set when the timesheet is costed through a PO + bill, not as labour. */
+  poStatus?: string | null;
 }
 
 export function useProjectMetrics() {
@@ -464,8 +467,9 @@ export function useProjectMetrics() {
       return new Date(b.dueDate) < now;
     });
 
-    // Bills widget amounts — inc GST (what the supplier invoices actually say)
-    const billIncGst = (b: Bill) => (b.total || 0);
+    // Bills widget amounts — inc GST (what the supplier invoices actually say).
+    // A credit note is money back, so it reduces the totals (as on the Bills page).
+    const billIncGst = (b: Bill) => (b.total || 0) * ((b as any).billType === 'credit' ? -1 : 1);
     const totalBillsAmount = bills.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const paidBillsIncGst = paidBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const pendingBillsAmount = pendingBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
@@ -481,12 +485,14 @@ export function useProjectMetrics() {
     // The fallback deliberately counts EVERY bill, not just paid ones: a cost
     // is incurred when the bill is received, not when it is paid. Counting
     // paid bills only was why the dashboard read ~$4.6k under the Budget page.
+    // Same per-record rules as the Budget page (shared/projectCost.ts): PO-costed
+    // timesheets are $0 (their cost arrives as the subbie's bill — counting them
+    // too double-counted), and a bill counts at its ex-GST subtotal, credits
+    // negative. Bill LINES aren't loaded here, so this is the header subtotal.
     const approvedLabourExGst = approvedTimesheets.reduce(
-      (sum, ts) => sum + timesheetTotalExGstCents({ total: ts.total }), 0) / 100;
-    const fallbackBillsExGst = bills.reduce((sum, b) => {
-      const exGst = b.subtotal || 0;
-      return sum + ((b as any).billType === 'credit' ? -exGst : exGst);
-    }, 0) / 100;
+      (sum, ts) => sum + timesheetLabourCents({ total: ts.total ?? null, poStatus: ts.poStatus }), 0) / 100;
+    const fallbackBillsExGst = bills.reduce(
+      (sum, b) => sum + billWithoutLinesCostExGstCents(b as any), 0) / 100;
     const actualCosts = actualCostsData
       ? (actualCostsData.actualCostExGstCents || 0) / 100
       : fallbackBillsExGst + approvedLabourExGst;
