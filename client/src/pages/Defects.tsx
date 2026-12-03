@@ -53,6 +53,7 @@ import {
   type DefectStage,
   type DefectView,
 } from "@shared/defects";
+import { DEFECT_GROUP_BYS, DEFECT_GROUP_BY_LABELS, isDefectGroupBy, type DefectGroupBy } from "@shared/defectGrouping";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { DefectFormDialog } from "@/components/defects/DefectFormDialog";
 import { DefectBoardView } from "@/components/defects/DefectBoardView";
@@ -79,6 +80,7 @@ import { format } from "date-fns";
 
 type ViewMode = "list" | "kanban";
 const VIEW_KEY = "defects-view";
+const GROUP_KEY = "defects-board-group";
 const HIDE_STATS_KEY = "defects-hide-stats";
 const ALL = "All";
 /** Stage filter value for "with the trade": sent or accepted. */
@@ -102,6 +104,11 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
 
   const [currentView, setCurrentView] = useState<ViewMode>(() => (readLocal(VIEW_KEY) === "kanban" ? "kanban" : "list"));
   useEffect(() => writeLocal(VIEW_KEY, currentView), [currentView]);
+  const [groupBy, setGroupBy] = useState<DefectGroupBy>(() => {
+    const v = readLocal(GROUP_KEY);
+    return isDefectGroupBy(v) ? v : "stage";
+  });
+  useEffect(() => writeLocal(GROUP_KEY, groupBy), [groupBy]);
   const [hideStats, setHideStats] = useState<boolean>(() => readLocal(HIDE_STATS_KEY) === "1");
   useEffect(() => writeLocal(HIDE_STATS_KEY, hideStats ? "1" : "0"), [hideStats]);
 
@@ -318,6 +325,20 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
               <Columns3 className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {currentView === "kanban" && (
+            <Select value={groupBy} onValueChange={(v) => isDefectGroupBy(v) && setGroupBy(v)}>
+              <SelectTrigger className="h-7 w-auto gap-1.5 text-xs px-2" data-testid="select-group-by" aria-label="Group the board by">
+                <span className="text-muted-foreground">Group by</span>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DEFECT_GROUP_BYS.filter((g) => projectId || g !== "location").map((g) => (
+                  <SelectItem key={g} value={g} data-testid={`group-by-${g}`}>{DEFECT_GROUP_BY_LABELS[g]}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
 
           <Popover>
             <PopoverTrigger asChild>
@@ -573,6 +594,9 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
               defects={filteredDefects}
               onOpen={setOpenDefect}
               onAddDefect={canAdd ? () => setIsCreateDialogOpen(true) : undefined}
+              groupBy={!projectId && groupBy === "location" ? "stage" : groupBy}
+              locations={locations}
+              tradeOptions={tradeOptions}
             />
           </div>
         )}

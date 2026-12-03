@@ -38,16 +38,23 @@ import {
   JOB_STAGE_LABEL,
   STAGE_LABEL,
   STAGE_ORDER,
+  GROUP_BYS,
+  GROUP_BY_LABEL,
+  SORTS,
+  SORT_LABEL,
   defectRef,
   filterQuery,
-  groupByStage,
+  groupDefectsForList,
   responsibleText,
   loadDefectRefs,
   photosByKind,
   readDefectRefs,
   type Defect,
   type DefectFilters,
+  type DefectGroupBy,
   type DefectListResponse,
+  type DefectRefs,
+  type DefectSort,
   type DefectStage,
   type JobStage,
   type StageCounts,
@@ -60,12 +67,17 @@ type Props = {
 };
 
 const SEARCH_DELAY_MS = 300;
+/** Grouped by anything but stage, the whole job is loaded (in pages this size, up to MAX_ROWS). */
+const GROUPED_PAGE = 200;
+const MAX_ROWS = 1000;
+type Sheet = 'jobStage' | 'groupBy' | 'sort' | 'room' | 'fixing' | null;
 
 /**
- * A project's defects, grouped by stage — or, with `mine: true`, every
- * defect I own, raised or watch across my projects (/api/defects/mine).
+ * A project's defects, grouped by stage, room, who's fixing it, trade type,
+ * checker or priority — or, with `mine: true`, every defect I own, raised or
+ * watch across my projects (/api/defects/mine). Tap a group header to fold it.
  *
- * Filters (stage, job stage, mine, overdue) are remembered between launches;
+ * Group by, sort and filters are remembered between launches;
  * search goes to the server (`q`). On the Duo unfolded the open defect sits
  * on the right (TwoPane — the list stays mounted across fold/unfold).
  */
@@ -94,7 +106,15 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [jobStagePicker, setJobStagePicker] = useState(false);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [groupBy, setGroupBy] = usePersistedState<DefectGroupBy>(
+    isMine ? 'defects:groupBy:mine' : 'defects:groupBy',
+    'stage',
+  );
+  const [sort, setSort] = usePersistedState<DefectSort>('defects:sort', 'due');
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  useEffect(() => setCollapsed(new Set()), [groupBy]);
+  const grouped = groupBy !== 'stage';
   // Ignore answers to requests superseded by a newer filter/search.
   const requestId = useRef(0);
 
@@ -104,12 +124,16 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   }, [query]);
 
   // Trade is stored as an option key; the pickers' cached list has the names.
-  const [tradeNames, setTradeNames] = useState<Record<string, string>>({});
+  const [refs, setRefs] = useState<DefectRefs | null>(null);
+  const tradeNames = useMemo(
+    () => Object.fromEntries((refs?.trades ?? []).map((t) => [t.key, t.name])) as Record<string, string>,
+    [refs],
+  );
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    const apply = (r: { trades: { key: string; name: string }[] } | null) => {
-      if (alive && r) setTradeNames(Object.fromEntries(r.trades.map((t) => [t.key, t.name])));
+    const apply = (r: DefectRefs | null) => {
+      if (alive && r) setRefs(r);
     };
     readDefectRefs(projectId).then(apply);
     // Warm the cache so a walkthrough started underground has its pickers.
@@ -128,6 +152,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         q: debounced,
         ownerUserId: user?.id,
         cursor: mode === 'more' ? nextCursor : null,
+        limit: grouped ? GROUPED_PAGE : undefined,
       });
       try {
         const res = await apiFetch<DefectListResponse>(`${basePath}?${qs}`);
@@ -144,7 +169,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         if (id === requestId.current) setLoading(false);
       }
     },
-    [basePath, filters, debounced, user?.id, nextCursor, isMine],
+    [basePath, filters, debounced, user?.id, nextCursor, isMine, grouped],
   );
 
   // Reload when filters or search change.
@@ -152,7 +177,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   loadRef.current = load;
   useEffect(() => {
     loadRef.current('initial');
-  }, [basePath, filters, debounced]);
+  }, [basePath, filters, debounced, grouped]);
 
   // Back from capture/detail → fresh list. A queued defect reaching the
   // server → fresh list too.
@@ -181,6 +206,14 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     setLoadingMore(false);
   };
 
+  // Grouped by room / trade / …: a group is only right with every defect in
+  // it, so keep fetching pages until the job is all here.
+  const endRef = useRef(onEndReached);
+  endRef.current = onEndReached;
+  useEffect(() => {
+    if (grouped && nextCursor && !loading && !loadingMore && items.length < MAX_ROWS) endRef.current();
+  }, [grouped, nextCursor, loading, loadingMore, items.length]);
+
   const listRoute = isMine ? 'MyDefects' : 'DefectsList';
   const { selectedId, open, close, isWide, paneProps } = useTwoPaneSelection({
     navigation,
@@ -189,10 +222,23 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     paramsFor: (id) => ({ defectId: id, projectId, listRoute }),
   });
 
-  const sections = useMemo(
-    () => groupByStage(items).map((g) => ({ stage: g.stage, data: g.data })),
-    [items],
+  const allSections = useMemo(
+    () => groupDefectsForList(items, groupBy, sort, { locations: refs?.locations ?? [], tradeNames }),
+    [items, groupBy, sort, refs, tradeNames],
   );
+  const sections = useMemo(
+    () => allSections.map((sec) => ({ ...sec, total: sec.data.length, data: collapsed.has(sec.key) ? [] : sec.data })),
+    [allSections, collapsed],
+  );
+  const toggleSection = (key: string) => {
+    haptic.select();
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const totalCount = useMemo(
     () => STAGE_ORDER.reduce((sum, s) => sum + (counts[s] ?? 0), 0),
@@ -205,13 +251,44 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   };
 
   const activeFilterCount =
-    filters.stages.length + (filters.jobStage ? 1 : 0) + (filters.mine && !isMine ? 1 : 0) + (filters.overdue ? 1 : 0);
+    filters.stages.length +
+    (filters.jobStage ? 1 : 0) +
+    (filters.mine && !isMine ? 1 : 0) +
+    (filters.overdue ? 1 : 0) +
+    (filters.locationId ? 1 : 0) +
+    (filters.contactId || filters.responsible ? 1 : 0);
 
-  const startWalkthrough = () => {
+  const startWalkthrough = (room?: { id: string; name: string }) => {
     if (!projectId) return;
     haptic.light();
-    navigation.navigate('DefectCapture', { projectId, projectName });
+    navigation.navigate('DefectCapture', {
+      projectId,
+      projectName,
+      ...(room ? { startLocationId: room.id, startLocation: room.name } : {}),
+    });
   };
+
+  const fixingLabel = filters.contactId
+    ? filters.contactName || 'Trade'
+    : filters.responsible === 'team'
+      ? 'Our team'
+      : filters.responsible === 'client'
+        ? 'Client'
+        : filters.responsible === 'trade'
+          ? 'Any trade'
+          : filters.responsible === 'none'
+            ? 'Not set'
+            : 'Fixing it';
+  const fixingOptions = useMemo(
+    () => [
+      { value: 'r:team', label: 'Our team' },
+      { value: 'r:trade', label: 'Any trade' },
+      ...(refs?.contacts ?? []).map((c) => ({ value: `c:${c.id}`, label: c.label, hint: c.contactType === 'trade' ? undefined : 'Supplier / other' })),
+      { value: 'r:client', label: 'Client' },
+      { value: 'r:none', label: 'Not set' },
+    ],
+    [refs],
+  );
 
   const onDetailChanged = useCallback(
     (d: Defect | null) => {
@@ -291,12 +368,45 @@ export default function DefectsListScreen({ navigation, route }: Props) {
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            setSheet('groupBy');
+          }}
+          style={[styles.chip, styles.groupChip, { backgroundColor: theme.subtle, borderColor: theme.border }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Group by ${GROUP_BY_LABEL[groupBy]}`}
+        >
+          <Ionicons name="layers-outline" size={14} color={theme.textPrimary} />
+          <Text style={[styles.chipText, { color: theme.textPrimary }]}>{GROUP_BY_LABEL[groupBy]}</Text>
+          <Ionicons name="chevron-down" size={12} color={theme.textMuted} />
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            setSheet('sort');
+          }}
+          style={[styles.chip, styles.groupChip, { backgroundColor: theme.subtle, borderColor: theme.border }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Sort by ${SORT_LABEL[sort]}`}
+        >
+          <Ionicons name="swap-vertical" size={14} color={theme.textPrimary} />
+          <Text style={[styles.chipText, { color: theme.textPrimary }]}>{SORT_LABEL[sort]}</Text>
+        </Pressable>
         {STAGE_ORDER.map((s) => chip(s, STAGE_LABEL[s], filters.stages.includes(s), () => toggleStage(s), counts[s] ?? 0))}
       </ScrollView>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {!isMine && (refs?.locations.length ?? 0) > 0 && chip('room', filters.locationName || 'Any room', !!filters.locationId, () => {
+          haptic.light();
+          setSheet('room');
+        })}
+        {chip('fixing', fixingLabel, !!(filters.contactId || filters.responsible), () => {
+          haptic.light();
+          setSheet('fixing');
+        })}
         {chip('jobStage', filters.jobStage ? JOB_STAGE_LABEL[filters.jobStage] : 'Any job stage', !!filters.jobStage, () => {
           haptic.light();
-          setJobStagePicker(true);
+          setSheet('jobStage');
         })}
         {!isMine && chip('mine', 'Mine', filters.mine, () => {
           haptic.select();
@@ -380,17 +490,56 @@ export default function DefectsListScreen({ navigation, route }: Props) {
           stickySectionHeadersEnabled={false}
           contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + (canAdd && !isMine ? 96 : 32) }]}
           ItemSeparatorComponent={() => <View style={styles.separator} />}
-          renderSectionHeader={({ section }) => (
-            <View style={styles.groupHeader}>
-              <Text style={[styles.groupTitle, { color: theme.textPrimary }]}>{STAGE_LABEL[section.stage]}</Text>
-              <View style={[styles.groupRule, { backgroundColor: theme.border }]} />
-              <Text style={[styles.groupCount, { color: theme.textMuted }]}>{counts[section.stage] ?? section.data.length}</Text>
-            </View>
-          )}
+          renderSectionHeader={({ section }) => {
+            const isCollapsed = collapsed.has(section.key);
+            // Stage groups: the server's total (the list may be one page of it).
+            const count = section.stage ? counts[section.stage] ?? section.total : section.total;
+            const room = section.locationId && canAdd && !isMine ? { id: section.locationId, name: section.label } : null;
+            return (
+              <View style={styles.groupHeader}>
+                <Pressable
+                  onPress={() => toggleSection(section.key)}
+                  style={styles.groupToggle}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: !isCollapsed }}
+                  accessibilityLabel={`${section.label}, ${count} ${count === 1 ? 'defect' : 'defects'}${section.overdue ? `, ${section.overdue} overdue` : ''}`}
+                >
+                  <Ionicons name={isCollapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={theme.textMuted} />
+                  <Text style={[styles.groupTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                    {section.label}
+                  </Text>
+                  <View style={[styles.groupRule, { backgroundColor: theme.border }]} />
+                  {section.overdue > 0 && (
+                    <Text style={[styles.groupCount, { color: theme.statusDanger }]}>{section.overdue} overdue ·</Text>
+                  )}
+                  <Text style={[styles.groupCount, { color: theme.textMuted }]}>{count}</Text>
+                </Pressable>
+                {room && (
+                  <Pressable
+                    onPress={() => startWalkthrough(room)}
+                    style={styles.groupAdd}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Add a defect in ${room.name}`}
+                  >
+                    <Ionicons name="add-circle-outline" size={20} color={theme.primary} />
+                  </Pressable>
+                )}
+              </View>
+            );
+          }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
           onEndReached={onEndReached}
           onEndReachedThreshold={0.4}
-          ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.more} color={theme.primary} /> : undefined}
+          ListFooterComponent={
+            loadingMore ? (
+              <ActivityIndicator style={styles.more} color={theme.primary} />
+            ) : grouped && nextCursor && items.length >= MAX_ROWS ? (
+              <Text style={[styles.capNote, { color: theme.textMuted }]}>
+                Showing the first {items.length}. Filter to see the rest grouped.
+              </Text>
+            ) : undefined
+          }
           ListEmptyComponent={
             <View style={styles.empty}>
               <Ionicons name={error ? 'cloud-offline-outline' : 'checkmark-done-circle-outline'} size={36} color={theme.textMuted} />
@@ -414,7 +563,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
       {canAdd && !isMine && (
         <View style={[styles.fabWrap, { bottom: insets.bottom + 16 }]} pointerEvents="box-none">
           <Pressable
-            onPress={startWalkthrough}
+            onPress={() => startWalkthrough()}
             style={[styles.fab, { backgroundColor: theme.primary }]}
             accessibilityRole="button"
             accessibilityLabel="Add defects"
@@ -426,7 +575,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
       )}
 
       <PickerSheet
-        visible={jobStagePicker}
+        visible={sheet === 'jobStage'}
         title="Job stage"
         options={JOB_STAGES.map((s) => ({ value: s, label: JOB_STAGE_LABEL[s] }))}
         selected={filters.jobStage}
@@ -435,9 +584,65 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         searchable={false}
         onSelect={(o) => {
           setFilters((f) => ({ ...f, jobStage: (o?.value as JobStage) ?? null }));
-          setJobStagePicker(false);
+          setSheet(null);
         }}
-        onClose={() => setJobStagePicker(false)}
+        onClose={() => setSheet(null)}
+      />
+      <PickerSheet
+        visible={sheet === 'groupBy'}
+        title="Group by"
+        options={GROUP_BYS.filter((g) => g !== 'location' || !isMine).map((g) => ({ value: g, label: GROUP_BY_LABEL[g] }))}
+        selected={groupBy}
+        searchable={false}
+        onSelect={(o) => {
+          if (o) setGroupBy(o.value as DefectGroupBy);
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      <PickerSheet
+        visible={sheet === 'sort'}
+        title="Sort within groups"
+        options={SORTS.map((x) => ({ value: x, label: SORT_LABEL[x] }))}
+        selected={sort}
+        searchable={false}
+        onSelect={(o) => {
+          if (o) setSort(o.value as DefectSort);
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      <PickerSheet
+        visible={sheet === 'room'}
+        title="Room"
+        options={(refs?.locations ?? []).map((l) => ({ value: l.id, label: l.path || l.name }))}
+        selected={filters.locationId ?? null}
+        allowNone
+        noneLabel="Any room"
+        onSelect={(o) => {
+          setFilters((f) => ({ ...f, locationId: o?.value ?? null, locationName: o?.label ?? null }));
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      <PickerSheet
+        visible={sheet === 'fixing'}
+        title="Who's fixing it"
+        options={fixingOptions}
+        selected={filters.contactId ? `c:${filters.contactId}` : filters.responsible ? `r:${filters.responsible}` : null}
+        allowNone
+        noneLabel="Anyone"
+        onSelect={(o) => {
+          const v = o?.value ?? '';
+          setFilters((f) => ({
+            ...f,
+            contactId: v.startsWith('c:') ? v.slice(2) : null,
+            contactName: v.startsWith('c:') ? o?.label ?? null : null,
+            responsible: v.startsWith('r:') ? (v.slice(2) as DefectFilters['responsible']) : null,
+          }));
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
       />
     </View>
   );
@@ -508,12 +713,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipText: { fontSize: fontSize.xs, fontWeight: fontWeight.semibold },
+  groupChip: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  capNote: { fontSize: fontSize.xs, textAlign: 'center', marginVertical: 16 },
   errorLine: { fontSize: fontSize.xs },
   skeleton: { padding: 16, gap: 16 },
   listContent: { padding: 14 },
   separator: { height: 8 },
-  groupHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 14, paddingBottom: 8 },
-  groupTitle: { fontSize: fontSize.xs, fontWeight: fontWeight.bold, letterSpacing: 0.7, textTransform: 'uppercase' },
+  groupHeader: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 6, paddingBottom: 2 },
+  groupToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
+  groupAdd: { width: 36, height: 44, alignItems: 'flex-end', justifyContent: 'center' },
+  groupTitle: { flexShrink: 1, fontSize: fontSize.xs, fontWeight: fontWeight.bold, letterSpacing: 0.7, textTransform: 'uppercase' },
   groupRule: { flex: 1, height: StyleSheet.hairlineWidth },
   groupCount: { fontSize: fontSize.xs, fontVariant: ['tabular-nums'] },
   row: {

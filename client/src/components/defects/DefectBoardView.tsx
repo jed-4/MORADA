@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   DndContext,
@@ -19,6 +19,16 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { DEFECT_STAGE_LABELS, checkDefectTransition, responsibleLabel, type DefectStage, type DefectView } from "@shared/defects";
+import { SENDABLE_STAGES } from "@shared/defectTrades";
+import {
+  NO_GROUP,
+  defectGroupKey,
+  groupDefects,
+  patchForGroupDrop,
+  type DefectGroupBy,
+  type GroupingContext,
+} from "@shared/defectGrouping";
+import { ToastAction } from "@/components/ui/toast";
 import { MapPin, Image as ImageIcon, Plus, AlertTriangle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useDefectPriorityOptions } from "@/hooks/useDefectPriorityOptions";
@@ -27,7 +37,6 @@ import { useDefectPermissions } from "./defectHooks";
 import {
   stageBadgeClass,
   stageAccentBg,
-  STAGE_ORDER,
   invalidateDefectQueries,
   priorityBadgeClass,
   priorityAccentBg,
@@ -42,6 +51,11 @@ interface DefectBoardViewProps {
   defects: DefectView[];
   onOpen: (defect: DefectView) => void;
   onAddDefect?: (statusKey: string) => void;
+  /** Columns: stage (default) or another field — dragging changes that field. */
+  groupBy?: DefectGroupBy;
+  /** For room grouping (top-level areas) and trade-type order. */
+  locations?: GroupingContext["locations"];
+  tradeOptions?: Array<{ value: string; label: string }>;
 }
 
 interface DefectCardProps {
@@ -49,9 +63,12 @@ interface DefectCardProps {
   onOpen: (defect: DefectView) => void;
   priorityOptions: Array<{ key: string; name: string }>;
   typeOptions: Array<{ key: string; name: string }>;
+  /** Show the stage chip — when the columns aren't stages. */
+  showStage?: boolean;
+  dragDisabled?: boolean;
 }
 
-function DefectCard({ defect, onOpen, priorityOptions, typeOptions }: DefectCardProps) {
+function DefectCard({ defect, onOpen, priorityOptions, typeOptions, showStage, dragDisabled }: DefectCardProps) {
   const {
     attributes,
     listeners,
@@ -59,7 +76,7 @@ function DefectCard({ defect, onOpen, priorityOptions, typeOptions }: DefectCard
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: defect.id });
+  } = useSortable({ id: defect.id, disabled: dragDisabled });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -91,6 +108,14 @@ function DefectCard({ defect, onOpen, priorityOptions, typeOptions }: DefectCard
         <div className="flex-1 min-w-0 pl-4 pr-3 pt-3 pb-2.5">
           {/* Badges */}
           <div className="flex items-center gap-1.5 flex-wrap">
+            {showStage && (
+              <span
+                className={`inline-flex items-center rounded text-[10px] font-medium px-1.5 py-0.5 ${stageBadgeClass(defect.stage)}`}
+                data-testid={`card-stage-${defect.id}`}
+              >
+                {DEFECT_STAGE_LABELS[defect.stage as DefectStage] ?? defect.stage}
+              </span>
+            )}
             <span
               className={`inline-flex items-center rounded text-[10px] font-medium px-1.5 py-0.5 ${priorityBadgeClass(
                 defect.priority,
@@ -201,9 +226,14 @@ function DroppableColumn({ id, children }: DroppableColumnProps) {
   );
 }
 
-const COLUMN_KEYS = STAGE_ORDER;
-
-export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardViewProps) {
+export function DefectBoardView({
+  defects,
+  onOpen,
+  onAddDefect,
+  groupBy = "stage",
+  locations,
+  tradeOptions,
+}: DefectBoardViewProps) {
   const { toast } = useToast();
   const perms = useDefectPermissions();
   const [activeDefect, setActiveDefect] = useState<DefectView | null>(null);
@@ -228,6 +258,55 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
     },
   });
 
+  const sendToTrade = useMutation({
+    mutationFn: async ({ id, emailNow }: { id: string; emailNow: boolean }) =>
+      apiRequest(`/api/defects/${id}/send-to-trade`, "POST", { emailNow }),
+    onSuccess: (r: any) => {
+      invalidateDefectQueries(queryClient);
+      toast({
+        title: r?.emailed ? `Sent and emailed to ${r.contactName}` : `Sent to ${r?.contactName ?? "the trade"}`,
+        description: r?.emailError || (r?.emailed ? undefined : "They'll get it in tomorrow's 7am digest."),
+        variant: r?.emailError ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => toast({ title: "Couldn't send", description: e?.payload?.error || e?.message, variant: "destructive" }),
+  });
+
+  // Dropping into another group (not stage) edits that field.
+  const patchField = useMutation({
+    mutationFn: async ({ defect, patch }: { defect: DefectView; patch: Record<string, unknown>; toLabel: string }) =>
+      apiRequest(`/api/defects/${defect.id}`, "PATCH", patch),
+    onSuccess: (_r, { defect, patch, toLabel }) => {
+      invalidateDefectQueries(queryClient);
+      const toTrade = patch.responsible === "trade" && !!patch.assignedContactId;
+      const canSend = toTrade && perms.edit && (SENDABLE_STAGES as readonly string[]).includes(defect.stage);
+      const urgent = defect.priority === "critical" || defect.priority === "high";
+      toast({
+        title: `${defect.ref} → ${toLabel}`,
+        description: canSend ? "Not sent to them yet." : undefined,
+        action: canSend ? (
+          <ToastAction altText="Send it to them now" onClick={() => sendToTrade.mutate({ id: defect.id, emailNow: urgent })}>
+            Send now
+          </ToastAction>
+        ) : undefined,
+      });
+    },
+    onError: (e: any) => {
+      toast({ title: "Couldn't move the defect", description: e?.payload?.error || e?.message, variant: "destructive" });
+    },
+  });
+
+  const ctx: GroupingContext = useMemo(
+    () => ({
+      locations,
+      priorityOptions,
+      tradeOptions: (tradeOptions ?? []).map((o) => ({ key: o.value, name: o.label })),
+    }),
+    [locations, priorityOptions, tradeOptions],
+  );
+  const columns = useMemo(() => groupDefects(defects, groupBy, ctx), [defects, groupBy, ctx]);
+  const byStage = groupBy === "stage";
+
   const handleDragStart = (event: DragStartEvent) => {
     setActiveDefect(defects.find((d) => d.id === event.active.id) || null);
   };
@@ -239,17 +318,31 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
 
     const defectId = active.id as string;
     const overId = over.id as string;
+    const moving = defects.find((d) => d.id === defectId);
+    if (!moving) return;
 
-    let to: DefectStage | null = null;
-    if ((COLUMN_KEYS as readonly string[]).includes(overId)) {
-      to = overId as DefectStage;
-    } else {
-      to = defects.find((d) => d.id === overId)?.stage ?? null;
+    // Over a column, or over a card in one.
+    const overCard = defects.find((d) => d.id === overId);
+    const toKey = columns.some((c) => c.key === overId)
+      ? overId
+      : overCard ? defectGroupKey(overCard, groupBy, ctx) : null;
+    if (!toKey) return;
+
+    if (!byStage) {
+      if (defectGroupKey(moving, groupBy, ctx) === toKey) return;
+      const patch = patchForGroupDrop(groupBy as Exclude<DefectGroupBy, "stage">, toKey);
+      if (!patch) {
+        toast({ title: "Pick the trade company in the defect", description: "Open it and choose who fixes it." });
+        onOpen(moving);
+        return;
+      }
+      const toLabel = columns.find((c) => c.key === toKey)?.label ?? toKey;
+      patchField.mutate({ defect: moving, patch, toLabel });
+      return;
     }
 
-    if (!to) return;
-    const moving = defects.find((d) => d.id === defectId);
-    if (!moving || moving.stage === to) return;
+    const to = toKey as DefectStage;
+    if (moving.stage === to) return;
     // Rejecting needs a note — open the defect so it can be written.
     if (moving.stage === "fixed" && to === "rejected") {
       toast({ title: "Say why it was rejected", description: "Add the note in the defect, then reject." });
@@ -264,7 +357,7 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
     moveStage.mutate({ id: defectId, to });
   };
 
-  const orderedColumns = COLUMN_KEYS.map((key) => ({ key, name: DEFECT_STAGE_LABELS[key] }));
+  const addColumn = byStage ? "open" : NO_GROUP;
 
   return (
     <DndContext
@@ -274,8 +367,8 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
       onDragEnd={handleDragEnd}
     >
       <div className="flex gap-3 h-full overflow-x-auto px-6 pb-2">
-        {orderedColumns.map((col) => {
-          const colDefects = defects.filter((d) => d.stage === col.key);
+        {columns.map((col) => {
+          const colDefects = col.items;
           return (
             <div
               key={col.key}
@@ -283,22 +376,37 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
               data-testid={`column-${col.key}`}
             >
               {/* Top accent strip */}
-              <div className={`h-1 ${stageAccentBg(col.key)}`} />
+              <div className={`h-1 ${byStage ? stageAccentBg(col.key) : col.key === NO_GROUP ? "bg-muted-foreground/30" : "bg-primary/50"}`} />
 
               {/* Header */}
               <div className="h-11 flex items-center justify-between px-3 border-b border-border">
                 <h3
-                  className="text-[13px] font-semibold text-foreground"
+                  className="text-[13px] font-semibold text-foreground truncate"
+                  title={col.label}
                   data-testid={`column-title-${col.key}`}
                 >
-                  {col.name}
+                  {col.label}
                 </h3>
-                <span
-                  className={`inline-flex items-center justify-center min-w-[22px] h-[20px] rounded-full text-[10px] font-semibold px-1.5 ${stageBadgeClass(col.key)}`}
-                  data-testid={`count-${col.key}`}
-                >
-                  {colDefects.length}
-                </span>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {!byStage && colDefects.some((d) => d.overdue) && (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[hsl(var(--coral))]"
+                      title="Overdue"
+                      data-testid={`overdue-${col.key}`}
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      {colDefects.filter((d) => d.overdue).length}
+                    </span>
+                  )}
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[22px] h-[20px] rounded-full text-[10px] font-semibold px-1.5 ${
+                      byStage ? stageBadgeClass(col.key) : "bg-muted text-muted-foreground"
+                    }`}
+                    data-testid={`count-${col.key}`}
+                  >
+                    {colDefects.length}
+                  </span>
+                </div>
               </div>
 
               {/* Body */}
@@ -316,12 +424,14 @@ export function DefectBoardView({ defects, onOpen, onAddDefect }: DefectBoardVie
                         onOpen={onOpen}
                         priorityOptions={priorityOptions}
                         typeOptions={typeOptions}
+                        showStage={!byStage}
+                        dragDisabled={!perms.edit}
                       />
                     ))}
                   </SortableContext>
 
                   {/* Ghost add card (inside droppable so empty columns still accept drops) */}
-                  {onAddDefect && col.key === "open" && (
+                  {onAddDefect && col.key === addColumn && (
                     <button
                       type="button"
                       onClick={() => onAddDefect(col.key)}
