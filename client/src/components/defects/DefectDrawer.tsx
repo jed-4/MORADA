@@ -886,7 +886,8 @@ function ClientVisibilityRow({
   onChange: (visible: boolean) => void;
 }) {
   const forced = isClientVisibilityForced(defect);
-  const visible = forced || defect.clientVisible;
+  // Always a boolean: an undefined `checked` makes Radix's Switch uncontrolled.
+  const visible = forced || !!defect.clientVisible;
   const hint = defect.raisedByClient
     ? "They reported it, so they always see it."
     : forced
