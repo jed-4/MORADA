@@ -612,6 +612,34 @@ const ALLOW_RULES: AllowRule[] = [
     project: projectParam,
   },
 
+  // --- Defects the builder shows the client (PR 3) ---
+  // The routes refuse team sessions and serve only client-visible defects,
+  // projected (no trade names, checker, comments or money).
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects$/,
+    permission: [PORTAL_KEYS.defects, "view"],
+    project: projectParam,
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/[^/]+\/photos\/\d+$/,
+    permission: [PORTAL_KEYS.defects, "view"],
+    project: projectParam,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/projects\/[^/]+\/client-defects$/,
+    permission: [PORTAL_KEYS.defects, "add"],
+    project: projectParam,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/[^/]+\/done$/,
+    permission: [PORTAL_KEYS.defects, "edit"],
+    project: projectParam,
+  },
+
   // --- Variations ---
   {
     methods: ["GET"],
@@ -762,10 +790,14 @@ const ALLOW_RULES: AllowRule[] = [
   // Attaching a file to a message. The upload lands in the builder's company
   // storage (the client's companyId IS the builder's); the message that
   // references it still goes through the channel-membership check above.
+  // Also a photo for "Report an issue" (portal.defects:add); the report then
+  // checks the photo is under the company's own upload prefix.
   {
     methods: ["POST"],
     pattern: /^\/uploads\/file$/,
-    permission: [PORTAL_KEYS.messages, "send"],
+    check: async (_req, user) =>
+      (await storage.checkUserPermission(user.id, PORTAL_KEYS.messages, "send")) ||
+      (await storage.checkUserPermission(user.id, PORTAL_KEYS.defects, "add")),
   },
   {
     methods: ["GET"],

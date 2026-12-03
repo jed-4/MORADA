@@ -29,7 +29,7 @@ import {
   type GroupingContext,
 } from "@shared/defectGrouping";
 import { ToastAction } from "@/components/ui/toast";
-import { MapPin, Image as ImageIcon, Plus, AlertTriangle } from "lucide-react";
+import { MapPin, Image as ImageIcon, Plus, AlertTriangle, Eye } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useDefectPriorityOptions } from "@/hooks/useDefectPriorityOptions";
 import { useDefectTypeOptions } from "@/hooks/useDefectTypeOptions";
@@ -176,6 +176,16 @@ function DefectCard({ defect, onOpen, priorityOptions, typeOptions, showStage, d
             </div>
 
             <div className="flex items-center gap-2 flex-shrink-0">
+              {defect.clientVisible && (
+                <span
+                  title={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  aria-label={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  className="inline-flex"
+                  data-testid={`card-client-visible-${defect.id}`}
+                >
+                  <Eye className="h-3 w-3 text-primary" />
+                </span>
+              )}
               {attachments.length > 0 && (
                 <div className="flex items-center gap-0.5 text-[10px] text-muted-foreground">
                   <ImageIcon className="h-3 w-3" />

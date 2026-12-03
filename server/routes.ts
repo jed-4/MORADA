@@ -97,6 +97,13 @@ import {
   getBackcharge,
   listBackcharges,
 } from "./services/defectHandover";
+import {
+  clientDefectPhotoPath,
+  clientMarkDone,
+  clientReportSchema,
+  listClientDefects,
+  reportClientDefect,
+} from "./services/defectClient";
 import { registerDeliveryRoutes, deliverySummaryFor } from "./deliveries";
 import {
   registerAssemblyRoutes, applyAssemblyPatchRules, applyAssemblyBulkRules, afterAssemblyLineSaved,
@@ -5089,6 +5096,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(await setHandoverSharing(companyId, req.params.projectId, parsed.data.shareWithClient));
     } catch (error) {
       defectFail(res, error, "Failed to save");
+    }
+  });
+
+  // ── Defects in the client portal (PR 3) ──────────────────────────────────
+  // Client logins only, and only through clientAccessGate (portal.defects,
+  // project granted). The service shows only defects visible to the client and
+  // projects them — no trade names, checker, comments or money.
+  const clientOnly = (req: Request, res: Response): boolean => {
+    if (isClientSession(req)) return true;
+    res.status(403).json({ error: "This is the client's view of defects" });
+    return false;
+  };
+
+  app.get("/api/projects/:projectId/client-defects", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await listClientDefects(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load defects");
+    }
+  });
+
+  app.get("/api/projects/:projectId/client-defects/:defectId/photos/:index", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const path = await clientDefectPhotoPath(companyId, req.params.projectId, req.params.defectId, Number.parseInt(req.params.index, 10));
+      if (!path) return res.status(404).json({ error: "Not found" });
+      const objectStorage = new ObjectStorageService();
+      const file = await objectStorage.getObjectEntityFile(path.replace(/^\/objects\/company\/[^/]+\//, "/objects/"));
+      await objectStorage.downloadObject(file, res, 300);
+    } catch (error: any) {
+      if (error?.name === "ObjectNotFoundError") return res.status(404).json({ error: "Not found" });
+      if (!res.headersSent) defectFail(res, error, "Failed to load the photo");
+    }
+  });
+
+  app.post("/api/projects/:projectId/client-defects", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = clientReportSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Validation failed" });
+      res.status(201).json(await reportClientDefect({
+        companyId, projectId: req.params.projectId, actor: actorFromReq(req), body: parsed.data,
+      }));
+    } catch (error) {
+      defectFail(res, error, "Failed to report the issue");
+    }
+  });
+
+  app.post("/api/projects/:projectId/client-defects/:defectId/done", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await clientMarkDone({
+        companyId, projectId: req.params.projectId, defectId: req.params.defectId, actor: actorFromReq(req),
+      }));
+    } catch (error) {
+      defectFail(res, error, "Failed to mark it done");
     }
   });
 

@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { X, Trash2, Image as ImageIcon, Eye, EyeOff, Upload, Send, AlertTriangle, Bell } from "lucide-react";
 import { SetReminderDialog } from "@/components/SetReminderDialog";
 import { format } from "date-fns";
@@ -25,6 +26,7 @@ import {
   DEFECT_JOB_STAGE_LABELS,
   DEFECT_STAGE_LABELS,
   allowedDefectTransitions,
+  isClientVisibilityForced,
   type DefectDetailView,
   type DefectEventView,
   type DefectPhotoKind,
@@ -143,6 +145,13 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
     onError: onFail("Couldn't move the defect"),
   });
 
+  // Saved straight away (not part of Save): it's a sharing switch, not an edit.
+  const visibilityMutation = useMutation({
+    mutationFn: (clientVisible: boolean) => apiRequest(`/api/defects/${id}`, "PATCH", { clientVisible }),
+    onSuccess: (_d, v) => onDone(v ? "The client can see this defect" : "Hidden from the client"),
+    onError: onFail("Couldn't change who can see it"),
+  });
+
   const watchMutation = useMutation({
     mutationFn: (watch: boolean) => apiRequest(`/api/defects/${id}/watch`, watch ? "POST" : "DELETE"),
     onSuccess: () => onDone(),
@@ -218,6 +227,11 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
               {defect.overdue && (
                 <span className="inline-flex items-center gap-0.5 rounded text-[10px] font-semibold px-1.5 py-0.5 bg-[hsl(var(--coral-bg))] text-[hsl(var(--coral))]">
                   <AlertTriangle className="h-3 w-3" /> Overdue
+                </span>
+              )}
+              {defect.raisedByClient && (
+                <span className="inline-flex items-center rounded text-[10px] font-medium px-1.5 py-0.5 bg-primary/10 text-primary" data-testid="drawer-raised-by-client">
+                  Reported by client
                 </span>
               )}
             </div>
@@ -335,6 +349,13 @@ export function DefectDrawer({ defect: listDefect, open, onOpenChange, onDelete 
               <DefectTradeSection defect={defect} canEdit={canEdit} contactId={draft.assignedContactId} />
             )}
           </div>
+
+          {/* Visible to client */}
+          <ClientVisibilityRow
+            defect={defect}
+            disabled={!canEdit || visibilityMutation.isPending}
+            onChange={(v) => visibilityMutation.mutate(v)}
+          />
 
           {/* Checked by / Job stage */}
           <div className="grid grid-cols-2 gap-3">
@@ -850,6 +871,45 @@ function HistorySection({ defectId, events, users }: { defectId: string; events:
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** "Visible to client" — locked on when the client reported it or is fixing it. */
+function ClientVisibilityRow({
+  defect,
+  disabled,
+  onChange,
+}: {
+  defect: DefectView;
+  disabled: boolean;
+  onChange: (visible: boolean) => void;
+}) {
+  const forced = isClientVisibilityForced(defect);
+  const visible = forced || defect.clientVisible;
+  const hint = defect.raisedByClient
+    ? "They reported it, so they always see it."
+    : forced
+      ? "They're fixing it, so they always see it."
+      : visible
+        ? "Shown in their portal: room, photos and a plain status. Never the trade, comments or money."
+        : "Only your team sees it.";
+  return (
+    <div className="flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2.5">
+      <div className="min-w-0">
+        <Label htmlFor="drawer-client-visible" className="text-sm font-medium flex items-center gap-1.5">
+          {visible ? <Eye className="h-3.5 w-3.5 text-primary" /> : <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />}
+          Visible to client
+        </Label>
+        <p className="text-[11px] text-muted-foreground mt-0.5">{hint}</p>
+      </div>
+      <Switch
+        id="drawer-client-visible"
+        checked={visible}
+        disabled={disabled || forced}
+        onCheckedChange={(v) => onChange(v)}
+        data-testid="drawer-client-visible"
+      />
     </div>
   );
 }

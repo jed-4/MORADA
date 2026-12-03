@@ -40,6 +40,7 @@ import {
   AlertTriangle,
   HardHat,
   FileCheck2,
+  Eye,
 } from "lucide-react";
 import {
   DEFECT_JOB_STAGES,
@@ -839,7 +840,19 @@ function DefectListTable({
             }`}
             data-testid={`defect-row-${defect.id}`}
           >
-            <div className="text-[11px] font-semibold text-muted-foreground">{defect.ref}</div>
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+              {defect.ref}
+              {defect.clientVisible && (
+                <span
+                  title={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  aria-label={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  className="inline-flex"
+                  data-testid={`defect-client-visible-${defect.id}`}
+                >
+                  <Eye className="h-3 w-3 text-primary flex-shrink-0" />
+                </span>
+              )}
+            </div>
 
             <div>
               {photos.length > 0 && (
