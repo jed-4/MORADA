@@ -302,7 +302,12 @@ function ReportIssueDialog({ open, onOpenChange, url }: { open: boolean; onOpenC
               <Input
                 id="client-defect-location"
                 value={location}
-                onChange={(e) => setLocation(e.target.value)}
+                onChange={(e) => {
+                  setLocation(e.target.value);
+                  // Typed before the room list arrived: keep their text, don't
+                  // swap to the picker under them.
+                  if (!typing && e.target.value) setTyping(true);
+                }}
                 placeholder="e.g. Ensuite"
                 data-testid="client-defect-location"
               />
