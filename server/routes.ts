@@ -9,6 +9,7 @@ import * as Sentry from "@sentry/node";
 import { sentryEnabled } from "./instrument";
 import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
 import { summariseEstimates } from "./lib/estimateSummaries";
+import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
 import {
@@ -13313,8 +13314,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, labourHoursCostCategoryIds, ...planInfo, referralCode });
     } catch (error) {
+      // Almost always the database (e.g. getCompany timing out). The user IS
+      // signed in, so answer 503 and let the client retry — never a 401.
       console.error("Error fetching user:", error);
-      res.status(500).json({ message: "Failed to fetch user" });
+      respondAuthStoreUnavailable(res);
     }
   });
 

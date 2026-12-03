@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { storage } from "../storage";
+import { respondAuthStoreUnavailable } from "../authSession";
 import type { User } from "@shared/schema";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
 import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
@@ -832,7 +833,8 @@ export async function clientAccessGate(
     user = await resolveActingUser(req);
   } catch (error) {
     console.error("[clientAccess] failed to resolve acting user:", error);
-    res.status(500).json({ error: "Access check failed" });
+    // Database trouble: 503 so clients retry rather than give up on the page.
+    respondAuthStoreUnavailable(res);
     return;
   }
 
