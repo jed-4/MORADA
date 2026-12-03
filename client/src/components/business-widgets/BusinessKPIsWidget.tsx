@@ -1,4 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
+import { useGstBasis, pickBasis } from "./gstBasis";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import {
@@ -73,8 +74,10 @@ function readCashConfig(config: Record<string, any>): CashConfig {
   const accountIds = Array.isArray(raw.accountIds)
     ? raw.accountIds.filter((s): s is string => typeof s === "string")
     : [];
+  // Default is the reconciled Xero balance (Jed, 2026-10-23); the statement
+  // balance is only used when a widget explicitly chose it.
   const balanceType: CashBalanceType =
-    raw.balanceType === "xero" ? "xero" : "statement";
+    raw.balanceType === "statement" ? "statement" : "xero";
   return { accountIds, balanceType };
 }
 
@@ -301,6 +304,9 @@ function CashConfigPanel({
 
 interface KPIResponse {
   value?: number | null;
+  /** Money KPIs answer in both GST bases; the dashboard switch picks one. */
+  valueEx?: number | null;
+  valueInc?: number | null;
   previousValue?: number | null;
   trend?: Array<{ month: string; variance?: number; value?: number }>;
   totalStatement?: number | null;
@@ -462,6 +468,8 @@ function KPICell({
   });
 
   const { data, isLoading, isError, refetch } = query;
+  const { basis } = useGstBasis();
+  const kpiValue = pickBasis(basis, data?.valueEx, data?.valueInc, data?.value ?? null);
 
   const accentColor = `hsl(var(${ACCENT_VAR[def.accent]}))`;
   const xeroUnavailable = data?.error === "xero_unavailable" || xeroGated;
@@ -501,7 +509,7 @@ function KPICell({
       return <XeroUnavailableValue onRetry={() => refetch()} />;
     }
     if (isError) return <span className="text-bp-muted">—</span>;
-    const v = isCash ? cashValue : data?.value ?? null;
+    const v = isCash ? cashValue : kpiValue;
     return formatKPIValue(v, def.format);
   };
 
@@ -522,7 +530,7 @@ function KPICell({
         .filter((p): p is { value: number } => p !== null)
     : [];
 
-  const currentVal = isCash ? cashValue : data?.value ?? null;
+  const currentVal = isCash ? cashValue : kpiValue;
   const previousVal =
     data?.previousValue ??
     (trendPoints.length >= 2 ? trendPoints[trendPoints.length - 2].value : null);
