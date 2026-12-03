@@ -38,6 +38,9 @@ export interface Defect {
   responsible?: Responsible | null;
   responsibleUserId?: string | null;
   responsibleUserName?: string | null;
+  /** Shown in the client portal (always on when the client reported it or is fixing it). */
+  clientVisible?: boolean;
+  raisedByClient?: boolean;
   /** Shown as "Checked by". */
   ownerUserId?: string | null;
   ownerName?: string | null;
@@ -412,6 +415,11 @@ export const RESPONSIBLE_LABEL: Record<Responsible, string> = {
 export function effectiveResponsible(d: Pick<Defect, 'responsible' | 'assignedContactId'>): Responsible | null {
   if (d.responsible === 'team' || d.responsible === 'trade' || d.responsible === 'client') return d.responsible;
   return d.assignedContactId ? 'trade' : null;
+}
+
+/** The client always sees a defect they reported or are fixing. */
+export function clientVisibilityForced(d: Pick<Defect, 'raisedByClient' | 'responsible' | 'assignedContactId'>): boolean {
+  return !!d.raisedByClient || effectiveResponsible(d) === 'client';
 }
 
 /** "Smith Plumbing", "Our team · Sam", "Client" — or '' when not set. */

@@ -5386,6 +5386,11 @@ export const defects = pgTable("defects", {
   responsible: text("responsible"),
   responsibleUserId: varchar("responsible_user_id").references(() => users.id, { onDelete: "set null" }),
   responsibleUserName: text("responsible_user_name"),
+
+  // ── Client portal (migration 0150). Shown to client logins only when
+  // clientVisible; forced on while raisedByClient or responsible = 'client'.
+  clientVisible: boolean("client_visible").notNull().default(false),
+  raisedByClient: boolean("raised_by_client").notNull().default(false),
 }, (table) => ({
   tradeContactIdx: index("defects_trade_contact_idx").on(table.projectId, table.assignedContactId, table.stage),
   companyProjectStageIdx: index("defects_company_project_stage_idx").on(table.companyId, table.projectId, table.stage),

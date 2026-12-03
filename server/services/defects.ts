@@ -37,6 +37,8 @@ import {
   diffDefectFields,
   DEFECT_RESPONSIBLE,
   effectiveResponsible,
+  isClientVisibilityForced,
+  resolveClientVisible,
   resolveResponsibleChange,
   formatDefectRef,
   isDefectOverdue,
@@ -121,6 +123,8 @@ export function toDefectDto(
     responsible: effectiveResponsible(d),
     responsibleUserId: d.responsibleUserId,
     responsibleUserName: d.responsibleUserName,
+    clientVisible: d.clientVisible || isClientVisibilityForced(d),
+    raisedByClient: d.raisedByClient,
     ownerUserId: d.ownerUserId,
     ownerName: d.ownerName,
     dueDate: d.dueDate,
@@ -368,6 +372,8 @@ export const defectFieldsSchema = z.object({
   assignedContactId: z.string().nullable().optional(),
   responsible: z.enum(DEFECT_RESPONSIBLE).nullable().optional(),
   responsibleUserId: z.string().nullable().optional(),
+  /** Show it in the client portal. Ignored (stays on) when forced. */
+  clientVisible: z.boolean().optional(),
   ownerUserId: z.string().nullable().optional(),
   jobStage: z.enum(DEFECT_JOB_STAGES).optional(),
   dueDate: z.coerce.date().nullable().optional(),
@@ -507,8 +513,14 @@ export async function createDefect(params: {
   projectId: string;
   actor: Actor;
   body: z.infer<typeof createDefectSchema>;
+  /**
+   * Reported by a client login from the portal: raisedByClient (so always
+   * visible to them), the client is never made a watcher (watchers get every
+   * comment and move), and the checker — or the project's owner — is told.
+   */
+  fromClient?: boolean;
 }): Promise<{ created: boolean; defect: Awaited<ReturnType<typeof getDefectDetail>> }> {
-  const { companyId, projectId, actor, body } = params;
+  const { companyId, projectId, actor, body, fromClient = false } = params;
 
   if (body.clientRequestId) {
     const [existing] = await db.select({ id: defects.id }).from(defects)
@@ -546,6 +558,8 @@ export async function createDefect(params: {
     responsible: who.responsible ?? null,
     responsibleUserId: refs.responsibleUserId ?? null,
     responsibleUserName: refs.responsibleUserName ?? null,
+    raisedByClient: fromClient,
+    clientVisible: resolveClientVisible(false, { raisedByClient: fromClient, responsible: who.responsible ?? null }, body.clientVisible),
     ownerUserId: refs.ownerUserId ?? null,
     ownerName: refs.ownerName ?? null,
     jobStage,
@@ -580,9 +594,14 @@ export async function createDefect(params: {
   if (!row) throw new DefectError(409, "Couldn't number the defect — please try again");
 
   await Promise.all([
-    addWatchers(row.id, [actor.id, row.ownerUserId, row.responsibleUserId]),
-    logEvent(companyId, row.id, "created", actor, { stage: "open", photos: photos.length }),
+    addWatchers(row.id, [fromClient ? null : actor.id, row.ownerUserId, row.responsibleUserId]),
+    logEvent(companyId, row.id, fromClient ? "client_reported" : "created", actor, { stage: "open", photos: photos.length }),
   ]);
+
+  if (fromClient) {
+    void notifyClientReport(companyId, projectId, row, actor);
+    return { created: true, defect: await getDefectDetail(row.id, companyId, null) };
+  }
 
   notifyNewPeople({
     companyId, projectId, defectId: row.id, number: row.number, title: row.title, actor,
@@ -600,6 +619,26 @@ export async function loadOwned(id: string, companyId: string): Promise<Defect> 
     .where(and(eq(defects.id, id), eq(projects.companyId, companyId))).limit(1);
   if (!row) throw new DefectError(404, "Defect not found");
   return row.d;
+}
+
+/** A client reported an issue: tell the checker, or the project's owner if none. */
+async function notifyClientReport(companyId: string, projectId: string, row: Defect, actor: Actor) {
+  try {
+    let to = row.ownerUserId;
+    if (!to) {
+      const [p] = await db.select({ ownerId: projects.ownerId }).from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId))).limit(1);
+      to = p?.ownerId ?? null;
+    }
+    if (!to) return;
+    await notifyDefectUsers({
+      userIds: [to], companyId, projectId, defectId: row.id, actorUserId: actor.id,
+      title: `${formatDefectRef(row.number)} reported by the client`,
+      message: `${actor.name} reported "${row.title}"${row.location ? ` at ${row.location}` : ""}`,
+    });
+  } catch (err) {
+    console.error("[defects] client report notify failed:", err);
+  }
 }
 
 /** Tell a newly named checker / fixer, unless they did it themselves. */
@@ -675,6 +714,20 @@ export async function updateDefect(params: {
     ...(body.attachments !== undefined ? { attachments: body.attachments } : {}),
     ...refs,
   };
+  const nextVisible = resolveClientVisible(
+    before.clientVisible,
+    {
+      raisedByClient: before.raisedByClient,
+      responsible: who.responsible !== undefined ? who.responsible : effectiveResponsible(before),
+    },
+    body.clientVisible,
+  );
+  if (nextVisible !== before.clientVisible) patch.clientVisible = nextVisible;
+  if (body.clientVisible === false && nextVisible) {
+    throw new DefectError(400, before.raisedByClient
+      ? "The client reported this defect, so they can always see it"
+      : "The client is fixing this defect, so they can always see it");
+  }
   // A free-text location edit unlinks the picked location.
   if (body.location !== undefined && body.locationId === undefined && body.location !== before.location) {
     patch.locationId = null;
@@ -692,6 +745,9 @@ export async function updateDefect(params: {
   const jobs: Promise<unknown>[] = [];
   if (Object.keys(fields).length || photosChanged) {
     jobs.push(logEvent(companyId, id, "updated", actor, { fields, ...(photosChanged ? { photos: true } : {}) }));
+  }
+  if (patch.clientVisible !== undefined) {
+    jobs.push(logEvent(companyId, id, "client_visibility", actor, { visible: patch.clientVisible }));
   }
   const newOwner = refs.ownerUserId && refs.ownerUserId !== before.ownerUserId ? refs.ownerUserId : null;
   const newFixer = refs.responsibleUserId && refs.responsibleUserId !== before.responsibleUserId ? refs.responsibleUserId : null;
@@ -750,6 +806,10 @@ export async function transitionDefect(params: {
     photos.length ? logEvent(companyId, id, "photo", actor, { photos, count: photos.length }) : Promise.resolve(),
   ]);
 
+  void import("./defectClient")
+    .then(({ notifyClientOfStage }) => notifyClientOfStage({ companyId, defect: before, to, actorUserId: actor.id }))
+    .catch((err) => console.error("[defects] client stage notify failed:", err));
+
   const recipients = defectNotifyRecipients({
     actorUserId: actor.id, ownerUserId: before.ownerUserId, watcherIds: await watcherIds(id),
   });
@@ -761,6 +821,53 @@ export async function transitionDefect(params: {
     });
   }
   return getDefectDetail(id, companyId, actor.id);
+}
+
+// ── client visibility, many at once ─────────────────────────────────────────
+
+export const bulkClientVisibilitySchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(500),
+  visible: z.boolean(),
+});
+
+/**
+ * Show / hide several defects in the client portal. Defects the client
+ * reported or is fixing can't be hidden — they're counted as `locked` and left
+ * on. Ids from another project or company are ignored (`missing`).
+ */
+export async function setClientVisibilityBulk(params: {
+  companyId: string;
+  projectId: string;
+  actor: Actor;
+  body: z.infer<typeof bulkClientVisibilitySchema>;
+}): Promise<{ changed: number; unchanged: number; locked: number; missing: number }> {
+  const { companyId, projectId, actor, body } = params;
+  const ids = Array.from(new Set(body.ids));
+  const rows = await db.select({
+    id: defects.id,
+    clientVisible: defects.clientVisible,
+    raisedByClient: defects.raisedByClient,
+    responsible: defects.responsible,
+    assignedContactId: defects.assignedContactId,
+  }).from(defects)
+    .where(and(inArray(defects.id, ids), eq(defects.projectId, projectId), eq(defects.companyId, companyId)));
+
+  const toChange: string[] = [];
+  let locked = 0;
+  let unchanged = 0;
+  for (const r of rows) {
+    const next = resolveClientVisible(r.clientVisible, r, body.visible);
+    if (!body.visible && next) locked++;
+    else if (next === r.clientVisible) unchanged++;
+    else toChange.push(r.id);
+  }
+  if (toChange.length) {
+    await db.update(defects)
+      .set({ clientVisible: body.visible, updatedAt: new Date() })
+      .where(and(inArray(defects.id, toChange), eq(defects.companyId, companyId)));
+    await Promise.all(toChange.map((id) => logEvent(companyId, id, "client_visibility", actor, { visible: body.visible, bulk: true })));
+  }
+  return { changed: toChange.length, unchanged, locked, missing: ids.length - rows.length };
 }
 
 // ── comments / photos / watch ───────────────────────────────────────────────

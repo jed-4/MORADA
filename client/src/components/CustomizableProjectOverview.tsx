@@ -51,7 +51,7 @@ const Minutes = lazy(() => import("@/pages/Minutes"));
 const ClientSchedule = lazy(() => import("@/pages/client/ClientSchedule"));
 const ClientAllowances = lazy(() => import("@/pages/client/ClientAllowances"));
 const ClientSiteDiary = lazy(() => import("@/pages/client/ClientSiteDiary"));
-const ClientHandover = lazy(() => import("@/pages/client/ClientHandover"));
+const ClientDefectsTab = lazy(() => import("@/pages/client/ClientDefectsTab"));
 const ClientSelections = lazy(() => import("@/pages/client/ClientSelections"));
 const ClientSelectionDetail = lazy(() => import("@/pages/client/ClientSelectionDetail"));
 const ClientVariations = lazy(() => import("@/pages/client/ClientVariations"));
@@ -1061,8 +1061,8 @@ export default function CustomizableProjectOverview() {
       case "allowances":
         return isClient ? <ClientAllowances /> : <Allowances />;
       case "defects":
-        // Clients get the read-only handover list (Defects v2 stage 3).
-        return isClient ? <ClientHandover /> : <Defects embedded />;
+        // Clients: defects shown to them + the handover list (when shared).
+        return isClient ? <ClientDefectsTab /> : <Defects embedded />;
       case "purchase-orders":
         return <PurchaseOrders embedded />;
       case "variations": {

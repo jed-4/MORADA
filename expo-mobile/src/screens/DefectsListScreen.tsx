@@ -49,6 +49,7 @@ import {
   loadDefectRefs,
   photosByKind,
   readDefectRefs,
+  clientVisibilityForced,
   type Defect,
   type DefectFilters,
   type DefectGroupBy,
@@ -430,6 +431,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     const thumb = photosByKind(item.attachments).before[0] ?? photosByKind(item.attachments).after[0];
     const due = dateStrOf(item.dueDate ?? null);
     const overdue = !!item.overdue && item.stage !== 'closed';
+    const clientSees = clientVisibilityForced(item) || !!item.clientVisible;
     return (
       <Pressable
         onPress={() => {
@@ -442,7 +444,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
           selected && { borderWidth: 2 },
         ]}
         accessibilityRole="button"
-        accessibilityLabel={`${defectRef(item)} ${item.title}`}
+        accessibilityLabel={`${defectRef(item)} ${item.title}${clientSees ? ", visible to client" : ""}`}
       >
         <View style={[styles.thumb, { backgroundColor: theme.subtle }]}>
           {thumb ? (
@@ -469,6 +471,9 @@ export default function DefectsListScreen({ navigation, route }: Props) {
                 {overdue ? 'Overdue · ' : 'Due '}
                 {fromLocalDateStr(due).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}
               </Text>
+            ) : null}
+            {clientSees ? (
+              <Ionicons name="eye-outline" size={14} color={theme.textMuted} style={styles.rowEye} />
             ) : null}
           </View>
         </View>
@@ -740,6 +745,7 @@ const styles = StyleSheet.create({
   rowMeta: { fontSize: fontSize.xs },
   rowFoot: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   rowDue: { fontSize: fontSize.table, fontWeight: fontWeight.medium },
+  rowEye: { marginLeft: 'auto' },
   more: { marginVertical: 16 },
   empty: { alignItems: 'center', paddingTop: 60, gap: 8, paddingHorizontal: 40 },
   emptyTitle: { fontSize: fontSize.base, fontWeight: fontWeight.semibold },

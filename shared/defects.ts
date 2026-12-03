@@ -42,6 +42,8 @@ export const DEFECT_EVENT_TYPES = [
   // backcharge recorded/cleared (no amount in the event — events are visible
   // to everyone who can see the defect), client signed the handover list.
   "sent_to_trade", "trade_viewed", "link_revoked", "backcharge", "handover_signed",
+  // PR 3: shown to / hidden from the client; client reported it; client marked it done.
+  "client_visibility", "client_reported", "client_marked_done",
 ] as const;
 export type DefectEventType = (typeof DEFECT_EVENT_TYPES)[number];
 
@@ -135,6 +137,64 @@ export function responsibleLabel(d: {
   if (r === "team") return d.responsibleUserName ? `Our team · ${d.responsibleUserName}` : "Our team";
   if (r === "client") return "Client";
   return null;
+}
+
+// ── Client portal (PR 3) ────────────────────────────────────────────────────
+
+/**
+ * The client must be able to see a defect they reported, or one they're
+ * fixing — the "Visible to client" switch can't hide those.
+ */
+export function isClientVisibilityForced(d: {
+  raisedByClient?: boolean | null;
+  responsible?: string | null;
+  assignedContactId?: string | null;
+}): boolean {
+  return !!d.raisedByClient || effectiveResponsible(d) === "client";
+}
+
+/**
+ * clientVisible after an edit. `requested` is what the PATCH asked for
+ * (undefined = not asked); `after` is the defect as it will be.
+ * Forced → true. Otherwise the request, else what it was.
+ */
+export function resolveClientVisible(
+  current: boolean,
+  after: { raisedByClient?: boolean | null; responsible?: string | null; assignedContactId?: string | null },
+  requested?: boolean,
+): boolean {
+  if (isClientVisibilityForced(after)) return true;
+  return requested ?? current;
+}
+
+/** The four plain stages a client sees. */
+export const CLIENT_DEFECT_STAGES = ["logged", "being_fixed", "fixed", "closed"] as const;
+export type ClientDefectStage = (typeof CLIENT_DEFECT_STAGES)[number];
+export const CLIENT_DEFECT_STAGE_LABELS: Record<ClientDefectStage, string> = {
+  logged: "Logged",
+  being_fixed: "Being fixed",
+  fixed: "Fixed – being checked",
+  closed: "Closed",
+};
+
+/** Never tells the client a trade rejected it — that's still just "Logged". */
+export function clientDefectStage(stage: string): ClientDefectStage {
+  switch (stage) {
+    case "sent":
+    case "accepted":
+      return "being_fixed";
+    case "fixed":
+      return "fixed";
+    case "closed":
+      return "closed";
+    default:
+      return "logged";
+  }
+}
+
+/** The client can mark it done when it's theirs to fix and not done yet. */
+export function clientCanMarkDone(d: { stage: string; responsible?: string | null; assignedContactId?: string | null }): boolean {
+  return effectiveResponsible(d) === "client" && ["open", "sent", "accepted", "rejected"].includes(d.stage);
 }
 
 /** Allowed next stages from each stage. Anything else is a 400. */
@@ -400,6 +460,10 @@ export interface DefectView {
   responsible: DefectResponsible | null;
   responsibleUserId: string | null;
   responsibleUserName: string | null;
+  /** Shown in the client portal (forced on — see isClientVisibilityForced). */
+  clientVisible: boolean;
+  /** Reported by a client from the portal. */
+  raisedByClient: boolean;
   /** Shown as "Checked by": the team member who checks and closes it. */
   ownerUserId: string | null;
   ownerName: string | null;
