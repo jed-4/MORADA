@@ -13,8 +13,13 @@
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { allowIdentitySwitch, identityGuardedSetParams, identityGuardedSetSql } from "../sessionIdentityGuard";
 import {
   createImpersonationReadOnlyGuard,
+  createImpersonationExpiry,
+  isImpersonationExpired,
+  isPageLoad,
+  VIEW_AS_CLIENT_MAX_MS,
   decideImpersonationStart,
   impersonationAllows,
   impersonationSummary,
@@ -147,6 +152,154 @@ async function main() {
     assert.strictEqual(s.clientName, "Casey Client");
     assert.strictEqual(s.returnTo, "/contacts?id=contact-1");
     assert.strictEqual(impersonationSummary(fakeReq("GET", "/", false)), null);
+  });
+
+  console.log("\n30-minute timeout");
+
+  const MIN = 60_000;
+  const startedAgo = (ms: number) => ({ ...STATE, startedAt: new Date(Date.now() - ms).toISOString() });
+
+  await check("a view expires 30 minutes after it started, not before", () => {
+    assert.strictEqual(VIEW_AS_CLIENT_MAX_MS, 30 * MIN);
+    assert.strictEqual(isImpersonationExpired(startedAgo(29 * MIN)), false);
+    assert.strictEqual(isImpersonationExpired(startedAgo(30 * MIN + 1000)), true);
+    assert.strictEqual(isImpersonationExpired(startedAgo(5 * 60 * MIN)), true);
+  });
+
+  await check("an unreadable start time counts as expired, never as forever", () => {
+    assert.strictEqual(isImpersonationExpired({ startedAt: "not a date" }), true);
+    assert.strictEqual(isImpersonationExpired({ startedAt: "" }), true);
+  });
+
+  await check("the banner is told the time left by the server's clock", () => {
+    const req = { session: { impersonation: startedAgo(10 * MIN) } } as any;
+    const s = impersonationSummary(req)!;
+    assert.ok(s.remainingMs > 19 * MIN && s.remainingMs <= 20 * MIN, String(s.remainingMs));
+    assert.strictEqual(Date.parse(s.expiresAt), Date.parse(req.session.impersonation.startedAt) + 30 * MIN);
+    const late = impersonationSummary({ session: { impersonation: startedAgo(40 * MIN) } } as any)!;
+    assert.strictEqual(late.remainingMs, 0);
+  });
+
+  const PAGE = { "sec-fetch-dest": "document", accept: "text/html,application/xhtml+xml" };
+  const SCRIPT = { "sec-fetch-dest": "script", accept: "*/*" };
+  const XHR = { "sec-fetch-dest": "empty", accept: "application/json" };
+
+  async function runExpiry(
+    method: string,
+    url: string,
+    state: ImpersonationState,
+    opts: { endFails?: boolean; headers?: Record<string, string> } = {},
+  ) {
+    const ended: string[] = [];
+    const expiry = createImpersonationExpiry(async (req, s) => {
+      if (opts.endFails) throw new Error("db down");
+      ended.push(s.clientUserId);
+      delete (req.session as any).impersonation; // what the real one does first
+    });
+    const headers = opts.headers ?? (url.startsWith("/api/") ? XHR : PAGE);
+    const req: any = { method, originalUrl: url, url, headers, session: { userId: "client-1", impersonation: state } };
+    const res = fakeRes();
+    let nextCalled = false;
+    await expiry(req, res, () => { nextCalled = true; });
+    return { ended, res, nextCalled, req };
+  }
+
+  await check("after 30 minutes an API call is refused (409) and does not switch the session", async () => {
+    for (const [m, u] of [["GET", "/api/projects"], ["GET", "/api/variations/v-1/client-view"], ["POST", "/api/channels/c/read"]]) {
+      const { ended, res, nextCalled, req } = await runExpiry(m, u, startedAgo(31 * MIN));
+      assert.strictEqual(nextCalled, false, `${m} ${u} must not run`);
+      assert.strictEqual(res.statusCode, 409);
+      assert.strictEqual(res.body?.error, "view_as_client_ended");
+      // Switching here would hand the NEXT call from the same client-built
+      // page (polling, another tab) staff-shaped data under the banner.
+      assert.deepStrictEqual(ended, [], `${m} ${u} must not end it`);
+      assert.ok(req.session.impersonation, "session still impersonating, so later calls are refused too");
+    }
+  });
+
+  await check("a client-built page keeps getting refusals, never staff data, until it reloads", async () => {
+    const state = startedAgo(31 * MIN);
+    const ended: string[] = [];
+    const expiry = createImpersonationExpiry(async (req, s) => {
+      ended.push(s.clientUserId);
+      delete (req.session as any).impersonation;
+    });
+    const session: any = { userId: "client-1", impersonation: state };
+    const call = async (url: string, headers: Record<string, string> = XHR) => {
+      const res = fakeRes();
+      let ran = false;
+      await expiry({ method: "GET", originalUrl: url, url, headers, session } as any, res, () => { ran = true; });
+      return { ran, status: res.statusCode };
+    };
+    // The page's own polling, several times over, with the scripts, images
+    // and files it pulls in between. (Found live: in dev every Vite module
+    // passes through here, and counting one as a page load switched the
+    // session under the open client page.)
+    for (const [u, h] of [
+      ["/api/notifications", XHR],
+      ["/src/pages/Variations.tsx", SCRIPT],
+      ["/api/projects", XHR],
+      ["/@vite/client", SCRIPT],
+      ["/uploads/photo.jpg", { "sec-fetch-dest": "image", accept: "image/*" }],
+      ["/api/channels/unread/counts", XHR],
+      ["/api/projects", XHR],
+    ] as Array<[string, Record<string, string>]>) {
+      const r = await call(u, h);
+      if (u.startsWith("/api/")) assert.deepStrictEqual(r, { ran: false, status: 409 }, u);
+      else assert.ok(r.ran, `${u} passes through as the client`);
+    }
+    assert.deepStrictEqual(ended, [], "nothing but a page load may end it");
+    // The reload: the page request ends it, and from then on it's staff.
+    assert.deepStrictEqual(await call("/contacts", PAGE), { ran: true, status: 200 });
+    assert.deepStrictEqual(ended, ["client-1"]);
+    assert.deepStrictEqual(await call("/api/projects"), { ran: true, status: 200 });
+  });
+
+  await check("isPageLoad: only a top-level GET navigation", () => {
+    assert.strictEqual(isPageLoad({ method: "GET", headers: PAGE } as any), true);
+    assert.strictEqual(isPageLoad({ method: "GET", headers: SCRIPT } as any), false);
+    assert.strictEqual(isPageLoad({ method: "GET", headers: XHR } as any), false);
+    assert.strictEqual(isPageLoad({ method: "GET", headers: { "sec-fetch-dest": "iframe", accept: "text/html" } } as any), false);
+    assert.strictEqual(isPageLoad({ method: "POST", headers: PAGE } as any), false);
+    // No Sec-Fetch-* (older browsers): fall back to Accept.
+    assert.strictEqual(isPageLoad({ method: "GET", headers: { accept: "text/html" } } as any), true);
+    assert.strictEqual(isPageLoad({ method: "GET", headers: { accept: "*/*" } } as any), false);
+  });
+
+  await check("after expiry, a page load and /api/auth/user carry on (as staff)", async () => {
+    for (const u of ["/contacts", "/api/auth/user"]) {
+      const { ended, nextCalled } = await runExpiry("GET", u, startedAgo(31 * MIN));
+      assert.deepStrictEqual(ended, ["client-1"], u);
+      assert.ok(nextCalled, u);
+    }
+  });
+
+  await check("exit and logout are left to end it themselves", async () => {
+    for (const [m, u] of [["POST", "/api/impersonation/exit"], ["POST", "/api/auth/logout"], ["GET", "/api/logout"]]) {
+      const { ended, nextCalled } = await runExpiry(m, u, startedAgo(31 * MIN));
+      assert.deepStrictEqual(ended, [], u);
+      assert.ok(nextCalled, u);
+    }
+  });
+
+  await check("inside 30 minutes nothing happens", async () => {
+    const { ended, nextCalled } = await runExpiry("GET", "/api/projects", startedAgo(29 * MIN));
+    assert.deepStrictEqual(ended, []);
+    assert.ok(nextCalled);
+  });
+
+  await check("if ending it fails, the request is refused, not run as the client", async () => {
+    const { res, nextCalled } = await runExpiry("GET", "/api/auth/user", startedAgo(31 * MIN), { endFails: true });
+    assert.strictEqual(nextCalled, false);
+    assert.strictEqual(res.statusCode, 500);
+  });
+
+  await check("the timeout runs ahead of the read-only guard, straight after the session", () => {
+    const authSrc = read("../auth.ts");
+    const session = authSrc.indexOf("app.use(sessionMiddleware);");
+    const expiry = authSrc.indexOf("app.use(impersonationExpiry);");
+    const guard = authSrc.indexOf("app.use(impersonationReadOnlyGuard);");
+    assert.ok(session > 0 && expiry > session && guard > expiry);
   });
 
   console.log("\nWho can start it");
@@ -299,6 +452,35 @@ async function main() {
   await check("the socket handshake refuses an impersonating session", () => {
     const handshake = sockets.slice(sockets.indexOf("io.use("), sockets.indexOf("storage.getUser(session.userId)"));
     assert.match(handshake, /if \(session\.impersonation\) \{\s*return next\(new Error/);
+  });
+
+  await check("a late save carrying the old identity is dropped", () => {
+    // resave: true means an in-flight request writes its stale copy back;
+    // found live, where it silently undid "View as client" mid-start.
+    const sql = identityGuardedSetSql('"sessions"');
+    assert.match(sql, /ON CONFLICT \(sid\) DO UPDATE SET sess = \$1, expire = to_timestamp\(\$2\) WHERE \$4::boolean OR coalesce\("sessions"\.sess::jsonb ->> 'identityEpoch', ''\) = \$5::text$/);
+    // The switch's own save is let through once; a stale save is not.
+    allowIdentitySwitch("sid-1", "e2");
+    assert.strictEqual(identityGuardedSetParams("sid-1", { identityEpoch: "e2" })[3], true);
+    assert.strictEqual(identityGuardedSetParams("sid-1", { identityEpoch: "e2" })[3], false, "only once");
+    const stale = identityGuardedSetParams("sid-1", { userId: "staff" });
+    assert.deepStrictEqual([stale[3], stale[4]], [false, ""]);
+    assert.strictEqual(
+      identityGuardedSetParams("s", { cookie: { expires: "2026-12-10T00:00:00.000Z" } })[1],
+      Date.parse("2026-12-10T00:00:00.000Z") / 1000,
+    );
+  });
+
+  await check("identity only changes through switchSessionIdentity, and the store is guarded", () => {
+    const imp = read("../impersonation.ts");
+    assert.match(imp, /session\.identityEpoch = newIdentityEpoch\(\);\s*allowIdentitySwitch\(req\.sessionID, session\.identityEpoch\);\s*await saveSession\(req\);/);
+    assert.match(read("../auth.ts"), /tableName: 'sessions',\s*\}\);[\s\S]{0,200}guardSessionIdentity\(sessionStore\);/);
+    const swaps = imp.match(/switchSessionIdentity\(req, \(session\) => \{/g) ?? [];
+    assert.strictEqual(swaps.length, 2, "start and end both switch identity via a new id");
+    // The only direct userId write left is the deactivated-staff path, which destroys the session.
+    const direct = imp.match(/session\.userId = (?!staff\.id|target)/g) ?? [];
+    assert.strictEqual(direct.length, 1);
+    assert.match(imp, /session\.userId = undefined;[\s\S]{0,200}req\.session\.destroy/);
   });
 
   console.log(`\n${passed} passed\n`);

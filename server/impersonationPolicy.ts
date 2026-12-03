@@ -26,8 +26,24 @@ export type ImpersonationSummary = {
   clientName: string;
   contactId: string | null;
   startedAt: string;
+  expiresAt: string;
+  /** From the server's clock, so a skewed laptop clock can't stretch it. */
+  remainingMs: number;
   returnTo: string;
 };
+
+/** A client view ends on its own after this long, whatever the tab does. */
+export const VIEW_AS_CLIENT_MAX_MS = 30 * 60 * 1000;
+
+export function impersonationExpiresAt(state: Pick<ImpersonationState, "startedAt">): number {
+  const started = Date.parse(state.startedAt);
+  // An unreadable start time counts as long expired, never as "forever".
+  return Number.isFinite(started) ? started + VIEW_AS_CLIENT_MAX_MS : 0;
+}
+
+export function isImpersonationExpired(state: Pick<ImpersonationState, "startedAt">, now = Date.now()): boolean {
+  return now >= impersonationExpiresAt(state);
+}
 
 export function getImpersonation(req: Request): ImpersonationState | null {
   const state = (req.session as any)?.impersonation as ImpersonationState | undefined;
@@ -51,13 +67,79 @@ export function returnPathFor(state: Pick<ImpersonationState, "contactId">): str
 export function impersonationSummary(req: Request): ImpersonationSummary | null {
   const state = getImpersonation(req);
   if (!state) return null;
+  const expiresAt = impersonationExpiresAt(state);
   return {
     staffName: state.staffName,
     clientName: state.clientName,
     contactId: state.contactId,
     startedAt: state.startedAt,
+    expiresAt: new Date(expiresAt).toISOString(),
+    remainingMs: Math.max(0, expiresAt - Date.now()),
     returnTo: returnPathFor(state),
   };
+}
+
+/**
+ * Ends a client view that has run past VIEW_AS_CLIENT_MAX_MS, on the next
+ * request — so it holds when the tab was closed or the laptop slept, not
+ * just when the banner's own timer fires. Mounted in setupAuth just ahead of
+ * the read-only guard. `end` restores the staff session and writes the audit
+ * row (server/impersonation.ts).
+ *
+ * Once past the deadline:
+ *  - an API call is answered 409 view_as_client_ended and NOT run, and the
+ *    session is left as it is. The page it came from was built as the
+ *    client; if the first late call swapped the session back, every later
+ *    call from that same page (its polling, other open tabs) would get
+ *    staff-shaped data under a "this is what the client sees" banner. So
+ *    such a page only ever gets refusals, and reloads on them.
+ *  - a page load or /api/auth/user is what ends it: the staff session is
+ *    put back, the audit row written, and the request carries on as staff —
+ *    which is what a reload needs, and what a staff member coming back to a
+ *    closed tab next morning gets.
+ *  - exit and logout end it themselves.
+ */
+export function createImpersonationExpiry(
+  end: (req: Request, state: ImpersonationState) => Promise<void>,
+) {
+  return async function impersonationExpiry(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const state = getImpersonation(req);
+    if (!state || !isImpersonationExpired(state)) return next();
+    const path = (req.originalUrl || req.url || "").split("?")[0];
+    // Exit and logout end it themselves, with their own audit reason.
+    if (path === IMPERSONATION_EXIT_PATH || LOGOUT_PATHS.has(path)) return next();
+    if (path.startsWith("/api/") && path !== "/api/auth/user") {
+      res.status(409).json({
+        error: "view_as_client_ended",
+        message: "The client view ended after 30 minutes. Reload to carry on.",
+      });
+      return;
+    }
+    // Only a real page load (or /api/auth/user) ends it. Scripts, styles,
+    // images and files the client page pulls in the background are not a
+    // page load — in development every Vite module comes through here — and
+    // ending on one would switch the session under the still-open client
+    // page. They pass through unchanged (as the client).
+    if (path !== "/api/auth/user" && !isPageLoad(req)) return next();
+    try {
+      await end(req, state);
+    } catch (error) {
+      console.error("[impersonation] failed to end an expired client view:", error);
+      res.status(500).json({ error: "The client view timed out. Log out to end it." });
+      return;
+    }
+    next();
+  };
+}
+
+/** A top-level page navigation, as the browser itself labels it. */
+export function isPageLoad(req: Pick<Request, "method" | "headers">): boolean {
+  if (req.method.toUpperCase() !== "GET") return false;
+  const dest = req.headers["sec-fetch-dest"];
+  if (typeof dest === "string" && dest) return dest === "document";
+  // Browsers without Sec-Fetch-*: fall back to what the request accepts.
+  const accept = req.headers["accept"];
+  return typeof accept === "string" && accept.includes("text/html");
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

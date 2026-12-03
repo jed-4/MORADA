@@ -30,10 +30,12 @@ import type { Express, NextFunction, Request, Response } from "express";
 import { db } from "./db";
 import { activities } from "@shared/schema";
 import { storage } from "./storage";
+import { allowIdentitySwitch, newIdentityEpoch } from "./sessionIdentityGuard";
 import {
   IMPERSONATION_EXIT_PATH,
   IMPERSONATION_START_PATH,
   createImpersonationReadOnlyGuard,
+  createImpersonationExpiry,
   decideImpersonationStart,
   getImpersonation,
   isImpersonating,
@@ -92,6 +94,67 @@ function saveSession(req: Request): Promise<void> {
 }
 
 /**
+ * Change who the session is. A new identityEpoch makes the store drop the
+ * late saves of requests that loaded the session before this (see
+ * sessionIdentityGuard.ts) — without it they write the old identity back.
+ */
+async function switchSessionIdentity(req: Request, apply: (session: any) => void): Promise<void> {
+  const session = req.session as any;
+  apply(session);
+  session.identityEpoch = newIdentityEpoch();
+  allowIdentitySwitch(req.sessionID, session.identityEpoch);
+  await saveSession(req);
+}
+
+/**
+ * Put the staff member's own identity back on the session. Shared by Exit
+ * and the 30-minute timeout. Returns false when the staff account has since
+ * been deactivated — the session is then destroyed, not handed back.
+ */
+async function endImpersonation(
+  req: Request,
+  state: ImpersonationState,
+  reason: "exit" | "timeout",
+): Promise<boolean> {
+  const staff = await storage.getUser(state.staffUserId);
+  if (!staff || !staff.isActive) {
+    const session = req.session as any;
+    delete session.impersonation;
+    session.userId = undefined;
+    await recordImpersonationEvent("ended", state, { reason: "staff_inactive" });
+    req.session.destroy(() => {});
+    return false;
+  }
+  await switchSessionIdentity(req, (session) => {
+    delete session.impersonation;
+    session.userId = staff.id;
+    session.companyId = staff.companyId;
+    session.roleId = staff.roleId;
+  });
+  // Several requests can arrive together after the deadline (a reload pulls
+  // in /api/auth/user alongside the page): one audit row per view.
+  if (claimEndRecord(state)) await recordImpersonationEvent("ended", state, { reason });
+  return true;
+}
+
+const endedViews = new Map<string, number>();
+function claimEndRecord(state: ImpersonationState): boolean {
+  const key = `${state.staffUserId}:${state.clientUserId}:${state.startedAt}`;
+  const now = Date.now();
+  endedViews.forEach((at, k) => {
+    if (now - at > 10 * 60_000) endedViews.delete(k);
+  });
+  if (endedViews.has(key)) return false;
+  endedViews.set(key, now);
+  return true;
+}
+
+/** Ends a client view that has run its 30 minutes, on the next request. */
+export const impersonationExpiry = createImpersonationExpiry(async (req, state) => {
+  await endImpersonation(req, state, "timeout");
+});
+
+/**
  * Exit is registered BEFORE the global /api auth middleware and
  * clientAccessGate: while impersonating, the session is a client session, and
  * the gate (correctly) refuses a client anything off its allow-list.
@@ -101,19 +164,10 @@ export function registerImpersonationExit(app: Express): void {
     const state = getImpersonation(req);
     if (!state) return res.json({ ok: true, returnTo: "/" });
     try {
-      const staff = await storage.getUser(state.staffUserId);
-      const session = req.session as any;
-      delete session.impersonation;
-      if (!staff || !staff.isActive) {
-        await recordImpersonationEvent("ended", state, { reason: "staff_inactive" });
-        req.session.destroy(() => {});
-        return res.status(401).json({ error: "Your account is no longer active." });
-      }
-      session.userId = staff.id;
-      session.companyId = staff.companyId;
-      session.roleId = staff.roleId;
-      await saveSession(req);
-      await recordImpersonationEvent("ended", state);
+      // Past 30 minutes this still ends it as a plain exit: the person was
+      // here and pressed the button.
+      const ok = await endImpersonation(req, state, "exit");
+      if (!ok) return res.status(401).json({ error: "Your account is no longer active." });
       res.json({ ok: true, returnTo: returnPathFor(state) });
     } catch (error) {
       console.error("[impersonation] exit failed:", error);
@@ -168,12 +222,12 @@ export function registerImpersonationStart(
         userAgent: req.headers["user-agent"] ?? null,
       });
 
-      const session = req.session as any;
-      session.impersonation = state;
-      session.userId = target!.id;
-      session.companyId = target!.companyId;
-      session.roleId = target!.roleId;
-      await saveSession(req);
+      await switchSessionIdentity(req, (session) => {
+        session.impersonation = state;
+        session.userId = target!.id;
+        session.companyId = target!.companyId;
+        session.roleId = target!.roleId;
+      });
 
       res.json({ ok: true, clientName: state.clientName });
     } catch (error) {

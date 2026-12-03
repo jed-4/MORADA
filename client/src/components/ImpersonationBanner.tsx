@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Eye, Loader2, LogOut } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest } from "@/lib/queryClient";
@@ -9,6 +9,9 @@ export type ImpersonationInfo = {
   clientName: string;
   contactId: string | null;
   startedAt: string;
+  expiresAt: string;
+  /** Time left by the server's clock when /api/auth/user answered. */
+  remainingMs: number;
   returnTo: string;
 };
 
@@ -83,6 +86,52 @@ function useTitlePrefix(active: boolean) {
 }
 
 /**
+ * The view ends on its own after 30 minutes. The SERVER enforces that (on
+ * the next request after the deadline it puts the staff session back); this
+ * only shows the time left and takes the page back to the contact when it
+ * runs out — on its timer, or straight away when a sleeping tab wakes up.
+ * Returns whole minutes left, or null when not viewing as a client.
+ */
+function useTimeout(info: ImpersonationInfo | null): number | null {
+  // The deadline by THIS browser's clock, worked out from the server's
+  // remaining time, so a wrong laptop clock doesn't move it. Two seconds
+  // late on purpose: arriving a hair early would find the server still in
+  // client mode and bounce back here.
+  const deadline = useMemo(
+    () => (info ? Date.now() + Math.max(0, info.remainingMs ?? 0) + 2_000 : null),
+    [info?.startedAt, info?.remainingMs],
+  );
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (deadline === null || !info) return;
+    const goBack = () => {
+      // Other tabs still drawn as the client must reload too, before they
+      // fetch anything once this reload has put the staff session back.
+      announceViewAsClientChange();
+      window.location.assign(info.returnTo || "/");
+    };
+    const checkNow = () => {
+      setNow(Date.now());
+      if (Date.now() >= deadline) goBack();
+    };
+    const timer = window.setTimeout(goBack, Math.max(0, deadline - Date.now()));
+    const tick = window.setInterval(checkNow, 15_000);
+    document.addEventListener("visibilitychange", checkNow);
+    window.addEventListener("focus", checkNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(tick);
+      document.removeEventListener("visibilitychange", checkNow);
+      window.removeEventListener("focus", checkNow);
+    };
+  }, [deadline, info?.returnTo]);
+
+  if (deadline === null) return null;
+  return Math.max(0, Math.ceil((deadline - now) / 60_000));
+}
+
+/**
  * The bar across the top of every page while a staff admin is viewing the
  * portal as a client. The server swapped the session to the client and
  * refuses every write; Exit is the way back to the staff view.
@@ -93,6 +142,7 @@ export function ImpersonationBanner() {
   const [exiting, setExiting] = useState(false);
   useReloadWhenAnotherTabSwitches();
   useTitlePrefix(!!info);
+  const minutesLeft = useTimeout(info);
   if (!info) return null;
 
   const exit = async () => {
@@ -129,6 +179,12 @@ export function ImpersonationBanner() {
           </p>
           <p className="text-sm leading-tight opacity-80">
             This is exactly what they see. Read-only: nothing you do here is saved.
+            {minutesLeft !== null && (
+              <span data-testid="text-view-as-client-time-left">
+                {" "}Ends automatically in{" "}
+                {minutesLeft <= 1 ? "under a minute" : `${minutesLeft} min`}.
+              </span>
+            )}
           </p>
         </div>
       </div>

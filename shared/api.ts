@@ -53,6 +53,26 @@ async function throwIfResNotOk(res: Response) {
     err.status = res.status;
     err.payload = payload;
     err.body = text;
+    // "View as client" ran out its 30 minutes (server/impersonationPolicy.ts).
+    // The server has already put the staff session back; this page was built
+    // as the client, so reload it rather than mix the two.
+    if (
+      res.status === 409 &&
+      payload?.error === "view_as_client_ended" &&
+      typeof window !== "undefined" &&
+      !(window as any).__viewAsClientReloading
+    ) {
+      (window as any).__viewAsClientReloading = true;
+      // Tell the other open tabs too (same channel as ImpersonationBanner).
+      try {
+        const ch = new BroadcastChannel("morada-view-as-client");
+        ch.postMessage({ from: "api-409" });
+        ch.close();
+      } catch {
+        /* older browsers: they reload on their own 409 or timer */
+      }
+      window.location.reload();
+    }
     throw err;
   }
 }
