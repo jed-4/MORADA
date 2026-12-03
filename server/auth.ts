@@ -8,6 +8,7 @@ import { OAuth2Client } from 'google-auth-library';
 import * as signature from 'cookie-signature';
 import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
+import { impersonationReadOnlyGuard } from './impersonation';
 
 const SALT_ROUNDS = 12;
 
@@ -77,6 +78,10 @@ export async function setupAuth(app: Express) {
   app.set('trust proxy', 1);
   app.use(mobileSessionMiddleware);
   app.use(sessionMiddleware);
+  // "View as client" is read-only: refuse every write while a staff admin is
+  // viewing as a client. Here, directly after the session, so it runs ahead
+  // of every route — the login routes below included.
+  app.use(impersonationReadOnlyGuard);
 
   const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
   const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;

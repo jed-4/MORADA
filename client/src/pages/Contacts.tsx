@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
@@ -96,6 +96,21 @@ export default function Contacts() {
   const { data: contacts = [], isLoading } = useQuery<Contact[]>({
     queryKey: ["/api/contacts"],
   });
+
+  // /contacts?id=<contactId> opens that contact — where "View as client" Exit
+  // lands. Once per id, then the param is dropped so closing the dialog sticks.
+  const [openedFromUrl, setOpenedFromUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("id");
+    if (!id || id === openedFromUrl || contacts.length === 0) return;
+    const match = contacts.find((c) => c.id === id);
+    setOpenedFromUrl(id);
+    if (match) {
+      setContactToEdit(match);
+      setIsEditDialogOpen(true);
+    }
+    window.history.replaceState(null, "", window.location.pathname);
+  }, [contacts, openedFromUrl]);
 
   const archiveMutation = useMutation({
     mutationFn: (contactId: string) =>
