@@ -13,6 +13,8 @@ export function usePersistedState<T>(key: string, initial: T) {
   const storageKey = `ui:${key}`;
   const [value, setValue] = useState<T>(initial);
   const loaded = useRef(false);
+  // State twin of `loaded`, for callers that must act after the saved value is in.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,7 +32,10 @@ export function usePersistedState<T>(key: string, initial: T) {
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) loaded.current = true;
+        if (!cancelled) {
+          loaded.current = true;
+          setReady(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -48,5 +53,5 @@ export function usePersistedState<T>(key: string, initial: T) {
     [storageKey],
   );
 
-  return [value, set] as const;
+  return [value, set, ready] as const;
 }
