@@ -19965,6 +19965,8 @@ export class DbStorage implements IStorage {
   }
 
   // Cumulative claim percent per line across the project's OTHER invoices.
+  // Cancelled invoices claim nothing — counting them blocked re-claiming a line
+  // after its invoice was cancelled. Drafts DO count: they hold their claim.
   // One round trip for both variations and allowances — Neon is ~400ms from AU,
   // so this is deliberately a single UNION rather than two selects.
   private async claimsElsewhereTx(
@@ -19977,12 +19979,14 @@ export class DbStorage implements IStorage {
       FROM invoice_variations iv
       JOIN client_invoices ci ON ci.id = iv.invoice_id
       WHERE ci.project_id = ${projectId} AND iv.invoice_id <> ${excludeInvoiceId}
+        AND ci.status <> 'cancelled'
       GROUP BY 1, 2
       UNION ALL
       SELECT 'allowance', ia.estimate_item_id, SUM(ia.claim_percent)::int
       FROM invoice_allowances ia
       JOIN client_invoices ci ON ci.id = ia.invoice_id
       WHERE ci.project_id = ${projectId} AND ia.invoice_id <> ${excludeInvoiceId}
+        AND ci.status <> 'cancelled'
       GROUP BY 1, 2
     `);
     const variations: Record<string, number> = {};
@@ -20365,7 +20369,10 @@ export class DbStorage implements IStorage {
         })
         .from(schema.invoiceVariations)
         .innerJoin(schema.clientInvoices, eq(schema.invoiceVariations.invoiceId, schema.clientInvoices.id))
-        .where(eq(schema.invoiceVariations.variationId, variationId));
+        .where(and(
+          eq(schema.invoiceVariations.variationId, variationId),
+          ne(schema.clientInvoices.status, "cancelled"),
+        ));
 
       const totalAmount = variation.totalAmount ?? 0;
       let paid = 0;
@@ -30038,6 +30045,7 @@ export class DbStorage implements IStorage {
         eq(schema.projects.companyId, companyId),
         not(eq(schema.clientInvoices.status, "paid")),
         not(eq(schema.clientInvoices.status, "draft")),
+        not(eq(schema.clientInvoices.status, "cancelled")),
         lt(schema.clientInvoices.dueDate, now),
       ))
       .limit(10);
