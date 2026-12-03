@@ -180,6 +180,7 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
   const money = (p: MoneyPair | null) => pickPairDollars(basis, p);
   const net = money(d.netPosition);
   const costs = money(d.costs);
+  const labour = money(d.labourCost);
 
   // Net Position colors + sign arrow
   const netSign = net === null ? "" : net >= 0 ? "↑ " : "↓ ";
@@ -240,13 +241,14 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
         barColor="bg-bp-teal"
         testId="cell-collected"
       />
+      {/* Was "WIP", which the server never calculated: always "—, Not configured". */}
       <MetricCell
-        label="WIP"
-        value={d.wip === null ? "—" : fmtCurrency(d.wip)}
-        subLabel={d.wip === null ? "Not configured" : "Unbilled work"}
-        valueColor={d.wip === null ? "text-bp-muted" : "text-bp-purple"}
-        barColor={d.wip === null ? "bg-bp-border" : "bg-bp-purple"}
-        testId="cell-wip"
+        label="Labour"
+        value={labour === null ? "—" : fmtCurrency(labour)}
+        subLabel={labour === null ? "Permission required" : "Approved timesheets"}
+        valueColor={labour === null ? "text-bp-muted" : "text-bp-purple"}
+        barColor={labour === null ? "bg-bp-border" : "bg-bp-purple"}
+        testId="cell-labour"
       />
       {/* Row 2 - Costs */}
       <MetricCell

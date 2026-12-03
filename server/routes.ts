@@ -4004,6 +4004,95 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Tasks API Routes (with optional date range filtering for calendar performance)
+  // The tasks a user may see: private tasks only for assignees/admins, and
+  // project tasks only on projects they can open (or are assigned to).
+  // Shared by GET /api/tasks and the dashboard's task summary.
+  async function visibleTasksFor<T>(user: any, input: T[]): Promise<T[]> {
+    if (!user?.id) return input;
+    const userId = String(user.id);
+    let tasks = input.filter((task: any) => canSeeTask(user, task));
+    if (isTaskAdmin(user)) return tasks;
+    const [userAccess, ownedProjects] = await Promise.all([
+      storage.getUserProjectAccess(userId),
+      storage.getProjects(userId),
+    ]);
+    const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
+    const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
+    return tasks.filter((task: any) => {
+      // Legacy format: filter by projectId field
+      if (task.projectId) {
+        return accessibleProjectIds.has(task.projectId) ||
+          ownedProjectIds.has(task.projectId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // New polymorphic format: filter by taskContextId when type is "project"
+      if (task.taskContextType === "project" && task.taskContextId) {
+        return accessibleProjectIds.has(task.taskContextId) ||
+          ownedProjectIds.has(task.taskContextId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // Business tasks or tasks with no project context — allow through
+      return true;
+    });
+  }
+
+  /**
+   * Dashboard task roll-up for one user, worked out on the server so the
+   * browser no longer downloads every task in the company. Unarchived tasks
+   * the user can see; "done"/"complete" count as finished.
+   */
+  async function openTaskSummaryFor(user: any) {
+    const companyId = user?.companyId as string;
+    const n = schema.notes;
+    const rows = await db
+      .select({
+        id: n.id,
+        title: n.title,
+        status: n.status,
+        priority: n.priority,
+        dueDate: n.dueDate,
+        projectId: n.projectId,
+        taskContextType: n.taskContextType,
+        taskContextId: n.taskContextId,
+        isPrivate: n.isPrivate,
+        assigneeId: n.assigneeId,
+        assigneeIds: n.assigneeIds,
+        ownerId: n.ownerId,
+      })
+      .from(n)
+      .where(and(eq(n.type, "task"), eq(n.companyId, companyId), isNull(n.archivedAt)));
+    const tasks = await visibleTasksFor(user, rows);
+    const now = Date.now();
+    const weekAhead = now + 7 * 24 * 60 * 60 * 1000;
+    const isDone = (s: string | null) => s === "done" || s === "complete";
+    const projectOf = (t: (typeof rows)[number]) =>
+      t.projectId || (t.taskContextType === "project" ? t.taskContextId : null);
+    const byProject = new Map<string, { total: number; done: number; overdue: number }>();
+    const overdue: typeof rows = [];
+    const dueSoonHigh: typeof rows = [];
+    for (const t of tasks) {
+      const pid = projectOf(t);
+      const due = t.dueDate ? new Date(t.dueDate).getTime() : null;
+      const late = !isDone(t.status) && due !== null && due < now;
+      if (pid) {
+        const c = byProject.get(pid) ?? { total: 0, done: 0, overdue: 0 };
+        c.total++;
+        if (isDone(t.status)) c.done++;
+        if (late) c.overdue++;
+        byProject.set(pid, c);
+      }
+      if (late) overdue.push(t);
+      else if (!isDone(t.status) && due !== null && due <= weekAhead && (t.priority === "high" || t.priority === "urgent")) dueSoonHigh.push(t);
+    }
+    const byDue = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+      new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime();
+    overdue.sort(byDue);
+    dueSoonHigh.sort(byDue);
+    return { byProject, overdue, dueSoonHigh, projectOf };
+  }
+
   app.get("/api/tasks", async (req, res) => {
     try {
       const user = req.user as any;
@@ -4024,40 +4113,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         user?.companyId as string | undefined
       );
       
-      // Filter private tasks: only show if user is assigned or is admin
-      if (user?.id) {
-        const userId = String(user.id);
-        const isAdmin = isTaskAdmin(user);
-        tasks = tasks.filter((task: any) => canSeeTask(user, task));
-
-        if (!isAdmin) {
-          const [userAccess, ownedProjects] = await Promise.all([
-            storage.getUserProjectAccess(userId),
-            storage.getProjects(userId),
-          ]);
-          const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-          const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
-          tasks = tasks.filter((task: any) => {
-            // Legacy format: filter by projectId field
-            if (task.projectId) {
-              return accessibleProjectIds.has(task.projectId) ||
-                ownedProjectIds.has(task.projectId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // New polymorphic format: filter by taskContextId when type is "project"
-            if (task.taskContextType === "project" && task.taskContextId) {
-              return accessibleProjectIds.has(task.taskContextId) ||
-                ownedProjectIds.has(task.taskContextId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // Business tasks or tasks with no project context — allow through
-            return true;
-          });
-        }
-      }
-      
+      tasks = await visibleTasksFor(user, tasks);
       res.json(tasks);
     } catch (error) {
       console.error("[GET /api/tasks] Error:", error);
@@ -16645,20 +16701,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const taskRows = await storage
-        .getTasks(undefined, undefined, undefined, undefined, undefined, companyId)
-        .catch(() => [] as any[]);
-      const count = taskRows.filter((t: any) => {
-        if (t.status === "done" || t.status === "complete") return false;
-        if (!t.dueDate) return false;
-        const due = new Date(t.dueDate).getTime();
-        // "Became overdue within the period": due date is in the window and
-        // already past. We use end (≈ now) as the reference.
-        return due >= start.getTime() && due <= end.getTime();
-      }).length;
-      res.json({ value: count });
+      // Open tasks past due RIGHT NOW, among those this user can see. Was
+      // "fell due inside the period", so "This month" hid every task that
+      // went overdue before the 1st and the count dropped to 0 each month.
+      const { overdue } = await openTaskSummaryFor(user);
+      res.json({ value: overdue.length });
     } catch (err) {
       console.error("[/api/kpis/overdue-tasks] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16862,7 +16909,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const start = new Date(d.getFullYear(), d.getMonth(), 1);
         const end = new Date(d.getFullYear(), d.getMonth() + 1, 1);
         buckets.push({
-          label: start.toLocaleDateString("en", { month: "short" }),
+          // 12M is 13 buckets, so the same month appears twice ("Dec … Dec");
+          // add the year there so the axis and tooltip can tell them apart.
+          label: start.toLocaleDateString("en", range === "12m" ? { month: "short", year: "2-digit" } : { month: "short" }),
           key: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`,
           start,
           end,
@@ -17213,6 +17262,68 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // What needs attention, for the Active Projects and Alerts widgets: task
+  // counts per job, overdue + high-priority-due-soon tasks, and bills waiting
+  // on the office. Replaces those widgets downloading every task and bill.
+  app.get("/api/business/attention", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const LIST_CAP = 10;
+
+      const projectRows = await db
+        .select({ id: schema.projects.id, name: schema.projects.name })
+        .from(schema.projects)
+        .where(eq(schema.projects.companyId, companyId));
+      const projectName = new Map(projectRows.map((p) => [p.id, p.name]));
+      const projectIds = projectRows.map((p) => p.id);
+
+      const [summary, canSeeBills] = await Promise.all([
+        openTaskSummaryFor(user),
+        userHasPermission(user, "financial.bills", "view"),
+      ]);
+
+      let billsAwaiting: number | null = null;
+      if (canSeeBills) {
+        const b = schema.bills;
+        const owned = projectIds.length > 0
+          ? or(inArray(b.projectId, projectIds), and(isNull(b.projectId), eq(b.companyId, companyId)))
+          : and(isNull(b.projectId), eq(b.companyId, companyId));
+        const [row] = await db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(b)
+          .where(and(inArray(b.status, ["needs_review", "awaiting_approval"]), owned));
+        billsAwaiting = row?.n ?? 0;
+      }
+
+      const toRow = (t: any) => {
+        const pid = summary.projectOf(t);
+        return {
+          id: t.id,
+          title: t.title,
+          dueDate: t.dueDate,
+          priority: t.priority,
+          projectId: pid,
+          projectName: pid ? projectName.get(pid) ?? null : null,
+        };
+      };
+
+      res.json({
+        projects: Array.from(summary.byProject, ([projectId, c]) => ({ projectId, ...c }))
+          .filter((p) => projectName.has(p.projectId)),
+        overdue: summary.overdue.slice(0, LIST_CAP).map(toRow),
+        overdueCount: summary.overdue.length,
+        dueSoon: summary.dueSoonHigh.slice(0, LIST_CAP).map(toRow),
+        dueSoonCount: summary.dueSoonHigh.length,
+        billsAwaiting,
+      });
+    } catch (err) {
+      console.error("[/api/business/attention] error:", err);
+      res.status(500).json({ error: "Failed to load" });
+    }
+  });
+
   app.get("/api/business/activity", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -17222,14 +17333,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const limit = Math.min(parseInt(String(req.query.limit || "10")) || 10, 50);
 
       const { projects: projectsTbl, activities: activitiesTbl, users: usersTbl } = await import("@shared/schema");
-      const [projectRows, activityRows, userRows] = await Promise.all([
-        db.select({ id: projectsTbl.id, name: projectsTbl.name }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(activitiesTbl),
-        db.select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email }).from(usersTbl),
+      const projectRows = await db
+        .select({ id: projectsTbl.id, name: projectsTbl.name })
+        .from(projectsTbl)
+        .where(eq(projectsTbl.companyId, companyId));
+      const projectIdList = projectRows.map((p) => p.id);
+      // Filtered, sorted and limited in SQL. It used to read EVERY tenant's
+      // activities and users and filter in JS, so it slowed as Morada grew.
+      const [activityRows, userRows] = await Promise.all([
+        db
+          .select()
+          .from(activitiesTbl)
+          .where(
+            projectIdList.length > 0
+              ? or(eq(activitiesTbl.companyId, companyId), inArray(activitiesTbl.projectId, projectIdList))
+              : eq(activitiesTbl.companyId, companyId),
+          )
+          .orderBy(desc(activitiesTbl.createdAt))
+          .limit(limit),
+        db
+          .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
+          .from(usersTbl)
+          .where(eq(usersTbl.companyId, companyId)),
       ]);
 
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      // Where a row opens. Only entities with a stable detail page; anything
+      // else opens its job, or nothing.
+      const hrefFor = (a: any): string | null => {
+        const id = a.entityId;
+        if (id) {
+          switch (a.activityType) {
+            case "variation": return a.projectId ? `/projects/${a.projectId}/variations/${id}` : `/variations/${id}`;
+            case "bill": return `/bills/${id}`;
+            case "proposal": return `/proposals/${id}`;
+            case "rfi": return `/rfis/${id}`;
+            case "estimate": return `/estimates/${id}`;
+            case "invoice": return `/client-invoices/${id}`;
+            case "purchase_order": return `/purchase-orders/${id}`;
+            case "selection": return `/selections/${id}`;
+          }
+        }
+        return a.projectId ? `/projects/${a.projectId}` : null;
+      };
 
       const initials = (name: string): string => {
         const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -17239,18 +17386,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const filtered = activityRows
-        .filter((a: any) =>
-          a.companyId === companyId ||
-          (a.projectId && projectsMap.has(a.projectId)),
-        )
-        .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-        .slice(0, limit)
         .map((a: any) => {
           const u = a.userId ? usersMap.get(a.userId) : null;
-          const actorName = a.userName
-            || (u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() || (u as any).email : null)
-            || "System";
+          const fullName = u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() : "";
+          // The person's current name first: older rows stored an email in
+          // userName, which then showed in place of a name.
+          const storedName = a.userName && !String(a.userName).includes("@") ? a.userName : null;
+          const actorName = fullName || storedName || a.userName || (u as any)?.email || "System";
           return {
+            href: hrefFor(a),
             id: a.id,
             type: a.activityType,
             description: a.description,

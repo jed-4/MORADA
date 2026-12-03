@@ -34,7 +34,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { WidgetProps } from "@/types/widgets";
-import { useFinancialPermission } from "@/hooks/use-permission";
+import { usePermission, useBudgetAccess } from "@/hooks/use-permission";
 import { cn } from "@/lib/utils";
 import {
   KPI_DEFINITIONS,
@@ -622,7 +622,12 @@ function KPICell({
 }
 
 export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, onCloseConfig }: WidgetProps) {
-  const hasFinancialAccess = useFinancialPermission();
+  // The same checks the KPI endpoints make. The tiles used to unlock on ANY
+  // financial key (useFinancialPermission), so a role with, say, Budget
+  // actuals but not Financial dashboard saw an unlocked tile that 403'd.
+  const canFinancialDashboard = usePermission("dashboard.financial", "view");
+  const budgetFull = useBudgetAccess() === "full";
+  const canSee = (key: KPIKey) => (key === "avg_margin" ? budgetFull : canFinancialDashboard);
   const { data: xeroStatus } = useXeroStatus();
   const xeroConnected = !!xeroStatus?.connected;
 
@@ -713,7 +718,7 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
           key={key}
           def={def}
           period={period}
-          hasFinancialAccess={hasFinancialAccess}
+          hasFinancialAccess={canSee(key)}
           xeroConnected={xeroConnected}
           cashConfig={cashConfig}
         />

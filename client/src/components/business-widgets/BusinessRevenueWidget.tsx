@@ -126,10 +126,13 @@ export default function BusinessRevenueWidget({ widget }: WidgetProps) {
 
   if (isLoading) return <WidgetSkeleton />;
   if (isError) return <WidgetError onRetry={() => refetch()} message="Couldn't load revenue trends." />;
-  if (!data?.data?.length) return <WidgetEmpty message="No invoice data yet for this period" />;
-
-  const totals = forBasis(data.totals || { invoiced: 0, collected: 0 }, basis);
-  const rows = data.data.map((r) => ({ month: r.month, ...forBasis(r, basis) }));
+  const totals = forBasis(data?.totals || { invoiced: 0, collected: 0 }, basis);
+  const rows = (data?.data ?? []).map((r) => ({ month: r.month, ...forBasis(r, basis) }));
+  // The server always sends every month bucket, zeros included, so test for
+  // money rather than rows — the old length check never showed this.
+  if (!rows.some((r) => r.invoiced !== 0 || r.collected !== 0)) {
+    return <WidgetEmpty message="No invoices or payments in this period" />;
+  }
 
   return (
     <div className="flex flex-col h-full" data-testid="widget-revenue-trends">

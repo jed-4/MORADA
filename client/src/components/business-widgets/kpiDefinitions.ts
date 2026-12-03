@@ -131,11 +131,13 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
   overdue_tasks: {
     key: "overdue_tasks",
     label: "Overdue Tasks",
-    description: "Tasks that became overdue within the selected period",
+    // Open tasks past their due date right now. Was "became overdue within
+    // the period", which on "This month" hid everything due before the 1st.
+    description: "Open tasks past their due date, as of today",
     format: "number",
     accent: "coral",
     financialGated: false,
-    periodFilter: true,
+    periodFilter: false,
     endpoint: "/api/kpis/overdue-tasks",
   },
   // "Budget Variance" was retired (12-04): it compared PAID bills, without

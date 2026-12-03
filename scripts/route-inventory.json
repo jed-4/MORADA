@@ -237,6 +237,7 @@
     "server/routes.ts GET /api/business-schedule/projects",
     "server/routes.ts GET /api/business-schedule/projects/:projectId/schedule-items",
     "server/routes.ts GET /api/business/activity",
+    "server/routes.ts GET /api/business/attention",
     "server/routes.ts GET /api/business/cash-flow",
     "server/routes.ts GET /api/business/financial-summary",
     "server/routes.ts GET /api/business/kpis",
