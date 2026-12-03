@@ -146,7 +146,7 @@ export function ResponsibleField({
               disabled={disabled}
               onClick={() => pick(r)}
               className={`flex-1 rounded text-xs font-medium transition-colors disabled:cursor-default ${
-                active ? "bg-card shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"
+                active ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
               } ${r === null ? "flex-[0.8]" : ""}`}
               data-testid={`${testIdPrefix}-${r ?? "none"}`}
             >
