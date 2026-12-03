@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { format, formatDistanceToNow, startOfWeek, endOfWeek } from "date-fns";
+import { format, startOfWeek, endOfWeek, subWeeks } from "date-fns";
 import type { WidgetProps } from "@/types/widgets";
-import type { Timesheet, User, Project } from "@shared/schema";
+import type { AssignablePerson } from "@shared/assignable";
+import type { Timesheet, Project } from "@shared/schema";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Clock, CheckCircle, AlertCircle, XCircle } from "lucide-react";
@@ -9,33 +10,47 @@ import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
 import { WidgetEmpty } from "@/components/ui/WidgetEmpty";
 import { WidgetError } from "@/components/ui/WidgetError";
 
+
 export default function BusinessTimesheetsWidget({}: WidgetProps) {
-  const timesheetsQ = useQuery<Timesheet[]>({ queryKey: ["/api/timesheets"] });
-  const { data: users = [] } = useQuery<User[]>({ queryKey: ["/api/users?status=all"] }); // names only, so include archived
+  const now = new Date();
+  const weekStart = startOfWeek(now, { weekStartsOn: 1 });
+  const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
+  const ymd = (d: Date) => format(d, "yyyy-MM-dd");
+  // This week and last only (recent entries + this week's totals). It used to
+  // download every timesheet the company had ever logged to show one week.
+  const timesheetsQ = useQuery<Timesheet[]>({
+    queryKey: [`/api/timesheets?startDate=${ymd(subWeeks(weekStart, 1))}&endDate=${ymd(weekEnd)}`],
+  });
+  // Awaiting approval, whenever they were worked.
+  const { data: pending = [] } = useQuery<Timesheet[]>({ queryKey: ["/api/timesheets?status=submitted"] });
+  // /api/users is admin-only, so non-admins saw "Unknown" for every name.
+  const { data: users = [] } = useQuery<AssignablePerson[]>({ queryKey: ["/api/users/assignable"] });
   const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
 
   if (timesheetsQ.isLoading) return <WidgetSkeleton rows={4} />;
   if (timesheetsQ.isError)
     return <WidgetError onRetry={() => timesheetsQ.refetch()} message="Couldn't load timesheets." />;
-  const timesheets = timesheetsQ.data ?? [];
-  if (timesheets.length === 0) return <WidgetEmpty title="No timesheet entries yet" />;
-
-  const now = new Date();
-  const weekStart = startOfWeek(now);
-  const weekEnd = endOfWeek(now);
+  const timesheets = [...(timesheetsQ.data ?? [])].sort(
+    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+  );
+  if (timesheets.length === 0 && pending.length === 0) {
+    return <WidgetEmpty title="No timesheets in the last two weeks" />;
+  }
 
   const thisWeekTimesheets = timesheets.filter(t => {
     const date = new Date(t.date);
     return date >= weekStart && date <= weekEnd;
   });
 
-  const pendingTimesheets = timesheets.filter(t => t.status === "submitted");
+  const pendingTimesheets = pending;
   const approvedThisWeek = thisWeekTimesheets.filter(t => t.status === "approved");
-  const totalHoursThisWeek = approvedThisWeek.reduce((sum, t) => sum + (Number(t.duration) || 0), 0); // timesheets store `duration` (net hours) — `hours` never existed
+  // Every hour logged this week, approved or not: the label says "logged".
+  const totalHoursThisWeek = thisWeekTimesheets.filter(t => t.status !== "rejected").reduce((sum, t) => sum + (Number(t.duration) || 0), 0); // timesheets store `duration` (net hours) — `hours` never existed
 
   const getUserName = (userId: string) => {
     const user = users.find(u => u.id === userId);
-    return user ? `${user.firstName} ${user.lastName}`.trim() : "Unknown";
+    if (!user) return "Unknown";
+    return `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim() || user.displayName || user.email || "Unknown";
   };
 
   const getProjectName = (projectId: string | null) => {
@@ -62,15 +77,15 @@ export default function BusinessTimesheetsWidget({}: WidgetProps) {
       <div className="grid grid-cols-3 gap-2 text-center">
         <div className="p-2 rounded-md bg-muted/50">
           <p className="text-lg font-semibold">{totalHoursThisWeek.toFixed(1)}h</p>
-          <p className="text-data text-muted-foreground">This Week</p>
+          <p className="text-data text-muted-foreground">Logged this week</p>
         </div>
         <div className="p-2 rounded-md bg-muted/50">
           <p className="text-lg font-semibold">{pendingTimesheets.length}</p>
-          <p className="text-data text-muted-foreground">Pending</p>
+          <p className="text-data text-muted-foreground">Awaiting approval</p>
         </div>
         <div className="p-2 rounded-md bg-muted/50">
           <p className="text-lg font-semibold">{approvedThisWeek.length}</p>
-          <p className="text-data text-muted-foreground">Approved</p>
+          <p className="text-data text-muted-foreground">Approved this week</p>
         </div>
       </div>
 

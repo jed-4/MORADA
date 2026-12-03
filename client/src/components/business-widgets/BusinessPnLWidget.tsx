@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import type { WidgetProps, Widget } from "@/types/widgets";
 import { Check, ExternalLink } from "lucide-react";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
@@ -10,6 +11,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useGstBasis } from "./gstBasis";
 
 export type PnLPeriod = "month" | "quarter" | "ytd" | "year";
 export type GstMode = "ex" | "inc";
@@ -31,15 +33,16 @@ interface PnLResponse {
 const PERIOD_LABEL: Record<PnLPeriod, string> = {
   month: "This month",
   quarter: "This quarter",
-  ytd: "Year to date",
-  year: "This year",
+  // Financial year (company setting, default 1 July) — shared/businessPeriod.ts.
+  ytd: "Financial year to date",
+  year: "This financial year",
 };
 
 const PERIOD_BADGE: Record<PnLPeriod, string> = {
   month: "Month",
   quarter: "Quarter",
-  ytd: "YTD",
-  year: "Year",
+  ytd: "FYTD",
+  year: "FY",
 };
 
 const GST_MULTIPLIER = 1.1;
@@ -48,11 +51,6 @@ function readPeriod(widget: Widget): PnLPeriod {
   const p = widget.config?.period;
   if (p === "month" || p === "quarter" || p === "year" || p === "ytd") return p;
   return "ytd";
-}
-
-function readGstMode(widget: Widget): GstMode {
-  const m = widget.config?.gstMode;
-  return m === "inc" ? "inc" : "ex";
 }
 
 function fmtCurrency(value: number | null | undefined): string {
@@ -78,13 +76,6 @@ export function BusinessPnLHeaderExtra({
   onUpdate: (w: Widget) => void;
 }) {
   const period = readPeriod(widget);
-  const gst = readGstMode(widget);
-  const toggleGst = () => {
-    onUpdate({
-      ...widget,
-      config: { ...(widget.config || {}), gstMode: gst === "ex" ? "inc" : "ex" },
-    });
-  };
   return (
     <div className="flex items-center gap-1.5">
       <span
@@ -93,20 +84,6 @@ export function BusinessPnLHeaderExtra({
       >
         {PERIOD_BADGE[period]}
       </span>
-      <button
-        type="button"
-        onClick={toggleGst}
-        className={cn(
-          "text-[11px] font-medium px-2.5 py-0.5 rounded-full hover-elevate",
-          gst === "inc"
-            ? "bg-bp-teal/15 text-bp-teal"
-            : "bg-bp-subtle text-bp-muted",
-        )}
-        data-testid="pnl-gst-toggle"
-        title={gst === "ex" ? "Showing ex-GST. Click to add 10% GST." : "Showing inc-GST. Click to remove GST."}
-      >
-        {gst === "ex" ? "ex GST" : "inc GST"}
-      </button>
     </div>
   );
 }
@@ -195,9 +172,14 @@ function LedgerRow({ label, value, bold, emphasis, rightExtra, testId }: RowProp
 
 export default function BusinessPnLWidget({ widget }: WidgetProps) {
   const period = readPeriod(widget);
-  const gst = readGstMode(widget);
+  // Follows the dashboard's single GST switch (was a per-widget toggle).
+  const { basis: gst } = useGstBasis();
 
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, error, refetch } = useQuery<PnLResponse>({
+    enabled: canViewFinancial,
     queryKey: ["/api/business/pnl", period],
     queryFn: async () => {
       const r = await fetch(`/api/business/pnl?period=${period}`, { credentials: "include" });
@@ -232,22 +214,24 @@ export default function BusinessPnLWidget({ widget }: WidgetProps) {
   }
   if (!data) return <WidgetEmpty title="No P&L data" />;
 
-  const multi = gst === "inc" ? GST_MULTIPLIER : 1;
-  const revenue = data.revenue * multi;
+  // GST collected is owed to the ATO, not earned, so profit and margins are
+  // always ex GST. The toggle only grosses up the Revenue line for display —
+  // it used to gross up revenue alone and let that flow into both profit rows,
+  // inflating them by 10% of revenue.
+  const revenue = gst === "inc" ? data.revenue * GST_MULTIPLIER : data.revenue;
   const cogs = data.cogs;
-  const grossProfit = revenue - cogs;
+  const grossProfit = data.revenue - cogs;
   const overheads = data.overheads;
   const netProfit = grossProfit - overheads;
-  const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : null;
-  const netMargin = revenue > 0 ? (netProfit / revenue) * 100 : null;
+  const grossMargin = data.revenue > 0 ? (grossProfit / data.revenue) * 100 : null;
+  const netMargin = data.revenue > 0 ? (netProfit / data.revenue) * 100 : null;
 
-  // Footer: show raw Xero figures only when GST mode shifts the display
   const showFooter = gst === "inc";
 
   return (
     <div className="flex flex-col h-full" data-testid="widget-pnl">
       <div className="text-[10px] text-bp-muted mb-2">
-        {data.from} → {data.to} · {gst === "inc" ? "inc GST" : "ex GST"}
+        {data.from} → {data.to} · {gst === "inc" ? "revenue inc GST · profit ex GST" : "ex GST"}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto">
@@ -290,8 +274,7 @@ export default function BusinessPnLWidget({ widget }: WidgetProps) {
 
       {showFooter && (
         <div className="mt-2 pt-2 border-t border-bp-border text-[10px] text-bp-muted">
-          Xero (raw): Revenue {fmtCurrency(data.revenue)} · Net{" "}
-          {fmtCurrency(data.revenue - data.cogs - data.overheads)}
+          Revenue ex GST {fmtCurrency(data.revenue)}. Profit and margins exclude GST.
         </div>
       )}
     </div>

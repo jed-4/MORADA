@@ -8,7 +8,6 @@ export type KPIKey =
   | "variations_pending"
   | "variations_approved"
   | "overdue_tasks"
-  | "budget_variance"
   | "cash_xero"
   | "avg_margin"
   | "pipeline_value";
@@ -67,7 +66,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     key: "revenue_buildpro",
     label: "Revenue",
     labelDetail: "Morada",
-    description: "Total revenue from sent/paid invoices in Morada",
+    description: "Invoices issued to clients in the period (by invoice date)",
     format: "currency",
     accent: "green",
     financialGated: true,
@@ -90,7 +89,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     key: "outstanding_buildpro",
     label: "Outstanding",
     labelDetail: "Morada",
-    description: "Total value of unpaid invoices in Morada",
+    description: "Unpaid balance on every issued invoice in Morada",
     format: "currency",
     accent: "amber",
     financialGated: true,
@@ -125,31 +124,26 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     description: "Total value of variations approved in the selected period",
     format: "currency",
     accent: "green",
-    financialGated: false,
+    financialGated: true,
     periodFilter: true,
     endpoint: "/api/kpis/variations-approved",
   },
   overdue_tasks: {
     key: "overdue_tasks",
     label: "Overdue Tasks",
-    description: "Tasks that became overdue within the selected period",
+    // Open tasks past their due date right now. Was "became overdue within
+    // the period", which on "This month" hid everything due before the 1st.
+    description: "Open tasks past their due date, as of today",
     format: "number",
     accent: "coral",
     financialGated: false,
-    periodFilter: true,
+    periodFilter: false,
     endpoint: "/api/kpis/overdue-tasks",
   },
-  budget_variance: {
-    key: "budget_variance",
-    label: "Budget Variance",
-    description: "Average variance between actual costs and budget across active projects",
-    format: "percent",
-    accent: "amber",
-    financialGated: true,
-    periodFilter: true,
-    endpoint: "/api/kpis/budget-variance",
-    showTrend: true,
-  },
+  // "Budget Variance" was retired (12-04): it compared PAID bills, without
+  // labour, to whole-job budgets spread over 365 days, so the figure meant
+  // nothing and disagreed with the Budget page. Saved tiles drop out because
+  // the widget keeps only keys defined here.
   cash_xero: {
     key: "cash_xero",
     label: "Cash Position",
@@ -166,7 +160,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
   avg_margin: {
     key: "avg_margin",
     label: "Avg Project Margin",
-    description: "Average gross margin across active projects in the period",
+    description: "Gross margin across active projects in the period: invoiced vs bills + labour (as the Budget page counts them), ex GST",
     format: "percent",
     accent: "green",
     financialGated: true,
@@ -196,7 +190,6 @@ export const KPI_KEY_ORDER: KPIKey[] = [
   "variations_pending",
   "variations_approved",
   "overdue_tasks",
-  "budget_variance",
   "cash_xero",
   "avg_margin",
 ];

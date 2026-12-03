@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import type { WidgetProps, Widget } from "@/types/widgets";
 import { Check } from "lucide-react";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
@@ -9,18 +10,29 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useGstBasis, pickPairDollars } from "./gstBasis";
 
 export type FinancialPeriod = "month" | "quarter" | "ytd" | "year";
 
+/** Cents in both GST bases — see shared/businessMoney.ts. */
+interface MoneyPair {
+  exGstCents: number;
+  incGstCents: number;
+}
+
 interface FinancialSummary {
   period: FinancialPeriod;
-  revenue: number;
-  collected: number;
+  revenue: MoneyPair;
+  collected: MoneyPair;
   wip: number | null;
-  billsPaid: number | null;
-  outstanding: number;
-  overdue: number;
-  netPosition: number | null;
+  /** Bills + approved labour, as the Budget page counts them. Null without the bills permission. */
+  costs: MoneyPair | null;
+  billsCost: MoneyPair | null;
+  labourCost: MoneyPair | null;
+  outstanding: MoneyPair;
+  overdue: MoneyPair;
+  netPosition: MoneyPair | null;
+  /** Always ex GST. */
   grossMargin: number | null;
   xeroBalance: number | null;
   xeroAccountCount: number;
@@ -31,15 +43,16 @@ interface FinancialSummary {
 const PERIOD_LABEL: Record<FinancialPeriod, string> = {
   month: "This month",
   quarter: "This quarter",
-  ytd: "Year to date",
-  year: "This year",
+  // Financial year (company setting, default 1 July) — shared/businessPeriod.ts.
+  ytd: "Financial year to date",
+  year: "This financial year",
 };
 
 const PERIOD_BADGE: Record<FinancialPeriod, string> = {
   month: "Month",
   quarter: "Quarter",
-  ytd: "YTD",
-  year: "Year",
+  ytd: "FYTD",
+  year: "FY",
 };
 
 function readPeriod(widget: Widget): FinancialPeriod {
@@ -141,7 +154,12 @@ export function BusinessFinancialsMenuItems({
 
 export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
   const period = readPeriod(widget);
+  const { basis } = useGstBasis();
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, refetch } = useQuery<FinancialSummary>({
+    enabled: canViewFinancial,
     queryKey: ["/api/business/financial-summary", period],
     queryFn: async () => {
       const r = await fetch(`/api/business/financial-summary?period=${period}`, {
@@ -153,21 +171,27 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
   });
 
   if (isLoading) return <WidgetSkeleton rows={3} />;
+  // Locked: the card's overlay explains why; nothing to show underneath.
+  if (!canViewFinancial) return null;
   if (isError || !data) {
     return <WidgetError onRetry={() => refetch()} message="Couldn't load financial summary." />;
   }
   const d = data;
+  const money = (p: MoneyPair | null) => pickPairDollars(basis, p);
+  const net = money(d.netPosition);
+  const costs = money(d.costs);
+  const labour = money(d.labourCost);
 
   // Net Position colors + sign arrow
-  const netSign = d.netPosition === null ? "" : d.netPosition >= 0 ? "↑ " : "↓ ";
+  const netSign = net === null ? "" : net >= 0 ? "↑ " : "↓ ";
   const netColor =
-    d.netPosition === null ? "text-bp-muted" : d.netPosition >= 0 ? "text-bp-green" : "text-bp-coral";
+    net === null ? "text-bp-muted" : net >= 0 ? "text-bp-green" : "text-bp-coral";
   const netBar =
-    d.netPosition === null ? "bg-bp-border" : d.netPosition >= 0 ? "bg-bp-green" : "bg-bp-coral";
+    net === null ? "bg-bp-border" : net >= 0 ? "bg-bp-green" : "bg-bp-coral";
   const netValue =
-    d.netPosition === null
+    net === null
       ? "—"
-      : `${netSign}${fmtCurrency(Math.abs(d.netPosition))}`;
+      : `${netSign}${fmtCurrency(Math.abs(net))}`;
 
   // Gross margin tiers: >20% green, 10-20% amber, <10% coral
   let marginColor = "text-bp-muted";
@@ -203,40 +227,41 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
       {/* Row 1 - Income */}
       <MetricCell
         label="Revenue"
-        value={fmtCurrency(d.revenue)}
-        subLabel="Sent + paid"
+        value={fmtCurrency(money(d.revenue))}
+        subLabel="Invoices issued"
         valueColor="text-bp-green"
         barColor="bg-bp-green"
         testId="cell-revenue"
       />
       <MetricCell
         label="Collected"
-        value={fmtCurrency(d.collected)}
+        value={fmtCurrency(money(d.collected))}
         subLabel="Payments received"
         valueColor="text-bp-teal"
         barColor="bg-bp-teal"
         testId="cell-collected"
       />
+      {/* Was "WIP", which the server never calculated: always "—, Not configured". */}
       <MetricCell
-        label="WIP"
-        value={d.wip === null ? "—" : fmtCurrency(d.wip)}
-        subLabel={d.wip === null ? "Not configured" : "Unbilled work"}
-        valueColor={d.wip === null ? "text-bp-muted" : "text-bp-purple"}
-        barColor={d.wip === null ? "bg-bp-border" : "bg-bp-purple"}
-        testId="cell-wip"
+        label="Labour"
+        value={labour === null ? "—" : fmtCurrency(labour)}
+        subLabel={labour === null ? "Permission required" : "Approved timesheets"}
+        valueColor={labour === null ? "text-bp-muted" : "text-bp-purple"}
+        barColor={labour === null ? "bg-bp-border" : "bg-bp-purple"}
+        testId="cell-labour"
       />
       {/* Row 2 - Costs */}
       <MetricCell
-        label="Bills Paid"
-        value={d.billsPaid === null ? "—" : fmtCurrency(d.billsPaid)}
-        subLabel={d.billsPaid === null ? "Permission required" : "Suppliers + bills"}
-        valueColor={d.billsPaid === null ? "text-bp-muted" : "text-bp-coral"}
-        barColor={d.billsPaid === null ? "bg-bp-border" : "bg-bp-coral"}
-        testId="cell-bills-paid"
+        label="Costs"
+        value={costs === null ? "—" : fmtCurrency(costs)}
+        subLabel={costs === null ? "Permission required" : "Bills + labour"}
+        valueColor={costs === null ? "text-bp-muted" : "text-bp-coral"}
+        barColor={costs === null ? "bg-bp-border" : "bg-bp-coral"}
+        testId="cell-costs"
       />
       <MetricCell
         label="Outstanding"
-        value={fmtCurrency(d.outstanding)}
+        value={fmtCurrency(money(d.outstanding))}
         subLabel="Awaiting payment"
         valueColor="text-bp-amber"
         barColor="bg-bp-amber"
@@ -244,7 +269,7 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
       />
       <MetricCell
         label="Overdue"
-        value={fmtCurrency(d.overdue)}
+        value={fmtCurrency(money(d.overdue))}
         subLabel="Past due date"
         valueColor="text-bp-coral"
         barColor="bg-bp-coral"
@@ -254,7 +279,7 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
       <MetricCell
         label="Net Position"
         value={netValue}
-        subLabel="Revenue − Bills"
+        subLabel="Revenue − Costs"
         valueColor={netColor}
         barColor={netBar}
         rowBg="bg-bp-subtle"
@@ -263,7 +288,7 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
       <MetricCell
         label="Gross Margin"
         value={fmtPercent(d.grossMargin)}
-        subLabel="(Rev − Bills) ÷ Rev"
+        subLabel="(Rev − Costs) ÷ Rev, ex GST"
         valueColor={marginColor}
         barColor={marginBar}
         rowBg="bg-bp-subtle"

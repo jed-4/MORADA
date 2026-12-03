@@ -20,30 +20,17 @@ import { formatCurrency } from "@/lib/formatters";
 import { useFinancialPermission, usePermission } from "@/hooks/use-permission";
 import { Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useGstBasis } from "./gstBasis";
 
 type CashFlowView = "bars" | "scurve";
 
-interface BillRow {
-  id: string;
-  paidAmount?: string | number | null;
-  total?: string | number | null;
-  billDate?: string | null;
-  dueDate?: string | null;
-  status?: string | null;
-}
-interface InvoiceRow {
-  id: string;
-  paidAmount?: string | number | null;
-  totalAmount?: string | number | null;
-  invoiceDate?: string | null;
-  paidAt?: string | null;
-  status?: string | null;
-}
-
-function toCents(v: string | number | null | undefined): number {
-  if (v == null) return 0;
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : 0;
+/** One month of cash movement, cents, each side by its PAYMENT date. */
+interface CashFlowMonth {
+  key: string;
+  inExGstCents: number;
+  inIncGstCents: number;
+  outExGstCents: number;
+  outIncGstCents: number;
 }
 
 function monthKey(d: Date): string {
@@ -140,12 +127,9 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
   const hasFinancialAccess = useFinancialPermission() && canViewInvoices;
   const view = readView(widget);
 
-  const billsQ = useQuery<BillRow[]>({
-    queryKey: ["/api/bills"],
-    enabled: hasFinancialAccess,
-  });
-  const invoicesQ = useQuery<InvoiceRow[]>({
-    queryKey: ["/api/client-invoices"],
+  const { basis } = useGstBasis();
+  const cashQ = useQuery<{ months: CashFlowMonth[] }>({
+    queryKey: ["/api/business/cash-flow?months=6"],
     enabled: hasFinancialAccess,
   });
 
@@ -163,21 +147,11 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
       cumNet: 0,
     }));
 
-    for (const inv of invoicesQ.data || []) {
-      const d = inv.paidAt ? new Date(inv.paidAt) : inv.invoiceDate ? new Date(inv.invoiceDate) : null;
-      if (!d || Number.isNaN(d.getTime())) continue;
-      const k = monthKey(new Date(d.getFullYear(), d.getMonth(), 1));
-      const i = idx.get(k);
+    for (const m of cashQ.data?.months || []) {
+      const i = idx.get(m.key);
       if (i == null) continue;
-      rows[i].inCents += toCents(inv.paidAmount);
-    }
-    for (const bill of billsQ.data || []) {
-      const d = bill.billDate ? new Date(bill.billDate) : null;
-      if (!d || Number.isNaN(d.getTime())) continue;
-      const k = monthKey(new Date(d.getFullYear(), d.getMonth(), 1));
-      const i = idx.get(k);
-      if (i == null) continue;
-      rows[i].outCents += toCents(bill.paidAmount);
+      rows[i].inCents += basis === "inc" ? m.inIncGstCents : m.inExGstCents;
+      rows[i].outCents += basis === "inc" ? m.outIncGstCents : m.outExGstCents;
     }
     let runIn = 0;
     let runOut = 0;
@@ -190,7 +164,7 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
       r.cumNet = runIn - runOut;
     });
     return rows;
-  }, [billsQ.data, invoicesQ.data]);
+  }, [cashQ.data, basis]);
 
   const totals = useMemo(() => {
     const totalIn = chartData.reduce((s, r) => s + r.inCents, 0);
@@ -212,14 +186,11 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
     );
   }
 
-  if (billsQ.isLoading || invoicesQ.isLoading) return <WidgetSkeleton />;
-  if (billsQ.isError || invoicesQ.isError) {
+  if (cashQ.isLoading) return <WidgetSkeleton />;
+  if (cashQ.isError) {
     return (
       <WidgetError
-        onRetry={() => {
-          billsQ.refetch();
-          invoicesQ.refetch();
-        }}
+        onRetry={() => cashQ.refetch()}
         message="Couldn't load cash flow."
       />
     );
@@ -241,6 +212,10 @@ export default function BusinessCashFlowWidget({ widget }: WidgetProps) {
           <p className="text-[10px] uppercase tracking-wide text-bp-muted">Money out</p>
           <p className="text-[20px] font-bold text-bp-coral leading-tight">
             {formatCurrency(totals.totalOut)}
+          </p>
+          {/* Out is bill payments only: say so, or the net reads healthier than it is. */}
+          <p className="text-[10px] text-bp-muted" data-testid="text-cash-out-scope">
+            Bills paid (jobs + business) · excludes wages
           </p>
         </div>
         <div className="w-px self-stretch bg-bp-border" />

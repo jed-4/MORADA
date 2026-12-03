@@ -624,7 +624,7 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   businessProfitability: {
     type: "businessProfitability",
     name: "Project Profitability",
-    description: "Margin per project from invoices vs paid bills",
+    description: "Margin per job, lowest first: invoiced vs bills + labour (the Budget page's Spent)",
     icon: PieChart,
     component: BusinessProfitabilityWidget,
     defaultSize: "lg",
@@ -710,6 +710,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
     defaultSize: "md",
     configurable: false,
     accent: "amber",
+    financialGated: true,
+    requiredPermission: { key: "dashboard.financial", action: "view" },
     defaultColumns: 4,
     defaultRowSpan: 2,
   },

@@ -1,4 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
+import { useGstBasis, pickBasis } from "./gstBasis";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import {
@@ -33,7 +34,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { WidgetProps } from "@/types/widgets";
-import { useFinancialPermission } from "@/hooks/use-permission";
+import { usePermission, useBudgetAccess } from "@/hooks/use-permission";
 import { cn } from "@/lib/utils";
 import {
   KPI_DEFINITIONS,
@@ -73,8 +74,10 @@ function readCashConfig(config: Record<string, any>): CashConfig {
   const accountIds = Array.isArray(raw.accountIds)
     ? raw.accountIds.filter((s): s is string => typeof s === "string")
     : [];
+  // Default is the reconciled Xero balance (Jed, 2026-10-23); the statement
+  // balance is only used when a widget explicitly chose it.
   const balanceType: CashBalanceType =
-    raw.balanceType === "xero" ? "xero" : "statement";
+    raw.balanceType === "statement" ? "statement" : "xero";
   return { accountIds, balanceType };
 }
 
@@ -301,6 +304,9 @@ function CashConfigPanel({
 
 interface KPIResponse {
   value?: number | null;
+  /** Money KPIs answer in both GST bases; the dashboard switch picks one. */
+  valueEx?: number | null;
+  valueInc?: number | null;
   previousValue?: number | null;
   trend?: Array<{ month: string; variance?: number; value?: number }>;
   totalStatement?: number | null;
@@ -462,6 +468,8 @@ function KPICell({
   });
 
   const { data, isLoading, isError, refetch } = query;
+  const { basis } = useGstBasis();
+  const kpiValue = pickBasis(basis, data?.valueEx, data?.valueInc, data?.value ?? null);
 
   const accentColor = `hsl(var(${ACCENT_VAR[def.accent]}))`;
   const xeroUnavailable = data?.error === "xero_unavailable" || xeroGated;
@@ -501,7 +509,7 @@ function KPICell({
       return <XeroUnavailableValue onRetry={() => refetch()} />;
     }
     if (isError) return <span className="text-bp-muted">—</span>;
-    const v = isCash ? cashValue : data?.value ?? null;
+    const v = isCash ? cashValue : kpiValue;
     return formatKPIValue(v, def.format);
   };
 
@@ -510,8 +518,7 @@ function KPICell({
     def.key !== "overdue_tasks" &&
     def.key !== "outstanding_buildpro" &&
     def.key !== "outstanding_xero" &&
-    def.key !== "variations_pending" &&
-    def.key !== "budget_variance";
+    def.key !== "variations_pending";
 
   const trendPoints: Array<{ value: number }> = !gated && !xeroGated && data?.trend
     ? data.trend
@@ -522,7 +529,7 @@ function KPICell({
         .filter((p): p is { value: number } => p !== null)
     : [];
 
-  const currentVal = isCash ? cashValue : data?.value ?? null;
+  const currentVal = isCash ? cashValue : kpiValue;
   const previousVal =
     data?.previousValue ??
     (trendPoints.length >= 2 ? trendPoints[trendPoints.length - 2].value : null);
@@ -615,7 +622,12 @@ function KPICell({
 }
 
 export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, onCloseConfig }: WidgetProps) {
-  const hasFinancialAccess = useFinancialPermission();
+  // The same checks the KPI endpoints make. The tiles used to unlock on ANY
+  // financial key (useFinancialPermission), so a role with, say, Budget
+  // actuals but not Financial dashboard saw an unlocked tile that 403'd.
+  const canFinancialDashboard = usePermission("dashboard.financial", "view");
+  const budgetFull = useBudgetAccess() === "full";
+  const canSee = (key: KPIKey) => (key === "avg_margin" ? budgetFull : canFinancialDashboard);
   const { data: xeroStatus } = useXeroStatus();
   const xeroConnected = !!xeroStatus?.connected;
 
@@ -706,7 +718,7 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
           key={key}
           def={def}
           period={period}
-          hasFinancialAccess={hasFinancialAccess}
+          hasFinancialAccess={canSee(key)}
           xeroConnected={xeroConnected}
           cashConfig={cashConfig}
         />
