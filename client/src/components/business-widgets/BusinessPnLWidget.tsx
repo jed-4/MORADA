@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import type { WidgetProps, Widget } from "@/types/widgets";
 import { Check, ExternalLink } from "lucide-react";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
@@ -174,7 +175,11 @@ export default function BusinessPnLWidget({ widget }: WidgetProps) {
   // Follows the dashboard's single GST switch (was a per-widget toggle).
   const { basis: gst } = useGstBasis();
 
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, error, refetch } = useQuery<PnLResponse>({
+    enabled: canViewFinancial,
     queryKey: ["/api/business/pnl", period],
     queryFn: async () => {
       const r = await fetch(`/api/business/pnl?period=${period}`, { credentials: "include" });

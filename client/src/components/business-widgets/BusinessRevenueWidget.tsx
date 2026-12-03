@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import {
   AreaChart,
   Area,
@@ -113,7 +114,11 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
 export default function BusinessRevenueWidget({ widget }: WidgetProps) {
   const range = readRange(widget);
   const { basis } = useGstBasis();
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, refetch } = useQuery<RevenueTrendsResponse>({
+    enabled: canViewFinancial,
     // The default fetcher joins key parts with "/", so a separate `range` part
     // requested /revenue-trends/6m and 404'd. The server reads ?range=.
     queryKey: [`/api/business/revenue-trends?range=${range}`],

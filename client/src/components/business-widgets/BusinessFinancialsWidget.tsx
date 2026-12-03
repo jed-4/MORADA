@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import type { WidgetProps, Widget } from "@/types/widgets";
 import { Check } from "lucide-react";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
@@ -154,7 +155,11 @@ export function BusinessFinancialsMenuItems({
 export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
   const period = readPeriod(widget);
   const { basis } = useGstBasis();
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, refetch } = useQuery<FinancialSummary>({
+    enabled: canViewFinancial,
     queryKey: ["/api/business/financial-summary", period],
     queryFn: async () => {
       const r = await fetch(`/api/business/financial-summary?period=${period}`, {
@@ -166,6 +171,8 @@ export default function BusinessFinancialsWidget({ widget }: WidgetProps) {
   });
 
   if (isLoading) return <WidgetSkeleton rows={3} />;
+  // Locked: the card's overlay explains why; nothing to show underneath.
+  if (!canViewFinancial) return null;
   if (isError || !data) {
     return <WidgetError onRetry={() => refetch()} message="Couldn't load financial summary." />;
   }

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import { useLocation } from "wouter";
 import type { WidgetProps } from "@/types/widgets";
 import { WidgetSkeleton, WidgetEmpty, WidgetError } from "@/components/ui/widget-states";
@@ -34,7 +35,11 @@ function daysClasses(days: number): { className: string; suffix: string } {
 
 export default function BusinessVariationsPendingWidget({}: WidgetProps) {
   const [, navigate] = useLocation();
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, refetch } = useQuery<VariationsResponse>({
+    enabled: canViewFinancial,
     queryKey: ["/api/business/variations-pending"],
   });
 
