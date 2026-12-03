@@ -4,6 +4,7 @@ import { useParams, useLocation } from "wouter";
 import { format, isBefore, startOfDay } from "date-fns";
 import { Check, CalendarClock, Loader2, Receipt } from "lucide-react";
 import { formatCents } from "@shared/money";
+import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { EmptyState } from "@/components/EmptyState";
 import {
   ClientGroupHeader,
@@ -103,7 +104,8 @@ export default function ClientInvoices() {
     ].filter(([, group]) => group.length > 0);
   }, [issued, forecasts, search]);
 
-  const outstandingTotal = issued.reduce((sum, i) => sum + (i.balanceAmount ?? 0), 0);
+  // Same balance rule as the builder side: stored balance, else total − paid.
+  const outstandingTotal = issued.reduce((sum, i) => sum + Math.max(0, invoiceBalanceCents(i)), 0);
   const overdue = issued.filter((i) => invoiceStatus(i).label.toLowerCase().includes("overdue")).length;
   // Only claims carrying a shared figure count towards the total — a shared
   // claim with no amount would otherwise quietly read as $0.
