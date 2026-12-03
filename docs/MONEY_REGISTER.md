@@ -303,7 +303,7 @@ Each entry covers:
   - There is no single actual-cash-flow helper.
 - **Shown on:** Business KPIs cash tile, Business Cash Flow widget, Business → Cashflow (forecast), project Cash Flow chart/widget, and legacy `cash_position`.
 - **Disagreements:**
-  1. Supplier payments have **no payment date**. Every money-out figure dates by `billDate`.
+  1. Supplier payments **do** have dates (`bill_payments.paymentDate`, with Xero payments mirrored in), but most money-out figures ignored them and dated by `billDate`. The company dashboard (#539) and the project Cash Flow chart (#544) now use payment dates.
   2. **Project Cash Flow chart:** `moneyOut` counts status `paid` only, so part-paid bills never show; `plannedIn` counts claim % on cancelled invoices (`routes.ts:53314-53333`).
   3. **Business Cash Flow widget** (`BusinessCashFlowWidget.tsx:166-198`) is hand-rolled: it buckets by bill date and counts credit notes as money out.
   4. **Legacy `cash_position`** mixes a period's collections with all-time paid bills.
