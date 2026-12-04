@@ -27217,6 +27217,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       .orderBy(desc(variationSends.sentAt))
       .limit(1);
 
+    // The approval writes the LIVE total and days, so they must still be the
+    // ones the client is looking at. A rejection is always allowed: saying no
+    // to an old version commits nobody to anything.
+    if (action === "approve") {
+      const { sentVersionDiffers, VARIATION_CHANGED_SINCE_SENT_MESSAGE } = await import("./services/variationSendDrift");
+      const snapshotVariation = (signedSend as any)?.contentSnapshot?.payload?.variation;
+      if (sentVersionDiffers(snapshotVariation, variation)) {
+        return { status: 409, body: { error: VARIATION_CHANGED_SINCE_SENT_MESSAGE, code: "VARIATION_CHANGED_SINCE_SENT" } };
+      }
+    }
+
     // Audit trail: server timestamp + request origin (trust proxy is set,
     // so the caller's ip reflects the real client IP behind the proxy).
     const updates: Record<string, any> = {
