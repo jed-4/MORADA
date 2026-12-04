@@ -27,6 +27,7 @@ import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, g
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
 import { subPoLineParts } from "@shared/subPoLines";
+import { CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
 import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
@@ -31112,7 +31113,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
         .where(and(
           eq(schema.invoiceSelections.selectionOptionId, validationResult.data.selectionOptionId),
-          ne(schema.clientInvoices.status, "void"),
+          // A cancelled invoice frees its options to be billed again. (This used
+          // to test "void", which is never stored, so cancelling didn't free them.)
+          ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
         ))
         .limit(1);
       if (existingLink) {
@@ -31284,14 +31287,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
             inArray(schema.selections.status, FINALISED_STATUSES),
             eq(schema.selectionOptions.isSelectedByClient, true),
             gt(schema.selectionOptions.totalCost, 0),
-            // Exclude options already on a live (non-void) invoice so the
+            // Exclude options already on a live (not cancelled) invoice so the
             // same approved option can't be billed twice
             notExists(
               db.select({ one: sql`1` }).from(schema.invoiceSelections)
                 .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
                 .where(and(
                   eq(schema.invoiceSelections.selectionOptionId, schema.selectionOptions.id),
-                  ne(schema.clientInvoices.status, "void"),
+                  ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
                 ))
             )
           )

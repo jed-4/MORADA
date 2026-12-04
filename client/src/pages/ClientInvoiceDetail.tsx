@@ -8,6 +8,7 @@ import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invo
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
+import { billSubtotalCostExGstCents } from "@shared/billTotals";
 import { EmptyState } from "@/components/EmptyState";
 import { usePermission } from "@/hooks/use-permission";
 import { useParams, useLocation } from "wouter";
@@ -1042,7 +1043,7 @@ function ClientInvoiceDetailInner() {
     getSelectedAllowanceItems().reduce((sum, item) => sum + getAllowanceClaimCents(item), 0);
 
   const calculateBillsTotal = () =>
-    getSelectedBills().reduce((sum, b) => sum + b.total, 0);
+    getSelectedBills().reduce((sum, b) => sum + billSubtotalCostExGstCents(b), 0);
 
   const calculateLabourTotal = () =>
     getSelectedTimesheets().reduce((sum, t: any) => sum + Math.round(Number(t.total) * 100), 0);
@@ -1301,7 +1302,9 @@ function ClientInvoiceDetailInner() {
         });
       }
       for (const bill of getSelectedBills()) {
-        const ex = bill.total;
+        // At cost, EX GST: bill.total already includes the supplier's GST, and
+        // the client's GST is added below — using it here charged GST twice.
+        const ex = billSubtotalCostExGstCents(bill);
         const billTaxable = taxableFor("bill", bill.id);
         const gst = gstOnEx(ex, billTaxable);
         const supplierName = (bill as any).supplierName as string | undefined;
@@ -4038,7 +4041,7 @@ function ClientInvoiceDetailInner() {
                                 <TableHead>Supplier</TableHead>
                                 <TableHead>Date</TableHead>
                                 {xeroPostingHeads()}
-                                <TableHead className="text-right w-28">Total</TableHead>
+                                <TableHead className="text-right w-28">Cost ex GST</TableHead>
                                 <TableHead className="w-8 py-0" />
                               </TableRow>
                             </TableHeader>
@@ -4049,7 +4052,7 @@ function ClientInvoiceDetailInner() {
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).supplierName || "—"}</TableCell>
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).billDate ? format(new Date((b as any).billDate), "d MMM yyyy") : "—"}</TableCell>
                                   {xeroPostingCells(lineAccountKey("bill", b.id))}
-                                  <TableCell className="text-right text-table font-medium py-1">{formatCurrency(b.total / 100)}</TableCell>
+                                  <TableCell className="text-right text-table font-medium py-1">{formatCurrency(billSubtotalCostExGstCents(b) / 100)}</TableCell>
                                   <TableCell className="py-1 w-8">
                                     <button type="button" onClick={() => setSelectedBillIds(prev => prev.filter(id => id !== b.id))} className="text-muted-foreground hover:text-destructive">
                                       <X className="w-3.5 h-3.5" />

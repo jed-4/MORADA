@@ -124,6 +124,19 @@ export function billLineExGstCents(
   return Math.round(total);
 }
 
+// A whole bill's cost in cents, EX GST, read from its header: the stored
+// subtotal (kept in step with its lines by computeBillTotalsCents), negative on
+// a credit note. Use it wherever a bill is charged on at cost — a cost-plus
+// client invoice — so GST is never counted inside the "ex" amount. `bills.total`
+// is INC GST and must not be used for this.
+export function billSubtotalCostExGstCents(bill: {
+  subtotal: number | null | undefined;
+  billType?: string | null;
+}): number {
+  const cents = Math.round(Number(bill.subtotal) || 0);
+  return bill.billType === "credit" ? -cents : cents;
+}
+
 // Which way round the AI's line totals should be read. An extractor returns the
 // numbers printed on the document: per-line totals, plus the document's own
 // subtotal (ex-GST) and total (inc-GST). If the lines add up to the subtotal
