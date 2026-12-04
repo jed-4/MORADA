@@ -404,6 +404,12 @@ import { followedDates, invoiceDateChanged, itemClaimDate, shiftedDueDate } from
 import { syncInvoice, syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 import { PO_MOUNT, PO_MOUNTS, PO_SERVER_MANAGED_FIELDS, decidePOAccess, narrowPOList, poActionFor } from "./poAccessPolicy";
 import { requireAuth, requireAdmin, requireTeamMember, requireTeamMemberOrClient, requirePermission, requireTeamPermission, userHasPermission, requireBudgetAccess, getBudgetAccess, requirePlatformStaff, toSafeUser, toSafeCompany, isAdminRole, getSessionCompanyId } from "./middleware/auth";
+import {
+  registerImpersonationExit,
+  registerImpersonationStart,
+  isImpersonating,
+  impersonationSummary,
+} from "./impersonation";
 import { clientAccessGate, getClientUser } from "./middleware/clientAccess";
 import { isPublicProposalShareRoute } from "./middleware/publicProposalRoutes";
 import { requireActivePlan } from "./middleware/plan";
@@ -2373,6 +2379,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Compatibility bridge: sync Passport user to legacy session fields
   // This allows old routes checking req.session.userId to work with Replit Auth
   app.use('/api', ensureLegacySessionFields);
+
+  // "View as client" exit. Registered ahead of the auth/client gates below:
+  // while viewing as a client the session IS a client session, and
+  // clientAccessGate refuses a client anything off its allow-list. The
+  // read-only guard itself is mounted in setupAuth. See server/impersonation.ts.
+  registerImpersonationExit(app);
 
   // Uploaded files. Mounted HERE — below setupAuth — and not in index.ts,
   // where it was an unauthenticated express.static mount.
@@ -13241,7 +13253,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // Referral code for the "Refer a Builder" panel — generated lazily
           // so legacy companies get one on first load.
           referralCode = (company as any).referralCode ?? null;
-          if (!referralCode) {
+          // Not while viewing as a client: that mode writes nothing.
+          if (!referralCode && !isImpersonating(req)) {
             try {
               referralCode = await ensureCompanyReferralCode(company.id);
             } catch (refErr) {
@@ -13312,7 +13325,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         companyNickname,
         isAdminLike,
       });
-      res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, labourHoursCostCategoryIds, ...planInfo, referralCode });
+      // While a staff admin is viewing as this client, the browser draws the
+      // read-only banner from this. Null otherwise.
+      const impersonation = impersonationSummary(req);
+      res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, labourHoursCostCategoryIds, ...planInfo, referralCode, impersonation });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
@@ -21036,6 +21052,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Start viewing the portal as this contact's client login (admins only).
+  registerImpersonationStart(app, requireAuth);
+
   app.get("/api/contacts/:id/portal-access", requireAuth, requirePermission(CLIENT_PORTAL_ACCESS_KEY, "view"), async (req, res) => {
     try {
       const companyId = (req.user as any).companyId as string;
@@ -23376,8 +23395,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // First view moves the recipient from "sent" to "viewed", which is what
-      // the list page's per-supplier state reads.
-      if (!portal.viewedAt) {
+      // the list page's per-supplier state reads. Not while staff are viewing
+      // the portal as a client.
+      if (!portal.viewedAt && !isImpersonating(req)) {
         const now = new Date();
         if (portal.recipientId) {
           const recipient = await storage.getRFQRecipient(portal.recipientId);
@@ -27034,7 +27054,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   /** Record that the client opened a variation, by the emailed link or signed in
    *  to the portal. Fire-and-forget: a tracking write must never fail the page
    *  load. isSeen keeps the builder's list column honest. */
-  const recordVariationClientView = (variation: any, latestSend: any) => {
+  const recordVariationClientView = (req: any, variation: any, latestSend: any) => {
+    // Staff viewing as the client are not the client opening it.
+    if (isImpersonating(req)) return;
     if (!variation.portalViewedAt) {
       storage
         .updateVariation(variation.id, { portalViewedAt: new Date(), isSeen: true } as any)
@@ -27116,7 +27138,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // even when the rest is frozen.
       payload.variation = { ...payload.variation, ...projectPortalVariation(variation) };
 
-      recordVariationClientView(variation, latestSend);
+      recordVariationClientView(req, variation, latestSend);
 
       res.json(payload);
     } catch (error) {
@@ -27416,7 +27438,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .orderBy(desc(schema.variationSends.sentAt))
           .limit(1),
       ]);
-      recordVariationClientView(variation, latestSend);
+      recordVariationClientView(req, variation, latestSend);
       // `document` is for the phone app, which can't run the web's document
       // model itself — the same model, over the same client-safe payload.
       res.json({ ...payload, document: buildClientVariationDocument(payload) });
@@ -32552,7 +32574,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "This proposal is archived and cannot be viewed." });
       }
       const device = (req.headers['user-agent'] || null) as string | null;
-      const proposal = await storage.recordProposalView(req.params.id, device);
+      // Staff viewing as the client must not count as the client's view.
+      const proposal = isImpersonating(req)
+        ? existing
+        : await storage.recordProposalView(req.params.id, device);
       if (!proposal) return res.status(404).json({ error: "Proposal not found" });
       const stored = proposal.contentSnapshot;
       if (stored && typeof stored === 'object') {
@@ -54421,7 +54446,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       }
 
       // First open. Non-fatal — a failed stamp must not cost the client the page.
-      if (!item.portalViewedAt) {
+      if (!item.portalViewedAt && !isImpersonating(req)) {
         try {
           await storage.updateReviewItem(item.id, item.companyId, { portalViewedAt: new Date() } as any);
         } catch (_stampErr) { /* non-fatal */ }

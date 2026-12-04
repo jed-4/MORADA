@@ -152,17 +152,10 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
 
 /**
  * Shared helper — returns true when the given role is considered an admin-level role
- * that should bypass per-permission checks.
+ * that should bypass per-permission checks. Lives in ./adminRole (no imports).
  */
-export function isAdminRole(role: { name?: string | null; isBuiltIn?: boolean | null }): boolean {
-  const n = (role.name ?? '').toLowerCase();
-  return !!(role.isBuiltIn && (
-    n.includes('admin') ||
-    n.includes('owner') ||
-    n.includes('general manage') ||
-    n === 'general manager'
-  ));
-}
+import { isAdminRole } from './adminRole';
+export { isAdminRole };
 
 /**
  * Role-based permission checker

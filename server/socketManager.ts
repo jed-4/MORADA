@@ -91,7 +91,15 @@ export function initializeSocketManager(httpServer: HttpServer, sessionMiddlewar
       if (!session || !session.userId) {
         return next(new Error("Authentication required - no valid session"));
       }
-      
+
+      // "View as client" is read-only and invisible. A socket would mark
+      // channels read (mark_read), show the client as online, and — through
+      // viewing_channel — suppress the real client's message pushes. Refuse
+      // it; the portal still loads over HTTP, just without live updates.
+      if (session.impersonation) {
+        return next(new Error("Live updates are off while viewing as a client"));
+      }
+
       const user = await storage.getUser(session.userId);
       if (!user || !user.companyId) {
         return next(new Error("User not found or has no company"));

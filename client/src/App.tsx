@@ -10,6 +10,7 @@ import { ProjectProvider } from "@/contexts/ProjectContext";
 import Header from "@/components/Header";
 import { DemoDataBanner } from "@/components/DemoDataBanner";
 import { WelcomeEmailBanner } from "@/components/WelcomeEmailBanner";
+import { ImpersonationBanner, impersonationOf, VIEW_AS_CLIENT_COLOUR } from "@/components/ImpersonationBanner";
 import { SidebarNav } from "@/components/SidebarNav";
 import { ClientRouteGuard } from "@/components/ClientRouteGuard";
 import { useState, useEffect, lazy, Suspense } from "react";
@@ -585,6 +586,9 @@ function AuthWrapper() {
   
   const bgColor = getPageBackgroundColor();
   const pageBackgroundStyle = bgColor ? { backgroundColor: bgColor } : {};
+  // A staff admin viewing the portal as a client gets a coloured frame round
+  // the whole app, on top of the bar (ImpersonationBanner).
+  const viewingAsClient = !!impersonationOf(user);
 
   return (
     <TooltipProvider>
@@ -596,7 +600,11 @@ function AuthWrapper() {
           <SidebarProvider style={style as React.CSSProperties}>
           <div 
             className="flex flex-col h-screen w-full bg-[hsl(var(--page-background))] px-2 pb-2 gap-0"
-            style={pageBackgroundStyle}
+            style={
+              viewingAsClient
+                ? { ...pageBackgroundStyle, boxShadow: `inset 0 0 0 4px ${VIEW_AS_CLIENT_COLOUR}` }
+                : pageBackgroundStyle
+            }
           >
             {DEBUG_MODE && (
               <div style={{
@@ -614,6 +622,10 @@ function AuthWrapper() {
                 <strong>✅ SHOWING DASHBOARD</strong> | User: {debugInfo.email} | CompanyId: {debugInfo.companyId}
               </div>
             )}
+            {/* Staff admin viewing the portal as a client (read-only): the bar
+                sits above everything, and the frame is drawn on this div. */}
+            <ImpersonationBanner />
+
             {/* Header in its own floating bar */}
             <Header />
 

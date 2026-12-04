@@ -8,6 +8,8 @@ import { OAuth2Client } from 'google-auth-library';
 import * as signature from 'cookie-signature';
 import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
+import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
+import { guardSessionIdentity } from './sessionIdentityGuard';
 
 const SALT_ROUNDS = 12;
 
@@ -35,6 +37,9 @@ export const sessionMiddleware = (() => {
     ttl: sessionTtl,
     tableName: 'sessions',
   });
+  // "View as client" changes who a session is; a request already in flight
+  // must not write the old identity back (see sessionIdentityGuard.ts).
+  guardSessionIdentity(sessionStore);
 
   return session({
     secret: sessionSecret,
@@ -77,6 +82,12 @@ export async function setupAuth(app: Express) {
   app.set('trust proxy', 1);
   app.use(mobileSessionMiddleware);
   app.use(sessionMiddleware);
+  // "View as client" is read-only: refuse every write while a staff admin is
+  // viewing as a client. Here, directly after the session, so it runs ahead
+  // of every route — the login routes below included. The 30-minute timeout
+  // runs first, so an expired view is ended before anything is decided.
+  app.use(impersonationExpiry);
+  app.use(impersonationReadOnlyGuard);
 
   const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
   const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
