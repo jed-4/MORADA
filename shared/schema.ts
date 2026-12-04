@@ -1555,6 +1555,9 @@ export const companySettings = pgTable("company_settings", {
   // — mirrors billDefaultXeroAccount. NB: the older systemConfiguration copy of
   // this field was mislocated (global, and never persisted via /api/company-settings).
   clientInvoiceDefaultXeroAccount: text("client_invoice_default_xero_account"),
+  // Xero sales TaxType new client-invoice lines start on (OUTPUT, EXEMPTOUTPUT…).
+  // Null = OUTPUT ("GST on Income"). Migration 0151.
+  clientInvoiceDefaultXeroTaxType: text("client_invoice_default_xero_tax_type"),
 
   documentStyle: text("document_style").notNull().default("style1"),
 
@@ -3327,6 +3330,8 @@ export const clientInvoiceItems = pgTable("client_invoice_items", {
   unit: text("unit"), // e.g. "hr", "m2", "unit"
   costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   xeroAccountCode: text("xero_account_code"),
+  // The line's own Xero sales TaxType. Null = decided by `taxable`. Migration 0151.
+  xeroTaxType: text("xero_tax_type"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

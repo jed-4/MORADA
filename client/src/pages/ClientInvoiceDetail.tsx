@@ -117,6 +117,13 @@ import { useAuth } from "@/hooks/use-auth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { logActivity } from "@/lib/activityLogger";
+import {
+  FALLBACK_SALES_TAX_RATES,
+  GST_BEARING_SALES_TAX_TYPES,
+  isBlankZeroLine,
+  pickGstFreeSalesTaxType,
+  resolveSalesLineTaxType,
+} from "@shared/xeroSalesTax";
 import type {
   ClientInvoice,
   ClientInvoiceItem,
@@ -289,6 +296,8 @@ type CustomLine = {
   unit?: string;
   costCodeId?: string | null;
   xeroAccountCode?: string | null;
+  /** Xero sales TaxType. Null on lines saved before 0151 — `taxable` decides. */
+  xeroTaxType?: string | null;
 };
 
 // ─── Contract claim row ───────────────────────────────────────────────────────
@@ -407,7 +416,7 @@ function ClientInvoiceDetailInner() {
     tracking?: Record<string, string>;
   };
   // Only a GST-bearing sales rate adds 10%; every other rate is 0%.
-  const GST_BEARING_TAX_TYPES = new Set(["OUTPUT", "OUTPUT2"]);
+  const GST_BEARING_TAX_TYPES = GST_BEARING_SALES_TAX_TYPES;
   const [lineXeroOverrides, setLineXeroOverrides] = useState<Record<string, LineXeroOverride>>({});
   const [modalBillIds, setModalBillIds] = useState<string[]>([]);
   const [modalTimesheetIds, setModalTimesheetIds] = useState<string[]>([]);
@@ -442,7 +451,7 @@ function ClientInvoiceDetailInner() {
     queryKey: ["/api/company"],
   });
 
-  const { data: companySettings } = useQuery<{ termsAndConditions?: string; termsTemplates?: Array<{ id: string; name: string; content: string }>; companyName?: string; address?: string; clientInvoiceDefaultXeroAccount?: string | null; brandColor?: string; documentStyle?: string; logoUrl?: string; paymentDetails?: string | null }>({
+  const { data: companySettings } = useQuery<{ termsAndConditions?: string; termsTemplates?: Array<{ id: string; name: string; content: string }>; companyName?: string; address?: string; clientInvoiceDefaultXeroAccount?: string | null; clientInvoiceDefaultXeroTaxType?: string | null; brandColor?: string; documentStyle?: string; logoUrl?: string; paymentDetails?: string | null }>({
     queryKey: ["/api/company-settings"],
   });
   const logoUrl = companySettings?.logoUrl
@@ -458,6 +467,17 @@ function ClientInvoiceDetailInner() {
     queryKey: ["/api/xero/tax-rates"],
     enabled: !!xeroStatus?.connected,
   });
+  // The rates the Tax dropdowns offer: the org's own, else the two every AU org has.
+  const taxRateOptions = xeroTaxRates.length > 0 ? xeroTaxRates : FALLBACK_SALES_TAX_RATES;
+  const orgTaxTypes = xeroTaxRates.length > 0 ? xeroTaxRates.map((r) => r.taxType) : null;
+  // Any rate (saved, legacy "NONE", company default) mapped onto one this org
+  // actually has, keeping its GST / no-GST meaning — so a dropdown never shows
+  // blank and the snapshot never carries a rate Xero will reject.
+  const validTaxType = (t: string) =>
+    resolveSalesLineTaxType({ taxType: t, taxable: GST_BEARING_TAX_TYPES.has(t) }, orgTaxTypes);
+  // What a line starts on: the company default (Settings → Xero), else GST on Income.
+  const defaultLineTaxType = validTaxType(companySettings?.clientInvoiceDefaultXeroTaxType || "OUTPUT");
+  const gstFreeTaxType = pickGstFreeSalesTaxType(orgTaxTypes);
 
   const { data: xeroTrackingCategories = [] } = useQuery<Array<{
     trackingCategoryId: string;
@@ -732,6 +752,7 @@ function ClientInvoiceDetailInner() {
           unit: (item as any).unit || "unit",
           costCodeId: (item as any).costCodeId || null,
           xeroAccountCode: (item as any).xeroAccountCode || null,
+          xeroTaxType: (item as any).xeroTaxType || null,
         }))
       );
     }
@@ -1135,8 +1156,18 @@ function ClientInvoiceDetailInner() {
   // Lines charge GST unless explicitly marked otherwise. Marking a line GST-free
   // does not gross it up: the line's own amount is what the client pays, and the
   // GST inside it comes off the invoice total (same as custom lines already do).
+  // A line with no rate of its own starts on the company default.
+  const taxTypeForKey = (key: string) => {
+    const o = lineXeroOverrides[key] ?? {};
+    if (o.taxType) return validTaxType(o.taxType);
+    return o.taxable === false ? gstFreeTaxType : defaultLineTaxType;
+  };
   const taxTypeFor = (source: BreakdownLine["source"], id?: string) =>
-    overrideFor(source, id).taxType ?? (overrideFor(source, id).taxable === false ? "NONE" : "OUTPUT");
+    taxTypeForKey(lineAccountKey(source, id));
+  // Custom lines keep their rate on their own row. Rows saved before 0151 have
+  // only the GST flag, which decides between GST on Income and GST-free.
+  const customTaxType = (line: CustomLine) =>
+    line.xeroTaxType ? validTaxType(line.xeroTaxType) : line.taxable ? "OUTPUT" : gstFreeTaxType;
   const taxableFor = (source: BreakdownLine["source"], id?: string) =>
     GST_BEARING_TAX_TYPES.has(taxTypeFor(source, id));
   // Resolved tracking for a line: its own overrides, else the project's option
@@ -1162,12 +1193,17 @@ function ClientInvoiceDetailInner() {
                 ...l,
                 ...(patch.account !== undefined ? { xeroAccountCode: patch.account } : {}),
                 ...(patch.taxable !== undefined ? { taxable: patch.taxable } : {}),
+                // The rate decides the GST, so the flag follows it.
+                ...(patch.taxType !== undefined
+                  ? { xeroTaxType: patch.taxType, taxable: GST_BEARING_TAX_TYPES.has(patch.taxType) }
+                  : {}),
               }
             : l,
         ),
       );
-      // A custom line still needs somewhere to keep its tracking.
+      // A custom line still needs somewhere to keep its tracking — only that.
       if (patch.tracking === undefined) return;
+      patch = { tracking: patch.tracking };
     }
     setLineXeroOverrides((prev) => {
       const next: LineXeroOverride = { ...(prev[key] ?? {}), ...patch };
@@ -1317,12 +1353,18 @@ function ClientInvoiceDetailInner() {
     // display, footer, PDF, and Xero all derive from these same cents).
     customLines.forEach((line, customIndex) => {
       const ex = Math.round(line.totalPrice * 100);
-      const gst = gstOnEx(ex, line.taxable);
+      // A blank $0 row (nothing typed yet) adds nothing — it never reaches the
+      // invoice snapshot, the PDF or Xero.
+      if (isBlankZeroLine({ source: "custom", description: line.description, label: line.name, amountExCents: ex, amountIncCents: ex })) return;
+      const taxType = customTaxType(line);
+      const taxable = GST_BEARING_TAX_TYPES.has(taxType);
+      const gst = gstOnEx(ex, taxable);
       lines.push({
         source: "custom",
         description: line.name || line.description || "Custom Item",
-        amountExCents: ex, gstCents: gst, amountIncCents: ex + gst, taxable: line.taxable,
+        amountExCents: ex, gstCents: gst, amountIncCents: ex + gst, taxable,
         accountCode: line.xeroAccountCode || null,
+        taxType,
         tracking: trackingForKey(`custom#${customIndex}`),
         accountKey: `custom#${customIndex}`,
         label: line.name || line.description || "Custom Item",
@@ -1479,9 +1521,21 @@ function ClientInvoiceDetailInner() {
       columnConfig: columnConfig,
       showAmountsIncTax: showAmountsIncTax,
       contractClaimRows: contractClaimRows,
-      lineXeroOverrides: lineXeroOverrides,
+      lineXeroOverrides: withSavedTaxTypes(lineBreakdown),
       sendToXero: sendToXero,
     };
+  };
+
+  // Each saved line keeps the rate it was saved with. Without this, changing
+  // the company default later would quietly re-rate (and re-split the GST of)
+  // every invoice still open for editing.
+  const withSavedTaxTypes = (lineBreakdown: BreakdownLine[]) => {
+    const out: Record<string, LineXeroOverride> = { ...lineXeroOverrides };
+    for (const l of lineBreakdown) {
+      if (!l.accountKey || l.accountKey.startsWith("custom#") || !l.taxType) continue;
+      if (!out[l.accountKey]?.taxType) out[l.accountKey] = { ...(out[l.accountKey] ?? {}), taxType: l.taxType };
+    }
+    return out;
   };
 
   const openXeroLinkModal = (error: any, retryFn: () => Promise<void>) => {
@@ -1504,7 +1558,9 @@ function ClientInvoiceDetailInner() {
       description: item.description,
       quantity: item.quantity,
       unitPrice: Math.round(item.unitPrice * 100),
-      taxable: item.taxable,
+      // The rate and the GST flag are saved together so they can't disagree.
+      taxable: GST_BEARING_TAX_TYPES.has(customTaxType(item)),
+      xeroTaxType: customTaxType(item),
       sortOrder: i,
       unit: item.unit || null,
       costCodeId: item.costCodeId || null,
@@ -1852,7 +1908,8 @@ function ClientInvoiceDetailInner() {
         quantity: 1,
         unitPrice: 0,
         totalPrice: 0,
-        taxable: true,
+        taxable: GST_BEARING_TAX_TYPES.has(defaultLineTaxType),
+        xeroTaxType: defaultLineTaxType,
         sortOrder: customLines.length,
         unit: "unit",
         costCodeId: null,
@@ -2216,15 +2273,15 @@ function ClientInvoiceDetailInner() {
   })();
 
   const xeroTaxControl = (key: string) => {
-    const current = lineXeroOverrides[key]?.taxType
-      ?? (lineXeroOverrides[key]?.taxable === false ? "NONE" : "OUTPUT");
+    // Custom lines keep their rate on their own row; the rest in the overrides map.
+    const custom = key.startsWith("custom#") ? customLines[Number(key.slice("custom#".length))] : undefined;
+    const current = custom ? customTaxType(custom) : taxTypeForKey(key);
     // Fall back to the two rates every AU org has when Xero isn't reachable,
     // so the column is still usable rather than a free-text guess.
-    const rates = xeroTaxRates.length > 0
-      ? xeroTaxRates
-      : [{ taxType: "OUTPUT", name: "GST on Income" }, { taxType: "NONE", name: "No GST" }];
+    const rates = taxRateOptions;
     return (
-      <Select value={current} onValueChange={(v) => setXeroByKey(key, { taxType: v })}>
+      // Radix emits "" for a value it can't match — never save that as a rate.
+      <Select value={current} onValueChange={(v) => v && setXeroByKey(key, { taxType: v })}>
         <SelectTrigger className={XERO_CELL_CLS} data-testid={`select-tax-${key}`}>
           <SelectValue />
         </SelectTrigger>
@@ -3275,15 +3332,12 @@ function ClientInvoiceDetailInner() {
                           </div>
                           <div className="space-y-1.5">
                             <label className="text-[9px] uppercase tracking-wide font-semibold text-muted-foreground">Tax</label>
-                            <Select onValueChange={(v) => setXeroForAll({ taxType: v })}>
+                            <Select onValueChange={(v) => v && setXeroForAll({ taxType: v })}>
                               <SelectTrigger className="w-full h-7 text-[11px]" data-testid="select-all-lines-tax">
                                 <SelectValue placeholder="Select rate…" />
                               </SelectTrigger>
                               <SelectContent>
-                                {(xeroTaxRates.length > 0
-                                  ? xeroTaxRates
-                                  : [{ taxType: "OUTPUT", name: "GST on Income" }, { taxType: "NONE", name: "No GST" }]
-                                ).map((r) => (
+                                {taxRateOptions.map((r) => (
                                   <SelectItem key={r.taxType} value={r.taxType}>{r.name}</SelectItem>
                                 ))}
                               </SelectContent>
@@ -4197,16 +4251,10 @@ function ClientInvoiceDetailInner() {
                             ),
                           });
                           if (isColVisible("tax")) cols.push({
-                            key: "taxable", header: "Tax", width: 112, truncate: false,
-                            cell: (line, index) => (
-                              <button
-                                type="button"
-                                onClick={() => updateCustomLine(index, "taxable", !line.taxable)}
-                                className="text-table text-muted-foreground hover:text-foreground whitespace-nowrap"
-                              >
-                                {line.taxable ? "GST on income" : "No Tax"}
-                              </button>
-                            ),
+                            // Same Tax dropdown as every other line. This used to be a
+                            // bare text toggle that one stray click turned to "No Tax".
+                            key: "taxable", header: "Tax", width: 128, truncate: false,
+                            cell: (_line, index) => xeroTaxControl(`custom#${index}`),
                           });
                           if (isColVisible("account")) cols.push({
                             key: "account", header: "Account", width: 128, truncate: false,
@@ -4217,11 +4265,11 @@ function ClientInvoiceDetailInner() {
                           if (isColVisible("amountExTax"))
                             cols.push({ key: "amountExTax", header: "Ex Tax", align: "right", width: 96, cell: (line) => formatCurrency(line.totalPrice) });
                           if (isColVisible("amountTax"))
-                            cols.push({ key: "amountTax", header: "Tax $", align: "right", width: 80, cell: (line) => formatCurrency(line.taxable ? line.totalPrice * GST_RATE : 0) });
+                            cols.push({ key: "amountTax", header: "Tax $", align: "right", width: 80, cell: (line) => formatCurrency(GST_BEARING_TAX_TYPES.has(customTaxType(line)) ? line.totalPrice * GST_RATE : 0) });
                           if (isColVisible("amountIncTax"))
                             cols.push({
                               key: "amountIncTax", header: "Inc Tax", align: "right", width: 96, className: "font-medium",
-                              cell: (line) => formatCurrency(line.totalPrice + (line.taxable ? line.totalPrice * GST_RATE : 0)),
+                              cell: (line) => formatCurrency(line.totalPrice + (GST_BEARING_TAX_TYPES.has(customTaxType(line)) ? line.totalPrice * GST_RATE : 0)),
                             });
                           return cols;
                         })()}

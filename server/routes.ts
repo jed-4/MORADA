@@ -19,6 +19,7 @@ import {
   reopenIfFinalised,
 } from "./services/allowanceUsage";
 import { describeAllowanceUse, isFinalisedAllowance } from "@shared/allowanceUsage";
+import { isBlankZeroLine, resolveSalesLineTaxType } from "@shared/xeroSalesTax";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
 import { requestRecordId, isIdClash } from "./requestIds";
 import { diaryMoment, safeTimezone } from "./diaryTime";
@@ -30148,6 +30149,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           unit: (it as any).unit ?? null,
           costCodeId: (it as any).costCodeId ?? null,
           xeroAccountCode: (it as any).xeroAccountCode ?? null,
+          xeroTaxType: (it as any).xeroTaxType ?? null,
         } as any);
       }
       // Claim links are NOT copied blindly. Duplicating an invoice used to
@@ -30233,6 +30235,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       unit: z.string().nullish(),
       costCodeId: z.string().nullish(),
       xeroAccountCode: z.string().nullish(),
+      xeroTaxType: z.string().nullish(),
     })).default([]),
     variations: z.array(z.object({ variationId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
     allowances: z.array(z.object({ estimateItemId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
@@ -49543,6 +49546,20 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
     return undefined;
   };
 
+  // The org's ACTIVE tax types, or null when Xero can't list them (then lines
+  // keep their own rate and Xero is the judge, as before).
+  const loadActiveSalesTaxTypes = async (connectionId: string): Promise<Set<string> | null> => {
+    try {
+      const taxRates = await xeroService.getTaxRates(connectionId);
+      if (!Array.isArray(taxRates) || taxRates.length === 0) return null;
+      return new Set(
+        taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType as string),
+      );
+    } catch {
+      return null;
+    }
+  };
+
   app.post("/api/xero/push-client-invoice", requireAuth, requireTeamPermission("projects.invoices", "edit"), async (req, res) => {
     try {
       const user = req.user as any;
@@ -49594,7 +49611,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then push to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -49667,6 +49689,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       // Xero rejects AUTHORISED invoices whose lines have no account code, so we
       // pre-flight this rather than let the push 400.
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      // The org's active sales rates (null when Xero can't list them). A line
+      // whose rate the org lacks falls back to the org's own GST-free / GST rate.
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -49683,7 +49708,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         description: l.description,
         quantity: 1,
         unitAmount: l.amountExCents / 100,
-        taxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+        taxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
         taxAmount: l.gstCents / 100,
         accountCode: l.accountCode || fallbackAccountCode || undefined,
         // A line's own tracking wins; otherwise it inherits the project's
@@ -49697,23 +49722,15 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         })(),
       }));
 
-      try {
-        const taxRates = await xeroService.getTaxRates(connection.id);
-        if (Array.isArray(taxRates) && taxRates.length > 0) {
-          const valid = new Set(
-            taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType),
-          );
-          const bad = xeroLineItems.find((li) => li.taxType && !valid.has(li.taxType));
-          if (bad) {
-            return res.status(422).json({
-              error: "INVALID_TAX_TYPE",
-              message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
-            });
-          }
+      // Only reachable if the org lacks even OUTPUT / every GST-free rate.
+      if (orgTaxTypes) {
+        const bad = xeroLineItems.find((li) => li.taxType && !orgTaxTypes.has(li.taxType));
+        if (bad) {
+          return res.status(422).json({
+            error: "INVALID_TAX_TYPE",
+            message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
+          });
         }
-      } catch {
-        // If the rate list can't be fetched, let Xero be the judge rather than
-        // blocking a push that would have succeeded.
       }
 
       // Clear, actionable pre-flight errors (short enough for a toast) instead of
@@ -49803,7 +49820,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then sync to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -49867,6 +49889,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       };
 
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -49893,7 +49916,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           Description: l.description,
           Quantity: 1,
           UnitAmount: l.amountExCents / 100,
-          TaxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+          TaxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
           TaxAmount: l.gstCents / 100,
           AccountCode: l.accountCode || fallbackAccountCode,
           ...(() => {

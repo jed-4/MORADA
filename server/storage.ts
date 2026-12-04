@@ -231,6 +231,7 @@ export type ClientInvoiceChildren = {
     unit?: string | null;
     costCodeId?: string | null;
     xeroAccountCode?: string | null;
+    xeroTaxType?: string | null;
   }>;
   variations?: Array<{ variationId: string; claimPercent?: number }>;
   allowances?: Array<{ estimateItemId: string; claimPercent?: number }>;
@@ -19941,6 +19942,7 @@ export class DbStorage implements IStorage {
         unit: it.unit ?? null,
         costCodeId: it.costCodeId ?? null,
         xeroAccountCode: it.xeroAccountCode ?? null,
+        xeroTaxType: it.xeroTaxType ?? null,
       })));
     }
     if ((children.variations ?? []).length > 0) {
