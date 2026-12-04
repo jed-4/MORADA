@@ -32,7 +32,6 @@ import {
   LayoutList,
   Columns3,
   Search,
-  MoreVertical,
   MapPin,
   X,
   SlidersHorizontal,
@@ -46,6 +45,10 @@ import {
   DEFECT_JOB_STAGES,
   DEFECT_JOB_STAGE_LABELS,
   DEFECT_STAGE_LABELS,
+  DEFECT_RESPONSIBLE,
+  DEFECT_RESPONSIBLE_LABELS,
+  effectiveResponsible,
+  responsibleLabel,
   type DefectListResponse,
   type DefectStage,
   type DefectView,
@@ -66,6 +69,7 @@ import {
   invalidateDefectQueries,
 } from "@/components/defects/defectStyles";
 import { useDefectPermissions, useProjectLocations, useTeamUsers } from "@/components/defects/defectHooks";
+import { useAuth } from "@/hooks/use-auth";
 import { useDefectPriorityOptions } from "@/hooks/useDefectPriorityOptions";
 import { useDefectTradeOptions } from "@/hooks/useDefectTradeOptions";
 import { useToast } from "@/hooks/use-toast";
@@ -77,6 +81,8 @@ type ViewMode = "list" | "kanban";
 const VIEW_KEY = "defects-view";
 const HIDE_STATS_KEY = "defects-hide-stats";
 const ALL = "All";
+/** Stage filter value for "with the trade": sent or accepted. */
+const WITH_TRADE = "__with_trade__";
 const PAGE = 200;
 
 function readLocal(key: string): string | null {
@@ -92,6 +98,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   const { currentProject } = useProject();
   const { toast } = useToast();
   const perms = useDefectPermissions();
+  const { user } = useAuth();
 
   const [currentView, setCurrentView] = useState<ViewMode>(() => (readLocal(VIEW_KEY) === "kanban" ? "kanban" : "list"));
   useEffect(() => writeLocal(VIEW_KEY, currentView), [currentView]);
@@ -103,6 +110,9 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   const [stageFilter, setStageFilter] = useState<string>(ALL);
   const [jobStageFilter, setJobStageFilter] = useState<string>(ALL);
   const [ownerFilter, setOwnerFilter] = useState<string>(ALL);
+  const [responsibleFilter, setResponsibleFilter] = useState<string>(ALL);
+  const [contactFilter, setContactFilter] = useState<string>(ALL);
+  const [mineOnly, setMineOnly] = useState(false);
   const [tradeFilter, setTradeFilter] = useState<string>(ALL);
   const [locationFilter, setLocationFilter] = useState<string>(ALL);
   const [priorityFilter, setPriorityFilter] = useState<string>(ALL);
@@ -196,16 +206,26 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
         d.description?.toLowerCase().includes(q) ||
         d.location?.toLowerCase().includes(q)
       )) return false;
-      if (stageFilter !== ALL && d.stage !== stageFilter) return false;
+      if (stageFilter === WITH_TRADE ? !(d.stage === "sent" || d.stage === "accepted") : stageFilter !== ALL && d.stage !== stageFilter) return false;
       if (jobStageFilter !== ALL && d.jobStage !== jobStageFilter) return false;
       if (ownerFilter !== ALL && (ownerFilter === "none" ? !!d.ownerUserId : d.ownerUserId !== ownerFilter)) return false;
+      if (responsibleFilter !== ALL && (effectiveResponsible(d) ?? "none") !== responsibleFilter) return false;
+      if (contactFilter !== ALL && d.assignedContactId !== contactFilter) return false;
+      if (mineOnly && !(user?.id && (d.ownerUserId === user.id || d.responsibleUserId === user.id || d.createdBy === user.id || d.isWatching))) return false;
       if (tradeFilter !== ALL && d.trade !== tradeFilter) return false;
       if (locationIds && !(d.locationId && locationIds.has(d.locationId))) return false;
       if (priorityFilter !== ALL && d.priority !== priorityFilter) return false;
       if (overdueOnly && !d.overdue) return false;
       return true;
     });
-  }, [defects, searchTerm, stageFilter, jobStageFilter, ownerFilter, tradeFilter, locationIds, priorityFilter, overdueOnly]);
+  }, [defects, searchTerm, stageFilter, jobStageFilter, ownerFilter, responsibleFilter, contactFilter, mineOnly, user?.id, tradeFilter, locationIds, priorityFilter, overdueOnly]);
+
+  // Trade companies that actually have defects here, for the filter.
+  const contactOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const d of defects) if (d.assignedContactId) m.set(d.assignedContactId, d.assignedContactName || "Trade");
+    return Array.from(m, ([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [defects]);
 
   const stats = useMemo(() => {
     const by = (s: DefectStage) => defects.filter((d) => d.stage === s).length;
@@ -234,13 +254,16 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   }, [filteredDefects]);
 
   const activeFilterCount =
-    [stageFilter, jobStageFilter, ownerFilter, tradeFilter, locationFilter, priorityFilter].filter((v) => v !== ALL).length +
-    (overdueOnly ? 1 : 0);
+    [stageFilter, jobStageFilter, ownerFilter, responsibleFilter, contactFilter, tradeFilter, locationFilter, priorityFilter].filter((v) => v !== ALL).length +
+    (overdueOnly ? 1 : 0) + (mineOnly ? 1 : 0);
 
   const clearFilters = () => {
     setStageFilter(ALL);
     setJobStageFilter(ALL);
     setOwnerFilter(ALL);
+    setResponsibleFilter(ALL);
+    setContactFilter(ALL);
+    setMineOnly(false);
     setTradeFilter(ALL);
     setLocationFilter(ALL);
     setPriorityFilter(ALL);
@@ -355,7 +378,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   value={stageFilter}
                   onChange={setStageFilter}
                   allLabel="All stages"
-                  options={STAGE_ORDER.map((s) => ({ key: s, name: DEFECT_STAGE_LABELS[s] }))}
+                  options={[{ key: WITH_TRADE, name: "With trade" }, ...STAGE_ORDER.map((s) => ({ key: s, name: DEFECT_STAGE_LABELS[s] }))]}
                   testIdPrefix="filter-stage"
                 />
                 <FilterGroup
@@ -366,15 +389,35 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   options={DEFECT_JOB_STAGES.map((s) => ({ key: s, name: DEFECT_JOB_STAGE_LABELS[s] }))}
                   testIdPrefix="filter-job-stage"
                 />
+                <FilterGroup
+                  label="Who fixes it"
+                  value={responsibleFilter}
+                  onChange={(v) => { setResponsibleFilter(v); if (v !== "trade") setContactFilter(ALL); }}
+                  allLabel="Anyone"
+                  options={[
+                    ...DEFECT_RESPONSIBLE.map((r) => ({ key: r, name: DEFECT_RESPONSIBLE_LABELS[r] })),
+                    { key: "none", name: "Not set" },
+                  ]}
+                  testIdPrefix="filter-responsible"
+                />
+                {contactOptions.length > 0 && (responsibleFilter === ALL || responsibleFilter === "trade") && (
+                  <FilterSelect
+                    label="Trade company"
+                    value={contactFilter}
+                    onChange={setContactFilter}
+                    options={contactOptions}
+                    testId="filter-trade-contact"
+                  />
+                )}
                 <FilterSelect
-                  label="Owner"
+                  label="Checked by"
                   value={ownerFilter}
                   onChange={setOwnerFilter}
-                  options={[{ key: "none", name: "No owner" }, ...teamUsers.map((u) => ({ key: u.id, name: u.name }))]}
+                  options={[{ key: "none", name: "No one yet" }, ...teamUsers.map((u) => ({ key: u.id, name: u.name }))]}
                   testId="filter-owner"
                 />
                 <FilterSelect
-                  label="Trade"
+                  label="Trade type"
                   value={tradeFilter}
                   onChange={setTradeFilter}
                   options={tradeOptions.map((t) => ({ key: t.value, name: t.label }))}
@@ -397,6 +440,10 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   options={priorityOptions}
                   testIdPrefix="filter-priority"
                 />
+                <label className="flex items-center justify-between gap-3 px-1 cursor-pointer" data-testid="filter-mine">
+                  <span className="text-xs text-foreground">Mine only</span>
+                  <Switch checked={mineOnly} onCheckedChange={setMineOnly} />
+                </label>
                 <label className="flex items-center justify-between gap-3 px-1 cursor-pointer" data-testid="filter-overdue">
                   <span className="text-xs text-foreground">Overdue only</span>
                   <Switch checked={overdueOnly} onCheckedChange={setOverdueOnly} />
@@ -483,7 +530,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
       {!hideStats && (
         <div className="flex items-center gap-3 px-6 py-2 border-b border-border flex-shrink-0 overflow-x-auto" data-testid="stats-strip">
           <StatCard label="Open" value={stats.open} variant="coral" testId="stat-open" onClick={() => setStageFilter("open")} />
-          <StatCard label="With trade" value={stats.withTrade} variant="amber" testId="stat-with-trade" />
+          <StatCard label="With trade" value={stats.withTrade} variant="amber" testId="stat-with-trade" onClick={() => setStageFilter(WITH_TRADE)} />
           <StatCard label="Rejected" value={stats.rejected} variant="coral" testId="stat-rejected" onClick={() => setStageFilter("rejected")} />
           <StatCard label="Fixed – to check" value={stats.fixed} variant="sage" testId="stat-fixed" onClick={() => setStageFilter("fixed")} />
           <StatCard label="Closed" value={stats.closed} variant="muted" testId="stat-closed" onClick={() => setStageFilter("closed")} />
@@ -706,7 +753,7 @@ function StatCard({ label, value, variant, testId, onClick }: StatCardProps) {
   );
 }
 
-const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_110px_120px_110px_130px_80px_50px_36px]";
+const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
 
 /** What can be shown as a picture. Older photos carry no type, so only a type
  *  that says otherwise rules one out. */
@@ -746,9 +793,9 @@ function DefectListTable({
         <div>Defect</div>
         <div>Stage</div>
         <div>Priority</div>
-        <div>Job stage</div>
-        <div>Owner</div>
-        <div>Trade</div>
+        <div>Fixing it</div>
+        <div>Checked by</div>
+        <div>Trade type</div>
         <div>Location</div>
         <div>Due</div>
         <div>Age</div>
@@ -814,8 +861,12 @@ function DefectListTable({
               </span>
             </div>
 
-            <div className="text-[11px] text-muted-foreground truncate">
-              {DEFECT_JOB_STAGE_LABELS[defect.jobStage as keyof typeof DEFECT_JOB_STAGE_LABELS] ?? defect.jobStage}
+            <div
+              className={`text-[11px] truncate ${responsibleLabel(defect) ? "text-foreground" : "text-muted-foreground"}`}
+              title={responsibleLabel(defect) ?? undefined}
+              data-testid={`defect-responsible-${defect.id}`}
+            >
+              {responsibleLabel(defect) ?? "—"}
             </div>
 
             <div className="text-[11px] text-muted-foreground truncate">{defect.ownerName || "—"}</div>
@@ -852,18 +903,8 @@ function DefectListTable({
               )}
             </div>
 
-            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
               <PinRowButton projectId={defect.projectId} itemType="defect" itemId={defect.id} itemName={defect.title} />
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(defect);
-                }}
-                className="text-muted-foreground hover:text-foreground p-1 rounded"
-                data-testid={`row-actions-${defect.id}`}
-              >
-                <MoreVertical className="w-3.5 h-3.5" />
-              </button>
             </div>
           </div>
         );

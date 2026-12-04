@@ -34,6 +34,11 @@ export interface Defect {
   locationId?: string | null;
   assignedContactId?: string | null;
   assignedContactName?: string | null;
+  /** Who fixes it: our team, a trade (assignedContact*), or the client. */
+  responsible?: Responsible | null;
+  responsibleUserId?: string | null;
+  responsibleUserName?: string | null;
+  /** Shown as "Checked by". */
   ownerUserId?: string | null;
   ownerName?: string | null;
   dueDate?: string | null;
@@ -273,6 +278,8 @@ export interface DefectRefs {
   locations: ProjectLocation[];
   trades: TradeOption[];
   users: TeamUser[];
+  /** Trade companies for "Fixing it" (cached, so capture works offline). */
+  contacts?: TradeContact[];
 }
 
 const refsKey = (projectId: string) => `defects:refs:${projectId}`;
@@ -293,17 +300,19 @@ async function readRefs(projectId: string): Promise<DefectRefs | null> {
  */
 export async function loadDefectRefs(projectId: string): Promise<DefectRefs> {
   const cached = await readRefs(projectId);
-  const [locations, trades, users] = await Promise.all([
+  const [locations, trades, users, contacts] = await Promise.all([
     apiFetch<ProjectLocation[]>(`/api/projects/${projectId}/locations`).catch(() => null),
     apiFetch<TradeOption[]>('/api/field-options?categoryKey=defect.trade').catch(() => null),
     apiFetch<TeamUser[]>('/api/users/assignable').catch(() => null),
+    loadTradeContacts().catch(() => null),
   ]);
   const refs: DefectRefs = {
     locations: sortLocations(Array.isArray(locations) ? locations : cached?.locations ?? []),
     trades: Array.isArray(trades) ? trades : cached?.trades ?? [],
     users: Array.isArray(users) ? users : cached?.users ?? [],
+    contacts: contacts ?? cached?.contacts ?? [],
   };
-  if (locations || trades || users) {
+  if (locations || trades || users || contacts) {
     AsyncStorage.setItem(refsKey(projectId), JSON.stringify(refs)).catch(() => {});
   }
   return refs;
@@ -365,15 +374,50 @@ export interface TradeContact {
   id: string;
   label: string;
   email: string | null;
+  contactType?: string | null;
 }
 
-/** Company contacts for the trade picker. Online only. */
+/** Company contacts a defect can go to: trades first, never clients or team. Online only. */
 export async function loadTradeContacts(): Promise<TradeContact[]> {
   const rows = await apiFetch<any[]>('/api/contacts');
   return (Array.isArray(rows) ? rows : [])
-    .filter((c) => c && c.id)
-    .map((c) => ({ id: String(c.id), label: String(c.company?.trim() || c.name || 'Unnamed'), email: c.email ?? null }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .filter((c) => c && c.id && c.contactType !== 'client' && c.contactType !== 'team')
+    .map((c) => ({
+      id: String(c.id),
+      label: String(c.company?.trim() || c.name || 'Unnamed'),
+      email: c.email ?? null,
+      contactType: c.contactType ?? null,
+    }))
+    .sort((a, b) =>
+      (a.contactType === 'trade' ? 0 : 1) - (b.contactType === 'trade' ? 0 : 1) || a.label.localeCompare(b.label),
+    );
+}
+
+// ── Who fixes it (mirrors shared/defects.ts on the server) ────────────────
+
+export type Responsible = 'team' | 'trade' | 'client';
+
+export const RESPONSIBLE_LABEL: Record<Responsible, string> = {
+  team: 'Our team',
+  trade: 'Trade',
+  client: 'Client',
+};
+
+/** Older defects have no `responsible`: a trade contact means it's the trade's. */
+export function effectiveResponsible(d: Pick<Defect, 'responsible' | 'assignedContactId'>): Responsible | null {
+  if (d.responsible === 'team' || d.responsible === 'trade' || d.responsible === 'client') return d.responsible;
+  return d.assignedContactId ? 'trade' : null;
+}
+
+/** "Smith Plumbing", "Our team · Sam", "Client" — or '' when not set. */
+export function responsibleText(
+  d: Pick<Defect, 'responsible' | 'assignedContactId' | 'assignedContactName' | 'responsibleUserName'>,
+): string {
+  const r = effectiveResponsible(d);
+  if (r === 'trade') return d.assignedContactName || 'Trade (not picked)';
+  if (r === 'team') return d.responsibleUserName ? `Our team · ${d.responsibleUserName}` : 'Our team';
+  if (r === 'client') return 'Client';
+  return '';
 }
 
 export interface SendToTradeResult {

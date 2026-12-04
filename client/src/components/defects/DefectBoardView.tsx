@@ -18,7 +18,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { DEFECT_STAGE_LABELS, checkDefectTransition, type DefectStage, type DefectView } from "@shared/defects";
+import { DEFECT_STAGE_LABELS, checkDefectTransition, responsibleLabel, type DefectStage, type DefectView } from "@shared/defects";
 import { MapPin, Image as ImageIcon, Plus, AlertTriangle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useDefectPriorityOptions } from "@/hooks/useDefectPriorityOptions";
@@ -157,12 +157,21 @@ function DefectCard({ defect, onOpen, priorityOptions, typeOptions }: DefectCard
                   <span>{attachments.length}</span>
                 </div>
               )}
-              {(defect.ownerName || defect.assignedContactName) && (
+              {responsibleLabel(defect) && (
+                <span
+                  className="max-w-[110px] truncate text-[10px] text-muted-foreground"
+                  title={`Fixing it: ${responsibleLabel(defect)}`}
+                  data-testid={`card-responsible-${defect.id}`}
+                >
+                  {responsibleLabel(defect)}
+                </span>
+              )}
+              {defect.ownerName && (
                 <div
                   className="w-[22px] h-[22px] rounded-full bg-primary text-white text-[8px] font-bold flex items-center justify-center"
-                  title={defect.ownerName ? `Owner: ${defect.ownerName}` : defect.assignedContactName ?? ""}
+                  title={`Checked by: ${defect.ownerName}`}
                 >
-                  {getInitials(defect.ownerName || defect.assignedContactName)}
+                  {getInitials(defect.ownerName)}
                 </div>
               )}
             </div>

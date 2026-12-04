@@ -39,6 +39,7 @@ import {
   readDefectRefs,
   type DefectRefs,
   type JobStage,
+  type Responsible,
 } from '../lib/defects';
 
 type Props = {
@@ -52,6 +53,9 @@ interface StickyFields {
   location: string;
   trade: string | null;
   jobStage: JobStage;
+  responsible: Responsible | null;
+  assignedContactId: string | null;
+  assignedContactName: string | null;
   ownerUserId: string | null;
   ownerName: string | null;
 }
@@ -61,6 +65,9 @@ const DEFAULT_STICKY: StickyFields = {
   location: '',
   trade: null,
   jobStage: 'construction',
+  responsible: null,
+  assignedContactId: null,
+  assignedContactName: null,
   ownerUserId: null,
   ownerName: null,
 };
@@ -208,7 +215,15 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
     );
   });
 
-  const fields: DefectFieldValues = { ...sticky, dueDate, dueDateSet };
+  // Sticky fields saved by an older build have no "who fixes it" keys.
+  const fields: DefectFieldValues = {
+    ...sticky,
+    responsible: sticky.responsible ?? null,
+    assignedContactId: sticky.assignedContactId ?? null,
+    assignedContactName: sticky.assignedContactName ?? null,
+    dueDate,
+    dueDateSet,
+  };
   const changeFields = (patch: Partial<DefectFieldValues>) => {
     const { dueDate: d, dueDateSet: ds, ...rest } = patch;
     if (Object.keys(rest).length) setSticky((prev) => ({ ...prev, ...rest }));
@@ -240,6 +255,8 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
           trade: sticky.trade || undefined,
           location: sticky.location || undefined,
           locationId: sticky.locationId || undefined,
+          ...(sticky.responsible ? { responsible: sticky.responsible } : {}),
+          ...(sticky.responsible === 'trade' && sticky.assignedContactId ? { assignedContactId: sticky.assignedContactId } : {}),
           ownerUserId: sticky.ownerUserId || undefined,
           ownerName: sticky.ownerName || undefined,
           dueDate,

@@ -297,6 +297,9 @@ async function sendBatch(params: {
         ...(side ? { stage: "sent", ...side } : {}),
         assignedContactId: contact.id,
         assignedContactName: name,
+        responsible: "trade",
+        responsibleUserId: null,
+        responsibleUserName: null,
         ...(d.sentToTradeAt ? {} : { sentToTradeAt: now }),
         updatedAt: now,
       })

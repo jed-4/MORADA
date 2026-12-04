@@ -59,6 +59,84 @@ export function isDefectJobStage(v: unknown): v is DefectJobStage {
   return typeof v === "string" && (DEFECT_JOB_STAGES as readonly string[]).includes(v);
 }
 
+// ── Responsible: who FIXES it (migration 0149) ─────────────────────────────
+// Separate from the owner ("Checked by"), who checks and closes it.
+//   team   — our own crew; optionally one of our people (responsibleUserId)
+//   trade  — a trade company (assignedContactId; the trade link/digest flow)
+//   client — the client sorts it out (client-supplied items, access, …)
+
+export const DEFECT_RESPONSIBLE = ["team", "trade", "client"] as const;
+export type DefectResponsible = (typeof DEFECT_RESPONSIBLE)[number];
+
+export const DEFECT_RESPONSIBLE_LABELS: Record<DefectResponsible, string> = {
+  team: "Our team",
+  trade: "Trade",
+  client: "Client",
+};
+
+export function isDefectResponsible(v: unknown): v is DefectResponsible {
+  return typeof v === "string" && (DEFECT_RESPONSIBLE as readonly string[]).includes(v);
+}
+
+/** Older rows have no `responsible`: a trade contact means it's the trade's. */
+export function effectiveResponsible(d: {
+  responsible?: string | null;
+  assignedContactId?: string | null;
+}): DefectResponsible | null {
+  if (isDefectResponsible(d.responsible)) return d.responsible;
+  return d.assignedContactId ? "trade" : null;
+}
+
+/**
+ * Work out the responsible columns after an edit, so they can't disagree:
+ * a trade contact only with `trade`, one of our people only with `team`.
+ *
+ * - `responsible` given → that party; the other party's id is cleared.
+ * - Only a trade contact given (non-null) → it's the trade's.
+ * - Only one of our people given (non-null) → it's ours.
+ * - `responsible: null` → nobody (both ids cleared).
+ * Returns only the keys that change; `undefined` keys mean "leave as is".
+ */
+export function resolveResponsibleChange(
+  before: { responsible?: string | null; assignedContactId?: string | null; responsibleUserId?: string | null },
+  patch: { responsible?: string | null; assignedContactId?: string | null; responsibleUserId?: string | null },
+): { responsible?: DefectResponsible | null; assignedContactId?: string | null; responsibleUserId?: string | null } {
+  let next: DefectResponsible | null | undefined;
+  if (patch.responsible !== undefined) {
+    next = patch.responsible === null ? null : isDefectResponsible(patch.responsible) ? patch.responsible : undefined;
+  } else if (patch.assignedContactId) {
+    next = "trade";
+  } else if (patch.responsibleUserId) {
+    next = "team";
+  }
+  const out: { responsible?: DefectResponsible | null; assignedContactId?: string | null; responsibleUserId?: string | null } = {};
+  if (patch.assignedContactId !== undefined) out.assignedContactId = patch.assignedContactId;
+  if (patch.responsibleUserId !== undefined) out.responsibleUserId = patch.responsibleUserId;
+  if (next === undefined) return out;
+
+  out.responsible = next;
+  if (next !== "trade") out.assignedContactId = null;
+  if (next !== "team") out.responsibleUserId = null;
+  // Drop no-op clears so the event log stays quiet.
+  if (out.assignedContactId === null && !before.assignedContactId && patch.assignedContactId === undefined) delete out.assignedContactId;
+  if (out.responsibleUserId === null && !before.responsibleUserId && patch.responsibleUserId === undefined) delete out.responsibleUserId;
+  return out;
+}
+
+/** One line for lists and cards: "Smith Plumbing", "Our team · Sam", "Client". */
+export function responsibleLabel(d: {
+  responsible?: string | null;
+  assignedContactId?: string | null;
+  assignedContactName?: string | null;
+  responsibleUserName?: string | null;
+}): string | null {
+  const r = effectiveResponsible(d);
+  if (r === "trade") return d.assignedContactName || "Trade (not picked)";
+  if (r === "team") return d.responsibleUserName ? `Our team · ${d.responsibleUserName}` : "Our team";
+  if (r === "client") return "Client";
+  return null;
+}
+
 /** Allowed next stages from each stage. Anything else is a 400. */
 export const DEFECT_TRANSITIONS: Record<DefectStage, readonly DefectStage[]> = {
   open: ["sent", "fixed", "closed"],
@@ -318,6 +396,11 @@ export interface DefectView {
   locationId: string | null;
   assignedContactId: string | null;
   assignedContactName: string | null;
+  /** Who fixes it. null on old rows with no trade — see effectiveResponsible. */
+  responsible: DefectResponsible | null;
+  responsibleUserId: string | null;
+  responsibleUserName: string | null;
+  /** Shown as "Checked by": the team member who checks and closes it. */
   ownerUserId: string | null;
   ownerName: string | null;
   dueDate: string | null;
