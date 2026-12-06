@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { useGstBasis, pickBasis } from "./gstBasis";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
@@ -417,12 +417,14 @@ function KPICell({
   hasFinancialAccess,
   xeroConnected,
   cashConfig,
+  className,
 }: {
   def: KPIDefinition;
   period: KPIPeriod;
   hasFinancialAccess: boolean;
   xeroConnected: boolean;
   cashConfig: CashConfig;
+  className?: string;
 }) {
   const gated = def.financialGated && !hasFinancialAccess;
   const xeroGated = !!def.requiresXero && !xeroConnected;
@@ -554,7 +556,7 @@ function KPICell({
 
   return (
     <div
-      className="relative px-4 py-2.5 flex flex-col gap-1 min-h-[64px]"
+      className={cn("relative px-5 py-4 flex flex-col gap-1.5 min-h-[96px] bg-bp-card", className)}
       data-testid={`kpi-${def.key}`}
     >
       <div
@@ -563,15 +565,10 @@ function KPICell({
         aria-hidden
       />
       <div className="flex items-baseline justify-between gap-2 text-bp-muted">
-        <div className="flex items-baseline gap-1.5 min-w-0">
-          <span className="text-[9px] font-medium uppercase tracking-wide truncate text-bp-muted">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-bp-muted">
             {def.label}
           </span>
-          {def.labelDetail && (
-            <span className="text-[9px] uppercase tracking-wide shrink-0">
-              {def.labelDetail}
-            </span>
-          )}
         </div>
         {gated && <Lock className="h-3 w-3 text-bp-amber shrink-0" />}
         {isCash && cashHasUnreconciled && !xeroUnavailable && !isLoading && (
@@ -593,7 +590,7 @@ function KPICell({
       </div>
       <div className="flex items-baseline justify-between gap-2">
         <div
-          className="text-[20px] font-bold leading-tight text-bp-card-foreground"
+          className="text-[28px] font-semibold leading-none tracking-tight tabular-nums text-bp-card-foreground"
           data-testid={`kpi-value-${def.key}`}
         >
           {renderValue()}
@@ -609,13 +606,19 @@ function KPICell({
       </div>
       {showSparkline && <KPISparkline data={trendPoints} positiveIsGood={positiveIsGood} />}
       {isCash && !xeroUnavailable && !isLoading && cashAccounts.length > 0 && (
-        <div className="text-[10px] text-bp-muted mt-auto">
+        <div className="text-[11px] text-bp-muted mt-auto">
           {cashAccounts.length} {cashAccounts.length === 1 ? "account" : "accounts"} ·{" "}
           {cashConfig.balanceType === "xero" ? "Xero" : "Statement"}
         </div>
       )}
-      {!isCash && def.periodFilter && !gated && !xeroGated && (
-        <div className="text-[10px] text-bp-muted mt-auto">{getPeriodLabel(period)}</div>
+      {/* Period and source ("Morada" / "Xero") share the small line under the
+          number, so the numbers line up across the row. */}
+      {!isCash && !gated && !xeroGated && (def.periodFilter || def.labelDetail) && (
+        <div className="text-[11px] text-bp-muted mt-auto">
+          {[def.periodFilter ? getPeriodLabel(period) : null, def.labelDetail ? `From ${def.labelDetail}` : null]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
       )}
     </div>
   );
@@ -644,20 +647,27 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
   const [editKeys, setEditKeys] = useState<KPIKey[]>(selectedKeys);
   const [editCashConfig, setEditCashConfig] = useState<CashConfig>(cashConfig);
 
-  useEffect(() => {
-    if (editOpen) {
-      setEditKeys(selectedKeys);
-      setEditCashConfig(cashConfig);
-    }
-  }, [editOpen, selectedKeys, cashConfig]);
+  // Copy the saved settings into the editor ONCE, as it opens. This used to be
+  // an effect on [editOpen, selectedKeys, cashConfig]; a widget with no saved
+  // config rebuilds `config` (and so cashConfig) every render, so the effect
+  // set state on every render and React aborted with "Maximum update depth
+  // exceeded" — the page crashed and Edit KPIs never opened.
+  const openEditor = () => {
+    setEditKeys(selectedKeys);
+    setEditCashConfig(cashConfig);
+    setEditOpen(true);
+  };
 
+  // Unset = "auto": tiles share the width and the last row stretches, so 6
+  // tiles never leave a half-empty row (the old default was a fixed 4).
   const columnsRaw = config.columns;
-  const columns: 1 | 2 | 3 | 4 = ([1, 2, 3, 4].includes(columnsRaw)
+  const columns: "auto" | 1 | 2 | 3 | 4 = ([1, 2, 3, 4].includes(columnsRaw)
     ? columnsRaw
-    : 4) as 1 | 2 | 3 | 4;
+    : "auto") as "auto" | 1 | 2 | 3 | 4;
 
   useEffect(() => {
-    if (isConfiguring) setEditOpen(true);
+    if (isConfiguring) openEditor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConfiguring]);
 
   const handleEditOpenChange = (open: boolean) => {
@@ -709,6 +719,24 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
   };
   const oneColScroll = columns === 1 && selectedKeys.length > 6;
 
+  // Auto: as many tiles across as fit at ~170px each, then the same number on
+  // every row (6 tiles → 6, 3+3 or 2+2+2 — never 5 + a lonely 1).
+  const autoRef = useRef<HTMLDivElement>(null);
+  const [autoWidth, setAutoWidth] = useState(0);
+  useEffect(() => {
+    const el = autoRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => setAutoWidth(Math.round(entry.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [columns]);
+  const autoPerRow = (() => {
+    const n = Math.max(1, selectedKeys.length);
+    const fit = Math.max(1, Math.floor((autoWidth || 1200) / 170));
+    const rows = Math.ceil(n / fit);
+    return Math.ceil(n / rows);
+  })();
+
   const renderCells = () =>
     selectedKeys.map((key) => {
       const def = KPI_DEFINITIONS[key];
@@ -741,6 +769,33 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
         >
           <div className="flex flex-col [&>*:not(:last-child)]:border-b [&>*]:border-bp-border">
             {renderCells()}
+          </div>
+        </div>
+      ) : columns === "auto" ? (
+        <div className="flex-1" ref={autoRef}>
+          <div
+            className="grid content-start"
+            style={{ gridTemplateColumns: `repeat(${autoPerRow}, minmax(0, 1fr))` }}
+          >
+            {selectedKeys.map((key, i) => {
+              const def = KPI_DEFINITIONS[key];
+              if (!def) return null;
+              return (
+                <KPICell
+                  key={key}
+                  def={def}
+                  period={period}
+                  hasFinancialAccess={canSee(key)}
+                  xeroConnected={xeroConnected}
+                  cashConfig={cashConfig}
+                  className={cn(
+                    "border-bp-border",
+                    i % autoPerRow !== 0 && "border-l",
+                    i >= autoPerRow && "border-t",
+                  )}
+                />
+              );
+            })}
           </div>
         </div>
       ) : (

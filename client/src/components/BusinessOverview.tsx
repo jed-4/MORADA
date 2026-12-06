@@ -166,11 +166,13 @@ function BusinessKpisMenuItems({
   onUpdate: (widget: Widget) => void;
   onOpenEdit: () => void;
 }) {
+  // Unset = Auto (tiles fill the width); see BusinessKPIsWidget.
   const columns = ([1, 2, 3, 4].includes(widget.config?.columns)
     ? widget.config!.columns
-    : 4) as 1 | 2 | 3 | 4;
-  const setColumns = (n: 1 | 2 | 3 | 4) => {
-    onUpdate({ ...widget, config: { ...(widget.config || {}), columns: n } });
+    : "auto") as "auto" | 1 | 2 | 3 | 4;
+  const setColumns = (n: "auto" | 1 | 2 | 3 | 4) => {
+    const { columns: _old, ...rest } = widget.config || {};
+    onUpdate({ ...widget, config: n === "auto" ? rest : { ...rest, columns: n } });
   };
   return (
     <>
@@ -183,7 +185,7 @@ function BusinessKpisMenuItems({
           Columns
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
-          {([1, 2, 3, 4] as const).map((n) => (
+          {(["auto", 1, 2, 3, 4] as const).map((n) => (
             <DropdownMenuItem
               key={n}
               onClick={() => setColumns(n)}
@@ -195,7 +197,7 @@ function BusinessKpisMenuItems({
                   columns === n ? "opacity-100" : "opacity-0",
                 )}
               />
-              {n}
+              {n === "auto" ? "Auto" : n}
             </DropdownMenuItem>
           ))}
         </DropdownMenuSubContent>
