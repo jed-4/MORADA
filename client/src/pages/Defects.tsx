@@ -27,12 +27,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Plus,
   LayoutList,
   Columns3,
   Search,
-  MoreVertical,
   MapPin,
   X,
   SlidersHorizontal,
@@ -41,21 +41,29 @@ import {
   AlertTriangle,
   HardHat,
   FileCheck2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   DEFECT_JOB_STAGES,
   DEFECT_JOB_STAGE_LABELS,
   DEFECT_STAGE_LABELS,
+  DEFECT_RESPONSIBLE,
+  DEFECT_RESPONSIBLE_LABELS,
+  effectiveResponsible,
+  responsibleLabel,
   type DefectListResponse,
   type DefectStage,
   type DefectView,
 } from "@shared/defects";
+import { DEFECT_GROUP_BYS, DEFECT_GROUP_BY_LABELS, isDefectGroupBy, type DefectGroupBy } from "@shared/defectGrouping";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { DefectFormDialog } from "@/components/defects/DefectFormDialog";
 import { DefectBoardView } from "@/components/defects/DefectBoardView";
 import { DefectDrawer } from "@/components/defects/DefectDrawer";
 import { DefectTradesSheet } from "@/components/defects/DefectTradesSheet";
 import { DefectHandoverDialog } from "@/components/defects/DefectHandoverDialog";
+import { DefectClientAccessButton } from "@/components/defects/DefectClientAccess";
 import {
   stageBadgeClass,
   priorityBadgeClass,
@@ -66,6 +74,7 @@ import {
   invalidateDefectQueries,
 } from "@/components/defects/defectStyles";
 import { useDefectPermissions, useProjectLocations, useTeamUsers } from "@/components/defects/defectHooks";
+import { useAuth } from "@/hooks/use-auth";
 import { useDefectPriorityOptions } from "@/hooks/useDefectPriorityOptions";
 import { useDefectTradeOptions } from "@/hooks/useDefectTradeOptions";
 import { useToast } from "@/hooks/use-toast";
@@ -75,8 +84,11 @@ import { format } from "date-fns";
 
 type ViewMode = "list" | "kanban";
 const VIEW_KEY = "defects-view";
+const GROUP_KEY = "defects-board-group";
 const HIDE_STATS_KEY = "defects-hide-stats";
 const ALL = "All";
+/** Stage filter value for "with the trade": sent or accepted. */
+const WITH_TRADE = "__with_trade__";
 const PAGE = 200;
 
 function readLocal(key: string): string | null {
@@ -92,9 +104,15 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   const { currentProject } = useProject();
   const { toast } = useToast();
   const perms = useDefectPermissions();
+  const { user } = useAuth();
 
   const [currentView, setCurrentView] = useState<ViewMode>(() => (readLocal(VIEW_KEY) === "kanban" ? "kanban" : "list"));
   useEffect(() => writeLocal(VIEW_KEY, currentView), [currentView]);
+  const [groupBy, setGroupBy] = useState<DefectGroupBy>(() => {
+    const v = readLocal(GROUP_KEY);
+    return isDefectGroupBy(v) ? v : "stage";
+  });
+  useEffect(() => writeLocal(GROUP_KEY, groupBy), [groupBy]);
   const [hideStats, setHideStats] = useState<boolean>(() => readLocal(HIDE_STATS_KEY) === "1");
   useEffect(() => writeLocal(HIDE_STATS_KEY, hideStats ? "1" : "0"), [hideStats]);
 
@@ -103,6 +121,9 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   const [stageFilter, setStageFilter] = useState<string>(ALL);
   const [jobStageFilter, setJobStageFilter] = useState<string>(ALL);
   const [ownerFilter, setOwnerFilter] = useState<string>(ALL);
+  const [responsibleFilter, setResponsibleFilter] = useState<string>(ALL);
+  const [contactFilter, setContactFilter] = useState<string>(ALL);
+  const [mineOnly, setMineOnly] = useState(false);
   const [tradeFilter, setTradeFilter] = useState<string>(ALL);
   const [locationFilter, setLocationFilter] = useState<string>(ALL);
   const [priorityFilter, setPriorityFilter] = useState<string>(ALL);
@@ -196,16 +217,26 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
         d.description?.toLowerCase().includes(q) ||
         d.location?.toLowerCase().includes(q)
       )) return false;
-      if (stageFilter !== ALL && d.stage !== stageFilter) return false;
+      if (stageFilter === WITH_TRADE ? !(d.stage === "sent" || d.stage === "accepted") : stageFilter !== ALL && d.stage !== stageFilter) return false;
       if (jobStageFilter !== ALL && d.jobStage !== jobStageFilter) return false;
       if (ownerFilter !== ALL && (ownerFilter === "none" ? !!d.ownerUserId : d.ownerUserId !== ownerFilter)) return false;
+      if (responsibleFilter !== ALL && (effectiveResponsible(d) ?? "none") !== responsibleFilter) return false;
+      if (contactFilter !== ALL && d.assignedContactId !== contactFilter) return false;
+      if (mineOnly && !(user?.id && (d.ownerUserId === user.id || d.responsibleUserId === user.id || d.createdBy === user.id || d.isWatching))) return false;
       if (tradeFilter !== ALL && d.trade !== tradeFilter) return false;
       if (locationIds && !(d.locationId && locationIds.has(d.locationId))) return false;
       if (priorityFilter !== ALL && d.priority !== priorityFilter) return false;
       if (overdueOnly && !d.overdue) return false;
       return true;
     });
-  }, [defects, searchTerm, stageFilter, jobStageFilter, ownerFilter, tradeFilter, locationIds, priorityFilter, overdueOnly]);
+  }, [defects, searchTerm, stageFilter, jobStageFilter, ownerFilter, responsibleFilter, contactFilter, mineOnly, user?.id, tradeFilter, locationIds, priorityFilter, overdueOnly]);
+
+  // Trade companies that actually have defects here, for the filter.
+  const contactOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const d of defects) if (d.assignedContactId) m.set(d.assignedContactId, d.assignedContactName || "Trade");
+    return Array.from(m, ([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [defects]);
 
   const stats = useMemo(() => {
     const by = (s: DefectStage) => defects.filter((d) => d.stage === s).length;
@@ -234,13 +265,16 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
   }, [filteredDefects]);
 
   const activeFilterCount =
-    [stageFilter, jobStageFilter, ownerFilter, tradeFilter, locationFilter, priorityFilter].filter((v) => v !== ALL).length +
-    (overdueOnly ? 1 : 0);
+    [stageFilter, jobStageFilter, ownerFilter, responsibleFilter, contactFilter, tradeFilter, locationFilter, priorityFilter].filter((v) => v !== ALL).length +
+    (overdueOnly ? 1 : 0) + (mineOnly ? 1 : 0);
 
   const clearFilters = () => {
     setStageFilter(ALL);
     setJobStageFilter(ALL);
     setOwnerFilter(ALL);
+    setResponsibleFilter(ALL);
+    setContactFilter(ALL);
+    setMineOnly(false);
     setTradeFilter(ALL);
     setLocationFilter(ALL);
     setPriorityFilter(ALL);
@@ -295,6 +329,20 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
               <Columns3 className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {currentView === "kanban" && (
+            <Select value={groupBy} onValueChange={(v) => isDefectGroupBy(v) && setGroupBy(v)}>
+              <SelectTrigger className="h-7 w-auto gap-1.5 text-xs px-2" data-testid="select-group-by" aria-label="Group the board by">
+                <span className="text-muted-foreground">Group by</span>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DEFECT_GROUP_BYS.filter((g) => projectId || g !== "location").map((g) => (
+                  <SelectItem key={g} value={g} data-testid={`group-by-${g}`}>{DEFECT_GROUP_BY_LABELS[g]}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
 
           <Popover>
             <PopoverTrigger asChild>
@@ -355,7 +403,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   value={stageFilter}
                   onChange={setStageFilter}
                   allLabel="All stages"
-                  options={STAGE_ORDER.map((s) => ({ key: s, name: DEFECT_STAGE_LABELS[s] }))}
+                  options={[{ key: WITH_TRADE, name: "With trade" }, ...STAGE_ORDER.map((s) => ({ key: s, name: DEFECT_STAGE_LABELS[s] }))]}
                   testIdPrefix="filter-stage"
                 />
                 <FilterGroup
@@ -366,15 +414,35 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   options={DEFECT_JOB_STAGES.map((s) => ({ key: s, name: DEFECT_JOB_STAGE_LABELS[s] }))}
                   testIdPrefix="filter-job-stage"
                 />
+                <FilterGroup
+                  label="Who fixes it"
+                  value={responsibleFilter}
+                  onChange={(v) => { setResponsibleFilter(v); if (v !== "trade") setContactFilter(ALL); }}
+                  allLabel="Anyone"
+                  options={[
+                    ...DEFECT_RESPONSIBLE.map((r) => ({ key: r, name: DEFECT_RESPONSIBLE_LABELS[r] })),
+                    { key: "none", name: "Not set" },
+                  ]}
+                  testIdPrefix="filter-responsible"
+                />
+                {contactOptions.length > 0 && (responsibleFilter === ALL || responsibleFilter === "trade") && (
+                  <FilterSelect
+                    label="Trade company"
+                    value={contactFilter}
+                    onChange={setContactFilter}
+                    options={contactOptions}
+                    testId="filter-trade-contact"
+                  />
+                )}
                 <FilterSelect
-                  label="Owner"
+                  label="Checked by"
                   value={ownerFilter}
                   onChange={setOwnerFilter}
-                  options={[{ key: "none", name: "No owner" }, ...teamUsers.map((u) => ({ key: u.id, name: u.name }))]}
+                  options={[{ key: "none", name: "No one yet" }, ...teamUsers.map((u) => ({ key: u.id, name: u.name }))]}
                   testId="filter-owner"
                 />
                 <FilterSelect
-                  label="Trade"
+                  label="Trade type"
                   value={tradeFilter}
                   onChange={setTradeFilter}
                   options={tradeOptions.map((t) => ({ key: t.value, name: t.label }))}
@@ -397,6 +465,10 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                   options={priorityOptions}
                   testIdPrefix="filter-priority"
                 />
+                <label className="flex items-center justify-between gap-3 px-1 cursor-pointer" data-testid="filter-mine">
+                  <span className="text-xs text-foreground">Mine only</span>
+                  <Switch checked={mineOnly} onCheckedChange={setMineOnly} />
+                </label>
                 <label className="flex items-center justify-between gap-3 px-1 cursor-pointer" data-testid="filter-overdue">
                   <span className="text-xs text-foreground">Overdue only</span>
                   <Switch checked={overdueOnly} onCheckedChange={setOverdueOnly} />
@@ -439,6 +511,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                 <FileCheck2 className="w-3 h-3" />
                 <span>Handover</span>
               </button>
+              <DefectClientAccessButton projectId={projectId} canEdit={perms.edit} />
             </>
           )}
           {canAdd && (
@@ -483,7 +556,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
       {!hideStats && (
         <div className="flex items-center gap-3 px-6 py-2 border-b border-border flex-shrink-0 overflow-x-auto" data-testid="stats-strip">
           <StatCard label="Open" value={stats.open} variant="coral" testId="stat-open" onClick={() => setStageFilter("open")} />
-          <StatCard label="With trade" value={stats.withTrade} variant="amber" testId="stat-with-trade" />
+          <StatCard label="With trade" value={stats.withTrade} variant="amber" testId="stat-with-trade" onClick={() => setStageFilter(WITH_TRADE)} />
           <StatCard label="Rejected" value={stats.rejected} variant="coral" testId="stat-rejected" onClick={() => setStageFilter("rejected")} />
           <StatCard label="Fixed – to check" value={stats.fixed} variant="sage" testId="stat-fixed" onClick={() => setStageFilter("fixed")} />
           <StatCard label="Closed" value={stats.closed} variant="muted" testId="stat-closed" onClick={() => setStageFilter("closed")} />
@@ -519,6 +592,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
             tradeOptions={tradeOptions}
             showProject={!projectId}
             onOpen={setOpenDefect}
+            bulkProjectId={projectId && perms.edit ? projectId : undefined}
           />
         ) : (
           <div className="h-full pt-3">
@@ -526,6 +600,9 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
               defects={filteredDefects}
               onOpen={setOpenDefect}
               onAddDefect={canAdd ? () => setIsCreateDialogOpen(true) : undefined}
+              groupBy={!projectId && groupBy === "location" ? "stage" : groupBy}
+              locations={locations}
+              tradeOptions={tradeOptions}
             />
           </div>
         )}
@@ -706,7 +783,9 @@ function StatCard({ label, value, variant, testId, onClick }: StatCardProps) {
   );
 }
 
-const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_110px_120px_110px_130px_80px_50px_36px]";
+const GRID = "grid-cols-[64px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
+/** Same, with room for a select tick before the ref. */
+const GRID_SELECT = "grid-cols-[88px_40px_minmax(220px,2fr)_110px_80px_150px_120px_110px_130px_80px_50px_28px]";
 
 /** What can be shown as a picture. Older photos carry no type, so only a type
  *  that says otherwise rules one out. */
@@ -719,13 +798,62 @@ function DefectListTable({
   tradeOptions,
   showProject,
   onOpen,
+  bulkProjectId,
 }: {
   defects: DefectView[];
   priorityOptions: Array<{ key: string; name: string }>;
   tradeOptions: Array<{ value: string; label: string }>;
   showProject: boolean;
   onOpen: (defect: DefectView) => void;
+  /** One project's list, and the user can edit: rows can be ticked for bulk Show / Hide. */
+  bulkProjectId?: string;
 }) {
+  const { toast } = useToast();
+  const selectable = !!bulkProjectId;
+  const grid = selectable ? GRID_SELECT : GRID;
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  // Drop ticks for rows a filter or reload took away.
+  useEffect(() => {
+    setSelected((prev) => {
+      const ids = new Set(defects.map((d) => d.id));
+      const next = new Set(Array.from(prev).filter((id) => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [defects]);
+  const allTicked = defects.length > 0 && defects.every((d) => selected.has(d.id));
+  const someTicked = selected.size > 0 && !allTicked;
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const bulkVisibility = useMutation({
+    mutationFn: (visible: boolean) =>
+      apiRequest(`/api/projects/${bulkProjectId}/defects/client-visibility`, "POST", {
+        ids: Array.from(selected),
+        visible,
+      }) as Promise<{ changed: number; unchanged: number; locked: number }>,
+    onSuccess: (r, visible) => {
+      invalidateDefectQueries(queryClient);
+      setSelected(new Set());
+      const n = (k: number) => `${k} defect${k === 1 ? "" : "s"}`;
+      toast({
+        title: visible
+          ? `${n(r.changed)} now visible to the client`
+          : `${n(r.changed)} hidden from the client`,
+        description: r.locked
+          ? `${n(r.locked)} stayed visible: the client reported ${r.locked === 1 ? "it or is fixing it" : "them or is fixing them"}.`
+          : r.unchanged
+            ? `${n(r.unchanged)} already ${visible ? "visible" : "hidden"}.`
+            : undefined,
+      });
+    },
+    onError: (e: any) =>
+      toast({ title: "Couldn't change who can see them", description: e?.payload?.error || e?.message, variant: "destructive" }),
+  });
   const [viewer, setViewer] = useState<{ defectId: string; index: number } | null>(null);
   const viewed = viewer ? defects.find((d) => d.id === viewer.defectId) : undefined;
   const viewedPhotos = useMemo(
@@ -740,15 +868,62 @@ function DefectListTable({
         index={viewer?.index ?? null}
         onIndexChange={(i) => setViewer((v) => (v && i !== null ? { ...v, index: i } : null))}
       />
-      <div className={`h-[34px] bg-muted/30 grid ${GRID} items-center px-6 gap-3 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border sticky top-0 z-10`}>
-        <div>Ref</div>
+      {selectable && selected.size > 0 && (
+        <div
+          className="sticky top-0 z-20 h-10 flex items-center gap-2 px-6 bg-primary/10 border-b border-primary/30 text-xs"
+          role="toolbar"
+          aria-label="Selected defects"
+          data-testid="defect-bulk-bar"
+        >
+          <span className="font-semibold text-foreground">{selected.size} selected</span>
+          <span className="text-muted-foreground">·</span>
+          <button
+            type="button"
+            className="h-7 px-2.5 rounded-md border border-border bg-card inline-flex items-center gap-1.5 hover-elevate disabled:opacity-50"
+            disabled={bulkVisibility.isPending}
+            onClick={() => bulkVisibility.mutate(true)}
+            data-testid="defect-bulk-show"
+          >
+            <Eye className="h-3.5 w-3.5 text-primary" /> Show to client
+          </button>
+          <button
+            type="button"
+            className="h-7 px-2.5 rounded-md border border-border bg-card inline-flex items-center gap-1.5 hover-elevate disabled:opacity-50"
+            disabled={bulkVisibility.isPending}
+            onClick={() => bulkVisibility.mutate(false)}
+            data-testid="defect-bulk-hide"
+          >
+            <EyeOff className="h-3.5 w-3.5" /> Hide from client
+          </button>
+          <button
+            type="button"
+            className="ml-auto h-7 px-2 text-muted-foreground hover:text-foreground"
+            onClick={() => setSelected(new Set())}
+            data-testid="defect-bulk-clear"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+      <div className={`h-[34px] bg-muted/30 grid ${grid} items-center px-6 gap-3 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border sticky ${selectable && selected.size > 0 ? "top-10" : "top-0"} z-10`}>
+        <div className="flex items-center gap-2">
+          {selectable && (
+            <Checkbox
+              checked={allTicked ? true : someTicked ? "indeterminate" : false}
+              onCheckedChange={() => setSelected(allTicked ? new Set() : new Set(defects.map((d) => d.id)))}
+              aria-label={allTicked ? "Untick all defects" : "Tick all defects"}
+              data-testid="defect-select-all"
+            />
+          )}
+          Ref
+        </div>
         <div>Photo</div>
         <div>Defect</div>
         <div>Stage</div>
         <div>Priority</div>
-        <div>Job stage</div>
-        <div>Owner</div>
-        <div>Trade</div>
+        <div>Fixing it</div>
+        <div>Checked by</div>
+        <div>Trade type</div>
         <div>Location</div>
         <div>Due</div>
         <div>Age</div>
@@ -763,12 +938,34 @@ function DefectListTable({
           <div
             key={defect.id}
             onClick={() => onOpen(defect)}
-            className={`h-11 grid ${GRID} items-center px-6 gap-3 border-b border-border/40 cursor-pointer hover-elevate ${
-              idx % 2 === 1 ? "bg-muted/10" : "bg-card"
+            className={`h-11 grid ${grid} items-center px-6 gap-3 border-b border-border/40 cursor-pointer hover-elevate ${
+              selected.has(defect.id) ? "bg-primary/5" : idx % 2 === 1 ? "bg-muted/10" : "bg-card"
             }`}
             data-testid={`defect-row-${defect.id}`}
           >
-            <div className="text-[11px] font-semibold text-muted-foreground">{defect.ref}</div>
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+              {selectable && (
+                <span className="mr-1 inline-flex" onClick={(e) => e.stopPropagation()}>
+                  <Checkbox
+                    checked={selected.has(defect.id)}
+                    onCheckedChange={() => toggle(defect.id)}
+                    aria-label={`Tick ${defect.ref}`}
+                    data-testid={`defect-select-${defect.id}`}
+                  />
+                </span>
+              )}
+              {defect.ref}
+              {defect.clientVisible && (
+                <span
+                  title={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  aria-label={defect.raisedByClient ? "Reported by the client" : "Visible to the client"}
+                  className="inline-flex"
+                  data-testid={`defect-client-visible-${defect.id}`}
+                >
+                  <Eye className="h-3 w-3 text-primary flex-shrink-0" />
+                </span>
+              )}
+            </div>
 
             <div>
               {photos.length > 0 && (
@@ -814,8 +1011,12 @@ function DefectListTable({
               </span>
             </div>
 
-            <div className="text-[11px] text-muted-foreground truncate">
-              {DEFECT_JOB_STAGE_LABELS[defect.jobStage as keyof typeof DEFECT_JOB_STAGE_LABELS] ?? defect.jobStage}
+            <div
+              className={`text-[11px] truncate ${responsibleLabel(defect) ? "text-foreground" : "text-muted-foreground"}`}
+              title={responsibleLabel(defect) ?? undefined}
+              data-testid={`defect-responsible-${defect.id}`}
+            >
+              {responsibleLabel(defect) ?? "—"}
             </div>
 
             <div className="text-[11px] text-muted-foreground truncate">{defect.ownerName || "—"}</div>
@@ -852,18 +1053,8 @@ function DefectListTable({
               )}
             </div>
 
-            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
               <PinRowButton projectId={defect.projectId} itemType="defect" itemId={defect.id} itemName={defect.title} />
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(defect);
-                }}
-                className="text-muted-foreground hover:text-foreground p-1 rounded"
-                data-testid={`row-actions-${defect.id}`}
-              >
-                <MoreVertical className="w-3.5 h-3.5" />
-              </button>
             </div>
           </div>
         );

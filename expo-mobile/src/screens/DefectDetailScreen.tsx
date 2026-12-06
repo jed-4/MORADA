@@ -10,6 +10,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -47,6 +48,8 @@ import {
   mentionSuggestions,
   sendDefectToTrade,
   tradeStatusLine,
+  responsibleText,
+  clientVisibilityForced,
   userName,
   TRANSITIONS,
   defectRef,
@@ -311,6 +314,23 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
     }
   };
 
+  // "Visible to client": saved straight away, like watching.
+  const toggleClientVisible = async (visible: boolean) => {
+    if (!defect) return;
+    haptic.select();
+    const optimistic = { ...defect, clientVisible: visible };
+    setDefect(optimistic);
+    try {
+      await apiRequest(`/api/defects/${defect.id}`, 'PATCH', { clientVisible: visible });
+      onChanged?.(optimistic);
+      toast.success(visible ? 'The client can see this defect' : 'Hidden from the client');
+    } catch (e: any) {
+      setDefect(defect);
+      haptic.error();
+      toast.error(e?.status ? e.message : "Couldn't change it — check your signal.");
+    }
+  };
+
   const addPhoto = async () => {
     if (!defect) return;
     const uri = await capturePhoto();
@@ -489,12 +509,10 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
   const dueOverdue = !!defect.overdue && defect.stage !== 'closed';
   const fieldRows: { label: string; value: string; tone?: string }[] = [
     { label: 'Location', value: defect.location || '' },
-    {
-      label: 'Trade',
-      value: [defect.assignedContactName, defect.trade ? tradeNames[defect.trade] ?? defect.trade : null].filter(Boolean).join(' · '),
-    },
+    { label: 'Fixing it', value: responsibleText(defect) },
+    { label: 'Trade type', value: defect.trade ? tradeNames[defect.trade] ?? defect.trade : '' },
     { label: 'Job stage', value: JOB_STAGE_LABEL[defect.jobStage] ?? defect.jobStage ?? '' },
-    { label: 'Owner', value: defect.ownerName || '' },
+    { label: 'Checked by', value: defect.ownerName || '' },
     { label: 'Due', value: fmtDate(defect.dueDate) + (dueOverdue ? ' · overdue' : ''), tone: dueOverdue ? theme.statusDanger : undefined },
     { label: 'Raised', value: [fmtDate(defect.dateIdentified || defect.createdAt), defect.createdByName].filter(Boolean).join(' · ') },
     ...(defect.closedAt ? [{ label: 'Closed', value: [fmtDate(defect.closedAt), defect.closedByName].filter(Boolean).join(' · ') }] : []),
@@ -674,6 +692,25 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
               <Text style={[styles.fieldValue, { color: r.tone ?? theme.textPrimary }]}>{r.value}</Text>
             </View>
           ))}
+          <View style={[styles.fieldRow, styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.fieldValue, { color: theme.textPrimary }]}>Client can see</Text>
+              <Text style={[styles.switchHint, { color: theme.textMuted }]}>
+                {defect.raisedByClient
+                  ? 'They reported it'
+                  : clientVisibilityForced(defect)
+                    ? "They're fixing it"
+                    : 'Room, photos and status — never the trade or comments'}
+              </Text>
+            </View>
+            <Switch
+              value={clientVisibilityForced(defect) || !!defect.clientVisible}
+              disabled={!canEdit || clientVisibilityForced(defect)}
+              onValueChange={toggleClientVisible}
+              trackColor={{ true: theme.primary, false: theme.border }}
+              accessibilityLabel="Client can see this defect"
+            />
+          </View>
         </View>
 
         {defect.description ? (
@@ -897,6 +934,8 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', gap: 12, paddingHorizontal: 14, paddingVertical: 12, minHeight: 44 },
   fieldLabel: { width: 84, fontSize: fontSize.sm },
   fieldValue: { flex: 1, fontSize: fontSize.sm, fontWeight: fontWeight.medium },
+  switchRow: { alignItems: 'center' },
+  switchHint: { fontSize: fontSize.xs, marginTop: 2 },
   body: { fontSize: fontSize.bodyLg, lineHeight: 22 },
   sectionHeading: { fontSize: fontSize.base, fontWeight: fontWeight.semibold, marginTop: 8 },
   timeline: { gap: 12 },

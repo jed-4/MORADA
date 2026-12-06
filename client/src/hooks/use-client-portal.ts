@@ -1,6 +1,8 @@
 import { useCallback, useMemo } from "react";
 import { useAuth } from "@/hooks/use-auth";
+import { useProject } from "@/contexts/ProjectContext";
 import {
+  type ClientProjectSwitches,
   canClientSeeSidebarItem,
   canClientSeeTab,
   clientLandingTab,
@@ -24,8 +26,11 @@ interface AuthUserWithPerms {
  */
 export function useClientPortal() {
   const { user } = useAuth();
+  const { currentProject } = useProject();
   const u = user as AuthUserWithPerms | null;
   const isClient = u?.userCategory === "client";
+  // The open job's own client switches (Defects access, handover sharing).
+  const project = (currentProject as ClientProjectSwitches | null) ?? null;
 
   const hasPermission = useCallback(
     (key: string, action = "view") => {
@@ -42,13 +47,13 @@ export function useClientPortal() {
       isClient,
       hasPermission,
       /** Should this project tab render for the current user? */
-      canSeeTab: (tabId: string) => (isClient ? canClientSeeTab(tabId, hasPermission) : true),
+      canSeeTab: (tabId: string) => (isClient ? canClientSeeTab(tabId, hasPermission, project) : true),
       /** Should this sidebar item render for the current user? */
       canSeeSidebarItem: (title: string) =>
-        isClient ? canClientSeeSidebarItem(title, hasPermission) : true,
+        isClient ? canClientSeeSidebarItem(title, hasPermission, project) : true,
       /** First tab a client should land on inside their project. */
-      landingTab: () => clientLandingTab(hasPermission),
+      landingTab: () => clientLandingTab(hasPermission, project),
     }),
-    [isClient, hasPermission],
+    [isClient, hasPermission, project],
   );
 }

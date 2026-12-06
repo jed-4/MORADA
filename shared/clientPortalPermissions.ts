@@ -35,6 +35,7 @@ export const PORTAL_KEYS = {
   messages: "portal.messages",
   siteDiary: "portal.site_diary",
   handover: "portal.handover",
+  defects: "portal.defects",
 } as const;
 
 export interface PortalPermissionDefinition {
@@ -58,6 +59,7 @@ export const CLIENT_PORTAL_PERMISSIONS: PortalPermissionDefinition[] = [
   { key: PORTAL_KEYS.messages, name: "Client — Messages", description: "See project message channels they are in; post (send)", actions: ["view", "send"] },
   { key: PORTAL_KEYS.siteDiary, name: "Client — Site diary", description: "See site diary entries", actions: ["view"] },
   { key: PORTAL_KEYS.handover, name: "Client — Handover defects", description: "See the handover defects list when the project shares it; sign it off (approve)", actions: ["view", "approve"] },
+  { key: PORTAL_KEYS.defects, name: "Client — Defects", description: "See defects the builder shows them; report an issue (add); mark their own defects done (edit)", actions: ["view", "add", "edit"] },
 ];
 
 export const isPortalPermissionKey = (key: string | null | undefined): boolean =>
@@ -80,6 +82,9 @@ export const DEFAULT_CLIENT_PORTAL_GRANTS: Record<string, PortalPermissionAction
   // Shown only on projects where the builder switches "Share handover list
   // with client" on, so granting it by default exposes nothing on its own.
   [PORTAL_KEYS.handover]: ["view", "approve"],
+  // Shows only defects the builder marks "Visible to client" (plus ones the
+  // client reported or is fixing), so view exposes nothing on its own.
+  [PORTAL_KEYS.defects]: ["view", "add", "edit"],
 };
 
 /**
@@ -121,6 +126,12 @@ export function translateLegacyClientGrants(
   // "Share handover list with client", which starts off.
   if (has(PORTAL_KEYS.variations, "view") || has("projects.variations", "view")) {
     add(PORTAL_KEYS.handover, ["view", "approve"]);
+  }
+  // Defects (2026-12) had no legacy key. On the boot that creates it, a client
+  // role that can see the handover list (or variations) gets it — it still
+  // shows only the defects the builder makes visible.
+  if (has(PORTAL_KEYS.handover, "view") || has(PORTAL_KEYS.variations, "view") || has("projects.variations", "view")) {
+    add(PORTAL_KEYS.defects, ["view", "add", "edit"]);
   }
   return out;
 }
@@ -213,6 +224,15 @@ export const CLIENT_PORTAL_SECTIONS: PortalSection[] = [
     view: { key: PORTAL_KEYS.handover, action: "view", label: "See the handover defects list", hint: "Only on projects that share it" },
     extras: [
       { key: PORTAL_KEYS.handover, action: "approve", label: "Sign off the list" },
+    ],
+  },
+  {
+    id: "defects",
+    title: "Defects",
+    view: { key: PORTAL_KEYS.defects, action: "view", label: "See defects you show them", hint: "Only defects set Visible to client" },
+    extras: [
+      { key: PORTAL_KEYS.defects, action: "add", label: "Report an issue" },
+      { key: PORTAL_KEYS.defects, action: "edit", label: "Mark their own defects done", hint: "Your team still checks and closes" },
     ],
   },
 ];
