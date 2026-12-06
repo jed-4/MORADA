@@ -47,6 +47,8 @@ import {
   type KPIDefinition,
 } from "./kpiDefinitions";
 import { getPeriodLabel } from "./kpiPeriod";
+import { BusinessKPIsList, readTargets, targetSlot, type KpiTargets } from "./BusinessKPIsList";
+import { Input } from "@/components/ui/input";
 
 type CashBalanceType = "statement" | "xero";
 
@@ -94,12 +96,14 @@ function SortableKPIRow({
   onToggle,
   xeroConnected,
   cashConfigSlot,
+  targetSlot,
 }: {
   kpiKey: KPIKey;
   checked: boolean;
   onToggle: (next: boolean) => void;
   xeroConnected: boolean;
   cashConfigSlot?: React.ReactNode;
+  targetSlot?: React.ReactNode;
 }) {
   const def = KPI_DEFINITIONS[kpiKey];
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -171,6 +175,7 @@ function SortableKPIRow({
             Financial
           </span>
         )}
+        {targetSlot}
       </div>
       {cashConfigSlot}
     </div>
@@ -411,6 +416,49 @@ function XeroUnavailableValue({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** Optional target for one KPI, for the current period (List view's bar). */
+function TargetInput({
+  kpiKey,
+  period,
+  targets,
+  onChange,
+}: {
+  kpiKey: KPIKey;
+  period: KPIPeriod;
+  targets: KpiTargets;
+  onChange: (next: KpiTargets) => void;
+}) {
+  const def = KPI_DEFINITIONS[kpiKey];
+  const slot = targetSlot(def, period);
+  const current = targets[kpiKey]?.[slot];
+  const unit = def.format === "currency" ? "$" : def.format === "percent" ? "%" : "#";
+  const when = slot === "all" ? "" : slot === "month" ? " / month" : slot === "quarter" ? " / qtr" : " / FY";
+  return (
+    <label className="flex shrink-0 items-center gap-1 text-[10px] text-bp-muted" title={`Target${when}`}>
+      Target{when}
+      <span className="relative">
+        <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px]">{unit}</span>
+        <Input
+          type="number"
+          inputMode="decimal"
+          min={0}
+          value={current ?? ""}
+          onChange={(e) => {
+            const raw = e.target.value;
+            const n = raw === "" ? undefined : Number(raw);
+            const forKey = { ...(targets[kpiKey] ?? {}) };
+            if (n === undefined || !Number.isFinite(n) || n <= 0) delete forKey[slot];
+            else forKey[slot] = n;
+            onChange({ ...targets, [kpiKey]: forKey });
+          }}
+          className="h-6 w-20 pl-4 pr-1 text-[11px]"
+          data-testid={`kpi-target-${kpiKey}`}
+        />
+      </span>
+    </label>
+  );
+}
+
 function KPICell({
   def,
   period,
@@ -536,7 +584,11 @@ function KPICell({
     data?.previousValue ??
     (trendPoints.length >= 2 ? trendPoints[trendPoints.length - 2].value : null);
 
+  // The tiles never showed this: no endpoint sent previousValue until the
+  // List view needed it. Kept off so the tiles look exactly as before.
+  const TILE_TREND = false;
   const showTrendIndicator =
+    TILE_TREND &&
     !!def.periodFilter &&
     !gated &&
     !xeroGated &&
@@ -646,6 +698,9 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
   const [editOpen, setEditOpen] = useState(false);
   const [editKeys, setEditKeys] = useState<KPIKey[]>(selectedKeys);
   const [editCashConfig, setEditCashConfig] = useState<CashConfig>(cashConfig);
+  const view: "tiles" | "list" = config.view === "list" ? "list" : "tiles";
+  const targets = useMemo(() => readTargets(config), [config]);
+  const [editTargets, setEditTargets] = useState<KpiTargets>(targets);
 
   // Copy the saved settings into the editor ONCE, as it opens. This used to be
   // an effect on [editOpen, selectedKeys, cashConfig]; a widget with no saved
@@ -655,6 +710,7 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
   const openEditor = () => {
     setEditKeys(selectedKeys);
     setEditCashConfig(cashConfig);
+    setEditTargets(targets);
     setEditOpen(true);
   };
 
@@ -685,6 +741,7 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
         ...config,
         selectedKpis: ordered,
         cashXero: editCashConfig,
+        kpiTargets: editTargets,
       },
     });
     handleEditOpenChange(false);
@@ -760,6 +817,16 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
           title="No KPIs selected"
           message="Open the menu and choose Edit KPIs to add metrics."
         />
+      ) : view === "list" ? (
+        <BusinessKPIsList
+          keys={selectedKeys}
+          period={period}
+          canSee={canSee}
+          xeroConnected={xeroConnected}
+          cash={cashConfig}
+          targets={targets}
+          onEditKpis={onUpdate ? openEditor : undefined}
+        />
       ) : columns === 1 ? (
         <div
           className={cn(
@@ -813,9 +880,13 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
       )}
 
       <Dialog open={editOpen} onOpenChange={handleEditOpenChange}>
-        <DialogContent className="max-w-md" data-testid="kpi-edit-dialog">
+        <DialogContent className="max-w-lg" data-testid="kpi-edit-dialog">
           <DialogHeader>
             <DialogTitle>Edit KPIs</DialogTitle>
+            <p className="text-xs text-bp-muted">
+              Tick and drag to choose the KPIs. Targets are optional and show as a bar in List
+              view; money targets are compared with the figure as shown (ex or inc GST).
+            </p>
           </DialogHeader>
           <ScrollArea className="max-h-[420px] pr-2">
             <DndContext
@@ -844,6 +915,16 @@ export default function BusinessKPIsWidget({ widget, onUpdate, isConfiguring, on
                         checked={editKeys.includes(key)}
                         onToggle={(v) => toggleKey(key, v)}
                         xeroConnected={xeroConnected}
+                        targetSlot={
+                          editKeys.includes(key) ? (
+                            <TargetInput
+                              kpiKey={key}
+                              period={period}
+                              targets={editTargets}
+                              onChange={setEditTargets}
+                            />
+                          ) : null
+                        }
                         cashConfigSlot={
                           showCashConfig ? (
                             <CashConfigPanel

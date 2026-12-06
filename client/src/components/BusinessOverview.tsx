@@ -174,12 +174,33 @@ function BusinessKpisMenuItems({
     const { columns: _old, ...rest } = widget.config || {};
     onUpdate({ ...widget, config: n === "auto" ? rest : { ...rest, columns: n } });
   };
+  // Saved per widget in its config, like Columns. No value = Tiles, so
+  // existing dashboards don't change.
+  const view: "tiles" | "list" = widget.config?.view === "list" ? "list" : "tiles";
+  const setView = (v: "tiles" | "list") => {
+    const { view: _old, ...rest } = widget.config || {};
+    onUpdate({ ...widget, config: v === "tiles" ? rest : { ...rest, view: v } });
+  };
   return (
     <>
       <DropdownMenuItem onClick={onOpenEdit} data-testid="kpi-menu-edit">
         <Pencil className="h-3.5 w-3.5 mr-2" />
         Edit KPIs
       </DropdownMenuItem>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger data-testid="kpi-menu-view">
+          View: {view === "list" ? "List" : "Tiles"}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent>
+          {(["tiles", "list"] as const).map((v) => (
+            <DropdownMenuItem key={v} onClick={() => setView(v)} data-testid={`kpi-menu-view-${v}`}>
+              <Check className={cn("h-3.5 w-3.5 mr-2", view === v ? "opacity-100" : "opacity-0")} />
+              {v === "list" ? "List" : "Tiles"}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      {view === "tiles" && (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-testid="kpi-menu-columns">
           Columns
@@ -202,6 +223,7 @@ function BusinessKpisMenuItems({
           ))}
         </DropdownMenuSubContent>
       </DropdownMenuSub>
+      )}
     </>
   );
 }
@@ -251,23 +273,23 @@ function SortableWidget({
     : !!definition.financialGated && !hasFinancialAccess;
 
   const sizeClasses: Record<string, string> = {
-    sm: "col-span-2",
-    md: "col-span-4",
-    lg: "col-span-6",
-    xl: "col-span-8",
+    sm: "md:col-span-2",
+    md: "md:col-span-4",
+    lg: "md:col-span-6",
+    xl: "md:col-span-8",
   };
 
   const getColSpanClass = () => {
     if (widget.dimensions?.columns) {
       const colSpanMap: Record<number, string> = {
-        1: 'col-span-1',
-        2: 'col-span-2', 
-        3: 'col-span-3',
-        4: 'col-span-4',
-        5: 'col-span-5',
-        6: 'col-span-6',
-        7: 'col-span-7',
-        8: 'col-span-8',
+        1: 'md:col-span-1',
+        2: 'md:col-span-2', 
+        3: 'md:col-span-3',
+        4: 'md:col-span-4',
+        5: 'md:col-span-5',
+        6: 'md:col-span-6',
+        7: 'md:col-span-7',
+        8: 'md:col-span-8',
       };
       return colSpanMap[widget.dimensions.columns] || sizeClasses[widget.size];
     }
@@ -879,14 +901,15 @@ export default function BusinessOverview() {
           />
         )}
         
-        <div className="relative p-4">
+        <div className="relative p-1 md:p-4">
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
             onDragEnd={handleDragEnd}
           >
             <SortableContext items={widgets.map(w => w.id)} strategy={rectSortingStrategy}>
-              <div className="grid grid-cols-8 gap-4">
+              {/* Phones (< md) stack every widget full width; the 8-column grid starts at md. */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-8">
                 {widgets.map(widget => (
                   <SortableWidget
                     key={widget.id}

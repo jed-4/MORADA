@@ -98,3 +98,24 @@ export function financialYearMonths(now: Date = new Date(), fyStartMonth: number
   }
   return out;
 }
+
+/**
+ * The whole period before the current KPI period — last month, last quarter
+ * or last financial year — for the KPI widget's "Last month" comparison.
+ * Note the current period runs only to today, so early in a month "This
+ * month" is naturally smaller than a full "Last month".
+ */
+export function previousKpiPeriodRange(
+  period: "month" | "quarter" | "year",
+  now: Date = new Date(),
+  fyStartMonth: number = DEFAULT_FY_START_MONTH,
+): { start: Date; end: Date } {
+  const { start: curStart } = kpiPeriodRange(period, now, fyStartMonth);
+  const start =
+    period === "month"
+      ? new Date(curStart.getFullYear(), curStart.getMonth() - 1, 1)
+      : period === "quarter"
+      ? new Date(curStart.getFullYear(), curStart.getMonth() - 3, 1)
+      : new Date(curStart.getFullYear() - 1, curStart.getMonth(), 1);
+  return { start, end: new Date(curStart.getTime() - 1) };
+}

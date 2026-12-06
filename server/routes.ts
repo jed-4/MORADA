@@ -37,7 +37,7 @@ import {
   compareWorstMarginFirst,
   type MoneyPair,
 } from "@shared/businessMoney";
-import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod } from "@shared/businessPeriod";
+import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, previousKpiPeriodRange } from "@shared/businessPeriod";
 import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
@@ -4042,8 +4042,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * Dashboard task roll-up for one user, worked out on the server so the
    * browser no longer downloads every task in the company. Unarchived tasks
    * the user can see; "done"/"complete" count as finished.
+   *
+   * `asAt` also counts how many were overdue at that moment: created by
+   * then, due before then, and not completed by then. A task marked done
+   * with no completedAt can't be placed in time, so it's left out of that
+   * count rather than guessed.
    */
-  async function openTaskSummaryFor(user: any) {
+  async function openTaskSummaryFor(user: any, asAt?: Date) {
     const companyId = user?.companyId as string;
     const n = schema.notes;
     const rows = await db
@@ -4060,6 +4065,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         assigneeId: n.assigneeId,
         assigneeIds: n.assigneeIds,
         ownerId: n.ownerId,
+        createdAt: n.createdAt,
+        completedAt: n.completedAt,
       })
       .from(n)
       .where(and(eq(n.type, "task"), eq(n.companyId, companyId), isNull(n.archivedAt)));
@@ -4090,7 +4097,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime();
     overdue.sort(byDue);
     dueSoonHigh.sort(byDue);
-    return { byProject, overdue, dueSoonHigh, projectOf };
+
+    let overdueAsAt: number | null = null;
+    if (asAt) {
+      const at = asAt.getTime();
+      overdueAsAt = tasks.filter((t) => {
+        if (!t.dueDate || new Date(t.dueDate).getTime() >= at) return false;
+        if (t.createdAt && new Date(t.createdAt).getTime() > at) return false;
+        if (t.completedAt) return new Date(t.completedAt).getTime() > at;
+        return !isDone(t.status);
+      }).length;
+    }
+    return { byProject, overdue, dueSoonHigh, projectOf, overdueAsAt };
   }
 
   app.get("/api/tasks", async (req, res) => {
@@ -16490,6 +16508,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return { value: pair.exGstCents / 100, valueEx: pair.exGstCents / 100, valueInc: pair.incGstCents / 100 };
   }
 
+  // The whole previous month / quarter / financial year, for the widget's
+  // "Last month" column (shared/businessPeriod.ts).
+  async function resolvePreviousKpiPeriodRange(
+    companyId: string,
+    period: KPIPeriod,
+  ): Promise<{ start: Date; end: Date }> {
+    return previousKpiPeriodRange(period, new Date(), await loadFyStartMonth(companyId));
+  }
+
+  // Adds the previous period's figure to a money KPI, in both GST bases.
+  function withPreviousMoney<T extends object>(payload: T, prev: MoneyPair) {
+    return {
+      ...payload,
+      previousValue: prev.exGstCents / 100,
+      previousValueEx: prev.exGstCents / 100,
+      previousValueInc: prev.incGstCents / 100,
+    };
+  }
+
   function parseKpiPeriod(value: unknown): KPIPeriod {
     return value === "year" || value === "quarter" ? value : "month";
   }
@@ -16655,8 +16692,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       // Revenue = invoices issued in the period (shared/businessMoney.ts).
       // Was: money RECEIVED, but dated by invoice date — neither basis.
-      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end });
-      res.json(kpiMoney(sumMoneyRows(rows.invoiced)));
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [rows, prevRows] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: start, to: end }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }),
+      ]);
+      res.json(withPreviousMoney(kpiMoney(sumMoneyRows(rows.invoiced)), sumMoneyRows(prevRows.invoiced)));
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16673,23 +16714,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       const { variations: variationsTbl } = await import("@shared/schema");
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
-        .from(variationsTbl)
-        .where(
-          and(
-            eq(variationsTbl.status, "approved"),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-            gte(variationsTbl.approvedDate, start),
-            lte(variationsTbl.approvedDate, end),
-          ),
-        );
+      if (companyProjectIds.size === 0) return res.json({ value: 0, previousValue: 0, previousValueEx: 0, previousValueInc: 0 });
       // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
-      res.json(kpiMoney({
-        exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
-        incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
-      }));
+      const approvedIn = async (from: Date, to: Date): Promise<MoneyPair> => {
+        const rows = await db
+          .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+          .from(variationsTbl)
+          .where(
+            and(
+              eq(variationsTbl.status, "approved"),
+              inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
+              gte(variationsTbl.approvedDate, from),
+              lte(variationsTbl.approvedDate, to),
+            ),
+          );
+        return {
+          exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
+          incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+        };
+      };
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [cur, prev] = await Promise.all([
+        approvedIn(start, end),
+        approvedIn(prevRange.start, prevRange.end),
+      ]);
+      res.json(withPreviousMoney(kpiMoney(cur), prev));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16704,8 +16753,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Open tasks past due RIGHT NOW, among those this user can see. Was
       // "fell due inside the period", so "This month" hid every task that
       // went overdue before the 1st and the count dropped to 0 each month.
-      const { overdue } = await openTaskSummaryFor(user);
-      res.json({ value: overdue.length });
+      // "Last month" = how many were overdue as the previous period closed.
+      const period = parseKpiPeriod(req.query.period);
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const { overdue, overdueAsAt } = await openTaskSummaryFor(user, prevRange.end);
+      res.json({ value: overdue.length, previousValue: overdueAsAt });
     } catch (err) {
       console.error("[/api/kpis/overdue-tasks] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16734,10 +16786,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Margin = (revenue − cost) / revenue, ex GST, across active projects
       // (shared/businessMoney.ts). Was: money RECEIVED vs PAID bills only, inc
       // GST, no labour, and only projects that happened to have both in the period.
-      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end }, { projectIds: activeIds });
-      const revenue = sumMoneyRows(rows.invoiced).exGstCents;
-      const cost = sumMoneyRows(rows.bills).exGstCents + sumMoneyRows(rows.labour).exGstCents;
-      res.json({ value: marginPercent(revenue, cost) });
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [rows, prevRows] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: start, to: end }, { projectIds: activeIds }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }, { projectIds: activeIds }),
+      ]);
+      const margin = (r: typeof rows) =>
+        marginPercent(
+          sumMoneyRows(r.invoiced).exGstCents,
+          sumMoneyRows(r.bills).exGstCents + sumMoneyRows(r.labour).exGstCents,
+        );
+      res.json({ value: margin(rows), previousValue: margin(prevRows) });
     } catch (err) {
       console.error("[/api/kpis/avg-margin] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16797,17 +16856,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const connection = await storage.getXeroConnectionByCompanyId(companyId);
       if (!connection) return res.status(503).json({ error: "xero_unavailable" });
 
-      const cacheKey = `${connection.id}:revenue:${period}`;
+      // "revenue-prev": payloads now carry previousValue; older cached ones don't.
+      const cacheKey = `${connection.id}:revenue-prev:${period}`;
       const cached = xeroKpiCacheGet(cacheKey);
       if (cached !== null) return res.json(cached);
 
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const fromDate = localYmd(start);
-      const toDate = localYmd(end);
-      const total = await xeroService.getRevenueTotal(connection.id, fromDate, toDate);
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [total, prevTotal] = await Promise.all([
+        xeroService.getRevenueTotal(connection.id, localYmd(start), localYmd(end)),
+        xeroService.getRevenueTotal(connection.id, localYmd(prevRange.start), localYmd(prevRange.end)),
+      ]);
       // Xero's P&L income is ex GST; the inc figure is grossed up at 10%.
       const exCents = Math.round(total * 100);
-      const payload = kpiMoney({ exGstCents: exCents, incGstCents: incGstFromEx(exCents) });
+      const prevExCents = Math.round(prevTotal * 100);
+      const payload = withPreviousMoney(
+        kpiMoney({ exGstCents: exCents, incGstCents: incGstFromEx(exCents) }),
+        { exGstCents: prevExCents, incGstCents: incGstFromEx(prevExCents) },
+      );
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.revenue);
       res.json(payload);
     } catch (err: any) {
