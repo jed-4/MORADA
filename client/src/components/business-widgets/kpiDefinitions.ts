@@ -56,7 +56,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Leads",
     description: "Jobs in the lead phase",
     source:
-      "Counts projects whose phase is Lead. Archived projects are left out.",
+      "Counts projects whose phase is Lead. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
     format: "number",
     accent: "amber",
     financialGated: false,
@@ -69,7 +69,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "In Construction",
     description: "Active projects currently in the construction phase",
     source:
-      "Counts projects whose phase is Construction. Archived projects are left out.",
+      "Counts projects whose phase is Construction. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
     format: "number",
     accent: "teal",
     financialGated: false,
@@ -82,7 +82,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Pre-Construction",
     description: "Projects in the pre-construction phase",
     source:
-      "Counts projects whose phase is Pre-Construction. Archived projects are left out.",
+      "Counts projects whose phase is Pre-Construction. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
     format: "number",
     accent: "purple",
     financialGated: false,
@@ -180,7 +180,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Pipeline Value",
     description: "Combined value of jobs not yet in construction: leads, pre-construction, or both",
     source:
-      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. Each job counts its frozen contract sum, else the agreed contract cost, the approved estimate total or the client's budget, plus approved variations.",
+      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
     format: "currency",
     accent: "purple",
     financialGated: true,

@@ -16545,25 +16545,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   /**
    * Unarchived jobs in these stages: how many, and what they're worth (inc
-   * and ex GST cents). A job's worth is its most settled figure:
-   *   1. the frozen contract sum (Mark as Contract), else
-   *   2. the agreed contract cost, the approved-estimate total
-   *      (contractPrice), the client's budget, then the legacy budget — all
-   *      stored inc GST, so ex is backed out at 10%
-   * plus its approved variations. Leads, Pre-con, In Construction and
-   * Pipeline all use this, so Pipeline (Both) = Leads $ + Pre-con $.
+   * and ex GST cents). A job's worth (Jed, 12-07):
+   *   1. contracted (Mark as Contract): the frozen contract sum + approved
+   *      variations
+   *   2. in construction but never Marked as Contract: the agreed contract
+   *      cost (older jobs predate the contract freeze)
+   *   3. else, once a proposal has gone out: the newest ACCEPTED proposal,
+   *      else the newest SENT one, at the price frozen at send (what the
+   *      client was quoted, even if the live proposal was edited since)
+   *   4. else the client's budget (stored inc GST; ex backed out at 10%)
+   * Nothing else: not the live estimate or the legacy internal budget. Leads, Pre-con, In Construction and Pipeline all use
+   * this, so Pipeline (Both) = Leads $ + Pre-con $.
    */
   async function jobsByStage(companyId: string, stages: JobStage[]) {
-    const { variations: variationsTbl } = await import("@shared/schema");
+    const { variations: variationsTbl, proposals: proposalsTbl } = await import("@shared/schema");
     const rows = await db
       .select({
         id: projectsTable.id,
         contractedEx: projectsTable.contractedTotalExGstCents,
         contractedInc: projectsTable.contractedTotalIncGstCents,
         contractCost: projectsTable.contractCost,
-        contractPrice: projectsTable.contractPrice,
+        phase: projectsTable.currentSystemPhase,
         clientBudget: projectsTable.clientBudget,
-        budget: projectsTable.budget,
       })
       .from(projectsTable)
       .where(
@@ -16573,6 +16576,48 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eq(projectsTable.isArchived, false),
         ),
       );
+    if (rows.length === 0) return { count: 0, exGstCents: 0, incGstCents: 0 };
+
+    const contracted = rows.filter((p) => p.contractedInc != null).map((p) => p.id);
+    const uncontracted = rows.filter((p) => p.contractedInc == null).map((p) => p.id);
+
+    const [vars, sent] = await Promise.all([
+      contracted.length === 0
+        ? Promise.resolve([])
+        : // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
+          db
+            .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+            .from(variationsTbl)
+            .where(and(eq(variationsTbl.status, "approved"), inArray(variationsTbl.projectId, contracted))),
+      uncontracted.length === 0
+        ? Promise.resolve([])
+        : db
+            .select({
+              projectId: proposalsTbl.projectId,
+              status: proposalsTbl.status,
+              sentDate: proposalsTbl.sentDate,
+              subtotal: proposalsTbl.subtotal,
+              totalAmount: proposalsTbl.totalAmount,
+              snapshot: proposalsTbl.contentSnapshot,
+            })
+            .from(proposalsTbl)
+            .where(and(inArray(proposalsTbl.projectId, uncontracted), isNotNull(proposalsTbl.sentDate)))
+            .orderBy(desc(proposalsTbl.sentDate)),
+    ]);
+
+    // Per job: the newest ACCEPTED proposal if any (what the client agreed
+    // to beats a later revision they haven't answered), else the newest sent
+    // one, whatever became of it. Rows come newest first.
+    const latestAccepted = new Map<string, { ex: number; inc: number }>();
+    const latestSent = new Map<string, { ex: number; inc: number }>();
+    for (const p of sent) {
+      const frozen = (p.snapshot as { proposal?: { subtotal?: unknown; totalAmount?: unknown } } | null)?.proposal;
+      const inc = Number(frozen?.totalAmount ?? p.totalAmount) || 0;
+      const ex = Number(frozen?.subtotal ?? p.subtotal) || exGstFromInc(inc);
+      if (!latestSent.has(p.projectId)) latestSent.set(p.projectId, { ex, inc });
+      if (p.status === "accepted" && !latestAccepted.has(p.projectId)) latestAccepted.set(p.projectId, { ex, inc });
+    }
+
     let incCents = 0;
     let exCents = 0;
     for (const p of rows) {
@@ -16581,29 +16626,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         exCents += p.contractedEx ?? exGstFromInc(p.contractedInc);
         continue;
       }
-      const inc =
-        (Number(p.contractCost) || 0) ||
-        (Number(p.contractPrice) || 0) ||
-        (Number(p.clientBudget) || 0) ||
-        (Number(p.budget) || 0);
-      incCents += inc;
-      exCents += exGstFromInc(inc);
-    }
-    if (rows.length > 0) {
-      // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
-      const vars = await db
-        .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
-        .from(variationsTbl)
-        .where(
-          and(
-            eq(variationsTbl.status, "approved"),
-            inArray(variationsTbl.projectId, rows.map((r) => r.id)),
-          ),
-        );
-      for (const v of vars) {
-        exCents += Number(v.subtotal) || 0;
-        incCents += Number(v.totalAmount) || 0;
+      // A job already building but never Marked as Contract (older jobs
+      // predate the contract freeze): its agreed contract cost, inc GST.
+      if (p.phase === "construction" && (Number(p.contractCost) || 0) > 0) {
+        incCents += Number(p.contractCost);
+        exCents += exGstFromInc(Number(p.contractCost));
+        continue;
       }
+      const quoted = latestAccepted.get(p.id) ?? latestSent.get(p.id);
+      if (quoted) {
+        incCents += quoted.inc;
+        exCents += quoted.ex;
+        continue;
+      }
+      const budget = Number(p.clientBudget) || 0;
+      incCents += budget;
+      exCents += exGstFromInc(budget);
+    }
+    for (const v of vars) {
+      exCents += Number(v.subtotal) || 0;
+      incCents += Number(v.totalAmount) || 0;
     }
     return { count: rows.length, exGstCents: exCents, incGstCents: incCents };
   }
