@@ -6,6 +6,25 @@ import { connectSocket, disconnectSocket } from '../services/socket';
 import { clearCachedSelections } from '../services/selectionsOffline';
 import { clearWidgets } from '../services/widgetSnapshot';
 import { endClockActivityOnLogout } from '../services/liveActivity';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isSignedOutError, withAuthRetry } from '../lib/authCheck';
+
+// The last user /api/auth/user returned, so a launch with no signal (or while
+// the server has a blip) opens the app instead of the login screen. Cleared
+// on sign-out, account deletion and a real 401.
+const LAST_USER_KEY = 'auth_last_user';
+const saveLastUser = (u: unknown) => {
+  AsyncStorage.setItem(LAST_USER_KEY, JSON.stringify(u)).catch(() => {});
+};
+const clearLastUser = () => AsyncStorage.removeItem(LAST_USER_KEY).catch(() => {});
+async function loadLastUser<T>(): Promise<T | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LAST_USER_KEY);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
 
 interface User {
   id: string;
@@ -50,8 +69,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const userData = await apiFetch<User>('/api/auth/user');
       setUser(userData);
-    } catch {
-      setUser(null);
+      saveLastUser(userData);
+    } catch (err) {
+      // Only a 401 means signed out. A network error or 5xx keeps the user we
+      // already have — dropping to the login screen for a blip is the bug.
+      if (isSignedOutError(err)) {
+        clearLastUser();
+        setUser(null);
+      }
     }
   }, []);
 
@@ -59,15 +84,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const init = async () => {
       await loadSession();
       if (getSessionId()) {
+        let userData: User | null = null;
         try {
-          const userData = await apiFetch<User>('/api/auth/user');
+          userData = await withAuthRetry(() => apiFetch<User>('/api/auth/user'));
+          saveLastUser(userData);
+        } catch (err) {
+          if (isSignedOutError(err)) {
+            // The server says this session is gone: back to the login screen.
+            await clearSession();
+            await clearLastUser();
+          } else {
+            // No signal or a server blip. The session is probably fine, so
+            // keep it and open the app as the last known user; the next
+            // request that gets a real 401 still signs them out.
+            userData = await loadLastUser<User>();
+          }
+        }
+        if (userData) {
           setUser(userData);
           registerForPushNotifications();
           startSyncService();
           connectSocket();
-        } catch {
-          await clearSession();
-          setUser(null);
         }
       }
       setIsLoading(false);
@@ -85,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       disconnectSocket();
       clearWidgets();
       endClockActivityOnLogout();
+      clearLastUser();
       setUser(null);
     });
     return () => setUnauthorizedHandler(null);
@@ -103,6 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await saveSession(data.sessionId);
       const userData = await apiFetch<User>('/api/auth/user');
       setUser(userData);
+      saveLastUser(userData);
       registerForPushNotifications();
       startSyncService();
       connectSocket();
@@ -117,6 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await saveSession(sid);
       const userData = await apiFetch<User>('/api/auth/user');
       setUser(userData);
+      saveLastUser(userData);
       registerForPushNotifications();
       startSyncService();
       connectSocket();
@@ -136,6 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await apiRequest('/api/auth/logout', 'POST');
     } catch {}
     await clearSession();
+    await clearLastUser();
     // The selections spec sheet is cached to disk so it works with no signal —
     // drop it on the way out so a shared site phone can't serve it to whoever
     // logs in next.
@@ -156,6 +197,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     stopSyncService();
     disconnectSocket();
     await clearSession();
+    await clearLastUser();
     await clearCachedSelections();
     clearWidgets();
     endClockActivityOnLogout();
