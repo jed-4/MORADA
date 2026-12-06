@@ -196,12 +196,15 @@ interface RowProps {
   targets: KpiTargets;
   cash: KpiSettings["cash"];
   pipeline: PipelineStages;
+  /** Job count: also showing the jobs' $ total. */
+  showValue: boolean;
   compact: boolean;
   onToggle: (on: boolean) => void;
   onSource: (s: KpiSource) => void;
   onTargets: (t: KpiTargets) => void;
   onCash: (c: KpiSettings["cash"]) => void;
   onPipeline: (p: PipelineStages) => void;
+  onShowValue: (on: boolean) => void;
 }
 
 /**
@@ -248,7 +251,7 @@ function KpiInfo({ kpiKey, label }: { kpiKey: KPIKey; label: string }) {
 }
 
 function KpiRow(props: RowProps) {
-  const { item, ticked, source, access, period, targets, cash, pipeline, compact } = props;
+  const { item, ticked, source, access, period, targets, cash, pipeline, showValue, compact } = props;
   const key = keyFor(item, source);
   const def = KPI_DEFINITIONS[key];
   const locked = !access.canSee(key);
@@ -285,6 +288,22 @@ function KpiRow(props: RowProps) {
         </Link>
       )}
     </div>
+  ) : def.jobStage ? (
+    <Segmented
+      size="sm"
+      value={showValue && access.canSeeMoney ? "value" : "count"}
+      onChange={(v) => props.onShowValue(v === "value")}
+      options={[
+        { value: "count", label: "Count" },
+        {
+          value: "value",
+          label: "Count + $",
+          disabled: !access.canSeeMoney,
+          title: access.canSeeMoney ? "Also show the jobs' total value" : "Needs the financial dashboard permission",
+        },
+      ]}
+      testId={`kpi-jobvalue-${item}`}
+    />
   ) : item === "pipeline_value" ? (
     <Segmented
       size="sm"
@@ -368,7 +387,7 @@ function KpiRow(props: RowProps) {
       {compact && !locked && (isMerged(item) || ticked || needsXero) && (
         // Phone: source and target sit on a second line under the name.
         <div className="flex items-center gap-2 pb-2 pl-[46px] pr-1">
-          {(isMerged(item) || needsXero || item === "pipeline_value") && sourceCell}
+          {(isMerged(item) || needsXero || item === "pipeline_value" || def.jobStage) && sourceCell}
           {ticked && (
             <div className="min-w-0 flex-1">
               <TargetField item={item} kpiKey={key} period={period} targets={targets} onChange={props.onTargets} />
@@ -419,6 +438,7 @@ export function EditKpisDialog({
   const [showTarget, setShowTarget] = useState(base.showTarget);
   const [cash, setCash] = useState(base.cash);
   const [pipeline, setPipeline] = useState<PipelineStages>(base.pipeline);
+  const [jobValues, setJobValues] = useState<KPIKey[]>(base.jobValues);
   const [displayOpen, setDisplayOpen] = useState(false);
 
   const sourceFor = (item: KpiItemId): KpiSource => (isMerged(item) ? sources[item] : "morada");
@@ -427,9 +447,9 @@ export function EditKpisDialog({
     const keys = order.flatMap((items) =>
       items.filter((id) => ticked.has(id) && access.canSee(keyFor(id, sourceFor(id)))).map((id) => keyFor(id, sourceFor(id))),
     );
-    return { ...base, keys, sources, targets, view, columns, showChange, showTarget, cash, pipeline };
+    return { ...base, keys, sources, targets, view, columns, showChange, showTarget, cash, pipeline, jobValues };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order, ticked, sources, targets, view, columns, showChange, showTarget, cash, pipeline]);
+  }, [order, ticked, sources, targets, view, columns, showChange, showTarget, cash, pipeline, jobValues]);
 
   const total = KPI_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
@@ -476,6 +496,7 @@ export function EditKpisDialog({
     setShowChange(true);
     setShowTarget(true);
     setPipeline("both");
+    setJobValues([]);
   };
 
   const subtitle = [widgetTitle || "Business KPIs", viewName].filter(Boolean).join(" · ");
@@ -519,6 +540,12 @@ export function EditKpisDialog({
                     cash={cash}
                     pipeline={pipeline}
                     onPipeline={setPipeline}
+                    showValue={jobValues.includes(item as KPIKey)}
+                    onShowValue={(on) =>
+                      setJobValues((prev) =>
+                        on ? [...prev.filter((k) => k !== item), item as KPIKey] : prev.filter((k) => k !== item),
+                      )
+                    }
                     compact={isPhone}
                     onToggle={(on) =>
                       setTicked((prev) => {

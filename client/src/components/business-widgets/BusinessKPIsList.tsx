@@ -54,6 +54,7 @@ export const UP_IS_BAD = new Set<KPIKey>([
 
 /** Where the row's "→" goes. None = no page for it in Morada. */
 const KPI_HREF: Partial<Record<KPIKey, string>> = {
+  leads: "/business/projects",
   in_construction: "/business/projects",
   pre_construction: "/business/projects",
   pipeline_value: "/business/projects",
@@ -79,6 +80,9 @@ interface KpiResponse {
   previousValueInc?: number | null;
   totalStatement?: number | null;
   totalXero?: number | null;
+  /** Job-count KPIs: the jobs' total value (only for financial viewers). */
+  totalEx?: number | null;
+  totalInc?: number | null;
   /** false = no source data at all, so a 0 isn't a real zero. */
   hasSource?: boolean;
   error?: string;
@@ -91,7 +95,7 @@ type RowState =
   | { kind: "xero_down" }
   | { kind: "error"; retry: () => void }
   | { kind: "no_data"; hint: string; href?: string }
-  | { kind: "ok"; current: number; previous: number | null };
+  | { kind: "ok"; current: number; previous: number | null; total: number | null };
 
 function useKpiRow(
   def: KPIDefinition,
@@ -150,7 +154,13 @@ function useKpiRow(
   if (def.key === "pipeline_value" && current === 0) {
     return { kind: "no_data", hint: "Add deal values", href: "/business/projects" };
   }
-  return { kind: "ok", current, previous: previous != null && Number.isFinite(previous) ? previous : null };
+  const total = pickBasis(basis, d.totalEx, d.totalInc, null);
+  return {
+    kind: "ok",
+    current,
+    previous: previous != null && Number.isFinite(previous) ? previous : null,
+    total: total != null && Number.isFinite(total) ? total : null,
+  };
 }
 
 // ---- Layout --------------------------------------------------------------
@@ -323,6 +333,7 @@ function Row({
   density,
   showTarget,
   showChange,
+  showValue,
   cols,
 }: {
   def: KPIDefinition;
@@ -335,6 +346,8 @@ function Row({
   density: Density;
   showTarget: boolean;
   showChange: boolean;
+  /** Job count: also show the jobs' $ total beside it. */
+  showValue: boolean;
   cols: string;
 }) {
   const [, navigate] = useLocation();
@@ -436,6 +449,11 @@ function Row({
             data-testid={`kpi-list-value-${def.key}`}
           >
             {formatKPIValue(ok.current, def.format)}
+            {showValue && ok.total != null && (
+              <span className="ml-1.5 text-[12px] font-normal text-bp-muted" data-testid={`kpi-list-total-${def.key}`}>
+                {formatKPIValue(ok.total, "currency")}
+              </span>
+            )}
           </span>
           {density === "wide" && (
             <span className="truncate text-right text-[13px] tabular-nums text-bp-muted" data-testid={`kpi-list-prev-${def.key}`}>
@@ -496,6 +514,7 @@ export function BusinessKPIsList({
   xeroConnected,
   cash,
   pipeline = "both",
+  jobValues = [],
   targets,
   onEditKpis,
   showChange = true,
@@ -508,6 +527,7 @@ export function BusinessKPIsList({
   xeroConnected: boolean;
   cash: KpiListCashConfig;
   pipeline?: PipelineStages;
+  jobValues?: KPIKey[];
   targets: KpiTargets;
   onEditKpis?: () => void;
   showChange?: boolean;
@@ -571,6 +591,7 @@ export function BusinessKPIsList({
                   density={density}
                   showTarget={showTarget}
                   showChange={showChange}
+                  showValue={jobValues.includes(def.key)}
                   cols={cols}
                 />
               ))}

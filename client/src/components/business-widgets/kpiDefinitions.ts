@@ -1,4 +1,5 @@
 export type KPIKey =
+  | "leads"
   | "in_construction"
   | "pre_construction"
   | "revenue_buildpro"
@@ -7,7 +8,6 @@ export type KPIKey =
   | "outstanding_xero"
   | "variations_approved"
   | "cash_xero"
-  | "avg_margin"
   | "pipeline_value";
 
 export type KPIPeriod = "month" | "quarter" | "year";
@@ -34,6 +34,11 @@ export interface KPIDefinition {
   endpoint: string;
   requiresXero?: boolean;
   hasConfig?: boolean;
+  /**
+   * A count of jobs at a stage. Can also show their total value on the same
+   * row (Edit KPIs -> "Count + $"), worked out the same way as Pipeline Value.
+   */
+  jobStage?: boolean;
   showTrend?: boolean;
 }
 
@@ -46,6 +51,19 @@ export const ACCENT_VAR: Record<KPIAccent, string> = {
 };
 
 export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
+  leads: {
+    key: "leads",
+    label: "Leads",
+    description: "Jobs in the lead phase",
+    source:
+      "Counts projects whose phase is Lead. Archived projects are left out.",
+    format: "number",
+    accent: "amber",
+    financialGated: false,
+    periodFilter: false,
+    endpoint: "/api/kpis/jobs/lead",
+    jobStage: true,
+  },
   in_construction: {
     key: "in_construction",
     label: "In Construction",
@@ -56,7 +74,8 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     accent: "teal",
     financialGated: false,
     periodFilter: false,
-    endpoint: "/api/kpis/in-construction",
+    endpoint: "/api/kpis/jobs/construction",
+    jobStage: true,
   },
   pre_construction: {
     key: "pre_construction",
@@ -68,7 +87,8 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     accent: "purple",
     financialGated: false,
     periodFilter: false,
-    endpoint: "/api/kpis/pre-construction",
+    endpoint: "/api/kpis/jobs/pre_construction",
+    jobStage: true,
   },
   revenue_buildpro: {
     key: "revenue_buildpro",
@@ -155,24 +175,12 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     requiresXero: true,
     hasConfig: true,
   },
-  avg_margin: {
-    key: "avg_margin",
-    label: "Avg Project Margin",
-    description: "Gross margin across active projects in the period: invoiced vs bills + labour (as the Budget page counts them), ex GST",
-    source:
-      "(Revenue − cost) ÷ revenue, ex GST, across projects with status Active. Revenue is invoices issued in the period; cost is bills dated in the period plus approved labour, counted the same way as the Budget page's Spent. Swings month to month when bills and invoices land in different months.",
-    format: "percent",
-    accent: "green",
-    financialGated: true,
-    periodFilter: true,
-    endpoint: "/api/kpis/avg-margin",
-  },
   pipeline_value: {
     key: "pipeline_value",
     label: "Pipeline Value",
     description: "Combined value of jobs not yet in construction: leads, pre-construction, or both",
     source:
-      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. Each job counts its most settled figure: the agreed contract sum, else the approved estimate total, else the client's budget. Not split by GST.",
+      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. Each job counts its frozen contract sum, else the agreed contract cost, the approved estimate total or the client's budget, plus approved variations.",
     format: "currency",
     accent: "purple",
     financialGated: true,
@@ -182,6 +190,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
 };
 
 export const KPI_KEY_ORDER: KPIKey[] = [
+  "leads",
   "in_construction",
   "pre_construction",
   "pipeline_value",
@@ -191,12 +200,13 @@ export const KPI_KEY_ORDER: KPIKey[] = [
   "outstanding_xero",
   "variations_approved",
   "cash_xero",
-  "avg_margin",
 ];
 
 // Overdue Tasks and Variations Pending were retired 12-07 (Jed: overdue
 // tasks too broad; pending variations are a project matter, not a business
-// KPI). Saved widgets drop them because only keys defined here are kept.
+// KPI). Avg Project Margin retired the same day until forecast budgeting
+// and a WIP view exist: invoices vs costs dated in a period swung wildly.
+// Saved widgets drop them because only keys defined here are kept.
 export const DEFAULT_SELECTED_KPIS: KPIKey[] = [
   "in_construction",
   "pre_construction",
@@ -211,7 +221,8 @@ export function formatKPIValue(value: number | null | undefined, format: KPIForm
   if (format === "currency") {
     const v = value;
     const abs = Math.abs(v);
-    if (abs >= 1_000_000) return `${v < 0 ? "-" : ""}$${(abs / 1_000_000).toFixed(1)}M`;
+    // $1.34M under ten million; $12.5M above.
+    if (abs >= 1_000_000) return `${v < 0 ? "-" : ""}$${(abs / 1_000_000).toFixed(abs < 10_000_000 ? 2 : 1)}M`;
     if (abs >= 1_000) return `${v < 0 ? "-" : ""}$${(abs / 1_000).toFixed(0)}K`;
     return `${v < 0 ? "-" : ""}$${abs.toFixed(0)}`;
   }

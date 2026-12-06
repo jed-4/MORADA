@@ -16539,53 +16539,103 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return new Set(rows.map((r) => r.id));
   }
 
-  // ---- Snapshot counts -------------------------------------------------
+  // ---- Jobs by stage ---------------------------------------------------
 
-  app.get("/api/kpis/in-construction", requireAuth, async (req, res) => {
+  type JobStage = "lead" | "pre_construction" | "construction";
+
+  /**
+   * Unarchived jobs in these stages: how many, and what they're worth (inc
+   * and ex GST cents). A job's worth is its most settled figure:
+   *   1. the frozen contract sum (Mark as Contract), else
+   *   2. the agreed contract cost, the approved-estimate total
+   *      (contractPrice), the client's budget, then the legacy budget — all
+   *      stored inc GST, so ex is backed out at 10%
+   * plus its approved variations. Leads, Pre-con, In Construction and
+   * Pipeline all use this, so Pipeline (Both) = Leads $ + Pre-con $.
+   */
+  async function jobsByStage(companyId: string, stages: JobStage[]) {
+    const { variations: variationsTbl } = await import("@shared/schema");
+    const rows = await db
+      .select({
+        id: projectsTable.id,
+        contractedEx: projectsTable.contractedTotalExGstCents,
+        contractedInc: projectsTable.contractedTotalIncGstCents,
+        contractCost: projectsTable.contractCost,
+        contractPrice: projectsTable.contractPrice,
+        clientBudget: projectsTable.clientBudget,
+        budget: projectsTable.budget,
+      })
+      .from(projectsTable)
+      .where(
+        and(
+          eq(projectsTable.companyId, companyId),
+          inArray(projectsTable.currentSystemPhase, stages),
+          eq(projectsTable.isArchived, false),
+        ),
+      );
+    let incCents = 0;
+    let exCents = 0;
+    for (const p of rows) {
+      if (p.contractedInc != null) {
+        incCents += p.contractedInc;
+        exCents += p.contractedEx ?? exGstFromInc(p.contractedInc);
+        continue;
+      }
+      const inc =
+        (Number(p.contractCost) || 0) ||
+        (Number(p.contractPrice) || 0) ||
+        (Number(p.clientBudget) || 0) ||
+        (Number(p.budget) || 0);
+      incCents += inc;
+      exCents += exGstFromInc(inc);
+    }
+    if (rows.length > 0) {
+      // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
+      const vars = await db
+        .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+        .from(variationsTbl)
+        .where(
+          and(
+            eq(variationsTbl.status, "approved"),
+            inArray(variationsTbl.projectId, rows.map((r) => r.id)),
+          ),
+        );
+      for (const v of vars) {
+        exCents += Number(v.subtotal) || 0;
+        incCents += Number(v.totalAmount) || 0;
+      }
+    }
+    return { count: rows.length, exGstCents: exCents, incGstCents: incCents };
+  }
+
+  // How many jobs are at a stage. The dollar total rides along only for
+  // people who can see financial figures (Edit KPIs → "Count + $").
+  app.get("/api/kpis/jobs/:stage", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
+      const stage = req.params.stage;
+      if (stage !== "lead" && stage !== "pre_construction" && stage !== "construction") {
+        return res.status(404).json({ error: "Unknown stage" });
+      }
+      const [jobs, canMoney] = await Promise.all([
+        jobsByStage(companyId, [stage]),
+        storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false),
+      ]);
+      res.json(
+        canMoney
+          ? { value: jobs.count, totalEx: jobs.exGstCents / 100, totalInc: jobs.incGstCents / 100 }
+          : { value: jobs.count },
+      );
     } catch (err) {
-      console.error("[/api/kpis/in-construction] error:", err);
+      console.error("[/api/kpis/jobs] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/pre-construction", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "pre_construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/pre-construction] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  // /api/kpis/variations-pending and /api/kpis/overdue-tasks retired 12-07
+  // /api/kpis/in-construction and /pre-construction became /api/kpis/jobs/:stage
+  // (12-07). /variations-pending, /overdue-tasks and /avg-margin were retired
   // with their KPIs (see kpiDefinitions.ts).
 
   // /:stages = lead | pre_construction | both (default both). The widget's
@@ -16596,36 +16646,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
       const stages = req.params.stages;
-      const phases =
-        stages === "lead" ? ["lead"] : stages === "pre_construction" ? ["pre_construction"] : ["lead", "pre_construction"];
-      const rows = await db
-        .select({
-          contractCost: projectsTable.contractCost,
-          contractPrice: projectsTable.contractPrice,
-          clientBudget: projectsTable.clientBudget,
-          budget: projectsTable.budget,
-        })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            inArray(projectsTable.currentSystemPhase, phases),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      // Each job's most settled figure: the agreed contract sum, then the
-      // approved estimate total (contractPrice), then the client's stated
-      // budget, then the legacy internal budget. Was client budget first,
-      // which on a pre-con job with a signed contract counted a stale guess.
-      const totalCents = rows.reduce((sum: number, p) => {
-        const v =
-          (Number(p.contractCost) || 0) ||
-          (Number(p.contractPrice) || 0) ||
-          (Number(p.clientBudget) || 0) ||
-          (Number(p.budget) || 0);
-        return sum + v;
-      }, 0);
-      res.json({ value: totalCents / 100 });
+      const jobs = await jobsByStage(
+        companyId,
+        stages === "lead" ? ["lead"] : stages === "pre_construction" ? ["pre_construction"] : ["lead", "pre_construction"],
+      );
+      res.json(kpiMoney(jobs));
     } catch (err) {
       console.error("[/api/kpis/pipeline-value] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16758,40 +16783,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // /api/kpis/budget-variance retired 12-04 (see kpiDefinitions.ts): paid
   // bills only, no labour, whole-job budgets spread over 365 days.
-
-  app.get("/api/kpis/avg-margin", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const projectRows = await db
-        .select({ id: projectsTable.id, status: projectsTable.status })
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeIds = projectRows.filter((p) => p.status === "active").map((p) => p.id);
-      if (activeIds.length === 0) return res.json({ value: null });
-
-      // Margin = (revenue − cost) / revenue, ex GST, across active projects
-      // (shared/businessMoney.ts). Was: money RECEIVED vs PAID bills only, inc
-      // GST, no labour, and only projects that happened to have both in the period.
-      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
-      const [rows, prevRows] = await Promise.all([
-        loadCompanyMoneyRows(companyId, { from: start, to: end }, { projectIds: activeIds }),
-        loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }, { projectIds: activeIds }),
-      ]);
-      const margin = (r: typeof rows) =>
-        marginPercent(
-          sumMoneyRows(r.invoiced).exGstCents,
-          sumMoneyRows(r.bills).exGstCents + sumMoneyRows(r.labour).exGstCents,
-        );
-      res.json({ value: margin(rows), previousValue: margin(prevRows) });
-    } catch (err) {
-      console.error("[/api/kpis/avg-margin] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
 
   // ---------------------------------------------------------------------------
   // Xero-backed KPI endpoints (revenue, outstanding A/R, cash position)

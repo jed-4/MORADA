@@ -11,7 +11,7 @@ import { LineChart, Line, ResponsiveContainer, YAxis } from "recharts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WidgetEmpty } from "@/components/ui/WidgetEmpty";
 import type { WidgetProps } from "@/types/widgets";
-import { usePermission, useBudgetAccess } from "@/hooks/use-permission";
+import { usePermission } from "@/hooks/use-permission";
 import { cn } from "@/lib/utils";
 import {
   KPI_DEFINITIONS,
@@ -191,6 +191,9 @@ interface KPIResponse {
   totalStatement?: number | null;
   totalXero?: number | null;
   accounts?: CashAccount[];
+  /** Job-count KPIs: the jobs' total value (only for financial viewers). */
+  totalEx?: number | null;
+  totalInc?: number | null;
   error?: string;
 }
 
@@ -250,6 +253,7 @@ function KPICell({
   xeroConnected,
   cashConfig,
   showChange,
+  showValue = false,
   target,
   className,
 }: {
@@ -260,6 +264,8 @@ function KPICell({
   cashConfig: CashConfig;
   /** Change chip against last period (Edit KPIs → Show: Change). */
   showChange: boolean;
+  /** Job count: also show the jobs' $ total beside it. */
+  showValue?: boolean;
   /** Target for this period, when Show: Target bar is on; else undefined. */
   target: number | undefined;
   className?: string;
@@ -361,6 +367,7 @@ function KPICell({
     : [];
 
   const currentVal = isCash ? cashValue : kpiValue;
+  const jobsTotal = pickBasis(basis, data?.totalEx, data?.totalInc, null);
   const previousVal = pickBasis(basis, data?.previousValueEx, data?.previousValueInc, data?.previousValue ?? null);
   // Same chip and rules as the List view; only KPIs with history send a
   // previousValue, so snapshot tiles never get one.
@@ -419,6 +426,11 @@ function KPICell({
           data-testid={`kpi-value-${def.key}`}
         >
           {renderValue()}
+          {showValue && !isLoading && !isError && jobsTotal != null && (
+            <span className="ml-2 text-[15px] font-medium text-bp-muted" data-testid={`kpi-total-${def.key}`}>
+              {formatKPIValue(jobsTotal, "currency")}
+            </span>
+          )}
         </div>
         {change && <ChangeChip change={change} />}
       </div>
@@ -446,6 +458,8 @@ function KPICell({
 /** Permissions and connections the widget body needs. */
 export interface KpiAccess {
   canSee: (key: KPIKey) => boolean;
+  /** Financial dashboard: dollar figures such as a job count's total. */
+  canSeeMoney: boolean;
   xeroConnected: boolean;
 }
 
@@ -454,10 +468,12 @@ export function useKpiAccess(): KpiAccess {
   // financial key (useFinancialPermission), so a role with, say, Budget
   // actuals but not Financial dashboard saw an unlocked tile that 403'd.
   const canFinancialDashboard = usePermission("dashboard.financial", "view");
-  const budgetFull = useBudgetAccess() === "full";
   const { data: xeroStatus } = useXeroStatus();
   return {
-    canSee: (key: KPIKey) => (key === "avg_margin" ? budgetFull : canFinancialDashboard),
+    // Ungated KPIs (job counts) are for everyone; was every key behind the
+    // financial permission, so Edit KPIs greyed out the job counts too.
+    canSee: (key: KPIKey) => !KPI_DEFINITIONS[key]?.financialGated || canFinancialDashboard,
+    canSeeMoney: canFinancialDashboard,
     xeroConnected: !!xeroStatus?.connected,
   };
 }
@@ -477,7 +493,7 @@ export function KpiWidgetBody({
   onEditKpis?: () => void;
   preview?: boolean;
 }) {
-  const { keys, period, view, columns, cash, pipeline, showChange, showTarget, targets } = settings;
+  const { keys, period, view, columns, cash, pipeline, jobValues, showChange, showTarget, targets } = settings;
   const { canSee, xeroConnected } = access;
   const targetFor = (key: KPIKey) =>
     showTarget ? targets[key]?.[targetSlot(KPI_DEFINITIONS[key], period)] : undefined;
@@ -507,6 +523,7 @@ export function KpiWidgetBody({
         xeroConnected={xeroConnected}
         cash={cash}
         pipeline={pipeline}
+        jobValues={jobValues}
         targets={targets}
         showChange={showChange}
         showTarget={showTarget}
@@ -542,6 +559,7 @@ export function KpiWidgetBody({
               xeroConnected={xeroConnected}
               cashConfig={cash}
               showChange={showChange}
+              showValue={jobValues.includes(key)}
               target={targetFor(key)}
               className={cn("border-bp-border", i % perRow !== 0 && "border-l", i >= perRow && "border-t")}
             />

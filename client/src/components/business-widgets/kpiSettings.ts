@@ -13,6 +13,7 @@
  *   showTarget    false hides target bars (absent = shown)
  *   cashXero      { accountIds, balanceType }
  *   pipelineStages "lead" | "pre_construction" (absent = both)
+ *   jobValues     KPIKey[]   job-count KPIs that also show their $ total
  *   period        "month" | "quarter" | "year"
  *
  * Revenue and Outstanding exist in Morada and Xero flavours. They are ONE
@@ -63,8 +64,8 @@ export function keyFor(item: KpiItemId, source: KpiSource): KPIKey {
 
 /** Groups, in display order: the widget follows group order, then row order. */
 export const KPI_GROUPS: { title: string; items: KpiItemId[] }[] = [
-  { title: "Jobs", items: ["in_construction", "pre_construction", "pipeline_value"] },
-  { title: "Money", items: ["revenue", "outstanding", "cash_xero", "variations_approved", "avg_margin"] },
+  { title: "Jobs", items: ["in_construction", "pre_construction", "leads", "pipeline_value"] },
+  { title: "Money", items: ["revenue", "outstanding", "cash_xero", "variations_approved"] },
 ];
 
 /** Which not-yet-started jobs Pipeline Value adds up. */
@@ -148,6 +149,8 @@ export interface KpiSettings {
   showTarget: boolean;
   cash: KpiCashConfig;
   pipeline: PipelineStages;
+  /** Job-count KPIs showing "3 · $1.34M" rather than just "3". */
+  jobValues: KPIKey[];
   period: KPIPeriod;
 }
 
@@ -177,6 +180,9 @@ export function readKpiSettings(config: Record<string, any> | undefined): KpiSet
       // Default is the reconciled Xero balance (Jed, 2026-10-23).
       balanceType: rawCash.balanceType === "statement" ? "statement" : "xero",
     },
+    jobValues: Array.isArray(c.jobValues)
+      ? c.jobValues.filter((k: unknown): k is KPIKey => typeof k === "string" && !!KPI_DEFINITIONS[k as KPIKey]?.jobStage)
+      : [],
     pipeline: c.pipelineStages === "lead" || c.pipelineStages === "pre_construction" ? c.pipelineStages : "both",
     period: (["month", "quarter", "year"].includes(c.period) ? c.period : "month") as KPIPeriod,
   };
@@ -201,5 +207,7 @@ export function writeKpiSettings(config: Record<string, any> | undefined, s: Kpi
   else next.showTarget = false;
   if (s.pipeline === "both") delete next.pipelineStages;
   else next.pipelineStages = s.pipeline;
+  if (s.jobValues.length === 0) delete next.jobValues;
+  else next.jobValues = s.jobValues;
   return next;
 }
