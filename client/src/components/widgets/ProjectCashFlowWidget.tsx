@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { centsToDollars } from "@shared/money";
+import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { AlertCircle, Rows3 } from "lucide-react";
 import {
   Area,
@@ -74,6 +75,7 @@ interface UnpaidInvoice {
   invoiceNumber: string | null;
   totalAmount: number;
   paidAmount: number;
+  balanceAmount?: number | null;
   status: string;
   dueDate: string | null;
 }
@@ -88,8 +90,11 @@ interface CashFlowResponse {
     totalMoneyOut: number;
     totalLabour: number;
     netPosition: number;
-    totalInvoiced: number;
-    totalBilled: number;
+    /** Issued invoices, ex GST, cents. */
+    invoicedExGstCents: number;
+    /** Cost to date as the Budget page counts it (bills + labour), ex GST, cents. */
+    costToDateExGstCents: number;
+    profitToDateExGstCents: number;
   };
 }
 
@@ -240,7 +245,7 @@ export default function ProjectCashFlowWidget({ widget, onUpdate, isConfiguring,
   const totalOutstanding = useMemo(() => {
     if (!data?.unpaidInvoices) return 0;
     return data.unpaidInvoices.reduce(
-      (s, i) => s + Math.max(0, (i.totalAmount || 0) - (i.paidAmount || 0)),
+      (s, i) => s + Math.max(0, invoiceBalanceCents(i)),
       0,
     );
   }, [data]);
@@ -390,9 +395,9 @@ export default function ProjectCashFlowWidget({ widget, onUpdate, isConfiguring,
   if (!data) return <WidgetEmpty message="No cash flow data" />;
 
   const net = data.summary.netPosition;
-  // Accrual view: everything invoiced to the client minus all costs incurred
-  // (bills inc GST + labour) — a rough job-margin-to-date, cash aside.
-  const jobProfit = data.summary.totalInvoiced - data.summary.totalBilled - data.summary.totalLabour;
+  // Accrual view, ex GST: invoices issued to the client minus cost to date
+  // (the Budget page's "Spent"). Computed on the server — see /cash-flow.
+  const jobProfit = data.summary.profitToDateExGstCents;
   const showVariationsLine =
     config.showVariationsCeiling && data.contractPlusVariationsCeiling > data.contractCeiling;
 
@@ -663,7 +668,7 @@ export default function ProjectCashFlowWidget({ widget, onUpdate, isConfiguring,
         <div
           className="flex items-baseline gap-1.5 rounded-md border border-[hsl(var(--bp-border))] bg-[hsl(var(--bp-card))] px-2 py-0.5"
           data-testid="chip-job-profit"
-          title="Profit to date = everything invoiced to the client minus all bills and labour, regardless of what's been paid yet"
+          title="Profit to date (ex GST) = invoices issued to the client minus all bills and labour (the Budget page's Spent), regardless of what's been paid yet"
         >
           <span className="text-[9px] uppercase tracking-wide text-[hsl(var(--bp-muted))]">Profit</span>
           <span

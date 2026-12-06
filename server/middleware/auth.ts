@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { storage } from '../storage';
+import { respondAuthStoreUnavailable } from '../authSession';
 import { User, Company } from '@shared/schema';
 
 // Extend Express Request and Session to include user
@@ -89,7 +90,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       return;
     }
 
-    const user = await storage.getUser(req.session.userId);
+    let user: User | undefined;
+    try {
+      user = await storage.getUser(req.session.userId);
+    } catch (error) {
+      // Database trouble, not a signed-out user: 503 so the client retries
+      // instead of treating it as a sign-out. See server/authSession.ts.
+      console.error('Authentication lookup failed (answering 503):', error);
+      respondAuthStoreUnavailable(res);
+      return;
+    }
     if (!user || !user.isActive) {
       // Clear invalid session
       req.session.userId = undefined;
@@ -116,7 +126,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     next();
   } catch (error) {
     console.error('Authentication error:', error);
-    res.status(500).json({ error: 'Authentication failed' });
+    respondAuthStoreUnavailable(res);
   }
 }
 

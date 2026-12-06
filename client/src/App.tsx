@@ -443,7 +443,7 @@ function UnauthenticatedRoutes() {
 }
 
 function AuthWrapper() {
-  const { user, isLoading, isAuthenticated } = useAuth();
+  const { user, isLoading, isAuthenticated, isAuthCheckUnavailable, retryAuthCheck } = useAuth();
   const [location, navigate] = useLocation();
   const { resolvedTheme } = useTheme();
   
@@ -514,6 +514,30 @@ function AuthWrapper() {
     companyId: user?.companyId,
     hasCompanyId: !!user?.companyId,
   };
+
+  // The sign-in check couldn't be completed (server or network down) and we
+  // have no cached user. That is NOT a sign-out — the session is probably
+  // fine — so offer a retry rather than the login page.
+  if (isAuthCheckUnavailable) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+        <div className="text-center max-w-sm" data-testid="auth-check-unavailable">
+          <p className="font-medium mb-2">Can't reach Morada right now</p>
+          <p className="text-muted-foreground text-sm mb-4">
+            This is usually a brief connection or server hiccup. Try again in a moment.
+          </p>
+          <button
+            type="button"
+            onClick={() => retryAuthCheck()}
+            className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+            data-testid="button-retry-auth-check"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Show login/signup/landing pages if not authenticated
   if (!isAuthenticated) {

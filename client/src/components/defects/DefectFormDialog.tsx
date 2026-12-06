@@ -37,6 +37,8 @@ import { invalidateDefectQueries } from "./defectStyles";
 import { useDefectPermissions, useTeamUsers } from "./defectHooks";
 import { DefectLocationPicker } from "./DefectLocationPicker";
 import { OwnerSelect } from "./DefectDrawer";
+import { ResponsibleField, type ResponsibleValue } from "./DefectResponsibleField";
+import { Checkbox } from "@/components/ui/checkbox";
 
 interface DefectFormDialogProps {
   open: boolean;
@@ -73,6 +75,8 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
   const [trade, setTrade] = useState("");
   const [jobStage, setJobStage] = useState<DefectJobStage>("construction");
   const [ownerUserId, setOwnerUserId] = useState<string | null>(null);
+  const [who, setWho] = useState<ResponsibleValue>({ responsible: null, assignedContactId: null, responsibleUserId: null });
+  const [sendNow, setSendNow] = useState(false);
   const [location, setLocation] = useState<{ id: string | null; path: string | null }>({ id: null, path: null });
   const [dueDate, setDueDate] = useState("");
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -86,8 +90,10 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
     setTrade("");
     setDueDate("");
     setPhotos([]);
-    // Location, owner and job stage stay as they were — raising several in a
-    // row on a walkthrough usually means the same room and the same person.
+    setSendNow(false);
+    // Location, who fixes it, checked by and job stage stay as they were —
+    // raising several in a row on a walkthrough usually means the same room,
+    // the same trade and the same person.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -114,14 +120,27 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
         trade: trade || null,
         jobStage,
         ownerUserId,
+        responsible: who.responsible,
+        assignedContactId: who.responsible === "trade" ? who.assignedContactId : null,
+        responsibleUserId: who.responsible === "team" ? who.responsibleUserId : null,
         locationId: location.id,
         ...(dueDate ? { dueDate: new Date(`${dueDate}T00:00:00`).toISOString() } : {}),
         clientRequestId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
         photos: photos.map((p) => ({ url: p.url, name: p.name, type: p.type, kind: "before" as const })),
       }),
-    onSuccess: (d: any) => {
+    onSuccess: async (d: any) => {
+      let sent = "";
+      if (canSendNow && sendNow && d?.id) {
+        try {
+          const r: any = await apiRequest(`/api/defects/${d.id}/send-to-trade`, "POST", { emailNow: urgent });
+          sent = r?.emailed ? ` and emailed to ${r.contactName}` : ` and sent to ${r?.contactName ?? "the trade"}`;
+          if (r?.emailError) toast({ title: "Couldn't email the trade", description: r.emailError, variant: "destructive" });
+        } catch (e: any) {
+          toast({ title: "Raised, but couldn't send it", description: e?.payload?.error || e?.message, variant: "destructive" });
+        }
+      }
       invalidateDefectQueries(queryClient);
-      toast({ title: `${d?.ref ?? "Defect"} raised` });
+      toast({ title: `${d?.ref ?? "Defect"} raised${sent}` });
       onOpenChange(false);
     },
     onError: (error: any) => {
@@ -134,6 +153,8 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
   });
 
   const busy = createMutation.isPending || isUploading;
+  const canSendNow = perms.edit && who.responsible === "trade" && !!who.assignedContactId;
+  const urgent = priority === "critical" || priority === "high";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -184,9 +205,20 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <Label>Who fixes it</Label>
+              <ResponsibleField value={who} onChange={setWho} teamUsers={teamUsers} testIdPrefix="input-responsible" />
+              {canSendNow && (
+                <label className="flex items-center gap-2 text-xs cursor-pointer pt-0.5">
+                  <Checkbox checked={sendNow} onCheckedChange={(v) => setSendNow(!!v)} data-testid="input-send-now" />
+                  {urgent ? "Send it to them now and email them (urgent)" : "Send it to them now — they'll get it in their 7am digest"}
+                </label>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <Label>Owner</Label>
+                <Label>Checked by</Label>
                 <OwnerSelect users={teamUsers} value={ownerUserId} onChange={setOwnerUserId} testId="select-owner" />
               </div>
               <div className="space-y-1.5">
@@ -225,7 +257,7 @@ export function DefectFormDialog({ open, onOpenChange, projectId: projectIdProp 
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Trade</Label>
+                <Label>Trade type</Label>
                 <Select value={trade || NONE} onValueChange={(v) => setTrade(v === NONE ? "" : v)}>
                   <SelectTrigger data-testid="select-trade"><SelectValue placeholder="No trade" /></SelectTrigger>
                   <SelectContent>

@@ -3,8 +3,9 @@ import { useProject } from "@/contexts/ProjectContext";
 import { usePermission } from "@/hooks/use-permission";
 import type { Estimate, Bill, Variation, ClientInvoice } from "@shared/schema";
 import { computeContractMetrics, frozenContractTotalFrom, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
-import { timesheetTotalExGstCents, exGstFromInc } from "@shared/money";
-import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice } from "@shared/invoiceMetrics";
+import { exGstFromInc } from "@shared/money";
+import { computeProjectCost, timesheetLabourCents, BUDGET_VARIATION_STATUSES, type ProjectCostTotals } from "@shared/projectCost";
+import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice, remainingToInvoiceCents } from "@shared/invoiceMetrics";
 
 export interface ProjectMetric {
   id: string;
@@ -105,6 +106,8 @@ interface EstimateItem {
   markupPercent: number | null;
   taxAmount: number | null;
   priceIncTax: number | null;
+  wastagePercent?: number | null;
+  unitCostIncTax?: number | null;
 }
 
 interface BillLineItem {
@@ -128,6 +131,8 @@ interface TimesheetRow {
   id: string;
   /** Absent when this user may not see pay. */
   total?: string | number | null;
+  /** Set when the timesheet is costed through a PO + bill, not as labour. */
+  poStatus?: string | null;
 }
 
 export function useProjectMetrics() {
@@ -244,28 +249,32 @@ export function useProjectMetrics() {
     enabled: !!projectId,
   });
 
-  // Actual costs from the SAME server endpoint the Budget page uses, so the
-  // CASH dashboard and /budget can never disagree on what "Actual Costs" means.
-  // It is ex-GST cents: every project bill's line items (not just paid ones,
-  // and not the inc-GST header total) plus approved timesheet labour.
-  // Permission-gated — a 403/404 falls back to the local approximation below.
-  const { data: actualCostsData } = useQuery<{ actualCostExGstCents: number } | null>({
-    queryKey: ["/api/projects", projectId, "actual-costs"],
+  // Budget and actual costs from the SAME endpoint (and cache entry) as the
+  // Budget page, so "Total Project Costs" == the Budget page's Revised budget
+  // and "Actual Costs" == its Spent, to the cent. Ex-GST cents, cost only.
+  // A role without full Budget access gets a summary with no dollars (or a
+  // 403) — then the same calculation runs below on the rows this hook loads.
+  const { data: costSummary } = useQuery<
+    { access?: "full" | "summary"; totals?: ProjectCostTotals } | null
+  >({
+    queryKey: ["/api/projects", projectId, "cost-summary"],
     queryFn: async () => {
       if (!projectId) return null;
-      const response = await fetch(`/api/projects/${projectId}/actual-costs`, { credentials: "include" });
+      const response = await fetch(`/api/projects/${projectId}/cost-summary`, { credentials: "include" });
       if (!response.ok) return null;
       return response.json();
     },
     enabled: !!projectId,
   });
+  const serverCostTotals: ProjectCostTotals | null =
+    costSummary && costSummary.access !== "summary" && costSummary.totals ? costSummary.totals : null;
 
   const isLoading = estimatesLoading || itemsLoading || billsLoading || variationsLoading || invoicesLoading || invoiceVariationsLoading || variationItemsLoading || timesheetsLoading;
   const isError = estimatesError || itemsError || billsError || variationsError || invoicesError || invoiceVariationsError || variationItemsError || timesheetsError;
 
   // Someone who may see neither the budget nor pay gets no labour dollars, so
   // anything built on actual costs is unknown to them rather than lower.
-  const labourCostHidden = !actualCostsData && approvedTimesheets.some((ts) => ts.total === undefined);
+  const labourCostHidden = !serverCostTotals && approvedTimesheets.some((ts) => ts.total === undefined);
 
   // Calculate metrics
   const calculateMetrics = (): ProjectMetricsData => {
@@ -389,13 +398,6 @@ export function useProjectMetrics() {
     const contractPrice = contractMetrics.originalContractPriceIncGst;
 
     // Contract Costs: Estimate values without markup.
-    // estimate_items.unitCostExTax is already DOLLARS (doublePrecision), not cents.
-    const contractCosts = estimateItems.reduce((sum, item) => {
-      const unitCost = item.unitCostExTax || 0;
-      const qty = item.quantity || 1;
-      return sum + (unitCost * qty);
-    }, 0);
-
     // Variation status buckets (for counts + pending value)
     const approvedVariationsList = variations.filter(v => v.status === 'approved' || v.status === 'released');
     const pendingVariationsList = variations.filter(v => isPendingVariationStatus(v.status));
@@ -427,7 +429,11 @@ export function useProjectMetrics() {
     for (const v of variations) {
       variationValueById.set(v.id, variationIncGstCents(v));
     }
+    // Only claims on ISSUED invoices count — a claim row on a draft or
+    // cancelled invoice hasn't been (or never will be) billed.
+    const issuedInvoiceIds = new Set(clientInvoices.filter((inv) => isIssuedInvoice(inv.status)).map((inv) => inv.id));
     const invoicedVariationValue = invoiceVariations.reduce((sum, row) => {
+      if (!issuedInvoiceIds.has(row.invoiceId)) return sum;
       const value = variationValueById.get(row.variationId) || 0;
       const pct = typeof row.claimPercent === 'number' ? row.claimPercent : 100;
       return sum + (value * pct) / 100;
@@ -436,18 +442,37 @@ export function useProjectMetrics() {
     // Revised Contract Price (legacy alias — inc-GST dollars)
     const revisedContractPrice = contractMetrics.revisedContractPriceIncGst;
 
-    // Change-order costs: builder cost (no markup) of approved variations,
-    // ex GST dollars — variation_items.unitCostExTax is dollars like estimate_items.
-    const approvedVariationIds = new Set(approvedVariationsList.map(v => v.id));
-    const changeOrderCosts = variationItems.reduce((sum, item) => {
-      if (!approvedVariationIds.has(item.variationId)) return sum;
-      const unitCost = item.unitCostExTax || 0;
-      const qty = item.quantity || 1;
-      return sum + (unitCost * qty);
-    }, 0);
+    // Budget + cost to date — the Budget page's ONE calculation
+    // (shared/projectCost.ts). From the server when this user has full Budget
+    // access; otherwise the same function over the rows loaded here. That
+    // fallback can't see bill LINES (each bill counts at its ex-GST subtotal)
+    // and reads the selected estimate, not the "contract"-status one.
+    const budgetVariationIds = new Set(
+      variations.filter((v) => BUDGET_VARIATION_STATUSES.includes(v.status ?? "")).map((v) => v.id),
+    );
+    const costTotals: ProjectCostTotals = serverCostTotals ?? computeProjectCost({
+      costCodes: [],
+      categories: [],
+      estimateItems,
+      variationItems: variationItems
+        .filter((item) => budgetVariationIds.has(item.variationId))
+        .map((item) => ({ costCode: null, unitCostExTax: item.unitCostExTax, quantity: item.quantity })),
+      bills: bills.map((b: any) => ({ id: b.id, billType: b.billType ?? null, taxMode: b.taxMode ?? null, subtotal: b.subtotal ?? 0 })),
+      billLines: [],
+      labour: approvedTimesheets.map((ts) => ({
+        costCodeId: null,
+        cents: timesheetLabourCents({ total: ts.total ?? null, poStatus: ts.poStatus }),
+      })),
+      committed: [],
+    }).totals;
 
-    // Total Project Costs — ex GST (contract + approved change-order costs)
-    const totalProjectCosts = contractCosts + changeOrderCosts;
+    // Total Project Costs = the Budget page's Revised budget (estimate builder
+    // cost, wastage in, + approved variation lines), ex GST dollars. Was summed
+    // here by hand: no wastage, a 0 quantity counted as 1, and fixed-price
+    // (PC/PS allowance) lines counted as $0.
+    const totalProjectCosts = costTotals.revisedBudgetCents / 100;
+    // Estimate builder cost alone (the Budget page's Original budget).
+    const contractCosts = costTotals.originalBudgetCents / 100;
 
     // Bills calculations
     const now = new Date();
@@ -464,32 +489,19 @@ export function useProjectMetrics() {
       return new Date(b.dueDate) < now;
     });
 
-    // Bills widget amounts — inc GST (what the supplier invoices actually say)
-    const billIncGst = (b: Bill) => (b.total || 0);
+    // Bills widget amounts — inc GST (what the supplier invoices actually say).
+    // A credit note is money back, so it reduces the totals (as on the Bills page).
+    const billIncGst = (b: Bill) => (b.total || 0) * ((b as any).billType === 'credit' ? -1 : 1);
     const totalBillsAmount = bills.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const paidBillsIncGst = paidBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const pendingBillsAmount = pendingBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const approvedBillsAmount = approvedBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
     const overdueBillsAmount = overdueBillsList.reduce((sum, b) => sum + billIncGst(b), 0) / 100;
 
-    // Actual Costs — ex GST so they compare like-for-like with estimate costs.
-    //
-    // Authoritative source is /api/projects/:id/actual-costs, which the Budget
-    // page already uses. The local fallback below is only for callers without
-    // the budget_actuals permission (or a failed request).
-    //
-    // The fallback deliberately counts EVERY bill, not just paid ones: a cost
-    // is incurred when the bill is received, not when it is paid. Counting
-    // paid bills only was why the dashboard read ~$4.6k under the Budget page.
-    const approvedLabourExGst = approvedTimesheets.reduce(
-      (sum, ts) => sum + timesheetTotalExGstCents({ total: ts.total }), 0) / 100;
-    const fallbackBillsExGst = bills.reduce((sum, b) => {
-      const exGst = b.subtotal || 0;
-      return sum + ((b as any).billType === 'credit' ? -exGst : exGst);
-    }, 0) / 100;
-    const actualCosts = actualCostsData
-      ? (actualCostsData.actualCostExGstCents || 0) / 100
-      : fallbackBillsExGst + approvedLabourExGst;
+    // Actual Costs — ex GST, every bill status, PO-costed labour at $0. Same
+    // computeProjectCost totals as Total Project Costs above, so the Budget
+    // page's "Spent" and this card are one number.
+    const actualCosts = costTotals.spentCents / 100;
 
     // Cost to Complete
     const costToComplete = Math.max(0, totalProjectCosts - actualCosts);
@@ -548,7 +560,13 @@ export function useProjectMetrics() {
 
     // Remaining Balance
     const remainingBalance = revisedContractPrice - paidInvoicesAmount;
-    const remainingToInvoice = revisedContractPrice - invoicedAmount;
+    // Same as the /client-invoices "To Invoice": contract invoices only
+    // (cost-plus bills costs, not scope), 5c rounding tolerance, never negative.
+    // Was: every issued invoice subtracted, no tolerance.
+    const remainingToInvoice = remainingToInvoiceCents(
+      Math.round(revisedContractPrice * 100),
+      invoiceSummary.contractInvoicedCents,
+    ) / 100;
     const remainingToInvoicePercentage = revisedContractPrice > 0 ? (remainingToInvoice / revisedContractPrice) * 100 : 0;
 
     // Completion Percentage (cost-based; spend and budget are both ex GST)

@@ -11,6 +11,7 @@ import {
   summariseInvoices,
   isIssuedInvoice,
   invoiceBalanceCents,
+  remainingToInvoiceCents,
   type InvoiceMoneyRow,
 } from "@shared/invoiceMetrics";
 
@@ -143,6 +144,28 @@ check("issued-status gate covers approved/sent/partial/overdue/paid only", () =>
   for (const st of ["draft", "cancelled"]) {
     assert.ok(!isIssuedInvoice(st), `${st} should not be issued`);
   }
+});
+
+check("collected = every payment received, part payments in, cancelled out", () => {
+  const s = summariseInvoices([
+    ...SWAN_INVOICES,
+    { status: "cancelled", totalAmount: D(5000), paidAmount: D(5000), balanceAmount: 0 },
+  ]);
+  // 4 fully paid + CI-005's $60,000.01; the cancelled invoice's $5,000 is not money in.
+  assert.strictEqual(s.collectedCents, D(60000 + 44348.24 + 20174.12 + 20174.12 + 60000.01));
+  // Fully-paid only (the CASH "Paid") stays its own figure until open question 4.
+  assert.strictEqual(s.paidCents, D(60000 + 44348.24 + 20174.12 + 20174.12));
+});
+
+check("to invoice: contract invoices only, 5c tolerance, never negative", () => {
+  const s = summariseInvoices([
+    { status: "sent", totalAmount: D(1000), paidAmount: 0, invoicingMethod: "progress" },
+    { status: "sent", totalAmount: D(400), paidAmount: 0, invoicingMethod: "cost_plus" },
+  ]);
+  assert.strictEqual(remainingToInvoiceCents(D(3000), s.contractInvoicedCents), D(2000));
+  assert.strictEqual(remainingToInvoiceCents(D(1000.04), D(1000)), 0);
+  assert.strictEqual(remainingToInvoiceCents(D(1000.06), D(1000)), 6);
+  assert.strictEqual(remainingToInvoiceCents(D(900), D(1000)), 0);
 });
 
 console.log(` \n${passed} checks passed.`);

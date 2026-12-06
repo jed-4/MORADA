@@ -1090,6 +1090,10 @@ export const projects = pgTable("projects", {
   tradesPortalToken: varchar("trades_portal_token").unique(), // UUID for /portal/project/:token/trades, generated lazily
   // Defects stage 3 (migration 0135): client logins see the handover list.
   shareHandoverWithClient: boolean("share_handover_with_client").notNull().default(false),
+  // Defects PR 3 (migration 0152): how much of Defects a client login gets on
+  // this job — 'none' (default, the tab is hidden), 'view' (defects set
+  // Visible to client; mark their own done) or 'report' (view + report issues).
+  clientDefectAccess: text("client_defect_access").notNull().default("none"),
   // Site board (migration 0138): which selection details the public site QR
   // page shows. Null = the defaults in shared/siteBoard.ts.
   siteSelectionFields: jsonb("site_selection_fields").$type<SiteSelectionFields>(),
@@ -1555,6 +1559,9 @@ export const companySettings = pgTable("company_settings", {
   // — mirrors billDefaultXeroAccount. NB: the older systemConfiguration copy of
   // this field was mislocated (global, and never persisted via /api/company-settings).
   clientInvoiceDefaultXeroAccount: text("client_invoice_default_xero_account"),
+  // Xero sales TaxType new client-invoice lines start on (OUTPUT, EXEMPTOUTPUT…).
+  // Null = OUTPUT ("GST on Income"). Migration 0151.
+  clientInvoiceDefaultXeroTaxType: text("client_invoice_default_xero_tax_type"),
 
   documentStyle: text("document_style").notNull().default("style1"),
 
@@ -3327,6 +3334,8 @@ export const clientInvoiceItems = pgTable("client_invoice_items", {
   unit: text("unit"), // e.g. "hr", "m2", "unit"
   costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   xeroAccountCode: text("xero_account_code"),
+  // The line's own Xero sales TaxType. Null = decided by `taxable`. Migration 0151.
+  xeroTaxType: text("xero_tax_type"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -5380,6 +5389,17 @@ export const defects = pgTable("defects", {
   backchargeCostCodeId: varchar("backcharge_cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   backchargedBy: varchar("backcharged_by").references(() => users.id, { onDelete: "set null" }),
   backchargedByName: text("backcharged_by_name"),
+
+  // ── Who fixes it (migration 0149). 'team' | 'trade' | 'client' | null.
+  // 'trade' → assignedContactId; 'team' → optionally responsibleUserId.
+  responsible: text("responsible"),
+  responsibleUserId: varchar("responsible_user_id").references(() => users.id, { onDelete: "set null" }),
+  responsibleUserName: text("responsible_user_name"),
+
+  // ── Client portal (migration 0150). Shown to client logins only when
+  // clientVisible; forced on while raisedByClient or responsible = 'client'.
+  clientVisible: boolean("client_visible").notNull().default(false),
+  raisedByClient: boolean("raised_by_client").notNull().default(false),
 }, (table) => ({
   tradeContactIdx: index("defects_trade_contact_idx").on(table.projectId, table.assignedContactId, table.stage),
   companyProjectStageIdx: index("defects_company_project_stage_idx").on(table.companyId, table.projectId, table.stage),

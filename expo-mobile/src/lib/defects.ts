@@ -34,6 +34,14 @@ export interface Defect {
   locationId?: string | null;
   assignedContactId?: string | null;
   assignedContactName?: string | null;
+  /** Who fixes it: our team, a trade (assignedContact*), or the client. */
+  responsible?: Responsible | null;
+  responsibleUserId?: string | null;
+  responsibleUserName?: string | null;
+  /** Shown in the client portal (always on when the client reported it or is fixing it). */
+  clientVisible?: boolean;
+  raisedByClient?: boolean;
+  /** Shown as "Checked by". */
   ownerUserId?: string | null;
   ownerName?: string | null;
   dueDate?: string | null;
@@ -231,17 +239,6 @@ export function photosByKind(attachments: DefectAttachment[] | null | undefined)
   };
 }
 
-/** Group a list into stage sections in STAGE_ORDER, dropping empty ones. */
-export function groupByStage(items: Defect[]): { stage: DefectStage; data: Defect[] }[] {
-  const byStage = new Map<DefectStage, Defect[]>();
-  for (const d of items) {
-    const s = (STAGE_ORDER.includes(d.stage) ? d.stage : 'open') as DefectStage;
-    if (!byStage.has(s)) byStage.set(s, []);
-    byStage.get(s)!.push(d);
-  }
-  return STAGE_ORDER.filter((s) => byStage.has(s)).map((stage) => ({ stage, data: byStage.get(stage)! }));
-}
-
 // ── Filters ───────────────────────────────────────────────────────────────
 
 export interface DefectFilters {
@@ -251,18 +248,34 @@ export interface DefectFilters {
   jobStage: JobStage | null;
   mine: boolean;
   overdue: boolean;
+  /** A room / area (includes the rooms inside it). */
+  locationId?: string | null;
+  locationName?: string | null;
+  /** Who fixes it: 'team' | 'client' | 'none' | 'trade' — or one trade company (contactId). */
+  responsible?: 'team' | 'trade' | 'client' | 'none' | null;
+  contactId?: string | null;
+  contactName?: string | null;
 }
 
-export const EMPTY_FILTERS: DefectFilters = { stages: [], jobStage: null, mine: false, overdue: false };
+export const EMPTY_FILTERS: DefectFilters = {
+  stages: [], jobStage: null, mine: false, overdue: false,
+  locationId: null, locationName: null, responsible: null, contactId: null, contactName: null,
+};
 
-export function filterQuery(f: DefectFilters, extra: { q?: string; ownerUserId?: string; cursor?: string | null } = {}): string {
+export function filterQuery(
+  f: DefectFilters,
+  extra: { q?: string; ownerUserId?: string; cursor?: string | null; limit?: number } = {},
+): string {
   const params: string[] = [];
   if (f.stages.length) params.push(`stage=${f.stages.join(',')}`);
   if (f.jobStage) params.push(`jobStage=${f.jobStage}`);
   if (f.mine && extra.ownerUserId) params.push(`ownerUserId=${encodeURIComponent(extra.ownerUserId)}`);
   if (f.overdue) params.push('overdue=1');
+  if (f.locationId) params.push(`locationId=${encodeURIComponent(f.locationId)}`);
+  if (f.contactId) params.push(`contactId=${encodeURIComponent(f.contactId)}`);
+  else if (f.responsible) params.push(`responsible=${f.responsible}`);
   if (extra.q?.trim()) params.push(`q=${encodeURIComponent(extra.q.trim())}`);
-  params.push('limit=50');
+  params.push(`limit=${extra.limit ?? 50}`);
   if (extra.cursor) params.push(`cursor=${encodeURIComponent(extra.cursor)}`);
   return params.join('&');
 }
@@ -273,6 +286,8 @@ export interface DefectRefs {
   locations: ProjectLocation[];
   trades: TradeOption[];
   users: TeamUser[];
+  /** Trade companies for "Fixing it" (cached, so capture works offline). */
+  contacts?: TradeContact[];
 }
 
 const refsKey = (projectId: string) => `defects:refs:${projectId}`;
@@ -293,17 +308,19 @@ async function readRefs(projectId: string): Promise<DefectRefs | null> {
  */
 export async function loadDefectRefs(projectId: string): Promise<DefectRefs> {
   const cached = await readRefs(projectId);
-  const [locations, trades, users] = await Promise.all([
+  const [locations, trades, users, contacts] = await Promise.all([
     apiFetch<ProjectLocation[]>(`/api/projects/${projectId}/locations`).catch(() => null),
     apiFetch<TradeOption[]>('/api/field-options?categoryKey=defect.trade').catch(() => null),
     apiFetch<TeamUser[]>('/api/users/assignable').catch(() => null),
+    loadTradeContacts().catch(() => null),
   ]);
   const refs: DefectRefs = {
     locations: sortLocations(Array.isArray(locations) ? locations : cached?.locations ?? []),
     trades: Array.isArray(trades) ? trades : cached?.trades ?? [],
     users: Array.isArray(users) ? users : cached?.users ?? [],
+    contacts: contacts ?? cached?.contacts ?? [],
   };
-  if (locations || trades || users) {
+  if (locations || trades || users || contacts) {
     AsyncStorage.setItem(refsKey(projectId), JSON.stringify(refs)).catch(() => {});
   }
   return refs;
@@ -365,15 +382,55 @@ export interface TradeContact {
   id: string;
   label: string;
   email: string | null;
+  contactType?: string | null;
 }
 
-/** Company contacts for the trade picker. Online only. */
+/** Company contacts a defect can go to: trades first, never clients or team. Online only. */
 export async function loadTradeContacts(): Promise<TradeContact[]> {
   const rows = await apiFetch<any[]>('/api/contacts');
   return (Array.isArray(rows) ? rows : [])
-    .filter((c) => c && c.id)
-    .map((c) => ({ id: String(c.id), label: String(c.company?.trim() || c.name || 'Unnamed'), email: c.email ?? null }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .filter((c) => c && c.id && c.contactType !== 'client' && c.contactType !== 'team')
+    .map((c) => ({
+      id: String(c.id),
+      label: String(c.company?.trim() || c.name || 'Unnamed'),
+      email: c.email ?? null,
+      contactType: c.contactType ?? null,
+    }))
+    .sort((a, b) =>
+      (a.contactType === 'trade' ? 0 : 1) - (b.contactType === 'trade' ? 0 : 1) || a.label.localeCompare(b.label),
+    );
+}
+
+// ── Who fixes it (mirrors shared/defects.ts on the server) ────────────────
+
+export type Responsible = 'team' | 'trade' | 'client';
+
+export const RESPONSIBLE_LABEL: Record<Responsible, string> = {
+  team: 'Our team',
+  trade: 'Trade',
+  client: 'Client',
+};
+
+/** Older defects have no `responsible`: a trade contact means it's the trade's. */
+export function effectiveResponsible(d: Pick<Defect, 'responsible' | 'assignedContactId'>): Responsible | null {
+  if (d.responsible === 'team' || d.responsible === 'trade' || d.responsible === 'client') return d.responsible;
+  return d.assignedContactId ? 'trade' : null;
+}
+
+/** The client always sees a defect they reported or are fixing. */
+export function clientVisibilityForced(d: Pick<Defect, 'raisedByClient' | 'responsible' | 'assignedContactId'>): boolean {
+  return !!d.raisedByClient || effectiveResponsible(d) === 'client';
+}
+
+/** "Smith Plumbing", "Our team · Sam", "Client" — or '' when not set. */
+export function responsibleText(
+  d: Pick<Defect, 'responsible' | 'assignedContactId' | 'assignedContactName' | 'responsibleUserName'>,
+): string {
+  const r = effectiveResponsible(d);
+  if (r === 'trade') return d.assignedContactName || 'Trade (not picked)';
+  if (r === 'team') return d.responsibleUserName ? `Our team · ${d.responsibleUserName}` : 'Our team';
+  if (r === 'client') return 'Client';
+  return '';
 }
 
 export interface SendToTradeResult {
@@ -430,4 +487,154 @@ export function mentionIdsInText(text: string, picked: TeamUser[]): string[] {
   const ids = new Set<string>();
   for (const u of picked) if (text.includes(`@${userName(u)}`)) ids.add(u.id);
   return Array.from(ids);
+}
+
+// ── Group by / sort (mirror of shared/defectGrouping.ts — keep in step) ───
+
+export type DefectGroupBy = 'stage' | 'location' | 'responsible' | 'trade' | 'owner' | 'priority';
+export const GROUP_BYS: DefectGroupBy[] = ['stage', 'location', 'responsible', 'trade', 'owner', 'priority'];
+export const GROUP_BY_LABEL: Record<DefectGroupBy, string> = {
+  stage: 'Stage',
+  location: 'Room',
+  responsible: 'Fixing it',
+  trade: 'Trade type',
+  owner: 'Checked by',
+  priority: 'Priority',
+};
+
+export type DefectSort = 'due' | 'priority' | 'age' | 'ref';
+export const SORTS: DefectSort[] = ['due', 'priority', 'age', 'ref'];
+export const SORT_LABEL: Record<DefectSort, string> = {
+  due: 'Due date',
+  priority: 'Priority',
+  age: 'Oldest first',
+  ref: 'D-number',
+};
+
+export const NO_GROUP = 'none';
+const CONTACT = 'c:';
+const TYPED_LOCATION = 't:';
+const PRIORITY_ORDER = ['urgent', 'high', 'medium', 'low'];
+
+export interface DefectSection {
+  key: string;
+  label: string;
+  /** Stage sections only. */
+  stage?: DefectStage;
+  /** Room sections with a real location — capture can start there. */
+  locationId: string | null;
+  data: Defect[];
+  overdue: number;
+}
+
+/** The top-level area ("Level 1") a location sits in; walks up parents, cycle-safe. */
+export function topLocation(id: string | null | undefined, locations: ProjectLocation[]): ProjectLocation | null {
+  if (!id) return null;
+  const byId = new Map(locations.map((l) => [l.id, l]));
+  let cur = byId.get(id);
+  if (!cur) return null;
+  const seen = new Set<string>();
+  while (cur.parentId && byId.has(cur.parentId) && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = byId.get(cur.parentId)!;
+  }
+  return cur;
+}
+
+interface GroupCtx {
+  locations: ProjectLocation[];
+  tradeNames: Record<string, string>;
+}
+
+function groupOf(d: Defect, by: DefectGroupBy, ctx: GroupCtx): { key: string; label: string } {
+  switch (by) {
+    case 'stage': {
+      const s = (STAGE_ORDER.includes(d.stage) ? d.stage : 'open') as DefectStage;
+      return { key: s, label: STAGE_LABEL[s] };
+    }
+    case 'priority':
+      return d.priority
+        ? { key: d.priority, label: d.priority.charAt(0).toUpperCase() + d.priority.slice(1) }
+        : { key: NO_GROUP, label: 'No priority' };
+    case 'trade':
+      return d.trade ? { key: d.trade, label: ctx.tradeNames[d.trade] ?? d.trade } : { key: NO_GROUP, label: 'No trade type' };
+    case 'owner':
+      return d.ownerUserId
+        ? { key: d.ownerUserId, label: d.ownerName || 'Former team member' }
+        : { key: NO_GROUP, label: 'No one yet' };
+    case 'location': {
+      const top = topLocation(d.locationId, ctx.locations);
+      if (top) return { key: top.id, label: top.name };
+      if (d.locationId) return { key: d.locationId, label: d.location?.trim() || 'Room' };
+      const typed = d.location?.trim();
+      return typed ? { key: `${TYPED_LOCATION}${typed.toLowerCase()}`, label: typed } : { key: NO_GROUP, label: 'No room' };
+    }
+    case 'responsible': {
+      const r = effectiveResponsible(d);
+      if (r === 'trade') {
+        return d.assignedContactId
+          ? { key: `${CONTACT}${d.assignedContactId}`, label: d.assignedContactName || 'Trade' }
+          : { key: 'trade', label: 'Trade (not picked)' };
+      }
+      if (r === 'team') return { key: 'team', label: 'Our team' };
+      if (r === 'client') return { key: 'client', label: 'Client' };
+      return { key: NO_GROUP, label: 'Not set' };
+    }
+  }
+}
+
+function sectionRank(by: DefectGroupBy, key: string): number {
+  if (by === 'stage') return STAGE_ORDER.indexOf(key as DefectStage);
+  if (by === 'priority') {
+    const i = PRIORITY_ORDER.indexOf(key);
+    return key === NO_GROUP ? 99 : i === -1 ? 50 : i;
+  }
+  if (by === 'responsible') {
+    // Not set, Our team, trades A–Z, Trade (not picked), Client.
+    return key === NO_GROUP ? 0 : key === 'team' ? 1 : key.startsWith(CONTACT) ? 2 : key === 'trade' ? 3 : 4;
+  }
+  // Rooms / trade types / checkers: A–Z, with "nothing set" last.
+  return key === NO_GROUP ? 1 : 0;
+}
+
+const dueValue = (d: Defect) => (d.dueDate ? Date.parse(d.dueDate) : Number.POSITIVE_INFINITY);
+const priorityValue = (d: Defect) => {
+  const i = PRIORITY_ORDER.indexOf(d.priority ?? '');
+  return i === -1 ? 99 : i;
+};
+const byRef = (a: Defect, b: Defect) => (a.number ?? 0) - (b.number ?? 0);
+const SORT_CMP: Record<DefectSort, (a: Defect, b: Defect) => number> = {
+  due: (a, b) => dueValue(a) - dueValue(b) || byRef(a, b),
+  priority: (a, b) => priorityValue(a) - priorityValue(b) || dueValue(a) - dueValue(b) || byRef(a, b),
+  age: (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || byRef(a, b),
+  ref: byRef,
+};
+
+/** Sections for the phone list, each sorted, with its overdue count. */
+export function groupDefectsForList(items: Defect[], by: DefectGroupBy, sort: DefectSort, ctx: GroupCtx): DefectSection[] {
+  const map = new Map<string, DefectSection>();
+  for (const d of items) {
+    const g = groupOf(d, by, ctx);
+    let sec = map.get(g.key);
+    if (!sec) {
+      const isRoom = by === 'location' && g.key !== NO_GROUP && !g.key.startsWith(TYPED_LOCATION);
+      sec = {
+        key: g.key,
+        label: g.label,
+        stage: by === 'stage' ? (g.key as DefectStage) : undefined,
+        locationId: isRoom ? g.key : null,
+        data: [],
+        overdue: 0,
+      };
+      map.set(g.key, sec);
+    }
+    sec.data.push(d);
+    if (d.overdue && d.stage !== 'closed') sec.overdue++;
+  }
+  return Array.from(map.values())
+    .map((s) => ({ ...s, data: [...s.data].sort(SORT_CMP[sort]) }))
+    .sort(
+      (a, b) =>
+        sectionRank(by, a.key) - sectionRank(by, b.key) || a.label.localeCompare(b.label, undefined, { numeric: true }),
+    );
 }

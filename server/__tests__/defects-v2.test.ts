@@ -21,6 +21,9 @@ import {
   locationParentMakesCycle,
   defectNotifyRecipients,
   diffDefectFields,
+  effectiveResponsible,
+  resolveResponsibleChange,
+  responsibleLabel,
   type DefectStage,
 } from "@shared/defects";
 
@@ -208,6 +211,63 @@ check("recipients: owner + watchers + mentions, minus the actor, no duplicates",
 check("field diff", () => {
   const d = diffDefectFields({ title: "A", trade: null, dueDate: new Date("2026-01-01T00:00:00Z") }, { title: "B", trade: "", dueDate: new Date("2026-01-01T00:00:00Z") });
   assert.deepStrictEqual(d, { title: ["A", "B"] });
+});
+
+check("responsible: old rows with a trade contact count as the trade's", () => {
+  assert.strictEqual(effectiveResponsible({ responsible: null, assignedContactId: "c1" }), "trade");
+  assert.strictEqual(effectiveResponsible({ responsible: null, assignedContactId: null }), null);
+  assert.strictEqual(effectiveResponsible({ responsible: "client", assignedContactId: null }), "client");
+  assert.strictEqual(effectiveResponsible({ responsible: "bogus", assignedContactId: null }), null);
+});
+
+check("responsible: picking a trade company makes it the trade's and clears our person", () => {
+  const out = resolveResponsibleChange({ responsible: "team", responsibleUserId: "u1" }, { assignedContactId: "c1" });
+  assert.deepStrictEqual(out, { assignedContactId: "c1", responsible: "trade", responsibleUserId: null });
+});
+
+check("responsible: picking one of our people makes it ours and clears the trade", () => {
+  const out = resolveResponsibleChange({ responsible: "trade", assignedContactId: "c1" }, { responsibleUserId: "u1" });
+  assert.deepStrictEqual(out, { responsibleUserId: "u1", responsible: "team", assignedContactId: null });
+});
+
+check("responsible: client clears both; no-op clears are dropped", () => {
+  assert.deepStrictEqual(
+    resolveResponsibleChange({ responsible: "trade", assignedContactId: "c1" }, { responsible: "client" }),
+    { responsible: "client", assignedContactId: null },
+  );
+  assert.deepStrictEqual(
+    resolveResponsibleChange({}, { responsible: "team" }),
+    { responsible: "team" },
+  );
+});
+
+check("responsible: explicit choice wins over a stray id for the other party", () => {
+  const out = resolveResponsibleChange({}, { responsible: "team", assignedContactId: "c1", responsibleUserId: "u1" });
+  assert.deepStrictEqual(out, { assignedContactId: null, responsibleUserId: "u1", responsible: "team" });
+});
+
+check("responsible: null clears everything; clearing only the contact keeps it the trade's", () => {
+  assert.deepStrictEqual(
+    resolveResponsibleChange({ responsible: "team", responsibleUserId: "u1" }, { responsible: null }),
+    { responsible: null, responsibleUserId: null },
+  );
+  assert.deepStrictEqual(
+    resolveResponsibleChange({ responsible: "trade", assignedContactId: "c1" }, { assignedContactId: null }),
+    { assignedContactId: null },
+  );
+});
+
+check("responsible: untouched when nothing about it is sent", () => {
+  assert.deepStrictEqual(resolveResponsibleChange({ responsible: "trade", assignedContactId: "c1" }, {}), {});
+});
+
+check("responsible: labels", () => {
+  assert.strictEqual(responsibleLabel({ responsible: "trade", assignedContactName: "Smith Plumbing" }), "Smith Plumbing");
+  assert.strictEqual(responsibleLabel({ responsible: "trade" }), "Trade (not picked)");
+  assert.strictEqual(responsibleLabel({ responsible: "team", responsibleUserName: "Sam" }), "Our team · Sam");
+  assert.strictEqual(responsibleLabel({ responsible: "client" }), "Client");
+  assert.strictEqual(responsibleLabel({ assignedContactId: "c1", assignedContactName: "Old Co" }), "Old Co");
+  assert.strictEqual(responsibleLabel({}), null);
 });
 
 console.log(`\n${passed} passed`);

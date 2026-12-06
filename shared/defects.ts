@@ -42,6 +42,8 @@ export const DEFECT_EVENT_TYPES = [
   // backcharge recorded/cleared (no amount in the event — events are visible
   // to everyone who can see the defect), client signed the handover list.
   "sent_to_trade", "trade_viewed", "link_revoked", "backcharge", "handover_signed",
+  // PR 3: shown to / hidden from the client; client reported it; client marked it done.
+  "client_visibility", "client_reported", "client_marked_done",
 ] as const;
 export type DefectEventType = (typeof DEFECT_EVENT_TYPES)[number];
 
@@ -57,6 +59,142 @@ export function isDefectStage(v: unknown): v is DefectStage {
 
 export function isDefectJobStage(v: unknown): v is DefectJobStage {
   return typeof v === "string" && (DEFECT_JOB_STAGES as readonly string[]).includes(v);
+}
+
+// ── Responsible: who FIXES it (migration 0149) ─────────────────────────────
+// Separate from the owner ("Checked by"), who checks and closes it.
+//   team   — our own crew; optionally one of our people (responsibleUserId)
+//   trade  — a trade company (assignedContactId; the trade link/digest flow)
+//   client — the client sorts it out (client-supplied items, access, …)
+
+export const DEFECT_RESPONSIBLE = ["team", "trade", "client"] as const;
+export type DefectResponsible = (typeof DEFECT_RESPONSIBLE)[number];
+
+export const DEFECT_RESPONSIBLE_LABELS: Record<DefectResponsible, string> = {
+  team: "Our team",
+  trade: "Trade",
+  client: "Client",
+};
+
+export function isDefectResponsible(v: unknown): v is DefectResponsible {
+  return typeof v === "string" && (DEFECT_RESPONSIBLE as readonly string[]).includes(v);
+}
+
+/** Older rows have no `responsible`: a trade contact means it's the trade's. */
+export function effectiveResponsible(d: {
+  responsible?: string | null;
+  assignedContactId?: string | null;
+}): DefectResponsible | null {
+  if (isDefectResponsible(d.responsible)) return d.responsible;
+  return d.assignedContactId ? "trade" : null;
+}
+
+/**
+ * Work out the responsible columns after an edit, so they can't disagree:
+ * a trade contact only with `trade`, one of our people only with `team`.
+ *
+ * - `responsible` given → that party; the other party's id is cleared.
+ * - Only a trade contact given (non-null) → it's the trade's.
+ * - Only one of our people given (non-null) → it's ours.
+ * - `responsible: null` → nobody (both ids cleared).
+ * Returns only the keys that change; `undefined` keys mean "leave as is".
+ */
+export function resolveResponsibleChange(
+  before: { responsible?: string | null; assignedContactId?: string | null; responsibleUserId?: string | null },
+  patch: { responsible?: string | null; assignedContactId?: string | null; responsibleUserId?: string | null },
+): { responsible?: DefectResponsible | null; assignedContactId?: string | null; responsibleUserId?: string | null } {
+  let next: DefectResponsible | null | undefined;
+  if (patch.responsible !== undefined) {
+    next = patch.responsible === null ? null : isDefectResponsible(patch.responsible) ? patch.responsible : undefined;
+  } else if (patch.assignedContactId) {
+    next = "trade";
+  } else if (patch.responsibleUserId) {
+    next = "team";
+  }
+  const out: { responsible?: DefectResponsible | null; assignedContactId?: string | null; responsibleUserId?: string | null } = {};
+  if (patch.assignedContactId !== undefined) out.assignedContactId = patch.assignedContactId;
+  if (patch.responsibleUserId !== undefined) out.responsibleUserId = patch.responsibleUserId;
+  if (next === undefined) return out;
+
+  out.responsible = next;
+  if (next !== "trade") out.assignedContactId = null;
+  if (next !== "team") out.responsibleUserId = null;
+  // Drop no-op clears so the event log stays quiet.
+  if (out.assignedContactId === null && !before.assignedContactId && patch.assignedContactId === undefined) delete out.assignedContactId;
+  if (out.responsibleUserId === null && !before.responsibleUserId && patch.responsibleUserId === undefined) delete out.responsibleUserId;
+  return out;
+}
+
+/** One line for lists and cards: "Smith Plumbing", "Our team · Sam", "Client". */
+export function responsibleLabel(d: {
+  responsible?: string | null;
+  assignedContactId?: string | null;
+  assignedContactName?: string | null;
+  responsibleUserName?: string | null;
+}): string | null {
+  const r = effectiveResponsible(d);
+  if (r === "trade") return d.assignedContactName || "Trade (not picked)";
+  if (r === "team") return d.responsibleUserName ? `Our team · ${d.responsibleUserName}` : "Our team";
+  if (r === "client") return "Client";
+  return null;
+}
+
+// ── Client portal (PR 3) ────────────────────────────────────────────────────
+
+/**
+ * The client must be able to see a defect they reported, or one they're
+ * fixing — the "Visible to client" switch can't hide those.
+ */
+export function isClientVisibilityForced(d: {
+  raisedByClient?: boolean | null;
+  responsible?: string | null;
+  assignedContactId?: string | null;
+}): boolean {
+  return !!d.raisedByClient || effectiveResponsible(d) === "client";
+}
+
+/**
+ * clientVisible after an edit. `requested` is what the PATCH asked for
+ * (undefined = not asked); `after` is the defect as it will be.
+ * Forced → true. Otherwise the request, else what it was.
+ */
+export function resolveClientVisible(
+  current: boolean,
+  after: { raisedByClient?: boolean | null; responsible?: string | null; assignedContactId?: string | null },
+  requested?: boolean,
+): boolean {
+  if (isClientVisibilityForced(after)) return true;
+  return requested ?? current;
+}
+
+/** The four plain stages a client sees. */
+export const CLIENT_DEFECT_STAGES = ["logged", "being_fixed", "fixed", "closed"] as const;
+export type ClientDefectStage = (typeof CLIENT_DEFECT_STAGES)[number];
+export const CLIENT_DEFECT_STAGE_LABELS: Record<ClientDefectStage, string> = {
+  logged: "Logged",
+  being_fixed: "Being fixed",
+  fixed: "Fixed – being checked",
+  closed: "Closed",
+};
+
+/** Never tells the client a trade rejected it — that's still just "Logged". */
+export function clientDefectStage(stage: string): ClientDefectStage {
+  switch (stage) {
+    case "sent":
+    case "accepted":
+      return "being_fixed";
+    case "fixed":
+      return "fixed";
+    case "closed":
+      return "closed";
+    default:
+      return "logged";
+  }
+}
+
+/** The client can mark it done when it's theirs to fix and not done yet. */
+export function clientCanMarkDone(d: { stage: string; responsible?: string | null; assignedContactId?: string | null }): boolean {
+  return effectiveResponsible(d) === "client" && ["open", "sent", "accepted", "rejected"].includes(d.stage);
 }
 
 /** Allowed next stages from each stage. Anything else is a 400. */
@@ -318,6 +456,15 @@ export interface DefectView {
   locationId: string | null;
   assignedContactId: string | null;
   assignedContactName: string | null;
+  /** Who fixes it. null on old rows with no trade — see effectiveResponsible. */
+  responsible: DefectResponsible | null;
+  responsibleUserId: string | null;
+  responsibleUserName: string | null;
+  /** Shown in the client portal (forced on — see isClientVisibilityForced). */
+  clientVisible: boolean;
+  /** Reported by a client from the portal. */
+  raisedByClient: boolean;
+  /** Shown as "Checked by": the team member who checks and closes it. */
   ownerUserId: string | null;
   ownerName: string | null;
   dueDate: string | null;

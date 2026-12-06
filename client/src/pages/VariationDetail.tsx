@@ -49,6 +49,8 @@ import {
   ExternalLink,
   Copy,
   GitBranch,
+  Lock,
+  Pencil,
 } from "lucide-react";
 import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { VariationDocument } from "@/components/variations/pdf/VariationDocument";
@@ -291,19 +293,34 @@ export default function VariationDetail() {
 
   // Approved variations are immutable (server-enforced): the editor renders
   // read-only and the only available action is Reject.
-  const isLocked = isEditMode && variation?.status === "approved";
+  const isApproved = isEditMode && variation?.status === "approved";
 
-  const { data: existingCostLines = [] } = useQuery<VariationItem[]>({
+  // A SENT variation (pending) opens read-only too, like a sent PO or an
+  // issued invoice: the client is looking at the version they were sent, so a
+  // change should be a deliberate step, not something that happens because
+  // the page was open. Edit unlocks it; saving re-locks it and offers to send
+  // the updated version. (Server side, a client can't approve it while its
+  // total or days differ from what they were sent — variationSendDrift.)
+  const [editUnlocked, setEditUnlocked] = useState(false);
+  const [confirmEditOpen, setConfirmEditOpen] = useState(false);
+  const [resendPromptOpen, setResendPromptOpen] = useState(false);
+  const isPendingWithClient = isEditMode && variation?.status === "pending";
+  const sentLock = isPendingWithClient && !editUnlocked;
+
+  /** Read-only rendering: approved, or sent and not unlocked. */
+  const isLocked = isApproved || sentLock;
+
+  const { data: existingCostLines = [], isFetching: costLinesFetching } = useQuery<VariationItem[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/items`],
     enabled: isEditMode,
   });
 
-  const { data: existingVariationBills = [] } = useQuery<any[]>({
+  const { data: existingVariationBills = [], isFetching: variationBillsFetching } = useQuery<any[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/bills`],
     enabled: isEditMode,
   });
 
-  const { data: existingVariationTimesheets = [] } = useQuery<any[]>({
+  const { data: existingVariationTimesheets = [], isFetching: variationTimesheetsFetching } = useQuery<any[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/timesheets`],
     enabled: isEditMode,
   });
@@ -669,23 +686,37 @@ export default function VariationDetail() {
     selectedTimesheetIds: [...selectedTimesheetIds].sort(),
     globalMarkup,
   });
-  const baselineRef = useRef<string | null>(null);
-  // Rebaseline once the server data has landed, and again after every save.
+  // The baseline is what the page looked like once loading settled. It used to
+  // be taken in the same commit as the effects that copy the server data into
+  // local state — before their setState calls had rendered — so it held the
+  // EMPTY page, and every variation with a line, a bill or a markup read as
+  // "dirty" the moment it opened ("Leave without saving?" on a plain Back).
+  // Same fix as BillDetail: wait for the queries, then capture on a macrotask
+  // so the hydration renders have landed. Each snapshot change before then
+  // re-arms the timer. Saving leaves the page, so it is captured once.
+  // State, not a ref, so capturing it re-renders isDirty.
+  const [baseline, setBaseline] = useState<string | null>(null);
+  const localSnapshotRef = useRef(localSnapshot);
+  localSnapshotRef.current = localSnapshot;
+  const hydrationSettled =
+    isEditMode &&
+    !!variation &&
+    !variationLoading &&
+    !costLinesFetching &&
+    !variationBillsFetching &&
+    !variationTimesheetsFetching;
   useEffect(() => {
-    if (!isEditMode) { baselineRef.current = localSnapshot; return; }
-    if (!variationLoading && variation) baselineRef.current = localSnapshot;
-    // Deliberately keyed on the server record, not the snapshot: re-running on
-    // every keystroke would make the baseline chase the edits and nothing
-    // would ever read as dirty.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variation, variationLoading, isEditMode, existingCostLines, existingVariationBills, existingVariationTimesheets]);
+    if (!hydrationSettled || baseline !== null) return;
+    const timer = setTimeout(() => setBaseline(localSnapshotRef.current), 0);
+    return () => clearTimeout(timer);
+  }, [hydrationSettled, baseline, localSnapshot]);
 
   /** Open while asking whether to discard unsaved work on the way out. */
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
   const isDirty =
     !isLocked &&
-    (form.formState.isDirty || (baselineRef.current !== null && baselineRef.current !== localSnapshot));
+    (form.formState.isDirty || (isEditMode && baseline !== null && baseline !== localSnapshot));
 
   // Browser-level guard for a reload or a closed tab. The in-app guard lives
   // in handleCancel.
@@ -1478,6 +1509,15 @@ export default function VariationDetail() {
           metadata: {},
         });
       }
+      if (editUnlocked && updatedVariation.status === "pending") {
+        // Edited after sending: stay on it, lock it again, and ask about
+        // sending the new version rather than dropping you on the list with
+        // the client still holding the old one.
+        setEditUnlocked(false);
+        setBaseline(null);
+        setResendPromptOpen(true);
+        return;
+      }
       goToVariationList();
     },
     onError: (error: Error) => {
@@ -1928,7 +1968,7 @@ export default function VariationDetail() {
                 <span>Send for Approval</span>
               </button>
             )}
-            {isLocked && (
+            {isApproved && (
               <button
                 type="button"
                 onClick={() => setRejectDialogOpen(true)}
@@ -1968,6 +2008,17 @@ export default function VariationDetail() {
           }
           primaryAction={
             <div className="flex items-center gap-1.5 flex-shrink-0">
+              {sentLock && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmEditOpen(true)}
+                  className="h-7 w-auto px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2"
+                  data-testid="button-edit-variation"
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>Edit</span>
+                </button>
+              )}
               {/* Filled only when there is something to save. Previously it
                   looked identical either way, so there was no way to tell
                   whether you had unsaved work. */}
@@ -2106,7 +2157,23 @@ export default function VariationDetail() {
         {/* Approved-lock banner. Sits under the header card rather than inside
             it — the card is the document's identity and figures, and a banner
             wedged between them broke that read. */}
-        {isLocked && (
+        {sentLock && (
+          <div className="rounded-[10px] bg-muted/60 border border-border px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-sent-locked">
+            <Lock className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+            <span className="text-muted-foreground">
+              Sent to the client and waiting on their approval. Click Edit to change it.
+            </span>
+          </div>
+        )}
+        {isPendingWithClient && editUnlocked && (
+          <div className="rounded-[10px] bg-amber-light border border-amber/40 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-editing-sent">
+            <Pencil className="w-3.5 h-3.5 text-amber flex-shrink-0" />
+            <span className="text-muted-foreground">
+              Editing a variation the client already has. They keep seeing the version you sent until you send it again, and they can't approve it if the total or days change.
+            </span>
+          </div>
+        )}
+        {isApproved && (
           <div className="rounded-[10px] bg-sage/15 border border-sage/30 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-locked">
             <Check className="w-3.5 h-3.5 text-sage flex-shrink-0" />
             <span className="text-muted-foreground">
@@ -2121,9 +2188,12 @@ export default function VariationDetail() {
             <form onSubmit={form.handleSubmit(onSubmit)}>
             {/* fieldset[disabled] is what makes the approved lock airtight in
                 the UI: every native input/select/button inside is disabled. */}
-            <fieldset disabled={isLocked} className="space-y-3 min-w-0">
+            <div className="space-y-3 min-w-0">
 
-                {/* ── Client approval ── */}
+                {/* ── Client approval ── outside the locked fieldset: the
+                    activity links and reminder switches are most useful
+                    exactly while the variation is pending, which is when it is
+                    read-only. */}
                 {isEditMode && (variation as any)?.portalSentAt && (
                   <DocumentCard data-testid="section-signing-status">
                     <DocumentSection
@@ -2221,6 +2291,7 @@ export default function VariationDetail() {
                   </DocumentCard>
                 )}
 
+            <fieldset disabled={isLocked} className="space-y-3 min-w-0">
                 {/* ── General Info ── */}
                 <DocumentCard>
                   <DocumentSection
@@ -3077,6 +3148,7 @@ export default function VariationDetail() {
                 )}
 
             </fieldset>
+            </div>
               </form>
             </Form>
       </DetailFrame>
@@ -3263,6 +3335,32 @@ export default function VariationDetail() {
         />
       )}
 
+
+      <ConfirmDialog
+        open={confirmEditOpen}
+        onOpenChange={setConfirmEditOpen}
+        title="Edit a sent variation?"
+        description="The client has already been sent this variation. They keep seeing the version you sent until you send the updated one, and they can't approve it if you change the total or the days."
+        confirmLabel="Edit"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          setConfirmEditOpen(false);
+          setEditUnlocked(true);
+        }}
+      />
+
+      <ConfirmDialog
+        open={resendPromptOpen}
+        onOpenChange={setResendPromptOpen}
+        title="Send the updated variation?"
+        description="Your changes are saved. The client still has the version you sent before, and can't approve it if the total or days changed."
+        confirmLabel="Send to client"
+        cancelLabel="Later"
+        onConfirm={() => {
+          setResendPromptOpen(false);
+          handleOpenSendModal();
+        }}
+      />
 
       <ConfirmDialog
         open={showDiscardConfirm}

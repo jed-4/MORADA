@@ -97,6 +97,7 @@ import {
 import { z } from "zod";
 import type { CompanySettings, CustomFieldDef, InsertCustomFieldDef, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { insertCustomFieldDefSchema } from "@shared/schema";
+import { FALLBACK_SALES_TAX_RATES } from "@shared/xeroSalesTax";
 
 // Company Settings categories - organized to match sidebar and BuildPro workflow
 const SETTINGS_CATEGORIES = [
@@ -1025,6 +1026,7 @@ export default function Settings() {
     // whose pushes fail without them.
     const { data: companySettings } = useQuery<{
       clientInvoiceDefaultXeroAccount?: string | null;
+      clientInvoiceDefaultXeroTaxType?: string | null;
       billDefaultXeroAccount?: string | null;
     }>({
       queryKey: ["/api/company-settings"],
@@ -1051,6 +1053,25 @@ export default function Settings() {
       },
       onError: () => {
         toast({ title: "Failed to save default account", variant: "destructive" });
+      },
+    });
+
+    // The Xero sales rate new client-invoice lines start on. Null = GST on Income.
+    const { data: xeroSalesTaxRates = [] } = useQuery<Array<{ taxType: string; name: string }>>({
+      queryKey: ["/api/xero/tax-rates"],
+      enabled: !!xeroStatus?.connected,
+    });
+
+    const saveDefaultTaxTypeMutation = useMutation({
+      mutationFn: async (taxType: string | null) => {
+        return await apiRequest("/api/company-settings", "PATCH", { clientInvoiceDefaultXeroTaxType: taxType });
+      },
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ["/api/company-settings"] });
+        toast({ title: "Default tax rate saved" });
+      },
+      onError: () => {
+        toast({ title: "Failed to save default tax rate", variant: "destructive" });
       },
     });
 
@@ -1299,6 +1320,24 @@ export default function Settings() {
                     />
                     <p className="text-data text-muted-foreground">
                       Applies when the line and the supplier both have none
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium">Client Invoices (tax rate)</label>
+                    <SearchableSelect
+                      value={companySettings?.clientInvoiceDefaultXeroTaxType || "OUTPUT"}
+                      onValueChange={(val) => saveDefaultTaxTypeMutation.mutate(val || null)}
+                      disabled={saveDefaultTaxTypeMutation.isPending}
+                      placeholder="GST on Income"
+                      searchPlaceholder="Search tax rates..."
+                      emptyMessage="No tax rates found."
+                      triggerClassName="w-full"
+                      data-testid="select-default-xero-tax-type"
+                      options={(xeroSalesTaxRates.length > 0 ? xeroSalesTaxRates : FALLBACK_SALES_TAX_RATES)
+                        .map((r) => ({ value: r.taxType, label: r.name }))}
+                    />
+                    <p className="text-data text-muted-foreground">
+                      What every new invoice line starts on. Override per line
                     </p>
                   </div>
                 </div>

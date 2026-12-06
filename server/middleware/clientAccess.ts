@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { storage } from "../storage";
+import { respondAuthStoreUnavailable } from "../authSession";
 import type { User } from "@shared/schema";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
 import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
@@ -612,6 +613,41 @@ const ALLOW_RULES: AllowRule[] = [
     project: projectParam,
   },
 
+  // --- Defects the builder shows the client (PR 3) ---
+  // The routes refuse team sessions and serve only client-visible defects,
+  // projected (no trade names, checker, comments or money).
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects$/,
+    permission: [PORTAL_KEYS.defects, "view"],
+    project: projectParam,
+  },
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/[^/]+\/photos\/\d+$/,
+    permission: [PORTAL_KEYS.defects, "view"],
+    project: projectParam,
+  },
+  // Room names for "Report an issue" (paths only, read-only).
+  {
+    methods: ["GET"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/locations$/,
+    permission: [PORTAL_KEYS.defects, "add"],
+    project: projectParam,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/projects\/[^/]+\/client-defects$/,
+    permission: [PORTAL_KEYS.defects, "add"],
+    project: projectParam,
+  },
+  {
+    methods: ["POST"],
+    pattern: /^\/projects\/[^/]+\/client-defects\/[^/]+\/done$/,
+    permission: [PORTAL_KEYS.defects, "edit"],
+    project: projectParam,
+  },
+
   // --- Variations ---
   {
     methods: ["GET"],
@@ -762,10 +798,14 @@ const ALLOW_RULES: AllowRule[] = [
   // Attaching a file to a message. The upload lands in the builder's company
   // storage (the client's companyId IS the builder's); the message that
   // references it still goes through the channel-membership check above.
+  // Also a photo for "Report an issue" (portal.defects:add); the report then
+  // checks the photo is under the company's own upload prefix.
   {
     methods: ["POST"],
     pattern: /^\/uploads\/file$/,
-    permission: [PORTAL_KEYS.messages, "send"],
+    check: async (_req, user) =>
+      (await storage.checkUserPermission(user.id, PORTAL_KEYS.messages, "send")) ||
+      (await storage.checkUserPermission(user.id, PORTAL_KEYS.defects, "add")),
   },
   {
     methods: ["GET"],
@@ -832,7 +872,8 @@ export async function clientAccessGate(
     user = await resolveActingUser(req);
   } catch (error) {
     console.error("[clientAccess] failed to resolve acting user:", error);
-    res.status(500).json({ error: "Access check failed" });
+    // Database trouble: 503 so clients retry rather than give up on the page.
+    respondAuthStoreUnavailable(res);
     return;
   }
 

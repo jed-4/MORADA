@@ -78,8 +78,19 @@ export interface InvoiceSummary {
   /** Money still owed: unpaid balance across every ISSUED invoice, partials included. */
   outstandingCents: number;
   outstandingCount: number;
+  /**
+   * Value of FULLY paid invoices (status "paid"). The CASH dashboard's "Paid".
+   * Open question 4 in docs/MONEY_REGISTER.md: should "Paid" be this, or
+   * collectedCents? Until ruled, the two screens keep their own meaning but
+   * both read it from here.
+   */
   paidCents: number;
   paidCount: number;
+  /**
+   * Money received against invoices that weren't cancelled, part payments
+   * included (Σ paidAmount). The /client-invoices header's "Paid".
+   */
+  collectedCents: number;
   partialCents: number;
   partialCount: number;
   draftCents: number;
@@ -104,6 +115,7 @@ export function summariseInvoices(rows: readonly InvoiceMoneyRow[]): InvoiceSumm
     outstandingCount: 0,
     paidCents: 0,
     paidCount: 0,
+    collectedCents: 0,
     partialCents: 0,
     partialCount: 0,
     draftCents: 0,
@@ -116,6 +128,7 @@ export function summariseInvoices(rows: readonly InvoiceMoneyRow[]): InvoiceSumm
     summary.countableCount++;
 
     const total = invoiceTotalCents(inv);
+    summary.collectedCents += inv.paidAmount || 0;
 
     if (inv.status === DRAFT_INVOICE_STATUS) {
       summary.draftCents += total;
@@ -151,4 +164,21 @@ export function summariseInvoices(rows: readonly InvoiceMoneyRow[]): InvoiceSumm
   }
 
   return summary;
+}
+
+/**
+ * Progress claims round per cent, so a fully claimed contract can be left a few
+ * cents short. A remainder this small reads as $0.00.
+ */
+export const TO_INVOICE_TOLERANCE_CENTS = 5;
+
+/**
+ * "To Invoice": revised contract (inc GST) less CONTRACT invoices issued.
+ * Cost-plus invoices bill actual costs, not contract scope, so they don't
+ * reduce it — pass summariseInvoices().contractInvoicedCents. Never negative.
+ */
+export function remainingToInvoiceCents(revisedContractIncGstCents: number, contractInvoicedCents: number): number {
+  const raw = revisedContractIncGstCents - contractInvoicedCents;
+  if (revisedContractIncGstCents > 0 && Math.abs(raw) <= TO_INVOICE_TOLERANCE_CENTS) return 0;
+  return Math.max(0, raw);
 }

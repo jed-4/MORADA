@@ -10,6 +10,7 @@ import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
 import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
 import { guardSessionIdentity } from './sessionIdentityGuard';
+import { createIsAuthenticated } from './authSession';
 
 const SALT_ROUNDS = 12;
 
@@ -533,39 +534,11 @@ export async function setupAuth(app: Express) {
   });
 }
 
-// Middleware to check authentication
-export const isAuthenticated: RequestHandler = async (req, res, next) => {
-  const userId = (req.session as any).userId;
-
-  if (!userId) {
-    return res.status(401).json({ message: 'Unauthorized' });
-  }
-
-  try {
-    const user = await storage.getUser(userId);
-    if (!user) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    // Deactivated (revoked) accounts must not keep an authenticated session
-    // alive — mirrors the isActive check in middleware/auth.ts requireAuth.
-    if (!user.isActive) {
-      req.session.destroy(() => {});
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    // Attach user to request for use in routes
-    (req as any).user = user;
-    (req as any).userId = user.id;
-    (req as any).companyId = user.companyId;
-    (req as any).roleId = user.roleId;
-
-    next();
-  } catch (error) {
-    console.error('[Auth] Authentication check error:', error);
-    res.status(401).json({ message: 'Unauthorized' });
-  }
-};
+// Middleware to check authentication. 401 only when there is genuinely no
+// signed-in user; a database error while looking them up answers 503 so the
+// clients retry instead of sending the user to the login page. See
+// server/authSession.ts.
+export const isAuthenticated: RequestHandler = createIsAuthenticated((id) => storage.getUser(id));
 
 // Helper to sanitize user for response (remove sensitive fields)
 function sanitizeUser(user: any) {
