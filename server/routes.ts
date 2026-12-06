@@ -16585,52 +16585,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/kpis/variations-pending", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const { variations: variationsTbl } = await import("@shared/schema");
-      const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ id: variationsTbl.id })
-        .from(variationsTbl)
-        .where(
-          and(
-            inArray(variationsTbl.status, [...PENDING_VARIATION_STATUSES]),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/variations-pending] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/variations-pending and /api/kpis/overdue-tasks retired 12-07
+  // with their KPIs (see kpiDefinitions.ts).
 
-  app.get("/api/kpis/pipeline-value", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+  // /:stages = lead | pre_construction | both (default both). The widget's
+  // Edit KPIs switch picks it; it's in the path so ?period= appends cleanly.
+  app.get("/api/kpis/pipeline-value/:stages?", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const stages = req.params.stages;
+      const phases =
+        stages === "lead" ? ["lead"] : stages === "pre_construction" ? ["pre_construction"] : ["lead", "pre_construction"];
       const rows = await db
-        .select()
+        .select({
+          contractCost: projectsTable.contractCost,
+          contractPrice: projectsTable.contractPrice,
+          clientBudget: projectsTable.clientBudget,
+          budget: projectsTable.budget,
+        })
         .from(projectsTable)
         .where(
           and(
             eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "lead"),
+            inArray(projectsTable.currentSystemPhase, phases),
             eq(projectsTable.isArchived, false),
           ),
         );
-      // Pipeline projects are pre-contract: prefer the client's stated budget,
-      // then any agreed contract figure, then the legacy internal budget.
-      const totalCents = rows.reduce((sum: number, p: any) => {
+      // Each job's most settled figure: the agreed contract sum, then the
+      // approved estimate total (contractPrice), then the client's stated
+      // budget, then the legacy internal budget. Was client budget first,
+      // which on a pre-con job with a signed contract counted a stale guess.
+      const totalCents = rows.reduce((sum: number, p) => {
         const v =
-          (Number(p.clientBudget) || 0) ||
           (Number(p.contractCost) || 0) ||
           (Number(p.contractPrice) || 0) ||
+          (Number(p.clientBudget) || 0) ||
           (Number(p.budget) || 0);
         return sum + v;
       }, 0);
@@ -16759,25 +16750,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(withPreviousMoney(kpiMoney(cur), prev));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  app.get("/api/kpis/overdue-tasks", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      // Open tasks past due RIGHT NOW, among those this user can see. Was
-      // "fell due inside the period", so "This month" hid every task that
-      // went overdue before the 1st and the count dropped to 0 each month.
-      // "Last month" = how many were overdue as the previous period closed.
-      const period = parseKpiPeriod(req.query.period);
-      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
-      const { overdue, overdueAsAt } = await openTaskSummaryFor(user, prevRange.end);
-      res.json({ value: overdue.length, previousValue: overdueAsAt });
-    } catch (err) {
-      console.error("[/api/kpis/overdue-tasks] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });

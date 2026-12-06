@@ -5,9 +5,7 @@ export type KPIKey =
   | "revenue_xero"
   | "outstanding_buildpro"
   | "outstanding_xero"
-  | "variations_pending"
   | "variations_approved"
-  | "overdue_tasks"
   | "cash_xero"
   | "avg_margin"
   | "pipeline_value";
@@ -126,18 +124,6 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     endpoint: "/api/kpis/outstanding-xero",
     requiresXero: true,
   },
-  variations_pending: {
-    key: "variations_pending",
-    label: "Variations Pending",
-    description: "Variations sent but not yet approved",
-    source:
-      "Counts variations with status Pending or Action, across all projects.",
-    format: "number",
-    accent: "amber",
-    financialGated: false,
-    periodFilter: false,
-    endpoint: "/api/kpis/variations-pending",
-  },
   variations_approved: {
     key: "variations_approved",
     label: "Variations Approved",
@@ -149,20 +135,6 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     financialGated: true,
     periodFilter: true,
     endpoint: "/api/kpis/variations-approved",
-  },
-  overdue_tasks: {
-    key: "overdue_tasks",
-    label: "Overdue Tasks",
-    // Open tasks past their due date right now. Was "became overdue within
-    // the period", which on "This month" hid everything due before the 1st.
-    description: "Open tasks past their due date, as of today",
-    source:
-      "Counts open tasks you can see that are past their due date right now. Done and archived tasks are left out. The change compares with how many were overdue at the end of the previous period.",
-    format: "number",
-    accent: "coral",
-    financialGated: false,
-    periodFilter: false,
-    endpoint: "/api/kpis/overdue-tasks",
   },
   // "Budget Variance" was retired (12-04): it compared PAID bills, without
   // labour, to whole-job budgets spread over 365 days, so the figure meant
@@ -198,9 +170,9 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
   pipeline_value: {
     key: "pipeline_value",
     label: "Pipeline Value",
-    description: "Combined estimated value of all projects in the lead phase",
+    description: "Combined value of jobs not yet in construction: leads, pre-construction, or both",
     source:
-      "Adds up projects in the Lead phase. For each, the first figure filled in: client budget, then contract cost, then contract price, then budget. Not split by GST.",
+      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. Each job counts its most settled figure: the agreed contract sum, else the approved estimate total, else the client's budget. Not split by GST.",
     format: "currency",
     accent: "purple",
     financialGated: true,
@@ -217,20 +189,21 @@ export const KPI_KEY_ORDER: KPIKey[] = [
   "revenue_xero",
   "outstanding_buildpro",
   "outstanding_xero",
-  "variations_pending",
   "variations_approved",
-  "overdue_tasks",
   "cash_xero",
   "avg_margin",
 ];
 
+// Overdue Tasks and Variations Pending were retired 12-07 (Jed: overdue
+// tasks too broad; pending variations are a project matter, not a business
+// KPI). Saved widgets drop them because only keys defined here are kept.
 export const DEFAULT_SELECTED_KPIS: KPIKey[] = [
   "in_construction",
   "pre_construction",
+  "pipeline_value",
   "revenue_buildpro",
   "outstanding_buildpro",
-  "variations_pending",
-  "overdue_tasks",
+  "variations_approved",
 ];
 
 export function formatKPIValue(value: number | null | undefined, format: KPIFormat): string {

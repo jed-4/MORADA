@@ -17,14 +17,13 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useGstBasis, pickBasis } from "./gstBasis";
 import {
-  KPI_DEFINITIONS,
   ACCENT_VAR,
   formatKPIValue,
   type KPIKey,
   type KPIPeriod,
   type KPIDefinition,
 } from "./kpiDefinitions";
-import { KPI_GROUPS, groupOf, type KpiTargets } from "./kpiSettings";
+import { KPI_GROUPS, groupOf, kpiDefFor, type KpiTargets, type PipelineStages } from "./kpiSettings";
 
 export interface KpiListCashConfig {
   accountIds: string[];
@@ -51,8 +50,6 @@ export function readTargets(config: Record<string, any> | undefined): KpiTargets
 export const UP_IS_BAD = new Set<KPIKey>([
   "outstanding_buildpro",
   "outstanding_xero",
-  "overdue_tasks",
-  "variations_pending",
 ]);
 
 /** Where the row's "→" goes. None = no page for it in Morada. */
@@ -63,8 +60,6 @@ const KPI_HREF: Partial<Record<KPIKey, string>> = {
   revenue_buildpro: "/client-invoices",
   outstanding_buildpro: "/client-invoices",
   variations_approved: "/variations",
-  variations_pending: "/variations",
-  overdue_tasks: "/tasks",
 };
 
 const PERIOD_WORDS: Record<KPIPeriod, { now: string; last: string; short: string }> = {
@@ -500,6 +495,7 @@ export function BusinessKPIsList({
   canSee,
   xeroConnected,
   cash,
+  pipeline = "both",
   targets,
   onEditKpis,
   showChange = true,
@@ -511,6 +507,7 @@ export function BusinessKPIsList({
   canSee: (key: KPIKey) => boolean;
   xeroConnected: boolean;
   cash: KpiListCashConfig;
+  pipeline?: PipelineStages;
   targets: KpiTargets;
   onEditKpis?: () => void;
   showChange?: boolean;
@@ -519,7 +516,7 @@ export function BusinessKPIsList({
   preview?: boolean;
 }) {
   const words = PERIOD_WORDS[period];
-  const defs = keys.map((k) => KPI_DEFINITIONS[k]).filter(Boolean);
+  const defs = keys.map((k) => kpiDefFor(k, pipeline)).filter(Boolean);
   const targetFor = (def: KPIDefinition) => targets[def.key]?.[targetSlot(def, period)];
   // The target column only appears once someone has set a target.
   const hasTargets = showTargetSetting && defs.some((d) => (targetFor(d) ?? 0) > 0);

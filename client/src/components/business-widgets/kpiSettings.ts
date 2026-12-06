@@ -12,6 +12,7 @@
  *   showChange    false hides change chips (absent = shown)
  *   showTarget    false hides target bars (absent = shown)
  *   cashXero      { accountIds, balanceType }
+ *   pipelineStages "lead" | "pre_construction" (absent = both)
  *   period        "month" | "quarter" | "year"
  *
  * Revenue and Outstanding exist in Morada and Xero flavours. They are ONE
@@ -22,6 +23,7 @@
 import {
   KPI_DEFINITIONS,
   DEFAULT_SELECTED_KPIS,
+  type KPIDefinition,
   type KPIKey,
   type KPIPeriod,
 } from "./kpiDefinitions";
@@ -63,8 +65,31 @@ export function keyFor(item: KpiItemId, source: KpiSource): KPIKey {
 export const KPI_GROUPS: { title: string; items: KpiItemId[] }[] = [
   { title: "Jobs", items: ["in_construction", "pre_construction", "pipeline_value"] },
   { title: "Money", items: ["revenue", "outstanding", "cash_xero", "variations_approved", "avg_margin"] },
-  { title: "Needs attention", items: ["overdue_tasks", "variations_pending"] },
 ];
+
+/** Which not-yet-started jobs Pipeline Value adds up. */
+export type PipelineStages = "lead" | "pre_construction" | "both";
+
+export const PIPELINE_STAGE_LABEL: Record<PipelineStages, string> = {
+  lead: "Leads",
+  pre_construction: "Pre-con",
+  both: "Both",
+};
+
+/**
+ * A KPI's definition with this widget's choices applied. Pipeline Value asks
+ * for its stages in the URL path (so `?period=` still appends cleanly and
+ * each choice caches apart) and names them unless it's both.
+ */
+export function kpiDefFor(key: KPIKey, pipeline: PipelineStages): KPIDefinition {
+  const def = KPI_DEFINITIONS[key];
+  if (key !== "pipeline_value" || !def) return def;
+  return {
+    ...def,
+    endpoint: `${def.endpoint}/${pipeline}`,
+    label: pipeline === "both" ? def.label : `Pipeline · ${PIPELINE_STAGE_LABEL[pipeline]}`,
+  };
+}
 
 export function groupOf(key: KPIKey): number {
   const id = itemIdOf(key);
@@ -122,6 +147,7 @@ export interface KpiSettings {
   showChange: boolean;
   showTarget: boolean;
   cash: KpiCashConfig;
+  pipeline: PipelineStages;
   period: KPIPeriod;
 }
 
@@ -151,6 +177,7 @@ export function readKpiSettings(config: Record<string, any> | undefined): KpiSet
       // Default is the reconciled Xero balance (Jed, 2026-10-23).
       balanceType: rawCash.balanceType === "statement" ? "statement" : "xero",
     },
+    pipeline: c.pipelineStages === "lead" || c.pipelineStages === "pre_construction" ? c.pipelineStages : "both",
     period: (["month", "quarter", "year"].includes(c.period) ? c.period : "month") as KPIPeriod,
   };
 }
@@ -172,5 +199,7 @@ export function writeKpiSettings(config: Record<string, any> | undefined, s: Kpi
   else next.showChange = false;
   if (s.showTarget) delete next.showTarget;
   else next.showTarget = false;
+  if (s.pipeline === "both") delete next.pipelineStages;
+  else next.pipelineStages = s.pipeline;
   return next;
 }

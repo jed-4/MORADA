@@ -23,7 +23,7 @@ import {
 } from "./kpiDefinitions";
 import { getPeriodLabel } from "./kpiPeriod";
 import { BusinessKPIsList, ChangeChip, TargetCell, changeFor, targetSlot } from "./BusinessKPIsList";
-import { readKpiSettings, writeKpiSettings, type KpiSettings } from "./kpiSettings";
+import { kpiDefFor, readKpiSettings, writeKpiSettings, type KpiSettings } from "./kpiSettings";
 import { EditKpisDialog } from "./EditKpisDialog";
 
 type CashBalanceType = "statement" | "xero";
@@ -273,9 +273,7 @@ function KPICell({
     : "";
   const url = isCash
     ? `${def.endpoint}${cashIdsParam ? `?accountIds=${encodeURIComponent(cashIdsParam)}` : ""}`
-    : // Always send the period: snapshot KPIs ignore it, but ones with
-      // history (overdue tasks) compare against the right last period, the
-      // same as the List view.
+    : // Always send the period, the same as the List view; snapshot KPIs ignore it.
       `${def.endpoint}?period=${period}`;
   const queryKey = isCash ? [def.endpoint, cashIdsParam] : [def.endpoint, period];
 
@@ -351,11 +349,7 @@ function KPICell({
   };
 
   // Trend / sparkline derivation
-  const positiveIsGood =
-    def.key !== "overdue_tasks" &&
-    def.key !== "outstanding_buildpro" &&
-    def.key !== "outstanding_xero" &&
-    def.key !== "variations_pending";
+  const positiveIsGood = def.key !== "outstanding_buildpro" && def.key !== "outstanding_xero";
 
   const trendPoints: Array<{ value: number }> = !gated && !xeroGated && data?.trend
     ? data.trend
@@ -483,7 +477,7 @@ export function KpiWidgetBody({
   onEditKpis?: () => void;
   preview?: boolean;
 }) {
-  const { keys, period, view, columns, cash, showChange, showTarget, targets } = settings;
+  const { keys, period, view, columns, cash, pipeline, showChange, showTarget, targets } = settings;
   const { canSee, xeroConnected } = access;
   const targetFor = (key: KPIKey) =>
     showTarget ? targets[key]?.[targetSlot(KPI_DEFINITIONS[key], period)] : undefined;
@@ -512,6 +506,7 @@ export function KpiWidgetBody({
         canSee={canSee}
         xeroConnected={xeroConnected}
         cash={cash}
+        pipeline={pipeline}
         targets={targets}
         showChange={showChange}
         showTarget={showTarget}
@@ -536,7 +531,7 @@ export function KpiWidgetBody({
     <div className={cn("flex-1", oneColScroll && "max-h-[400px] overflow-y-auto")} ref={autoRef}>
       <div className="grid content-start" style={{ gridTemplateColumns: `repeat(${perRow}, minmax(0, 1fr))` }}>
         {keys.map((key, i) => {
-          const def = KPI_DEFINITIONS[key];
+          const def = kpiDefFor(key, pipeline);
           if (!def) return null;
           return (
             <KPICell

@@ -1,7 +1,7 @@
 /**
  * Edit KPIs — Figma GNyHL1xZ3M92lmyg7iipPt "Edit KPIs dialog · v3" (17:841).
  *
- * Left: KPIs grouped Jobs / Money / Needs attention, drag to reorder within a
+ * Left: KPIs grouped Jobs / Money, drag to reorder within a
  * group, one row per KPI (Revenue and Outstanding carry a Morada / Xero source
  * switch instead of appearing twice), optional target per ticked row.
  * Right: View, Columns, Show, and a live preview that renders the real widget
@@ -58,6 +58,8 @@ import {
   type KpiSource,
   type KpiTargets,
   type MergedKpiId,
+  type PipelineStages,
+  PIPELINE_STAGE_LABEL,
 } from "./kpiSettings";
 import { targetSlot } from "./BusinessKPIsList";
 import { CashConfigPanel, KpiWidgetBody, type KpiAccess } from "./BusinessKPIsWidget";
@@ -111,7 +113,7 @@ function Segmented<T extends string | number>({
               onChange(o.value);
             }}
             className={cn(
-              "rounded-[5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+              "whitespace-nowrap rounded-[5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
               size === "sm" ? "h-[22px] px-2 text-[11px]" : "h-[26px] px-3 text-[12px]",
               active
                 ? "bg-bp-card font-semibold text-primary shadow-[0_1px_2px_rgba(35,38,45,0.08)]"
@@ -193,11 +195,13 @@ interface RowProps {
   period: KPIPeriod;
   targets: KpiTargets;
   cash: KpiSettings["cash"];
+  pipeline: PipelineStages;
   compact: boolean;
   onToggle: (on: boolean) => void;
   onSource: (s: KpiSource) => void;
   onTargets: (t: KpiTargets) => void;
   onCash: (c: KpiSettings["cash"]) => void;
+  onPipeline: (p: PipelineStages) => void;
 }
 
 /**
@@ -236,8 +240,6 @@ function KpiInfo({ kpiKey, label }: { kpiKey: KPIKey; label: string }) {
         <p className="text-muted-foreground">
           {def.periodFilter
             ? "Follows the period: month or quarter to date, or financial year to date. The change compares with the whole previous period."
-            : kpiKey === "overdue_tasks"
-            ? "The count is always as of today."
             : "Always as of today; the period doesn't change it."}
         </p>
       </TooltipContent>
@@ -246,7 +248,7 @@ function KpiInfo({ kpiKey, label }: { kpiKey: KPIKey; label: string }) {
 }
 
 function KpiRow(props: RowProps) {
-  const { item, ticked, source, access, period, targets, cash, compact } = props;
+  const { item, ticked, source, access, period, targets, cash, pipeline, compact } = props;
   const key = keyFor(item, source);
   const def = KPI_DEFINITIONS[key];
   const locked = !access.canSee(key);
@@ -283,6 +285,14 @@ function KpiRow(props: RowProps) {
         </Link>
       )}
     </div>
+  ) : item === "pipeline_value" ? (
+    <Segmented
+      size="sm"
+      value={pipeline}
+      onChange={props.onPipeline}
+      options={(["lead", "pre_construction", "both"] as const).map((v) => ({ value: v, label: PIPELINE_STAGE_LABEL[v] }))}
+      testId="kpi-pipeline-stages"
+    />
   ) : needsXero ? (
     <span className="inline-flex h-5 items-center gap-1 rounded-md bg-bp-subtle px-[7px] text-[11px]">
       <span className="text-bp-muted">Requires Xero ·</span>
@@ -358,7 +368,7 @@ function KpiRow(props: RowProps) {
       {compact && !locked && (isMerged(item) || ticked || needsXero) && (
         // Phone: source and target sit on a second line under the name.
         <div className="flex items-center gap-2 pb-2 pl-[46px] pr-1">
-          {(isMerged(item) || needsXero) && sourceCell}
+          {(isMerged(item) || needsXero || item === "pipeline_value") && sourceCell}
           {ticked && (
             <div className="min-w-0 flex-1">
               <TargetField item={item} kpiKey={key} period={period} targets={targets} onChange={props.onTargets} />
@@ -408,6 +418,7 @@ export function EditKpisDialog({
   const [showChange, setShowChange] = useState(base.showChange);
   const [showTarget, setShowTarget] = useState(base.showTarget);
   const [cash, setCash] = useState(base.cash);
+  const [pipeline, setPipeline] = useState<PipelineStages>(base.pipeline);
   const [displayOpen, setDisplayOpen] = useState(false);
 
   const sourceFor = (item: KpiItemId): KpiSource => (isMerged(item) ? sources[item] : "morada");
@@ -416,9 +427,9 @@ export function EditKpisDialog({
     const keys = order.flatMap((items) =>
       items.filter((id) => ticked.has(id) && access.canSee(keyFor(id, sourceFor(id)))).map((id) => keyFor(id, sourceFor(id))),
     );
-    return { ...base, keys, sources, targets, view, columns, showChange, showTarget, cash };
+    return { ...base, keys, sources, targets, view, columns, showChange, showTarget, cash, pipeline };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order, ticked, sources, targets, view, columns, showChange, showTarget, cash]);
+  }, [order, ticked, sources, targets, view, columns, showChange, showTarget, cash, pipeline]);
 
   const total = KPI_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
@@ -464,6 +475,7 @@ export function EditKpisDialog({
     setColumns("auto");
     setShowChange(true);
     setShowTarget(true);
+    setPipeline("both");
   };
 
   const subtitle = [widgetTitle || "Business KPIs", viewName].filter(Boolean).join(" · ");
@@ -505,6 +517,8 @@ export function EditKpisDialog({
                     period={base.period}
                     targets={targets}
                     cash={cash}
+                    pipeline={pipeline}
+                    onPipeline={setPipeline}
                     compact={isPhone}
                     onToggle={(on) =>
                       setTicked((prev) => {
