@@ -84,7 +84,9 @@ export const DEFAULT_CLIENT_PORTAL_GRANTS: Record<string, PortalPermissionAction
   [PORTAL_KEYS.handover]: ["view", "approve"],
   // Shows only defects the builder marks "Visible to client" (plus ones the
   // client reported or is fixing), so view exposes nothing on its own.
-  [PORTAL_KEYS.defects]: ["view", "add", "edit"],
+  // "add" (Report an issue) is OFF by default: the builder ticks it per
+  // client role when they want clients raising defects.
+  [PORTAL_KEYS.defects]: ["view", "edit"],
 };
 
 /**
@@ -129,9 +131,10 @@ export function translateLegacyClientGrants(
   }
   // Defects (2026-12) had no legacy key. On the boot that creates it, a client
   // role that can see the handover list (or variations) gets it — it still
-  // shows only the defects the builder makes visible.
+  // shows only the defects the builder makes visible. Never "add": clients
+  // report issues only once the builder ticks Report an issue.
   if (has(PORTAL_KEYS.handover, "view") || has(PORTAL_KEYS.variations, "view") || has("projects.variations", "view")) {
-    add(PORTAL_KEYS.defects, ["view", "add", "edit"]);
+    add(PORTAL_KEYS.defects, ["view", "edit"]);
   }
   return out;
 }

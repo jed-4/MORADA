@@ -93,12 +93,12 @@ async function main() {
     assert.deepStrictEqual(fixed.after, ["/api/projects/p1/client-defects/d1/photos/1"]);
   });
 
-  await check("portal.defects: in the catalogue, panel, defaults; granted with handover on first boot", () => {
+  await check("portal.defects: in the catalogue, panel, defaults (no add); granted with handover on first boot", () => {
     const row = CLIENT_PORTAL_PERMISSIONS.find((p) => p.key === PORTAL_KEYS.defects);
     assert.deepStrictEqual(row?.actions, ["view", "add", "edit"]);
     assert.ok(CLIENT_PORTAL_SECTIONS.some((s) => s.view.key === PORTAL_KEYS.defects));
-    assert.deepStrictEqual(DEFAULT_CLIENT_PORTAL_GRANTS[PORTAL_KEYS.defects], ["view", "add", "edit"]);
-    assert.deepStrictEqual(translateLegacyClientGrants({ [PORTAL_KEYS.handover]: ["view"] })[PORTAL_KEYS.defects], ["view", "add", "edit"]);
+    assert.deepStrictEqual(DEFAULT_CLIENT_PORTAL_GRANTS[PORTAL_KEYS.defects], ["view", "edit"], "Report an issue (add) is off by default");
+    assert.deepStrictEqual(translateLegacyClientGrants({ [PORTAL_KEYS.handover]: ["view"] })[PORTAL_KEYS.defects], ["view", "edit"]);
     assert.ok(!(PORTAL_KEYS.defects in translateLegacyClientGrants({ "projects.schedule": ["view"] })));
   });
 
