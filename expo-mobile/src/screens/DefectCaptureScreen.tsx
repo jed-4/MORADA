@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -87,9 +87,12 @@ const MAX_PHOTOS = 6;
  * next defect, and are remembered per project for the next walkthrough.
  */
 export default function DefectCaptureScreen({ navigation, route }: Props) {
-  const { projectId, projectName, sharedUris } = (route.params ?? {}) as {
+  const { projectId, projectName, sharedUris, startLocationId, startLocation } = (route.params ?? {}) as {
     projectId: string;
     projectName?: string;
+    /** "+" on a room in the list: start the walkthrough in that room. */
+    startLocationId?: string;
+    startLocation?: string;
     /** Photos shared into Morada (#44): start with these instead of the camera. */
     sharedUris?: string[];
   };
@@ -101,7 +104,14 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
   const { markupPhoto, markupElement } = usePhotoMarkup();
   const canMarkup = useMemo(() => isPhotoMarkupAvailable(), []);
 
-  const [sticky, setSticky] = usePersistedState<StickyFields>(`defects:sticky:${projectId}`, DEFAULT_STICKY);
+  const [sticky, setSticky, stickyReady] = usePersistedState<StickyFields>(`defects:sticky:${projectId}`, DEFAULT_STICKY);
+  // Apply the starting room once the remembered fields have loaded (or they'd overwrite it).
+  const appliedStart = useRef(false);
+  useEffect(() => {
+    if (!stickyReady || appliedStart.current || !startLocationId) return;
+    appliedStart.current = true;
+    setSticky((prev) => ({ ...prev, locationId: startLocationId, location: startLocation ?? prev.location }));
+  }, [stickyReady, startLocationId, startLocation, setSticky]);
   const [refs, setRefs] = useState<DefectRefs>({ locations: [], trades: [], users: [] });
   const [photos, setPhotos] = useState<string[]>([]);
   const [title, setTitle] = useState('');
