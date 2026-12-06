@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { centsToDollars } from "@shared/money";
+import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { AlertCircle, Rows3 } from "lucide-react";
 import {
   Area,
@@ -74,6 +75,7 @@ interface UnpaidInvoice {
   invoiceNumber: string | null;
   totalAmount: number;
   paidAmount: number;
+  balanceAmount?: number | null;
   status: string;
   dueDate: string | null;
 }
@@ -243,7 +245,7 @@ export default function ProjectCashFlowWidget({ widget, onUpdate, isConfiguring,
   const totalOutstanding = useMemo(() => {
     if (!data?.unpaidInvoices) return 0;
     return data.unpaidInvoices.reduce(
-      (s, i) => s + Math.max(0, (i.totalAmount || 0) - (i.paidAmount || 0)),
+      (s, i) => s + Math.max(0, invoiceBalanceCents(i)),
       0,
     );
   }, [data]);

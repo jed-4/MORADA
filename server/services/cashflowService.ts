@@ -76,7 +76,7 @@ import {
 import { dollarsToCents, exGstFromInc, incGstFromEx } from "@shared/money";
 import { frozenContractTotalFrom, isApprovedVariationStatus } from "@shared/projectMetrics";
 import { itemClaimDate } from "@shared/invoiceScheduleDates";
-import { invoiceBalanceCents, isCountableInvoice, isIssuedInvoice } from "@shared/invoiceMetrics";
+import { invoiceBalanceCents, isCountableInvoice, isIssuedInvoice, remainingToInvoiceCents } from "@shared/invoiceMetrics";
 
 const FORECAST_PHASES: JobPhase[] = ["lead", "pre_construction", "construction"];
 
@@ -407,6 +407,7 @@ export async function loadCashflow(
         paidAmount: clientInvoices.paidAmount,
         balanceAmount: clientInvoices.balanceAmount,
         contractClaimRows: clientInvoices.contractClaimRows,
+        invoicingMethod: clientInvoices.invoicingMethod,
       })
       .from(clientInvoices)
       .innerJoin(projects, eq(clientInvoices.projectId, projects.id))
@@ -533,6 +534,8 @@ export async function loadCashflow(
 
   // ── Per-job aggregates ─────────────────────────────────────────────────────
   const invoicedByProject = new Map<string, number>();
+  // Contract invoices only: cost-plus invoices bill costs, not contract scope.
+  const contractInvoicedByProject = new Map<string, number>();
   const claimedPctByProject = new Map<string, number>();
   const allInvoicesByProject = new Map<string, number>();
   for (const inv of invoiceRows) {
@@ -542,6 +545,9 @@ export async function loadCashflow(
   for (const inv of invoiceRows) {
     if (!isIssuedInvoice(inv.status)) continue;
     invoicedByProject.set(inv.projectId, (invoicedByProject.get(inv.projectId) ?? 0) + (inv.totalAmount || 0));
+    if (inv.invoicingMethod !== "cost_plus") {
+      contractInvoicedByProject.set(inv.projectId, (contractInvoicedByProject.get(inv.projectId) ?? 0) + (inv.totalAmount || 0));
+    }
     claimedPctByProject.set(inv.projectId, (claimedPctByProject.get(inv.projectId) ?? 0) + claimedPercentOf(inv.contractClaimRows));
   }
   const stagesByProject = new Map<string, StageRow[]>();
@@ -592,7 +598,9 @@ export async function loadCashflow(
     const baseContract = value.cents;
     const contractCents = baseContract + (variationsByProject.get(p.id) ?? 0);
     const invoicedCents = invoicedByProject.get(p.id) ?? 0;
-    const remainingToClaimCents = Math.max(0, contractCents - invoicedCents);
+    // Same "To Invoice" as /client-invoices and the CASH dashboard. Was: every
+    // issued invoice subtracted, so cost-plus claims ate the contract remainder.
+    const remainingToClaimCents = remainingToInvoiceCents(contractCents, contractInvoicedByProject.get(p.id) ?? 0);
 
     const stages = resolveClaimStages(
       stagesByProject.get(p.id) ?? [],

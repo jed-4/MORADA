@@ -47,7 +47,7 @@ import { format, isPast } from "date-fns";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/formatters";
 import { effectiveInvoiceStatus } from "@/lib/invoiceStatus";
-import { summariseInvoices } from "@shared/invoiceMetrics";
+import { summariseInvoices, isIssuedInvoice, invoiceBalanceCents, remainingToInvoiceCents } from "@shared/invoiceMetrics";
 import { EmptyState } from "@/components/EmptyState";
 
 // ── Status chip colours ────────────────────────────────────────────────────
@@ -65,11 +65,6 @@ const STATUS_OPTIONS = [
 const STATUS_LABEL: Record<string, string> = {
   draft: "Draft", approved: "Approved", sent: "Sent", partial: "Partial", paid: "Paid", overdue: "Overdue",
 };
-
-// An invoice only carries a real amount "Due" once it has been issued. Drafts are
-// not yet a receivable; paid invoices have a zero balance (and show "Paid").
-const ISSUED_INVOICE_STATUSES = new Set(["approved", "sent", "partial", "overdue"]);
-const isIssuedInvoice = (status: string) => ISSUED_INVOICE_STATUSES.has(status);
 
 function StatusChip({ status }: { status: string }) {
   return <StatusBadge status={status} label={STATUS_LABEL[status]} />;
@@ -253,7 +248,9 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     const summary = summariseInvoices(filteredInvoices);
     const invoicedTotal = summary.invoicedCents;
     const draftTotal    = summary.draftCents;
-    const paidTotal     = filteredInvoices.reduce((s, i) => s + i.paidAmount, 0);
+    // Money received, part payments included; cancelled invoices never count
+    // (they used to). Open question 4: should "Paid" be this or fully-paid only?
+    const paidTotal     = summary.collectedCents;
     // Only issued invoices are a real receivable — drafts (not yet owed) and paid
     // (zero balance) are excluded so this reconciles with the per-row "Due" column.
     const balanceTotal  = summary.outstandingCents;
@@ -290,16 +287,8 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     // must not reduce the contract remainder — only progress-payment invoices
     // count against the contract + approved variations total.
     const contractInvoicedTotal = summary.contractInvoicedCents;
-    // Defensive net on top of the per-invoice closing-claim true-up: percentage
-    // progress claims are rounded per cent, so a few stray cents can remain even
-    // after trueing up. When the project is effectively fully invoiced, treat a
-    // residual of a cent or two as $0.00 so it never surfaces as "To Invoice".
-    const TO_INVOICE_TOLERANCE_CENTS = 5;
-    const rawToInvoice = projectTotal - contractInvoicedTotal;
-    const toInvoiceTotal =
-      projectTotal > 0 && Math.abs(rawToInvoice) <= TO_INVOICE_TOLERANCE_CENTS
-        ? 0
-        : Math.max(0, rawToInvoice);
+    // Shared with the CASH dashboard (5c rounding tolerance included).
+    const toInvoiceTotal = remainingToInvoiceCents(projectTotal, contractInvoicedTotal);
 
     const paidPct      = base > 0 ? Math.round((paidTotal    / base) * 100) : 0;
     const invoicedPct  = base > 0 ? Math.round((invoicedTotal / base) * 100) : 0;
@@ -508,7 +497,7 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
           case "due_date":       return inv.dueDate ? new Date(inv.dueDate).getTime() : 0;
           case "total":          return inv.totalAmount;
           case "paid":           return inv.paidAmount;
-          case "due":            return isIssuedInvoice(inv.status) ? inv.balanceAmount : 0;
+          case "due":            return isIssuedInvoice(inv.status) ? invoiceBalanceCents(inv) : 0;
           default:               return "";
         }
       },

@@ -5,7 +5,7 @@ import type { Estimate, Bill, Variation, ClientInvoice } from "@shared/schema";
 import { computeContractMetrics, frozenContractTotalFrom, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
 import { exGstFromInc } from "@shared/money";
 import { computeProjectCost, timesheetLabourCents, BUDGET_VARIATION_STATUSES, type ProjectCostTotals } from "@shared/projectCost";
-import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice } from "@shared/invoiceMetrics";
+import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice, remainingToInvoiceCents } from "@shared/invoiceMetrics";
 
 export interface ProjectMetric {
   id: string;
@@ -429,7 +429,11 @@ export function useProjectMetrics() {
     for (const v of variations) {
       variationValueById.set(v.id, variationIncGstCents(v));
     }
+    // Only claims on ISSUED invoices count — a claim row on a draft or
+    // cancelled invoice hasn't been (or never will be) billed.
+    const issuedInvoiceIds = new Set(clientInvoices.filter((inv) => isIssuedInvoice(inv.status)).map((inv) => inv.id));
     const invoicedVariationValue = invoiceVariations.reduce((sum, row) => {
+      if (!issuedInvoiceIds.has(row.invoiceId)) return sum;
       const value = variationValueById.get(row.variationId) || 0;
       const pct = typeof row.claimPercent === 'number' ? row.claimPercent : 100;
       return sum + (value * pct) / 100;
@@ -556,7 +560,13 @@ export function useProjectMetrics() {
 
     // Remaining Balance
     const remainingBalance = revisedContractPrice - paidInvoicesAmount;
-    const remainingToInvoice = revisedContractPrice - invoicedAmount;
+    // Same as the /client-invoices "To Invoice": contract invoices only
+    // (cost-plus bills costs, not scope), 5c rounding tolerance, never negative.
+    // Was: every issued invoice subtracted, no tolerance.
+    const remainingToInvoice = remainingToInvoiceCents(
+      Math.round(revisedContractPrice * 100),
+      invoiceSummary.contractInvoicedCents,
+    ) / 100;
     const remainingToInvoicePercentage = revisedContractPrice > 0 ? (remainingToInvoice / revisedContractPrice) * 100 : 0;
 
     // Completion Percentage (cost-based; spend and budget are both ex GST)

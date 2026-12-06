@@ -284,11 +284,20 @@ export function groupInvoices(invoices: ClientInvoice[], today: Date = new Date(
   ].filter((g) => g.data.length > 0);
 }
 
-/** What's left to pay across every claim, cents. */
+/**
+ * What's left to pay across every issued claim, cents. Same rule as the web
+ * (shared/invoiceMetrics.ts invoiceBalanceCents — mobile can't import @shared):
+ * the stored balance, else total − paid; drafts and cancelled never count.
+ * Was: total for any non-paid claim with no balance, so a part-paid legacy
+ * claim read its full amount.
+ */
 export const outstandingBalance = (invoices: ClientInvoice[]) =>
   invoices
-    .filter((i) => i.status !== 'paid')
-    .reduce((sum, i) => sum + (i.balanceAmount ?? i.totalAmount ?? 0), 0);
+    .filter((i) => i.status !== 'paid' && i.status !== 'draft' && i.status !== 'cancelled')
+    .reduce((sum, i) => {
+      const balance = i.balanceAmount ?? (i.totalAmount ?? 0) - (i.paidAmount ?? 0);
+      return sum + Math.max(0, balance);
+    }, 0);
 
 export function invoiceStatus(inv: ClientInvoice, today: Date = new Date()): ClientStatus {
   if (inv.status === 'paid') return { label: 'Paid', tone: 'done' };

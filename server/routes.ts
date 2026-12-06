@@ -40,12 +40,11 @@ import {
   type MoneyPair,
 } from "@shared/businessMoney";
 import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, previousKpiPeriodRange } from "@shared/businessPeriod";
-import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents } from "@shared/invoiceMetrics";
+import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents, isIssuedInvoice, CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
 import { timesheetLabourCents } from "@shared/projectCost";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
 import { subPoLineParts } from "@shared/subPoLines";
-import { CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
 import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
@@ -53526,7 +53525,8 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           .where(and(eq(timesheetsTbl.projectId, projectId), eq(timesheetsTbl.status, "approved"))),
       ]);
 
-      const invoiceIds = invoiceRows.map((i: any) => i.id);
+      // Money in = payments on invoices that weren't cancelled (register §5).
+      const invoiceIds = invoiceRows.filter((i: any) => i.status !== CANCELLED_INVOICE_STATUS).map((i: any) => i.id);
       const billIds = billRows.map((b: any) => b.id);
       const { loadProjectCost } = await import("./services/projectCostService");
       const [paymentRows, billPaymentRows, projectCost] = await Promise.all([
@@ -53655,11 +53655,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           if (remaining > 0) addToBucket(b.dueDate || b.billDate, "committedNotPaid", remaining);
         }
       }
+      // Owed by the client = the unpaid balance on every ISSUED invoice
+      // (shared/invoiceMetrics.ts). "approved" invoices used to be missed.
       for (const i of invoiceRows as any[]) {
-        if (["sent", "partial", "overdue"].includes(i.status)) {
-          const remaining = (Number(i.totalAmount) || 0) - (Number(i.paidAmount) || 0);
-          if (remaining > 0) addToBucket(i.dueDate || i.invoiceDate, "invoicedNotPaid", remaining);
-        }
+        if (!isIssuedInvoice(i.status)) continue;
+        const remaining = invoiceBalanceCents(i);
+        if (remaining > 0) addToBucket(i.dueDate || i.invoiceDate, "invoicedNotPaid", remaining);
       }
       // Approved timesheet labour is cash out too (wages, ex GST — no GST on
       // wages). Bucketed by the timesheet date as the closest cash proxy.
@@ -53768,16 +53769,13 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       });
 
       const unpaidInvoices = (invoiceRows as any[])
-        .filter(
-          (i) =>
-            ["sent", "partial", "overdue"].includes(i.status) &&
-            (Number(i.paidAmount) || 0) < (Number(i.totalAmount) || 0),
-        )
+        .filter((i) => isIssuedInvoice(i.status) && invoiceBalanceCents(i) > 0)
         .map((i) => ({
           id: i.id,
           invoiceNumber: i.invoiceNumber,
           totalAmount: Number(i.totalAmount) || 0,
           paidAmount: Number(i.paidAmount) || 0,
+          balanceAmount: invoiceBalanceCents(i),
           status: i.status,
           dueDate: i.dueDate,
         }));
