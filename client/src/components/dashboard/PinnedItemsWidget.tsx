@@ -546,7 +546,7 @@ export default function PinnedItemsWidget({
         setLocation(`/projects/${item.itemId}`);
         break;
       case "contact":
-        setLocation(`/business/contacts?id=${item.itemId}`);
+        setLocation(`/contacts?id=${item.itemId}`);
         break;
       case "page":
         setLocation(item.itemId);

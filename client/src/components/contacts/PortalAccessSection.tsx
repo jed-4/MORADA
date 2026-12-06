@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Loader2 } from "lucide-react";
+import { Eye, Loader2 } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
+import { announceViewAsClientChange } from "@/components/ImpersonationBanner";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
@@ -61,6 +63,28 @@ export function PortalAccessSection({ contact }: { contact: Contact }) {
       toast({
         variant: "destructive",
         title: "Something went wrong",
+        description: error?.message || "Please try again.",
+      });
+    },
+  });
+
+  // "View as client": admins only (the server enforces the same rule — a
+  // built-in admin-like role on a team login).
+  const { user } = useAuth();
+  const canViewAsClient = !!(user as any)?.isAdminLike && (user as any)?.userCategory === "team";
+  const viewAsMutation = useMutation({
+    mutationFn: () => apiRequest("/api/impersonation/start", "POST", { contactId: contact.id }),
+    onSuccess: () => {
+      // Every tab shares this sign-in, so the others switch too: tell them.
+      announceViewAsClientChange();
+      // Full reload: the session is now the client's, and every cached query
+      // was fetched as staff.
+      window.location.assign("/");
+    },
+    onError: (error: any) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't view as this client",
         description: error?.message || "Please try again.",
       });
     },
@@ -176,6 +200,20 @@ export function PortalAccessSection({ contact }: { contact: Contact }) {
                 Revoke
               </Button>
             </>
+          )}
+          {status === "active" && canViewAsClient && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => viewAsMutation.mutate()}
+              disabled={viewAsMutation.isPending}
+              title="See their portal exactly as they do. Read-only."
+              data-testid="button-view-as-client"
+            >
+              {viewAsMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Eye className="mr-2 h-4 w-4" />}
+              View as client
+            </Button>
           )}
           {status === "active" && (
             <Button
