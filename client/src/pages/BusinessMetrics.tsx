@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { frozenContractTotalFrom } from "@shared/projectMetrics";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -56,8 +57,20 @@ interface Project {
   name: string;
   projectStatus: string | null;
   projectSubStatus: string | null;
-  lockedContractPrice?: number | null;
+  contractedAt?: string | null;
+  contractedTotalExGstCents?: number | null;
+  contractedTotalIncGstCents?: number | null;
   isBusiness?: boolean;
+}
+
+/**
+ * A project's locked contract value in DOLLARS inc GST: the sum frozen when the
+ * job was contracted. 0 for a job that isn't contracted yet. (This page used to
+ * read `project.lockedContractPrice`, a column that only exists on client
+ * invoices, so every figure here showed "—" or $0.)
+ */
+function lockedContractDollars(p: Project): number {
+  return (frozenContractTotalFrom(p)?.incGstCents ?? 0) / 100;
 }
 
 type TabId = "overview" | "compliance" | "hbcf" | "hbcfCerts" | "financial" | "pipeline" | "projectInfo";
@@ -272,8 +285,8 @@ function OverviewTab({ projects }: { projects: Project[] }) {
   const postCon = byStatus("post-construction");
 
   const totalLocked = clientProjects
-    .filter(p => p.projectStatus === "construction" && p.lockedContractPrice)
-    .reduce((s, p) => s + (p.lockedContractPrice ?? 0), 0);
+    .filter(p => p.projectStatus === "construction")
+    .reduce((s, p) => s + lockedContractDollars(p), 0);
 
   const stages = [
     { label: "Lead", count: leads.length, color: "bg-teal" },
@@ -368,7 +381,7 @@ function OverviewTab({ projects }: { projects: Project[] }) {
 
 function ComplianceTab({ settings, onSave, projects }: { settings: CompanySettings; onSave: (f: string, v: string | null) => void; projects: Project[] }) {
   const constructionProjects = projects.filter(p => !p.isBusiness && p.projectStatus === "construction");
-  const committed = constructionProjects.reduce((s, p) => s + (p.lockedContractPrice ?? 0), 0);
+  const committed = constructionProjects.reduce((s, p) => s + lockedContractDollars(p), 0);
   const hwiLimit = settings.hwiExposureLimit ? parseFloat(settings.hwiExposureLimit) : null;
 
   return (
@@ -464,9 +477,7 @@ function ComplianceTab({ settings, onSave, projects }: { settings: CompanySettin
 function FinancialTab({ settings, onSave, projects }: { settings: CompanySettings; onSave: (f: string, v: string | null) => void; projects: Project[] }) {
   const clientProjects = projects.filter(p => !p.isBusiness);
   const revenueTarget = settings.annualRevenueTarget ? parseFloat(settings.annualRevenueTarget) : null;
-  const totalLocked = clientProjects
-    .filter(p => p.lockedContractPrice && p.lockedContractPrice > 0)
-    .reduce((s, p) => s + (p.lockedContractPrice ?? 0), 0);
+  const totalLocked = clientProjects.reduce((s, p) => s + lockedContractDollars(p), 0);
 
   const pct = revenueTarget && revenueTarget > 0 ? Math.min((totalLocked / revenueTarget) * 100, 100) : 0;
 
@@ -528,7 +539,7 @@ function FinancialTab({ settings, onSave, projects }: { settings: CompanySetting
           { label: "Pre-Construction", status: "pre-construction" },
         ].map(({ label, status }) => {
           const ps = clientProjects.filter(p => p.projectStatus === status);
-          const val = ps.reduce((s, p) => s + (p.lockedContractPrice ?? 0), 0);
+          const val = ps.reduce((s, p) => s + lockedContractDollars(p), 0);
           return (
             <Card key={status}>
               <CardContent className="pt-4 pb-4 px-4">
