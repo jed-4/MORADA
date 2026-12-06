@@ -368,6 +368,8 @@ function KPICell({
 
   const currentVal = isCash ? cashValue : kpiValue;
   const jobsTotal = pickBasis(basis, data?.totalEx, data?.totalInc, null);
+  // "Count + $": the $ total is the big figure, the job count sits beside it.
+  const withTotal = showValue && !isLoading && !isError && jobsTotal != null;
   const previousVal = pickBasis(basis, data?.previousValueEx, data?.previousValueInc, data?.previousValue ?? null);
   // Same chip and rules as the List view; only KPIs with history send a
   // previousValue, so snapshot tiles never get one.
@@ -425,10 +427,10 @@ function KPICell({
           className="text-[28px] font-semibold leading-none tracking-tight tabular-nums text-bp-card-foreground"
           data-testid={`kpi-value-${def.key}`}
         >
-          {renderValue()}
-          {showValue && !isLoading && !isError && jobsTotal != null && (
-            <span className="ml-2 text-[15px] font-medium text-bp-muted" data-testid={`kpi-total-${def.key}`}>
-              {formatKPIValue(jobsTotal, "currency")}
+          {withTotal ? formatKPIValue(jobsTotal, "currency") : renderValue()}
+          {withTotal && (
+            <span className="ml-2 text-[13px] font-normal tracking-normal text-bp-muted" data-testid={`kpi-count-${def.key}`}>
+              {kpiValue} {kpiValue === 1 ? "job" : "jobs"}
             </span>
           )}
         </div>
@@ -524,6 +526,7 @@ export function KpiWidgetBody({
         cash={cash}
         pipeline={pipeline}
         jobValues={jobValues}
+        canSeeMoney={access.canSeeMoney}
         targets={targets}
         showChange={showChange}
         showTarget={showTarget}

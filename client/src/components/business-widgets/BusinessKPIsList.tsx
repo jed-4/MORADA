@@ -169,7 +169,7 @@ type Density = "wide" | "normal" | "compact";
 
 // Fixed right-hand columns, so values and chips line up down the list; the
 // name takes what's left and truncates on one line.
-const W = { value: "84px", last: "76px", change: "76px", target: "128px", arrow: "16px" };
+const W = { count: "40px", value: "84px", last: "76px", change: "76px", target: "128px", arrow: "16px" };
 
 /**
  * Breakpoints on the LIST's own width (a ResizeObserver on the widget body),
@@ -187,19 +187,23 @@ interface Layout {
   cols: string;
 }
 
-function colsFor(density: Density, showTarget: boolean, showChange: boolean): string {
+function colsFor(density: Density, showTarget: boolean, showChange: boolean, hasCount: boolean): string {
   const t = showTarget ? ` ${W.target}` : "";
   // Change off: no change column (or compact arrow), so names get the room.
   const c = showChange ? ` ${W.change}` : "";
-  if (density === "wide") return `minmax(0,1fr) ${W.value} ${W.last}${c}${t}`;
-  if (density === "normal") return `minmax(0,1fr) ${W.value}${c}${t}`;
-  return `minmax(0,1fr) ${W.value}${showChange ? ` ${W.arrow}` : ""}`;
+  // Job rows showing "Count + $": the count gets its own small column
+  // before the value, and the value column carries the $ total.
+  const name = `minmax(0,1fr)${hasCount ? ` ${W.count}` : ""}`;
+  if (density === "wide") return `${name} ${W.value} ${W.last}${c}${t}`;
+  if (density === "normal") return `${name} ${W.value}${c}${t}`;
+  return `${name} ${W.value}${showChange ? ` ${W.arrow}` : ""}`;
 }
 
 function useLayout(
   hasTargets: boolean,
   preferNormal = false,
   showChange = true,
+  hasCount = false,
 ): [React.RefObject<HTMLDivElement>, Layout] {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -226,7 +230,7 @@ function useLayout(
   // drops it rather than squeeze the names out.
   const showTarget =
     hasTargets && density !== "compact" && (density === "wide" || width >= 600 || (preferNormal && width >= 480));
-  return [ref, { density, showTarget, cols: colsFor(density, showTarget, showChange) }];
+  return [ref, { density, showTarget, cols: colsFor(density, showTarget, showChange, hasCount) }];
 }
 
 // ---- Pieces --------------------------------------------------------------
@@ -334,6 +338,7 @@ function Row({
   showTarget,
   showChange,
   showValue,
+  hasCount,
   cols,
 }: {
   def: KPIDefinition;
@@ -348,6 +353,8 @@ function Row({
   showChange: boolean;
   /** Job count: also show the jobs' $ total beside it. */
   showValue: boolean;
+  /** The list has a count column (some row shows "Count + $"). */
+  hasCount: boolean;
   cols: string;
 }) {
   const [, navigate] = useLocation();
@@ -423,6 +430,9 @@ function Row({
   }
 
   const ok = state.kind === "ok" ? state : null;
+  // "Count + $": the $ total is the big figure, the count sits in its column.
+  const withTotal = !!ok && showValue && ok.total != null;
+  const first = hasCount ? 3 : 2; // the value column's grid position
   const change = showChange && ok && ok.previous != null ? changeFor(def, ok.current, ok.previous) : null;
 
   return (
@@ -444,16 +454,16 @@ function Row({
 
       {ok ? (
         <>
+          {hasCount && (
+            <span className="text-right text-[13px] tabular-nums text-bp-muted" data-testid={`kpi-list-count-${def.key}`}>
+              {withTotal ? ok.current.toLocaleString() : null}
+            </span>
+          )}
           <span
             className="truncate text-right text-[15px] font-semibold tabular-nums text-bp-card-foreground"
             data-testid={`kpi-list-value-${def.key}`}
           >
-            {formatKPIValue(ok.current, def.format)}
-            {showValue && ok.total != null && (
-              <span className="ml-1.5 text-[12px] font-normal text-bp-muted" data-testid={`kpi-list-total-${def.key}`}>
-                {formatKPIValue(ok.total, "currency")}
-              </span>
-            )}
+            {withTotal ? formatKPIValue(ok.total, "currency") : formatKPIValue(ok.current, def.format)}
           </span>
           {density === "wide" && (
             <span className="truncate text-right text-[13px] tabular-nums text-bp-muted" data-testid={`kpi-list-prev-${def.key}`}>
@@ -482,17 +492,18 @@ function Row({
             </div>
           )}
         </>
-      ) : compact || cols.trim().split(/\s+/).length <= 2 ? (
+      ) : compact || cols.trim().split(/\s+/).length <= first ? (
         // Compact (or only name + value): the reason takes the value column(s).
-        <span className="flex min-w-0 justify-end" style={{ gridColumn: "2 / -1" }} data-testid={`kpi-list-value-${def.key}`}>
+        <span className="flex min-w-0 justify-end" style={{ gridColumn: `${first - (hasCount ? 1 : 0)} / -1` }} data-testid={`kpi-list-value-${def.key}`}>
           {note}
         </span>
       ) : (
         <>
+          {hasCount && <span />}
           <span className="text-right" data-testid={`kpi-list-value-${def.key}`}>
             {muted}
           </span>
-          <span className="flex min-w-0 justify-end" style={{ gridColumn: "3 / -1" }}>
+          <span className="flex min-w-0 justify-end" style={{ gridColumn: `${first + 1} / -1` }}>
             {note}
           </span>
         </>
@@ -515,6 +526,7 @@ export function BusinessKPIsList({
   cash,
   pipeline = "both",
   jobValues = [],
+  canSeeMoney = false,
   targets,
   onEditKpis,
   showChange = true,
@@ -528,6 +540,8 @@ export function BusinessKPIsList({
   cash: KpiListCashConfig;
   pipeline?: PipelineStages;
   jobValues?: KPIKey[];
+  /** Financial dashboard permission: job rows can carry a $ total. */
+  canSeeMoney?: boolean;
   targets: KpiTargets;
   onEditKpis?: () => void;
   showChange?: boolean;
@@ -540,7 +554,9 @@ export function BusinessKPIsList({
   const targetFor = (def: KPIDefinition) => targets[def.key]?.[targetSlot(def, period)];
   // The target column only appears once someone has set a target.
   const hasTargets = showTargetSetting && defs.some((d) => (targetFor(d) ?? 0) > 0);
-  const [ref, { density, showTarget, cols }] = useLayout(hasTargets, preview, showChange);
+  // A count column only when a shown job row will actually get a $ total.
+  const hasCount = canSeeMoney && defs.some((d) => d.jobStage && jobValues.includes(d.key));
+  const [ref, { density, showTarget, cols }] = useLayout(hasTargets, preview, showChange, hasCount);
 
   // Rows keep the Edit KPIs order inside each group.
   const groups = KPI_GROUPS.map((g, i) => ({
@@ -560,6 +576,7 @@ export function BusinessKPIsList({
           style={{ gridTemplateColumns: cols }}
         >
           <span>KPI</span>
+          {hasCount && <span className="text-right">Jobs</span>}
           <span className="text-right">{words.now}</span>
           {density === "wide" && <span className="text-right">{words.last}</span>}
           {showChange && <span className="text-right">Change</span>}
@@ -592,6 +609,7 @@ export function BusinessKPIsList({
                   showTarget={showTarget}
                   showChange={showChange}
                   showValue={jobValues.includes(def.key)}
+                  hasCount={hasCount}
                   cols={cols}
                 />
               ))}
