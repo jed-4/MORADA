@@ -56,7 +56,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Leads",
     description: "Jobs in the lead phase",
     source:
-      "Counts projects whose phase is Lead. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
+      "Counts projects whose phase is Lead. Archived projects are left out. With Count + $: A job's value: once Marked as Contract, the revised contract sum (contract plus approved variations); before that, its linked estimate total (the same as its proposal); with no estimate linked, its latest sent proposal; before any of those, the client's budget.",
     format: "number",
     accent: "amber",
     financialGated: false,
@@ -69,7 +69,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "In Construction",
     description: "Active projects currently in the construction phase",
     source:
-      "Counts projects whose phase is Construction. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
+      "Counts projects whose phase is Construction. Archived projects are left out. With Count + $: A job's value: once Marked as Contract, the revised contract sum (contract plus approved variations); before that, its linked estimate total (the same as its proposal); with no estimate linked, its latest sent proposal; before any of those, the client's budget.",
     format: "number",
     accent: "teal",
     financialGated: false,
@@ -82,7 +82,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Pre-Construction",
     description: "Projects in the pre-construction phase",
     source:
-      "Counts projects whose phase is Pre-Construction. Archived projects are left out. With Count + $: A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
+      "Counts projects whose phase is Pre-Construction. Archived projects are left out. With Count + $: A job's value: once Marked as Contract, the revised contract sum (contract plus approved variations); before that, its linked estimate total (the same as its proposal); with no estimate linked, its latest sent proposal; before any of those, the client's budget.",
     format: "number",
     accent: "purple",
     financialGated: false,
@@ -180,7 +180,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     label: "Pipeline Value",
     description: "Combined value of jobs not yet in construction: leads, pre-construction, or both",
     source:
-      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. A job's value: its contract sum plus approved variations once it's under contract; before that, its accepted proposal, or else its most recently sent one; before that, the client's budget.",
+      "Adds up the jobs in the stages you pick (Leads, Pre-con or both); archived jobs are left out. A job's value: once Marked as Contract, the revised contract sum (contract plus approved variations); before that, its linked estimate total (the same as its proposal); with no estimate linked, its latest sent proposal; before any of those, the client's budget.",
     format: "currency",
     accent: "purple",
     financialGated: true,
