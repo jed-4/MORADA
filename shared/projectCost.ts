@@ -142,6 +142,39 @@ export function variationRowKeyResolver(costCodes: { id: string; code: string }[
   };
 }
 
+type CostBill = { billType: string | null; taxMode: string | null; subtotal: number | null };
+type CostBillLine = { total: number | null; tax: string | null };
+
+/** One bill line's cost: ex GST, negative on a credit note. */
+export function billLineCostExGstCents(bill: CostBill, line: CostBillLine): number {
+  const sign = bill.billType === "credit" ? -1 : 1;
+  return billLineExGstCents(line.total || 0, line.tax, bill.taxMode) * sign;
+}
+
+/** A bill with no line items yet costs its ex-GST subtotal (negative on a credit note). */
+export function billWithoutLinesCostExGstCents(bill: CostBill): number {
+  return (Number(bill.subtotal) || 0) * (bill.billType === "credit" ? -1 : 1);
+}
+
+/**
+ * A whole bill's cost, ex GST, exactly as the Budget page counts it: the sum
+ * of its lines, or its subtotal when it has none. Anything that totals cost
+ * per bill (the company dashboard) goes through this so it agrees with the
+ * Budget page to the cent.
+ */
+export function billCostExGstCents(bill: CostBill, lines: readonly CostBillLine[]): number {
+  if (lines.length === 0) return billWithoutLinesCostExGstCents(bill);
+  let cents = 0;
+  for (const line of lines) cents += billLineCostExGstCents(bill, line);
+  return cents;
+}
+
+/** An approved timesheet's labour cost in cents; 0 when it's costed through a PO and bill. */
+export function timesheetLabourCents(ts: { total: string | number | null; poStatus?: string | null }): number {
+  if (isPoCostedTimesheet(ts)) return 0;
+  return Math.round((Number(ts.total) || 0) * 100);
+}
+
 export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
   const codeById = new Map(input.costCodes.map((c) => [c.id, c]));
   const variationKey = variationRowKeyResolver(input.costCodes);
@@ -206,14 +239,13 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     const bill = billById.get(line.billId);
     if (!bill) continue;
     billsWithLines.add(line.billId);
-    const sign = bill.billType === "credit" ? -1 : 1;
-    rowFor(line.costCodeId).billsCents += billLineExGstCents(line.total || 0, line.tax, bill.taxMode) * sign;
+    rowFor(line.costCodeId).billsCents += billLineCostExGstCents(bill, line);
   }
   // A bill with no lines yet (e.g. still in review) still costs money.
   const billsWithoutLines: { billId: string; cents: number }[] = [];
   for (const bill of input.bills) {
     if (billsWithLines.has(bill.id)) continue;
-    const cents = (Number(bill.subtotal) || 0) * (bill.billType === "credit" ? -1 : 1);
+    const cents = billWithoutLinesCostExGstCents(bill);
     if (cents === 0) continue;
     billsWithoutLines.push({ billId: bill.id, cents });
     uncategorised().billsCents += cents;
@@ -288,8 +320,7 @@ export function allocateLabourCents(input: {
   }
   const out: { timesheetId: string; costCodeId: string | null; cents: number }[] = [];
   for (const ts of input.timesheets) {
-    if (isPoCostedTimesheet(ts)) continue;
-    const tsCents = Math.round((Number(ts.total) || 0) * 100);
+    const tsCents = timesheetLabourCents(ts);
     if (tsCents === 0) continue;
     const tsSplits = splitsByTs.get(ts.id) || [];
     if (tsSplits.length === 0) {

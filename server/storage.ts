@@ -29620,7 +29620,16 @@ export class DbStorage implements IStorage {
           eq(schema.businessDashboardViews.companyId, companyId),
           eq(schema.businessDashboardViews.isDefault, true)
         ));
-      
+
+      // Self-heal a default view that was taken off "everyone" before the
+      // PATCH route refused it: it has no creator, so nobody could see it.
+      if (existing && existing.visibility !== "everyone") {
+        const [healed] = await db.update(schema.businessDashboardViews)
+          .set({ visibility: "everyone", allowedRoleIds: null, allowedUserIds: null, updatedAt: new Date() })
+          .where(eq(schema.businessDashboardViews.id, existing.id))
+          .returning();
+        return healed;
+      }
       if (existing) return existing;
       
       // Create default view with standard widgets

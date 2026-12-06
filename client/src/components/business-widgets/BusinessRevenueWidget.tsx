@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePermission } from "@/hooks/use-permission";
 import {
   AreaChart,
   Area,
@@ -12,12 +13,30 @@ import type { WidgetProps } from "@/types/widgets";
 import type { Widget } from "@/types/widgets";
 import { WidgetSkeleton, WidgetEmpty, WidgetError } from "@/components/ui/widget-states";
 import { cn } from "@/lib/utils";
+import { useGstBasis, pickBasis, type GstBasis } from "./gstBasis";
 
 type RevenueRange = "6m" | "12m" | "ytd";
 
+/** Dollars. `invoiced`/`collected` are ex GST; the Ex/Inc pairs feed the GST switch. */
+interface TrendFigures {
+  invoiced: number;
+  collected: number;
+  invoicedEx?: number;
+  invoicedInc?: number;
+  collectedEx?: number;
+  collectedInc?: number;
+}
+
 interface RevenueTrendsResponse {
-  data: Array<{ month: string; invoiced: number; collected: number }>;
-  totals: { invoiced: number; collected: number };
+  data: Array<{ month: string } & TrendFigures>;
+  totals: TrendFigures;
+}
+
+function forBasis(f: TrendFigures, basis: GstBasis): { invoiced: number; collected: number } {
+  return {
+    invoiced: pickBasis(basis, f.invoicedEx, f.invoicedInc, f.invoiced) ?? 0,
+    collected: pickBasis(basis, f.collectedEx, f.collectedInc, f.collected) ?? 0,
+  };
 }
 
 const RANGE_OPTIONS: Array<{ value: RevenueRange; label: string }> = [
@@ -94,15 +113,26 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
 
 export default function BusinessRevenueWidget({ widget }: WidgetProps) {
   const range = readRange(widget);
+  const { basis } = useGstBasis();
+  // Same gate as the endpoint: without it the request only 403s behind the
+  // card's lock overlay.
+  const canViewFinancial = usePermission("dashboard.financial", "view");
   const { data, isLoading, isError, refetch } = useQuery<RevenueTrendsResponse>({
-    queryKey: ["/api/business/revenue-trends", range],
+    enabled: canViewFinancial,
+    // The default fetcher joins key parts with "/", so a separate `range` part
+    // requested /revenue-trends/6m and 404'd. The server reads ?range=.
+    queryKey: [`/api/business/revenue-trends?range=${range}`],
   });
 
   if (isLoading) return <WidgetSkeleton />;
   if (isError) return <WidgetError onRetry={() => refetch()} message="Couldn't load revenue trends." />;
-  if (!data?.data?.length) return <WidgetEmpty message="No invoice data yet for this period" />;
-
-  const totals = data.totals || { invoiced: 0, collected: 0 };
+  const totals = forBasis(data?.totals || { invoiced: 0, collected: 0 }, basis);
+  const rows = (data?.data ?? []).map((r) => ({ month: r.month, ...forBasis(r, basis) }));
+  // The server always sends every month bucket, zeros included, so test for
+  // money rather than rows — the old length check never showed this.
+  if (!rows.some((r) => r.invoiced !== 0 || r.collected !== 0)) {
+    return <WidgetEmpty message="No invoices or payments in this period" />;
+  }
 
   return (
     <div className="flex flex-col h-full" data-testid="widget-revenue-trends">
@@ -126,7 +156,7 @@ export default function BusinessRevenueWidget({ widget }: WidgetProps) {
       {/* Chart */}
       <div className="flex-1 px-2 pb-4 min-h-[140px]">
         <ResponsiveContainer width="100%" height="100%" minHeight={140}>
-          <AreaChart data={data.data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <AreaChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <defs>
               <linearGradient id="bp-revenue-invoiced" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="hsl(var(--bp-teal))" stopOpacity={0.25} />
