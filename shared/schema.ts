@@ -1090,6 +1090,10 @@ export const projects = pgTable("projects", {
   tradesPortalToken: varchar("trades_portal_token").unique(), // UUID for /portal/project/:token/trades, generated lazily
   // Defects stage 3 (migration 0135): client logins see the handover list.
   shareHandoverWithClient: boolean("share_handover_with_client").notNull().default(false),
+  // Defects PR 3 (migration 0152): how much of Defects a client login gets on
+  // this job — 'none' (default, the tab is hidden), 'view' (defects set
+  // Visible to client; mark their own done) or 'report' (view + report issues).
+  clientDefectAccess: text("client_defect_access").notNull().default("none"),
   // Site board (migration 0138): which selection details the public site QR
   // page shows. Null = the defaults in shared/siteBoard.ts.
   siteSelectionFields: jsonb("site_selection_fields").$type<SiteSelectionFields>(),

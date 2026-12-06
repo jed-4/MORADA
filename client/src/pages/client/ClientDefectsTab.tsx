@@ -2,6 +2,8 @@ import { lazy, Suspense, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { usePermission } from "@/hooks/use-permission";
 import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
+import { clientDefectAccessAllowsView } from "@shared/defectClientView";
+import { useProject } from "@/contexts/ProjectContext";
 
 const ClientDefects = lazy(() => import("./ClientDefects"));
 const ClientHandover = lazy(() => import("./ClientHandover"));
@@ -12,8 +14,11 @@ const ClientHandover = lazy(() => import("./ClientHandover"));
  * own project switch. With both, a small switcher picks which one shows.
  */
 export default function ClientDefectsTab() {
-  const canDefects = usePermission(PORTAL_KEYS.defects, "view");
-  const canHandover = usePermission(PORTAL_KEYS.handover, "view");
+  const { currentProject } = useProject();
+  const p = currentProject as { clientDefectAccess?: string | null; shareHandoverWithClient?: boolean | null } | null;
+  // Role tick AND the job's own switch (before the project loads, the role alone).
+  const canDefects = usePermission(PORTAL_KEYS.defects, "view") && (!p || clientDefectAccessAllowsView(p.clientDefectAccess));
+  const canHandover = usePermission(PORTAL_KEYS.handover, "view") && (!p || !!p.shareHandoverWithClient);
   const [view, setView] = useState<"defects" | "handover">(canDefects ? "defects" : "handover");
   const showing = !canDefects ? "handover" : !canHandover ? "defects" : view;
 

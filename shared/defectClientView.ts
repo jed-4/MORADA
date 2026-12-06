@@ -15,6 +15,27 @@ import { splitHandoverPhotos } from "./defectTrades";
 
 type Photo = { url: string; name?: string; type?: string; kind?: string };
 
+/**
+ * Per-project client access to Defects (projects.client_defect_access).
+ * Steps up: none → view → report. The client role's portal.defects ticks are
+ * the ceiling; this is the per-job switch, and it starts at none.
+ */
+export const CLIENT_DEFECT_ACCESS = ["none", "view", "report"] as const;
+export type ClientDefectAccess = (typeof CLIENT_DEFECT_ACCESS)[number];
+
+export const CLIENT_DEFECT_ACCESS_LABELS: Record<ClientDefectAccess, { label: string; short: string; hint: string }> = {
+  none: { label: "No access", short: "Off", hint: "The client doesn't see Defects on this job." },
+  view: { label: "See defects you show them", short: "Can view", hint: "Only defects set Visible to client. They can mark their own done." },
+  report: { label: "See and report issues", short: "Can report", hint: "As above, and they can report new issues with photos." },
+};
+
+/** Anything unknown or missing reads as none. */
+export function normaliseClientDefectAccess(v: unknown): ClientDefectAccess {
+  return v === "view" || v === "report" ? v : "none";
+}
+export const clientDefectAccessAllowsView = (v: unknown) => normaliseClientDefectAccess(v) !== "none";
+export const clientDefectAccessAllowsReport = (v: unknown) => normaliseClientDefectAccess(v) === "report";
+
 /** "After" photos only once it's fixed — before that they're work in progress. */
 export const clientShowsAfterPhotos = (stage: string) => stage === "fixed" || stage === "closed";
 

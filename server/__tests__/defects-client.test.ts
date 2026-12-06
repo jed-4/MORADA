@@ -19,6 +19,12 @@ import {
   PORTAL_KEYS,
   translateLegacyClientGrants,
 } from "@shared/clientPortalPermissions";
+import {
+  clientDefectAccessAllowsReport,
+  clientDefectAccessAllowsView,
+  normaliseClientDefectAccess,
+} from "@shared/defectClientView";
+import { canClientSeeTab } from "../../client/src/lib/clientSections";
 
 let passed = 0;
 async function check(name: string, fn: () => void | Promise<void>) {
@@ -93,13 +99,35 @@ async function main() {
     assert.deepStrictEqual(fixed.after, ["/api/projects/p1/client-defects/d1/photos/1"]);
   });
 
-  await check("portal.defects: in the catalogue, panel, defaults (no add); granted with handover on first boot", () => {
+  await check("portal.defects: in the catalogue, panel, defaults; granted with handover on first boot", () => {
     const row = CLIENT_PORTAL_PERMISSIONS.find((p) => p.key === PORTAL_KEYS.defects);
     assert.deepStrictEqual(row?.actions, ["view", "add", "edit"]);
     assert.ok(CLIENT_PORTAL_SECTIONS.some((s) => s.view.key === PORTAL_KEYS.defects));
-    assert.deepStrictEqual(DEFAULT_CLIENT_PORTAL_GRANTS[PORTAL_KEYS.defects], ["view", "edit"], "Report an issue (add) is off by default");
-    assert.deepStrictEqual(translateLegacyClientGrants({ [PORTAL_KEYS.handover]: ["view"] })[PORTAL_KEYS.defects], ["view", "edit"]);
+    assert.deepStrictEqual(DEFAULT_CLIENT_PORTAL_GRANTS[PORTAL_KEYS.defects], ["view", "add", "edit"]);
+    assert.deepStrictEqual(translateLegacyClientGrants({ [PORTAL_KEYS.handover]: ["view"] })[PORTAL_KEYS.defects], ["view", "add", "edit"]);
     assert.ok(!(PORTAL_KEYS.defects in translateLegacyClientGrants({ "projects.schedule": ["view"] })));
+  });
+
+  await check("per-job client access: none by default, steps up view → report", () => {
+    for (const v of [undefined, null, "", "bogus", "none"]) assert.strictEqual(normaliseClientDefectAccess(v), "none");
+    assert.strictEqual(clientDefectAccessAllowsView("none"), false);
+    assert.strictEqual(clientDefectAccessAllowsView("view"), true);
+    assert.strictEqual(clientDefectAccessAllowsReport("view"), false);
+    assert.strictEqual(clientDefectAccessAllowsView("report"), true);
+    assert.strictEqual(clientDefectAccessAllowsReport("report"), true);
+  });
+
+  await check("Defects tab: hidden on a job with no access, even when the role allows it", () => {
+    const all = () => true;
+    const only = (k: string) => (key: string) => key === k;
+    assert.strictEqual(canClientSeeTab("defects", all, { clientDefectAccess: "none", shareHandoverWithClient: false }), false);
+    assert.strictEqual(canClientSeeTab("defects", all, { clientDefectAccess: "view", shareHandoverWithClient: false }), true);
+    // Handover shared alone still shows the tab (its own switch).
+    assert.strictEqual(canClientSeeTab("defects", all, { clientDefectAccess: "none", shareHandoverWithClient: true }), true);
+    // Job on, but the role doesn't allow defects and handover isn't shared.
+    assert.strictEqual(canClientSeeTab("defects", only(PORTAL_KEYS.schedule), { clientDefectAccess: "report", shareHandoverWithClient: false }), false);
+    // Other tabs ignore the job switch.
+    assert.strictEqual(canClientSeeTab("schedule", only(PORTAL_KEYS.schedule), { clientDefectAccess: "none" }), true);
   });
 
   console.log(`\n${passed} passed`);

@@ -63,6 +63,7 @@ import { DefectBoardView } from "@/components/defects/DefectBoardView";
 import { DefectDrawer } from "@/components/defects/DefectDrawer";
 import { DefectTradesSheet } from "@/components/defects/DefectTradesSheet";
 import { DefectHandoverDialog } from "@/components/defects/DefectHandoverDialog";
+import { DefectClientAccessButton } from "@/components/defects/DefectClientAccess";
 import {
   stageBadgeClass,
   priorityBadgeClass,
@@ -510,6 +511,7 @@ export default function Defects({ embedded }: { embedded?: boolean } = {}) {
                 <FileCheck2 className="w-3 h-3" />
                 <span>Handover</span>
               </button>
+              <DefectClientAccessButton projectId={projectId} canEdit={perms.edit} />
             </>
           )}
           {canAdd && (

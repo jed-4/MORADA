@@ -102,10 +102,13 @@ import {
 import {
   clientDefectPhotoPath,
   clientMarkDone,
+  clientDefectAccessSchema,
   clientReportSchema,
+  getClientDefectAccess,
   listClientDefects,
   listClientLocations,
   reportClientDefect,
+  setClientDefectAccess,
 } from "./services/defectClient";
 import { registerDeliveryRoutes, deliverySummaryFor } from "./deliveries";
 import {
@@ -5113,6 +5116,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(await setHandoverSharing(companyId, req.params.projectId, parsed.data.shareWithClient));
     } catch (error) {
       defectFail(res, error, "Failed to save");
+    }
+  });
+
+  // Team: per-project client access to Defects (none → view → report).
+  app.get("/api/projects/:projectId/client-defect-access", requireAuth, requireTeamMember, requirePermission("projects.defects", "view"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await getClientDefectAccess(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load client access");
+    }
+  });
+
+  app.put("/api/projects/:projectId/client-defect-access", requireAuth, requireTeamMember, requirePermission("projects.defects", "edit"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = clientDefectAccessSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: fromZodError(parsed.error).toString() });
+      res.json(await setClientDefectAccess(companyId, req.params.projectId, parsed.data.access));
+    } catch (error) {
+      defectFail(res, error, "Failed to save client access");
     }
   });
 

@@ -47,6 +47,7 @@ import { useDefectPermissions, useTeamUsers, type TeamUserOption } from "./defec
 import { DefectLocationPicker } from "./DefectLocationPicker";
 import { DefectTradeSection, DefectBackchargeSection } from "./DefectTradeSection";
 import { ResponsibleField } from "./DefectResponsibleField";
+import { useClientDefectAccess } from "./DefectClientAccess";
 
 interface DefectDrawerProps {
   defect: DefectView | null;
@@ -888,7 +889,12 @@ function ClientVisibilityRow({
   const forced = isClientVisibilityForced(defect);
   // Always a boolean: an undefined `checked` makes Radix's Switch uncontrolled.
   const visible = forced || !!defect.clientVisible;
-  const hint = defect.raisedByClient
+  const jobAccess = useClientDefectAccess(defect.projectId ?? undefined);
+  const hint = jobAccess === "none"
+    ? visible
+      ? "Client access is off on this job, so they don't see it yet. Turn it on with Client in the Defects header."
+      : "Client access is off on this job. Only your team sees it."
+    : defect.raisedByClient
     ? "They reported it, so they always see it."
     : forced
       ? "They're fixing it, so they always see it."

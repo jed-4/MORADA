@@ -23,6 +23,8 @@ type ClientDefect = ClientDefectView;
 
 interface ClientDefectList {
   items: ClientDefect[];
+  /** What this job allows the client ("none" never arrives — that's a 404). */
+  access: "view" | "report";
   counts: { total: number; open: number; yoursToDo: number };
 }
 
@@ -43,11 +45,13 @@ const STAGE_CLASS: Record<ClientDefectStage, string> = {
 export default function ClientDefects() {
   const { projectId } = useParams<{ projectId: string }>();
   const { toast } = useToast();
-  const canReport = usePermission(PORTAL_KEYS.defects, "add");
+  const roleCanReport = usePermission(PORTAL_KEYS.defects, "add");
   const canMarkDone = usePermission(PORTAL_KEYS.defects, "edit");
   const [reporting, setReporting] = useState(false);
   const url = `/api/projects/${projectId}/client-defects`;
   const { data, isLoading, error } = useQuery<ClientDefectList>({ queryKey: [url], enabled: !!projectId, retry: false });
+  // Reporting needs the role AND the job switched up to "report".
+  const canReport = roleCanReport && data?.access === "report";
 
   const markDone = useMutation({
     mutationFn: (id: string) => apiRequest(`${url}/${id}/done`, "POST"),

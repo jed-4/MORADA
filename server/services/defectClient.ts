@@ -13,8 +13,10 @@
  *  - Clients hear back only on Fixed / Closed, and only for defects they
  *    reported or are fixing.
  *
- * Every route is behind clientAccessGate (portal.defects + project granted);
- * this file still scopes every query by company + project + visibility.
+ * Every route is behind clientAccessGate (portal.defects + project granted),
+ * then the job's own switch (projects.client_defect_access: none → view →
+ * report, default none); this file still scopes every query by company +
+ * project + visibility.
  */
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
@@ -26,7 +28,15 @@ import {
   formatDefectRef,
   transitionSideEffects,
 } from "@shared/defects";
-import { clientShowsAfterPhotos, toClientDefect } from "@shared/defectClientView";
+import {
+  CLIENT_DEFECT_ACCESS,
+  clientDefectAccessAllowsReport,
+  clientDefectAccessAllowsView,
+  clientShowsAfterPhotos,
+  normaliseClientDefectAccess,
+  toClientDefect,
+  type ClientDefectAccess,
+} from "@shared/defectClientView";
 import { notifyDefectUsers } from "../utils/domainNotifications";
 import { DefectError, createDefect, listLocations, logEvent, watcherIds } from "./defects";
 
@@ -41,10 +51,42 @@ const visibleToClient = () =>
 const isImage = (p: Photo) => (p.type ?? "").startsWith("image") || /\.(jpe?g|png|heic|webp|gif)$/i.test(p.name ?? p.url);
 
 async function ownedProject(companyId: string, projectId: string) {
-  const [p] = await db.select({ id: projects.id, ownerId: projects.ownerId }).from(projects)
+  const [p] = await db.select({ id: projects.id, ownerId: projects.ownerId, clientDefectAccess: projects.clientDefectAccess })
+    .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId))).limit(1);
   if (!p) throw new DefectError(404, "Project not found");
   return p;
+}
+
+/**
+ * The per-project gate (projects.client_defect_access). Starts at none: until
+ * the builder steps it up, a client gets nothing — not the list, not a photo,
+ * not Mark done, not Report an issue. 404 so a closed job looks like no job.
+ */
+async function projectForClient(companyId: string, projectId: string, need: "view" | "report") {
+  const p = await ownedProject(companyId, projectId);
+  const canView = clientDefectAccessAllowsView(p.clientDefectAccess);
+  const ok = need === "report" ? clientDefectAccessAllowsReport(p.clientDefectAccess) : canView;
+  if (!ok) {
+    if (need === "report" && canView) throw new DefectError(403, "Your builder hasn't turned on reporting for this job");
+    throw new DefectError(404, "Defects aren't shared on this job");
+  }
+  return p;
+}
+
+/** Team: read and set the per-project client access level. */
+export const clientDefectAccessSchema = z.object({ access: z.enum(CLIENT_DEFECT_ACCESS) });
+
+export async function getClientDefectAccess(companyId: string, projectId: string): Promise<{ access: ClientDefectAccess }> {
+  const p = await ownedProject(companyId, projectId);
+  return { access: normaliseClientDefectAccess(p.clientDefectAccess) };
+}
+
+export async function setClientDefectAccess(companyId: string, projectId: string, access: ClientDefectAccess) {
+  const p = await ownedProject(companyId, projectId);
+  await db.update(projects).set({ clientDefectAccess: access, updatedAt: new Date() })
+    .where(and(eq(projects.id, p.id), eq(projects.companyId, companyId)));
+  return { access };
 }
 
 async function visibleDefect(companyId: string, projectId: string, defectId: string): Promise<Defect> {
@@ -61,13 +103,13 @@ async function visibleDefect(companyId: string, projectId: string, defectId: str
  * Kitchen"), in the team's order. Read-only: clients can't add rooms.
  */
 export async function listClientLocations(companyId: string, projectId: string) {
-  await ownedProject(companyId, projectId);
+  await projectForClient(companyId, projectId, "report");
   const rows = await listLocations(companyId, projectId);
   return rows.map((l) => ({ id: l.id, path: l.path }));
 }
 
 export async function listClientDefects(companyId: string, projectId: string) {
-  await ownedProject(companyId, projectId);
+  const project = await projectForClient(companyId, projectId, "view");
   const rows = await db.select().from(defects)
     .where(and(eq(defects.projectId, projectId), eq(defects.companyId, companyId), visibleToClient()))
     .orderBy(desc(defects.number));
@@ -75,6 +117,8 @@ export async function listClientDefects(companyId: string, projectId: string) {
   const items = rows.map((d) => toClientDefect(d, now));
   return {
     items,
+    /** What the job allows: "view" or "report" (never "none" — that's a 404). */
+    access: normaliseClientDefectAccess(project.clientDefectAccess),
     counts: {
       total: items.length,
       open: items.filter((i) => i.stage !== "closed").length,
@@ -86,6 +130,8 @@ export async function listClientDefects(companyId: string, projectId: string) {
 /** Object path of a visible defect's photo, or null. After photos only once fixed. */
 export async function clientDefectPhotoPath(companyId: string, projectId: string, defectId: string, index: number) {
   if (!Number.isInteger(index) || index < 0) return null;
+  const project = await projectForClient(companyId, projectId, "view").catch(() => null);
+  if (!project) return null;
   const d = await visibleDefect(companyId, projectId, defectId).catch(() => null);
   if (!d) return null;
   const p = ((Array.isArray(d.attachments) ? d.attachments : []) as Photo[])[index];
@@ -111,7 +157,7 @@ export async function reportClientDefect(params: {
   body: z.infer<typeof clientReportSchema>;
 }) {
   const { companyId, projectId, actor, body } = params;
-  await ownedProject(companyId, projectId);
+  await projectForClient(companyId, projectId, "report");
   const firstLine = body.description.split("\n")[0].trim();
   const { defect } = await createDefect({
     companyId,
@@ -136,6 +182,7 @@ export async function reportClientDefect(params: {
 /** Client's "Mark done" on a defect they're fixing → Fixed – to check. */
 export async function clientMarkDone(params: { companyId: string; projectId: string; defectId: string; actor: Actor }) {
   const { companyId, projectId, defectId, actor } = params;
+  await projectForClient(companyId, projectId, "view");
   const d = await visibleDefect(companyId, projectId, defectId);
   if (!clientCanMarkDone(d)) {
     throw new DefectError(409, effectiveResponsible(d) === "client" ? "This one's already marked done" : "Your builder is fixing this one");
@@ -174,6 +221,10 @@ export async function notifyClientOfStage(params: {
   if (to !== "fixed" && to !== "closed") return;
   const isTheirs = d.raisedByClient || effectiveResponsible(d) === "client";
   if (!isTheirs) return;
+  // Nothing to tell them about on a job where Defects are closed to the client.
+  const [proj] = await db.select({ access: projects.clientDefectAccess }).from(projects)
+    .where(and(eq(projects.id, d.projectId), eq(projects.companyId, companyId))).limit(1);
+  if (!proj || !clientDefectAccessAllowsView(proj.access)) return;
   // A client fixing it marked it done themselves — no need to tell them it's fixed.
   if (to === "fixed" && effectiveResponsible(d) === "client") return;
   try {
