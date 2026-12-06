@@ -13,6 +13,7 @@ import { db } from "../db";
 import type { CommittedPo } from "@shared/cashflow/jobCosts";
 import * as schema from "@shared/schema";
 import {
+  BUDGET_VARIATION_STATUSES,
   allocateLabourCents,
   isPoCostedTimesheet,
   computeProjectCost,
@@ -83,7 +84,7 @@ export async function loadProjectCost(
         })
         .from(schema.variationItems)
         .innerJoin(schema.variations, eq(schema.variationItems.variationId, schema.variations.id))
-        .where(and(eq(schema.variations.projectId, projectId), eq(schema.variations.status, "approved"))),
+        .where(and(eq(schema.variations.projectId, projectId), inArray(schema.variations.status, BUDGET_VARIATION_STATUSES as string[]))),
       exec
         .select({
           id: schema.bills.id,
@@ -187,7 +188,7 @@ export async function loadVariationLinesForRow(projectId: string, companyId: str
     })
       .from(schema.variationItems)
       .innerJoin(schema.variations, eq(schema.variationItems.variationId, schema.variations.id))
-      .where(and(eq(schema.variations.projectId, projectId), eq(schema.variations.status, "approved")))
+      .where(and(eq(schema.variations.projectId, projectId), inArray(schema.variations.status, BUDGET_VARIATION_STATUSES as string[])))
       .orderBy(schema.variations.variationNumber, schema.variationItems.sortOrder),
   ]);
   const keyOf = variationRowKeyResolver(costCodes);
