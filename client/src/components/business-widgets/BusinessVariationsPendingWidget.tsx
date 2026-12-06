@@ -3,13 +3,21 @@ import { usePermission } from "@/hooks/use-permission";
 import { useLocation } from "wouter";
 import type { WidgetProps } from "@/types/widgets";
 import { WidgetSkeleton, WidgetEmpty, WidgetError } from "@/components/ui/widget-states";
+import { useGstBasis, pickBasis } from "./gstBasis";
 
 interface VariationRow {
   id: string;
   ref: string;
   title: string;
+  projectId?: string;
   projectName: string;
+  /** Dollars inc GST (older servers send only this). */
   amount: number;
+  amountEx?: number;
+  amountInc?: number;
+  /** False when it has never been sent to the client. */
+  sent?: boolean;
+  /** Days since it was last sent (or created, if never sent). */
   daysWaiting: number;
   submittedBy: string;
 }
@@ -17,6 +25,8 @@ interface VariationRow {
 interface VariationsResponse {
   variations: VariationRow[];
   totalValue: number;
+  totalValueEx?: number;
+  totalValueInc?: number;
   count: number;
 }
 
@@ -38,6 +48,7 @@ export default function BusinessVariationsPendingWidget({}: WidgetProps) {
   // Same gate as the endpoint: without it the request only 403s behind the
   // card's lock overlay.
   const canViewFinancial = usePermission("dashboard.financial", "view");
+  const { basis } = useGstBasis();
   const { data, isLoading, isError, refetch } = useQuery<VariationsResponse>({
     enabled: canViewFinancial,
     queryKey: ["/api/business/variations-pending"],
@@ -48,7 +59,7 @@ export default function BusinessVariationsPendingWidget({}: WidgetProps) {
 
   const variations = data?.variations ?? [];
   const count = data?.count ?? 0;
-  const totalValue = data?.totalValue ?? 0;
+  const totalValue = pickBasis(basis, data?.totalValueEx, data?.totalValueInc, data?.totalValue) ?? 0;
 
   if (variations.length === 0) {
     return <WidgetEmpty message="No variations pending approval" />;
@@ -75,10 +86,13 @@ export default function BusinessVariationsPendingWidget({}: WidgetProps) {
       <div className="flex-1 overflow-auto">
         {visible.map((v, idx) => {
           const daysInfo = daysClasses(v.daysWaiting);
+          const href = v.projectId ? `/projects/${v.projectId}/variations/${v.id}` : `/variations/${v.id}`;
           return (
-            <div
+            <button
+              type="button"
               key={v.id}
-              className={`flex items-start gap-3 px-5 py-3 ${idx < visible.length - 1 ? "border-b border-bp-border" : ""}`}
+              onClick={() => navigate(href)}
+              className={`w-full text-left flex items-start gap-3 px-5 py-3 hover:bg-bp-subtle ${idx < visible.length - 1 ? "border-b border-bp-border" : ""}`}
               data-testid={`variation-row-${v.id}`}
             >
               <span className="text-[10px] font-semibold text-bp-amber w-16 shrink-0 mt-0.5">
@@ -95,13 +109,17 @@ export default function BusinessVariationsPendingWidget({}: WidgetProps) {
               </div>
               <div className="flex flex-col items-end shrink-0">
                 <span className="text-[12px] font-semibold text-bp-card-foreground">
-                  {formatCurrency(v.amount)}
+                  {formatCurrency(pickBasis(basis, v.amountEx, v.amountInc, v.amount) ?? 0)}
                 </span>
-                <span className={`text-[10px] ${daysInfo.className}`}>
-                  {v.daysWaiting} days{daysInfo.suffix}
-                </span>
+                {v.sent === false ? (
+                  <span className="text-[10px] text-bp-muted">Not sent yet</span>
+                ) : (
+                  <span className={`text-[10px] ${daysInfo.className}`}>
+                    {v.daysWaiting} days{daysInfo.suffix}
+                  </span>
+                )}
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

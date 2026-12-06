@@ -9,6 +9,7 @@ import * as Sentry from "@sentry/node";
 import { sentryEnabled } from "./instrument";
 import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
 import { summariseEstimates } from "./lib/estimateSummaries";
+import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
 import {
@@ -19,6 +20,7 @@ import {
   reopenIfFinalised,
 } from "./services/allowanceUsage";
 import { describeAllowanceUse, isFinalisedAllowance } from "@shared/allowanceUsage";
+import { isBlankZeroLine, resolveSalesLineTaxType } from "@shared/xeroSalesTax";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
 import { requestRecordId, isIdClash } from "./requestIds";
 import { diaryMoment, safeTimezone } from "./diaryTime";
@@ -34,14 +36,16 @@ import {
   exGstShareCents,
   monthKey as moneyMonthKey,
   ZERO_PAIR as ZERO_MONEY,
+  compareWorstMarginFirst,
   type MoneyPair,
 } from "@shared/businessMoney";
-import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod } from "@shared/businessPeriod";
+import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, previousKpiPeriodRange } from "@shared/businessPeriod";
 import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { timesheetLabourCents } from "@shared/projectCost";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
 import { subPoLineParts } from "@shared/subPoLines";
+import { CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
 import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
@@ -4004,6 +4008,113 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Tasks API Routes (with optional date range filtering for calendar performance)
+  // The tasks a user may see: private tasks only for assignees/admins, and
+  // project tasks only on projects they can open (or are assigned to).
+  // Shared by GET /api/tasks and the dashboard's task summary.
+  async function visibleTasksFor<T>(user: any, input: T[]): Promise<T[]> {
+    if (!user?.id) return input;
+    const userId = String(user.id);
+    let tasks = input.filter((task: any) => canSeeTask(user, task));
+    if (isTaskAdmin(user)) return tasks;
+    const [userAccess, ownedProjects] = await Promise.all([
+      storage.getUserProjectAccess(userId),
+      storage.getProjects(userId),
+    ]);
+    const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
+    const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
+    return tasks.filter((task: any) => {
+      // Legacy format: filter by projectId field
+      if (task.projectId) {
+        return accessibleProjectIds.has(task.projectId) ||
+          ownedProjectIds.has(task.projectId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // New polymorphic format: filter by taskContextId when type is "project"
+      if (task.taskContextType === "project" && task.taskContextId) {
+        return accessibleProjectIds.has(task.taskContextId) ||
+          ownedProjectIds.has(task.taskContextId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // Business tasks or tasks with no project context — allow through
+      return true;
+    });
+  }
+
+  /**
+   * Dashboard task roll-up for one user, worked out on the server so the
+   * browser no longer downloads every task in the company. Unarchived tasks
+   * the user can see; "done"/"complete" count as finished.
+   *
+   * `asAt` also counts how many were overdue at that moment: created by
+   * then, due before then, and not completed by then. A task marked done
+   * with no completedAt can't be placed in time, so it's left out of that
+   * count rather than guessed.
+   */
+  async function openTaskSummaryFor(user: any, asAt?: Date) {
+    const companyId = user?.companyId as string;
+    const n = schema.notes;
+    const rows = await db
+      .select({
+        id: n.id,
+        title: n.title,
+        status: n.status,
+        priority: n.priority,
+        dueDate: n.dueDate,
+        projectId: n.projectId,
+        taskContextType: n.taskContextType,
+        taskContextId: n.taskContextId,
+        isPrivate: n.isPrivate,
+        assigneeId: n.assigneeId,
+        assigneeIds: n.assigneeIds,
+        ownerId: n.ownerId,
+        createdAt: n.createdAt,
+        completedAt: n.completedAt,
+      })
+      .from(n)
+      .where(and(eq(n.type, "task"), eq(n.companyId, companyId), isNull(n.archivedAt)));
+    const tasks = await visibleTasksFor(user, rows);
+    const now = Date.now();
+    const weekAhead = now + 7 * 24 * 60 * 60 * 1000;
+    const isDone = (s: string | null) => s === "done" || s === "complete";
+    const projectOf = (t: (typeof rows)[number]) =>
+      t.projectId || (t.taskContextType === "project" ? t.taskContextId : null);
+    const byProject = new Map<string, { total: number; done: number; overdue: number }>();
+    const overdue: typeof rows = [];
+    const dueSoonHigh: typeof rows = [];
+    for (const t of tasks) {
+      const pid = projectOf(t);
+      const due = t.dueDate ? new Date(t.dueDate).getTime() : null;
+      const late = !isDone(t.status) && due !== null && due < now;
+      if (pid) {
+        const c = byProject.get(pid) ?? { total: 0, done: 0, overdue: 0 };
+        c.total++;
+        if (isDone(t.status)) c.done++;
+        if (late) c.overdue++;
+        byProject.set(pid, c);
+      }
+      if (late) overdue.push(t);
+      else if (!isDone(t.status) && due !== null && due <= weekAhead && (t.priority === "high" || t.priority === "urgent")) dueSoonHigh.push(t);
+    }
+    const byDue = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+      new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime();
+    overdue.sort(byDue);
+    dueSoonHigh.sort(byDue);
+
+    let overdueAsAt: number | null = null;
+    if (asAt) {
+      const at = asAt.getTime();
+      overdueAsAt = tasks.filter((t) => {
+        if (!t.dueDate || new Date(t.dueDate).getTime() >= at) return false;
+        if (t.createdAt && new Date(t.createdAt).getTime() > at) return false;
+        if (t.completedAt) return new Date(t.completedAt).getTime() > at;
+        return !isDone(t.status);
+      }).length;
+    }
+    return { byProject, overdue, dueSoonHigh, projectOf, overdueAsAt };
+  }
+
   app.get("/api/tasks", async (req, res) => {
     try {
       const user = req.user as any;
@@ -4024,40 +4135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         user?.companyId as string | undefined
       );
       
-      // Filter private tasks: only show if user is assigned or is admin
-      if (user?.id) {
-        const userId = String(user.id);
-        const isAdmin = isTaskAdmin(user);
-        tasks = tasks.filter((task: any) => canSeeTask(user, task));
-
-        if (!isAdmin) {
-          const [userAccess, ownedProjects] = await Promise.all([
-            storage.getUserProjectAccess(userId),
-            storage.getProjects(userId),
-          ]);
-          const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-          const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
-          tasks = tasks.filter((task: any) => {
-            // Legacy format: filter by projectId field
-            if (task.projectId) {
-              return accessibleProjectIds.has(task.projectId) ||
-                ownedProjectIds.has(task.projectId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // New polymorphic format: filter by taskContextId when type is "project"
-            if (task.taskContextType === "project" && task.taskContextId) {
-              return accessibleProjectIds.has(task.taskContextId) ||
-                ownedProjectIds.has(task.taskContextId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // Business tasks or tasks with no project context — allow through
-            return true;
-          });
-        }
-      }
-      
+      tasks = await visibleTasksFor(user, tasks);
       res.json(tasks);
     } catch (error) {
       console.error("[GET /api/tasks] Error:", error);
@@ -13329,8 +13407,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, labourHoursCostCategoryIds, ...planInfo, referralCode });
     } catch (error) {
+      // Almost always the database (e.g. getCompany timing out). The user IS
+      // signed in, so answer 503 and let the client retry — never a 401.
       console.error("Error fetching user:", error);
-      res.status(500).json({ message: "Failed to fetch user" });
+      respondAuthStoreUnavailable(res);
     }
   });
 
@@ -16434,6 +16514,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return { value: pair.exGstCents / 100, valueEx: pair.exGstCents / 100, valueInc: pair.incGstCents / 100 };
   }
 
+  // The whole previous month / quarter / financial year, for the widget's
+  // "Last month" column (shared/businessPeriod.ts).
+  async function resolvePreviousKpiPeriodRange(
+    companyId: string,
+    period: KPIPeriod,
+  ): Promise<{ start: Date; end: Date }> {
+    return previousKpiPeriodRange(period, new Date(), await loadFyStartMonth(companyId));
+  }
+
+  // Adds the previous period's figure to a money KPI, in both GST bases.
+  function withPreviousMoney<T extends object>(payload: T, prev: MoneyPair) {
+    return {
+      ...payload,
+      previousValue: prev.exGstCents / 100,
+      previousValueEx: prev.exGstCents / 100,
+      previousValueInc: prev.incGstCents / 100,
+    };
+  }
+
   function parseKpiPeriod(value: unknown): KPIPeriod {
     return value === "year" || value === "quarter" ? value : "month";
   }
@@ -16446,102 +16545,165 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return new Set(rows.map((r) => r.id));
   }
 
-  // ---- Snapshot counts -------------------------------------------------
+  // ---- Jobs by stage ---------------------------------------------------
 
-  app.get("/api/kpis/in-construction", requireAuth, async (req, res) => {
+  type JobStage = "lead" | "pre_construction" | "construction";
+
+  /**
+   * Unarchived jobs in these stages: how many, and what they're worth (inc
+   * and ex GST cents). A job's worth (Jed, 12-07):
+   *   1. Marked as Contract: the REVISED contract sum — frozen contract sum
+   *      + approved variations ("approved" and "released"), the same figure
+   *      as computeContractMetrics' revisedContractPrice
+   *   2. else the linked estimate's total: projects.contractPrice, the cached
+   *      estimate total (inc GST) kept in step with the estimate until the
+   *      job is contracted. The sent proposal carries the same figure, and
+   *      this one needs no extra query.
+   *   3. else (no estimate linked yet) the newest SENT proposal, at the price
+   *      frozen when it was sent
+   *   4. else the client's budget
+   * Single-figure sources are stored inc GST; ex is backed out at 10%.
+   * Leads, Pre-con, In Construction and Pipeline all use this, so Pipeline
+   * (Both) = Leads $ + Pre-con $.
+   */
+  async function jobsByStage(companyId: string, stages: JobStage[]) {
+    const { variations: variationsTbl, proposals: proposalsTbl } = await import("@shared/schema");
+    const rows = await db
+      .select({
+        id: projectsTable.id,
+        contractedAt: projectsTable.contractedAt,
+        contractedTotalExGstCents: projectsTable.contractedTotalExGstCents,
+        contractedTotalIncGstCents: projectsTable.contractedTotalIncGstCents,
+        contractPrice: projectsTable.contractPrice,
+        clientBudget: projectsTable.clientBudget,
+      })
+      .from(projectsTable)
+      .where(
+        and(
+          eq(projectsTable.companyId, companyId),
+          inArray(projectsTable.currentSystemPhase, stages),
+          eq(projectsTable.isArchived, false),
+        ),
+      );
+    if (rows.length === 0) return { count: 0, exGstCents: 0, incGstCents: 0 };
+
+    const frozenOf = new Map(rows.map((p) => [p.id, frozenContractTotalFrom(p)]));
+    const contracted = rows.filter((p) => frozenOf.get(p.id)).map((p) => p.id);
+    // Only jobs with neither a contract nor a linked estimate need proposals.
+    const needProposal = rows
+      .filter((p) => !frozenOf.get(p.id) && !((Number(p.contractPrice) || 0) > 0))
+      .map((p) => p.id);
+
+    const [vars, sent] = await Promise.all([
+      contracted.length === 0
+        ? Promise.resolve([])
+        : // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
+          db
+            .select({ status: variationsTbl.status, subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+            .from(variationsTbl)
+            .where(inArray(variationsTbl.projectId, contracted)),
+      needProposal.length === 0
+        ? Promise.resolve([])
+        : db
+            .select({
+              projectId: proposalsTbl.projectId,
+              subtotal: proposalsTbl.subtotal,
+              totalAmount: proposalsTbl.totalAmount,
+              snapshot: proposalsTbl.contentSnapshot,
+            })
+            .from(proposalsTbl)
+            .where(and(inArray(proposalsTbl.projectId, needProposal), isNotNull(proposalsTbl.sentDate)))
+            .orderBy(desc(proposalsTbl.sentDate)),
+    ]);
+
+    // Newest sent proposal per job (rows come newest first), at the price
+    // frozen in its send snapshot.
+    const latestSent = new Map<string, { ex: number; inc: number }>();
+    for (const p of sent) {
+      if (latestSent.has(p.projectId)) continue;
+      const frozen = (p.snapshot as { proposal?: { subtotal?: unknown; totalAmount?: unknown } } | null)?.proposal;
+      const inc = Number(frozen?.totalAmount ?? p.totalAmount) || 0;
+      const ex = Number(frozen?.subtotal ?? p.subtotal) || exGstFromInc(inc);
+      latestSent.set(p.projectId, { ex, inc });
+    }
+
+    let incCents = 0;
+    let exCents = 0;
+    for (const p of rows) {
+      const frozen = frozenOf.get(p.id);
+      if (frozen) {
+        incCents += frozen.incGstCents;
+        exCents += frozen.exGstCents;
+        continue;
+      }
+      const estimateInc = Number(p.contractPrice) || 0;
+      if (estimateInc > 0) {
+        incCents += estimateInc;
+        exCents += exGstFromInc(estimateInc);
+        continue;
+      }
+      const quoted = latestSent.get(p.id);
+      if (quoted) {
+        incCents += quoted.inc;
+        exCents += quoted.ex;
+        continue;
+      }
+      const budget = Number(p.clientBudget) || 0;
+      incCents += budget;
+      exCents += exGstFromInc(budget);
+    }
+    // Revised contract = frozen sum + approved variations (contracted jobs only).
+    for (const v of vars) {
+      if (!isApprovedVariationStatus(v.status)) continue;
+      exCents += Number(v.subtotal) || 0;
+      incCents += Number(v.totalAmount) || 0;
+    }
+    return { count: rows.length, exGstCents: exCents, incGstCents: incCents };
+  }
+
+  // How many jobs are at a stage. The dollar total rides along only for
+  // people who can see financial figures (Edit KPIs → "Count + $").
+  app.get("/api/kpis/jobs/:stage", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
+      const stage = req.params.stage;
+      if (stage !== "lead" && stage !== "pre_construction" && stage !== "construction") {
+        return res.status(404).json({ error: "Unknown stage" });
+      }
+      const [jobs, canMoney] = await Promise.all([
+        jobsByStage(companyId, [stage]),
+        storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false),
+      ]);
+      res.json(
+        canMoney
+          ? { value: jobs.count, totalEx: jobs.exGstCents / 100, totalInc: jobs.incGstCents / 100 }
+          : { value: jobs.count },
+      );
     } catch (err) {
-      console.error("[/api/kpis/in-construction] error:", err);
+      console.error("[/api/kpis/jobs] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/pre-construction", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "pre_construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/pre-construction] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/in-construction and /pre-construction became /api/kpis/jobs/:stage
+  // (12-07). /variations-pending, /overdue-tasks and /avg-margin were retired
+  // with their KPIs (see kpiDefinitions.ts).
 
-  app.get("/api/kpis/variations-pending", requireAuth, async (req, res) => {
+  // /:stages = lead | pre_construction | both (default both). The widget's
+  // Edit KPIs switch picks it; it's in the path so ?period= appends cleanly.
+  app.get("/api/kpis/pipeline-value/:stages?", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const { variations: variationsTbl } = await import("@shared/schema");
-      const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ id: variationsTbl.id })
-        .from(variationsTbl)
-        .where(
-          and(
-            inArray(variationsTbl.status, [...PENDING_VARIATION_STATUSES]),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/variations-pending] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  app.get("/api/kpis/pipeline-value", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select()
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "lead"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      // Pipeline projects are pre-contract: prefer the client's stated budget,
-      // then any agreed contract figure, then the legacy internal budget.
-      const totalCents = rows.reduce((sum: number, p: any) => {
-        const v =
-          (Number(p.clientBudget) || 0) ||
-          (Number(p.contractCost) || 0) ||
-          (Number(p.contractPrice) || 0) ||
-          (Number(p.budget) || 0);
-        return sum + v;
-      }, 0);
-      res.json({ value: totalCents / 100 });
+      const stages = req.params.stages;
+      const jobs = await jobsByStage(
+        companyId,
+        stages === "lead" ? ["lead"] : stages === "pre_construction" ? ["pre_construction"] : ["lead", "pre_construction"],
+      );
+      res.json(kpiMoney(jobs));
     } catch (err) {
       console.error("[/api/kpis/pipeline-value] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16599,8 +16761,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       // Revenue = invoices issued in the period (shared/businessMoney.ts).
       // Was: money RECEIVED, but dated by invoice date — neither basis.
-      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end });
-      res.json(kpiMoney(sumMoneyRows(rows.invoiced)));
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      // hasSource: has this company ever issued an invoice? A $0 with no
+      // invoices at all is "no data yet", not a real zero.
+      const hasAnyIssuedInvoice = async () => {
+        const projectIds = Array.from(await loadCompanyProjectIdSet(companyId));
+        if (projectIds.length === 0) return false;
+        const found = await db
+          .select({ id: clientInvoices.id })
+          .from(clientInvoices)
+          .where(
+            and(
+              inArray(clientInvoices.projectId, projectIds),
+              inArray(clientInvoices.status, Array.from(ISSUED_INVOICE_STATUS_SET)),
+            ),
+          )
+          .limit(1);
+        return found.length > 0;
+      };
+      const [rows, prevRows, hasSource] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: start, to: end }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }),
+        hasAnyIssuedInvoice(),
+      ]);
+      res.json({ ...withPreviousMoney(kpiMoney(sumMoneyRows(rows.invoiced)), sumMoneyRows(prevRows.invoiced)), hasSource });
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -16617,177 +16801,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       const { variations: variationsTbl } = await import("@shared/schema");
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
-        .from(variationsTbl)
-        .where(
-          and(
-            eq(variationsTbl.status, "approved"),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-            gte(variationsTbl.approvedDate, start),
-            lte(variationsTbl.approvedDate, end),
-          ),
-        );
+      if (companyProjectIds.size === 0) return res.json({ value: 0, previousValue: 0, previousValueEx: 0, previousValueInc: 0 });
       // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
-      res.json(kpiMoney({
-        exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
-        incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
-      }));
+      const approvedIn = async (from: Date, to: Date): Promise<MoneyPair> => {
+        const rows = await db
+          .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+          .from(variationsTbl)
+          .where(
+            and(
+              eq(variationsTbl.status, "approved"),
+              inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
+              gte(variationsTbl.approvedDate, from),
+              lte(variationsTbl.approvedDate, to),
+            ),
+          );
+        return {
+          exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
+          incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+        };
+      };
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [cur, prev] = await Promise.all([
+        approvedIn(start, end),
+        approvedIn(prevRange.start, prevRange.end),
+      ]);
+      res.json(withPreviousMoney(kpiMoney(cur), prev));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/overdue-tasks", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const taskRows = await storage
-        .getTasks(undefined, undefined, undefined, undefined, undefined, companyId)
-        .catch(() => [] as any[]);
-      const count = taskRows.filter((t: any) => {
-        if (t.status === "done" || t.status === "complete") return false;
-        if (!t.dueDate) return false;
-        const due = new Date(t.dueDate).getTime();
-        // "Became overdue within the period": due date is in the window and
-        // already past. We use end (≈ now) as the reference.
-        return due >= start.getTime() && due <= end.getTime();
-      }).length;
-      res.json({ value: count });
-    } catch (err) {
-      console.error("[/api/kpis/overdue-tasks] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
   // ---- Composite endpoints -------------------------------------------
 
-  app.get("/api/kpis/budget-variance", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { budgets: budgetsTbl } = await import("@shared/schema");
-
-      const projectRows = await db
-        .select()
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeProjectIds = new Set(
-        projectRows.filter((p: any) => p.status === "active").map((p: any) => p.id),
-      );
-      if (activeProjectIds.size === 0) return res.json({ value: null, trend: [] });
-
-      const activeIdsArr = Array.from(activeProjectIds);
-      // Cost = bills + labour, ex GST, every bill status — the same rows the
-      // Budget page and the company dashboard count (shared/projectCost.ts via
-      // loadCompanyMoneyRows). Was: paidAmount of status=paid bills only, inc
-      // GST, no labour — compared against an ex-GST cost budget.
-      // Loaded back to the start of the 6-month trend as well as the period.
-      const trendFrom = new Date(end.getFullYear(), end.getMonth() - 5, 1);
-      const costFrom = start.getTime() < trendFrom.getTime() ? start : trendFrom;
-      const [moneyRows, budgetRows] = await Promise.all([
-        loadCompanyMoneyRows(companyId, { from: costFrom, to: end }, { projectIds: activeIdsArr }),
-        db
-          .select({ revisedAmount: budgetsTbl.revisedAmount })
-          .from(budgetsTbl)
-          .where(inArray(budgetsTbl.projectId, activeIdsArr)),
-      ]);
-
-      const totalRevisedCents = budgetRows.reduce(
-        (s: number, b: any) => s + (Number(b.revisedAmount) || 0),
-        0,
-      );
-
-      // Pro-rate the annual budget down to the period length so the variance
-      // is comparable to the actual spend over the same window.
-      const periodMs = Math.max(1, end.getTime() - start.getTime());
-      const yearMs = 365 * 24 * 60 * 60 * 1000;
-      const proRataFactor = Math.min(1, periodMs / yearMs);
-      const proRatedBudgetDollars = (totalRevisedCents * proRataFactor) / 100;
-
-      const costRows = [...moneyRows.bills, ...moneyRows.labour];
-      const costCentsBetween = (from: Date, to: Date, endInclusive: boolean) =>
-        costRows
-          .filter((r) => {
-            const t = r.date.getTime();
-            return t >= from.getTime() && (endInclusive ? t <= to.getTime() : t < to.getTime());
-          })
-          .reduce((s, r) => s + r.exGstCents, 0);
-      const periodActualDollars = costCentsBetween(start, end, true) / 100;
-
-      const variancePercent =
-        proRatedBudgetDollars > 0
-          ? ((proRatedBudgetDollars - periodActualDollars) / proRatedBudgetDollars) * 100
-          : null;
-
-      // Trend: last 6 months of (budget - actual) / budget * 100, where the
-      // budget for each month is the company-wide revised budget pro-rated to
-      // 1/12. Returns at most as many months as we have any bill data for.
-      const monthlyBudgetDollars = totalRevisedCents / 12 / 100;
-      const trend: { month: string; variance: number }[] = [];
-      const now = end;
-      let monthsWithBills = 0;
-      for (let i = 5; i >= 0; i--) {
-        const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-        const monthCostCents = costCentsBetween(mStart, mEnd, false);
-        if (monthCostCents !== 0) monthsWithBills += 1;
-        const monthActual = monthCostCents / 100;
-        const monthVariance =
-          monthlyBudgetDollars > 0
-            ? ((monthlyBudgetDollars - monthActual) / monthlyBudgetDollars) * 100
-            : 0;
-        trend.push({
-          month: mStart.toLocaleDateString("en", { month: "short" }),
-          variance: monthVariance,
-        });
-      }
-
-      if (monthsWithBills < 2) {
-        return res.json({ value: null, trend: [] });
-      }
-
-      res.json({ value: variancePercent, trend });
-    } catch (err) {
-      console.error("[/api/kpis/budget-variance] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  app.get("/api/kpis/avg-margin", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const projectRows = await db
-        .select({ id: projectsTable.id, status: projectsTable.status })
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeIds = projectRows.filter((p) => p.status === "active").map((p) => p.id);
-      if (activeIds.length === 0) return res.json({ value: null });
-
-      // Margin = (revenue − cost) / revenue, ex GST, across active projects
-      // (shared/businessMoney.ts). Was: money RECEIVED vs PAID bills only, inc
-      // GST, no labour, and only projects that happened to have both in the period.
-      const rows = await loadCompanyMoneyRows(companyId, { from: start, to: end }, { projectIds: activeIds });
-      const revenue = sumMoneyRows(rows.invoiced).exGstCents;
-      const cost = sumMoneyRows(rows.bills).exGstCents + sumMoneyRows(rows.labour).exGstCents;
-      res.json({ value: marginPercent(revenue, cost) });
-    } catch (err) {
-      console.error("[/api/kpis/avg-margin] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/budget-variance retired 12-04 (see kpiDefinitions.ts): paid
+  // bills only, no labour, whole-job budgets spread over 365 days.
 
   // ---------------------------------------------------------------------------
   // Xero-backed KPI endpoints (revenue, outstanding A/R, cash position)
@@ -16842,17 +16890,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const connection = await storage.getXeroConnectionByCompanyId(companyId);
       if (!connection) return res.status(503).json({ error: "xero_unavailable" });
 
-      const cacheKey = `${connection.id}:revenue:${period}`;
+      // "revenue-prev": payloads now carry previousValue; older cached ones don't.
+      const cacheKey = `${connection.id}:revenue-prev:${period}`;
       const cached = xeroKpiCacheGet(cacheKey);
       if (cached !== null) return res.json(cached);
 
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const fromDate = localYmd(start);
-      const toDate = localYmd(end);
-      const total = await xeroService.getRevenueTotal(connection.id, fromDate, toDate);
+      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const [total, prevTotal] = await Promise.all([
+        xeroService.getRevenueTotal(connection.id, localYmd(start), localYmd(end)),
+        xeroService.getRevenueTotal(connection.id, localYmd(prevRange.start), localYmd(prevRange.end)),
+      ]);
       // Xero's P&L income is ex GST; the inc figure is grossed up at 10%.
       const exCents = Math.round(total * 100);
-      const payload = kpiMoney({ exGstCents: exCents, incGstCents: incGstFromEx(exCents) });
+      const prevExCents = Math.round(prevTotal * 100);
+      const payload = withPreviousMoney(
+        kpiMoney({ exGstCents: exCents, incGstCents: incGstFromEx(exCents) }),
+        { exGstCents: prevExCents, incGstCents: incGstFromEx(prevExCents) },
+      );
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.revenue);
       res.json(payload);
     } catch (err: any) {
@@ -16954,7 +17009,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const start = new Date(d.getFullYear(), d.getMonth(), 1);
         const end = new Date(d.getFullYear(), d.getMonth() + 1, 1);
         buckets.push({
-          label: start.toLocaleDateString("en", { month: "short" }),
+          // 12M is 13 buckets, so the same month appears twice ("Dec … Dec");
+          // add the year there so the axis and tooltip can tell them apart.
+          label: start.toLocaleDateString("en", range === "12m" ? { month: "short", year: "2-digit" } : { month: "short" }),
           key: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`,
           start,
           end,
@@ -17204,10 +17261,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
       const { projects: projectsTbl } = await import("@shared/schema");
+      // Archived jobs are history: leave them off. Every other job with money
+      // on it is listed, whatever its phase.
       const projectRows = await db
         .select({ id: projectsTbl.id, name: projectsTbl.name })
         .from(projectsTbl)
-        .where(eq(projectsTbl.companyId, companyId));
+        .where(
+          and(
+            eq(projectsTbl.companyId, companyId),
+            sql`coalesce(${projectsTbl.currentSystemPhase}, '') <> 'archive'`,
+          ),
+        );
       const projectsMap = new Map(projectRows.map((p) => [p.id, p.name as string]));
 
       // All time, per job (shared/businessMoney.ts). Cost is the Budget page's
@@ -17219,13 +17283,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const labourBy = sumMoneyByProject(money.labour);
       const dollars = (c: number) => c / 100;
 
-      const items = Array.from(revenueBy.entries())
-        .filter(([, rev]) => rev.exGstCents > 0)
-        .map(([projectId, rev]) => {
+      // A job is listed once it has invoices OR costs: a job with bills and
+      // nothing invoiced yet is the one most worth seeing, not one to hide.
+      const items = projectRows
+        .map((p) => p.id)
+        .filter((projectId) => revenueBy.has(projectId) || billsBy.has(projectId) || labourBy.has(projectId))
+        .map((projectId) => {
+          const rev = revenueBy.get(projectId) ?? ZERO_MONEY;
           const bill = billsBy.get(projectId) ?? ZERO_MONEY;
           const labour = labourBy.get(projectId) ?? ZERO_MONEY;
           const cost = addMoneyPair(bill, labour);
-          const margin = marginPercent(rev.exGstCents, cost.exGstCents) ?? 0;
+          // null = nothing invoiced yet, so no margin to speak of.
+          const margin = rev.exGstCents > 0 ? marginPercent(rev.exGstCents, cost.exGstCents) : null;
           return {
             id: projectId,
             name: projectsMap.get(projectId) || "Unknown",
@@ -17236,12 +17305,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
             costsEx: dollars(cost.exGstCents),
             costsInc: dollars(cost.incGstCents),
             labourCost: dollars(labour.exGstCents),
-            /** Always ex GST. */
-            margin: Math.round(margin * 10) / 10,
+            /** Always ex GST. Null when nothing has been invoiced. */
+            margin: margin === null ? null : Math.round(margin * 10) / 10,
           };
         })
-        .sort((a, b) => b.margin - a.margin)
-        .slice(0, 8);
+        .filter((p) => p.revenue !== 0 || p.costs !== 0)
+        .sort(compareWorstMarginFirst);
 
       res.json({ projects: items });
     } catch (err) {
@@ -17293,6 +17362,68 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // What needs attention, for the Active Projects and Alerts widgets: task
+  // counts per job, overdue + high-priority-due-soon tasks, and bills waiting
+  // on the office. Replaces those widgets downloading every task and bill.
+  app.get("/api/business/attention", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const LIST_CAP = 10;
+
+      const projectRows = await db
+        .select({ id: schema.projects.id, name: schema.projects.name })
+        .from(schema.projects)
+        .where(eq(schema.projects.companyId, companyId));
+      const projectName = new Map(projectRows.map((p) => [p.id, p.name]));
+      const projectIds = projectRows.map((p) => p.id);
+
+      const [summary, canSeeBills] = await Promise.all([
+        openTaskSummaryFor(user),
+        userHasPermission(user, "financial.bills", "view"),
+      ]);
+
+      let billsAwaiting: number | null = null;
+      if (canSeeBills) {
+        const b = schema.bills;
+        const owned = projectIds.length > 0
+          ? or(inArray(b.projectId, projectIds), and(isNull(b.projectId), eq(b.companyId, companyId)))
+          : and(isNull(b.projectId), eq(b.companyId, companyId));
+        const [row] = await db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(b)
+          .where(and(inArray(b.status, ["needs_review", "awaiting_approval"]), owned));
+        billsAwaiting = row?.n ?? 0;
+      }
+
+      const toRow = (t: any) => {
+        const pid = summary.projectOf(t);
+        return {
+          id: t.id,
+          title: t.title,
+          dueDate: t.dueDate,
+          priority: t.priority,
+          projectId: pid,
+          projectName: pid ? projectName.get(pid) ?? null : null,
+        };
+      };
+
+      res.json({
+        projects: Array.from(summary.byProject, ([projectId, c]) => ({ projectId, ...c }))
+          .filter((p) => projectName.has(p.projectId)),
+        overdue: summary.overdue.slice(0, LIST_CAP).map(toRow),
+        overdueCount: summary.overdue.length,
+        dueSoon: summary.dueSoonHigh.slice(0, LIST_CAP).map(toRow),
+        dueSoonCount: summary.dueSoonHigh.length,
+        billsAwaiting,
+      });
+    } catch (err) {
+      console.error("[/api/business/attention] error:", err);
+      res.status(500).json({ error: "Failed to load" });
+    }
+  });
+
   app.get("/api/business/activity", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -17302,14 +17433,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const limit = Math.min(parseInt(String(req.query.limit || "10")) || 10, 50);
 
       const { projects: projectsTbl, activities: activitiesTbl, users: usersTbl } = await import("@shared/schema");
-      const [projectRows, activityRows, userRows] = await Promise.all([
-        db.select({ id: projectsTbl.id, name: projectsTbl.name }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(activitiesTbl),
-        db.select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email }).from(usersTbl),
+      const projectRows = await db
+        .select({ id: projectsTbl.id, name: projectsTbl.name })
+        .from(projectsTbl)
+        .where(eq(projectsTbl.companyId, companyId));
+      const projectIdList = projectRows.map((p) => p.id);
+      // Filtered, sorted and limited in SQL. It used to read EVERY tenant's
+      // activities and users and filter in JS, so it slowed as Morada grew.
+      const [activityRows, userRows] = await Promise.all([
+        db
+          .select()
+          .from(activitiesTbl)
+          .where(
+            projectIdList.length > 0
+              ? or(eq(activitiesTbl.companyId, companyId), inArray(activitiesTbl.projectId, projectIdList))
+              : eq(activitiesTbl.companyId, companyId),
+          )
+          .orderBy(desc(activitiesTbl.createdAt))
+          .limit(limit),
+        db
+          .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
+          .from(usersTbl)
+          .where(eq(usersTbl.companyId, companyId)),
       ]);
 
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      // Where a row opens. Only entities with a stable detail page; anything
+      // else opens its job, or nothing.
+      const hrefFor = (a: any): string | null => {
+        const id = a.entityId;
+        if (id) {
+          switch (a.activityType) {
+            case "variation": return a.projectId ? `/projects/${a.projectId}/variations/${id}` : `/variations/${id}`;
+            case "bill": return `/bills/${id}`;
+            case "proposal": return `/proposals/${id}`;
+            case "rfi": return `/rfis/${id}`;
+            case "estimate": return `/estimates/${id}`;
+            case "invoice": return `/client-invoices/${id}`;
+            case "purchase_order": return `/purchase-orders/${id}`;
+            case "selection": return `/selections/${id}`;
+          }
+        }
+        return a.projectId ? `/projects/${a.projectId}` : null;
+      };
 
       const initials = (name: string): string => {
         const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -17319,18 +17486,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const filtered = activityRows
-        .filter((a: any) =>
-          a.companyId === companyId ||
-          (a.projectId && projectsMap.has(a.projectId)),
-        )
-        .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-        .slice(0, limit)
         .map((a: any) => {
           const u = a.userId ? usersMap.get(a.userId) : null;
-          const actorName = a.userName
-            || (u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() || (u as any).email : null)
-            || "System";
+          const fullName = u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() : "";
+          // The person's current name first: older rows stored an email in
+          // userName, which then showed in place of a name.
+          const storedName = a.userName && !String(a.userName).includes("@") ? a.userName : null;
+          const actorName = fullName || storedName || a.userName || (u as any)?.email || "System";
           return {
+            href: hrefFor(a),
             id: a.id,
             type: a.activityType,
             description: a.description,
@@ -17508,7 +17672,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl } = await import("@shared/schema");
+      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl, variationSends: variationSendsTbl } = await import("@shared/schema");
       // Scoped to this company's projects and users in SQL — previously both
       // tables were read in full and filtered in JS, so the query grew with
       // every other tenant's data.
@@ -17517,9 +17681,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(projectsTbl)
         .where(eq(projectsTbl.companyId, companyId));
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
-      if (projectsMap.size === 0) return res.json({ variations: [], totalValue: 0, count: 0 });
+      if (projectsMap.size === 0) {
+        return res.json({ variations: [], totalValue: 0, totalValueEx: 0, totalValueInc: 0, count: 0 });
+      }
 
-      const [variationRows, userRows] = await Promise.all([
+      const [variationRows, userRows, sendRows] = await Promise.all([
         db
           .select()
           .from(variationsTbl)
@@ -17533,13 +17699,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
           .from(usersTbl)
           .where(eq(usersTbl.companyId, companyId)),
+        // Latest send per variation: the client has been sitting on it since then.
+        db
+          .select({ variationId: variationSendsTbl.variationId, lastSentAt: sql<string>`max(${variationSendsTbl.sentAt})` })
+          .from(variationSendsTbl)
+          .where(eq(variationSendsTbl.companyId, companyId))
+          .groupBy(variationSendsTbl.variationId),
       ]);
 
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      const lastSentBy = new Map(sendRows.map((r: any) => [r.variationId, r.lastSentAt]));
       const now = Date.now();
+      // Waiting since it was last sent (send log, else the portal send date);
+      // a variation never sent counts from when it was created.
+      const waitingSince = (v: any): Date => new Date(lastSentBy.get(v.id) ?? v.portalSentAt ?? v.createdAt);
 
       const pending = [...variationRows].sort(
-        (a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        (a: any, b: any) => waitingSince(a).getTime() - waitingSince(b).getTime(),
       );
 
       const variations = pending.map((v: any) => {
@@ -17553,18 +17729,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
           id: v.id,
           ref: v.variationNumber,
           title: v.name,
+          projectId: v.projectId,
           projectName: projectsMap.get(v.projectId) || "Unknown project",
+          // Dollars. `amount` stays inc GST for any older client; the pair
+          // feeds the dashboard's Ex/Inc GST switch.
           amount: (Number(v.totalAmount) || 0) / 100,
-          daysWaiting: Math.max(0, Math.floor((now - new Date(v.createdAt).getTime()) / (1000 * 60 * 60 * 24))),
+          amountEx: (Number(v.subtotal) || 0) / 100,
+          amountInc: (Number(v.totalAmount) || 0) / 100,
+          sent: Boolean(lastSentBy.get(v.id) ?? v.portalSentAt),
+          daysWaiting: Math.max(0, Math.floor((now - waitingSince(v).getTime()) / (1000 * 60 * 60 * 24))),
           submittedBy,
         };
       });
 
-      const totalValue = variations.reduce((s, v) => s + v.amount, 0);
+      const sum = (key: "amount" | "amountEx" | "amountInc") =>
+        Math.round(variations.reduce((s, v) => s + v[key], 0) * 100) / 100;
 
       res.json({
         variations,
-        totalValue: Math.round(totalValue * 100) / 100,
+        totalValue: sum("amount"),
+        totalValueEx: sum("amountEx"),
+        totalValueInc: sum("amountInc"),
         count: variations.length,
       });
     } catch (err) {
@@ -30185,6 +30370,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           unit: (it as any).unit ?? null,
           costCodeId: (it as any).costCodeId ?? null,
           xeroAccountCode: (it as any).xeroAccountCode ?? null,
+          xeroTaxType: (it as any).xeroTaxType ?? null,
         } as any);
       }
       // Claim links are NOT copied blindly. Duplicating an invoice used to
@@ -30270,6 +30456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       unit: z.string().nullish(),
       costCodeId: z.string().nullish(),
       xeroAccountCode: z.string().nullish(),
+      xeroTaxType: z.string().nullish(),
     })).default([]),
     variations: z.array(z.object({ variationId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
     allowances: z.array(z.object({ estimateItemId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
@@ -31146,7 +31333,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
         .where(and(
           eq(schema.invoiceSelections.selectionOptionId, validationResult.data.selectionOptionId),
-          ne(schema.clientInvoices.status, "void"),
+          // A cancelled invoice frees its options to be billed again. (This used
+          // to test "void", which is never stored, so cancelling didn't free them.)
+          ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
         ))
         .limit(1);
       if (existingLink) {
@@ -31318,14 +31507,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
             inArray(schema.selections.status, FINALISED_STATUSES),
             eq(schema.selectionOptions.isSelectedByClient, true),
             gt(schema.selectionOptions.totalCost, 0),
-            // Exclude options already on a live (non-void) invoice so the
+            // Exclude options already on a live (not cancelled) invoice so the
             // same approved option can't be billed twice
             notExists(
               db.select({ one: sql`1` }).from(schema.invoiceSelections)
                 .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
                 .where(and(
                   eq(schema.invoiceSelections.selectionOptionId, schema.selectionOptions.id),
-                  ne(schema.clientInvoices.status, "void"),
+                  ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
                 ))
             )
           )
@@ -49580,6 +49769,20 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
     return undefined;
   };
 
+  // The org's ACTIVE tax types, or null when Xero can't list them (then lines
+  // keep their own rate and Xero is the judge, as before).
+  const loadActiveSalesTaxTypes = async (connectionId: string): Promise<Set<string> | null> => {
+    try {
+      const taxRates = await xeroService.getTaxRates(connectionId);
+      if (!Array.isArray(taxRates) || taxRates.length === 0) return null;
+      return new Set(
+        taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType as string),
+      );
+    } catch {
+      return null;
+    }
+  };
+
   app.post("/api/xero/push-client-invoice", requireAuth, requireTeamPermission("projects.invoices", "edit"), async (req, res) => {
     try {
       const user = req.user as any;
@@ -49631,7 +49834,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then push to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -49704,6 +49912,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       // Xero rejects AUTHORISED invoices whose lines have no account code, so we
       // pre-flight this rather than let the push 400.
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      // The org's active sales rates (null when Xero can't list them). A line
+      // whose rate the org lacks falls back to the org's own GST-free / GST rate.
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -49720,7 +49931,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         description: l.description,
         quantity: 1,
         unitAmount: l.amountExCents / 100,
-        taxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+        taxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
         taxAmount: l.gstCents / 100,
         accountCode: l.accountCode || fallbackAccountCode || undefined,
         // A line's own tracking wins; otherwise it inherits the project's
@@ -49734,23 +49945,15 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         })(),
       }));
 
-      try {
-        const taxRates = await xeroService.getTaxRates(connection.id);
-        if (Array.isArray(taxRates) && taxRates.length > 0) {
-          const valid = new Set(
-            taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType),
-          );
-          const bad = xeroLineItems.find((li) => li.taxType && !valid.has(li.taxType));
-          if (bad) {
-            return res.status(422).json({
-              error: "INVALID_TAX_TYPE",
-              message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
-            });
-          }
+      // Only reachable if the org lacks even OUTPUT / every GST-free rate.
+      if (orgTaxTypes) {
+        const bad = xeroLineItems.find((li) => li.taxType && !orgTaxTypes.has(li.taxType));
+        if (bad) {
+          return res.status(422).json({
+            error: "INVALID_TAX_TYPE",
+            message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
+          });
         }
-      } catch {
-        // If the rate list can't be fetched, let Xero be the judge rather than
-        // blocking a push that would have succeeded.
       }
 
       // Clear, actionable pre-flight errors (short enough for a toast) instead of
@@ -49840,7 +50043,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then sync to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -49904,6 +50112,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       };
 
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -49930,7 +50139,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           Description: l.description,
           Quantity: 1,
           UnitAmount: l.amountExCents / 100,
-          TaxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+          TaxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
           TaxAmount: l.gstCents / 100,
           AccountCode: l.accountCode || fallbackAccountCode,
           ...(() => {

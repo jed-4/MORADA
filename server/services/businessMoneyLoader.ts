@@ -6,7 +6,7 @@
 // Cost is counted by the Budget page's own helpers (shared/projectCost.ts:
 // billCostExGstCents, timesheetLabourCents), so a project's all-time cost here
 // equals its Budget page "Spent" (bills + labour) to the cent.
-import { and, eq, gte, inArray, lte, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, ne, or, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import {
   projects,
@@ -35,7 +35,11 @@ export interface CompanyMoneyRows {
   bills: MoneyRow[];
   /** Approved labour not costed through a PO, by timesheet date. No GST, so ex == inc. */
   labour: MoneyRow[];
-  /** Bill payments made, by payment date. */
+  /**
+   * Bill payments made, by payment date. Includes business bills with no job
+   * (rent, vehicles, overheads; projectId null) unless `projectIds` narrowed
+   * the load: cash out is the whole company's.
+   */
   billPayments: MoneyRow[];
 }
 
@@ -56,13 +60,19 @@ export async function loadCompanyMoneyRows(
   opts: { projectIds?: string[] } = {},
 ): Promise<CompanyMoneyRows> {
   const projectIds = opts.projectIds ?? (await loadCompanyProjectIds(companyId));
-  if (projectIds.length === 0) {
+  const includeBusinessBills = opts.projectIds === undefined;
+  if (projectIds.length === 0 && !includeBusinessBills) {
     return { invoiced: [], collected: [], bills: [], labour: [], billPayments: [] };
   }
+  // A placeholder id keeps every `IN (...)` valid when the company has no jobs.
+  const ids = projectIds.length > 0 ? projectIds : ["00000000-0000-0000-0000-000000000000"];
+  const billPaymentScope: SQL = includeBusinessBills
+    ? or(inArray(bills.projectId, ids), and(isNull(bills.projectId), eq(bills.companyId, companyId)))!
+    : inArray(bills.projectId, ids);
 
   const within = (col: any) => (range ? [gte(col, range.from), lte(col, range.to)] : []);
   const billWhere = and(
-    inArray(bills.projectId, projectIds),
+    inArray(bills.projectId, ids),
     ...(COST_BILL_STATUSES ? [inArray(bills.status, COST_BILL_STATUSES as any)] : []),
     ...within(bills.billDate),
   );
@@ -78,7 +88,7 @@ export async function loadCompanyMoneyRows(
       .from(clientInvoices)
       .where(
         and(
-          inArray(clientInvoices.projectId, projectIds),
+          inArray(clientInvoices.projectId, ids),
           // Issued only: never a draft, never cancelled (void is stored as "cancelled").
           inArray(clientInvoices.status, Array.from(ISSUED_INVOICE_STATUSES)),
           ...within(clientInvoices.invoiceDate),
@@ -96,7 +106,7 @@ export async function loadCompanyMoneyRows(
       .innerJoin(clientInvoices, eq(clientInvoicePayments.invoiceId, clientInvoices.id))
       .where(
         and(
-          inArray(clientInvoices.projectId, projectIds),
+          inArray(clientInvoices.projectId, ids),
           ne(clientInvoices.status, CANCELLED_INVOICE_STATUS),
           eq(clientInvoicePayments.isVoided, false),
           ...within(clientInvoicePayments.paymentDate),
@@ -129,7 +139,7 @@ export async function loadCompanyMoneyRows(
       .from(timesheets)
       .where(
         and(
-          inArray(timesheets.projectId, projectIds),
+          inArray(timesheets.projectId, ids),
           eq(timesheets.status, "approved"),
           ...within(timesheets.date),
         ),
@@ -147,7 +157,7 @@ export async function loadCompanyMoneyRows(
       .innerJoin(bills, eq(billPayments.billId, bills.id))
       .where(
         and(
-          inArray(bills.projectId, projectIds),
+          billPaymentScope,
           eq(billPayments.isVoided, false),
           ...within(billPayments.paymentDate),
         ),

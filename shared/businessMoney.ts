@@ -124,3 +124,15 @@ export function pickCents(pair: MoneyPair | null | undefined, basis: GstBasis): 
   if (!pair) return null;
   return basis === "inc" ? pair.incGstCents : pair.exGstCents;
 }
+
+/**
+ * Project Profitability order: worst first. Jobs with costs but nothing
+ * invoiced (margin null) lead, then lowest margin; ties go to the bigger cost.
+ * It used to sort best first and keep 8, which hid every loss-maker.
+ */
+export function compareWorstMarginFirst(
+  a: { margin: number | null; costs: number },
+  b: { margin: number | null; costs: number },
+): number {
+  return (a.margin ?? -Infinity) - (b.margin ?? -Infinity) || b.costs - a.costs;
+}

@@ -279,43 +279,6 @@ app.use(requestLogger(log));
     res.status(status).json({ message });
   });
 
-  // Serve mobile manifest with no-cache headers for PWA updates
-  app.get("/mobile-manifest.json", (_req, res) => {
-    const manifestPath = path.resolve(import.meta.dirname, "..", "client", "public", "mobile-manifest.json");
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
-    res.sendFile(manifestPath);
-  });
-
-  // Serve mobile app preview from built files
-  const mobileDistPath = path.resolve(import.meta.dirname, "..", "dist", "mobile");
-  if (fs.existsSync(mobileDistPath)) {
-    // Serve index.html with no-cache for PWA updates
-    app.get("/mobile", (_req, res) => {
-      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      res.setHeader("Pragma", "no-cache");
-      res.setHeader("Expires", "0");
-      res.sendFile(path.join(mobileDistPath, "index.html"));
-    });
-    app.use("/mobile", express.static(mobileDistPath, {
-      maxAge: '1d',
-      setHeaders: (res, filePath) => {
-        // Don't cache HTML files
-        if (filePath.endsWith('.html')) {
-          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-        }
-      }
-    }));
-    app.get("/mobile/*", (_req, res) => {
-      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      res.setHeader("Pragma", "no-cache");
-      res.setHeader("Expires", "0");
-      res.sendFile(path.join(mobileDistPath, "index.html"));
-    });
-    log("Mobile app preview available at /mobile");
-  }
-
   // Expo Go QR code page — rendered under /api/ so Vite's dev middleware
   // never intercepts and injects the React SPA entry point into this HTML.
   // Only available in development; returns 404 in production.
