@@ -335,9 +335,13 @@ function SortableWidget({
         // added by hand from the picker.
         dimensions={{
           columns: widget.dimensions?.columns ?? definition.defaultColumns,
+          // The KPI List view sizes to its rows (no empty space under the
+          // last one); a saved height still applies to Tiles.
           height:
-            widget.dimensions?.height ??
-            (definition.defaultRowSpan ? definition.defaultRowSpan * 120 : undefined),
+            widget.type === "businessKPIs" && widget.config?.view === "list"
+              ? undefined
+              : widget.dimensions?.height ??
+                (definition.defaultRowSpan ? definition.defaultRowSpan * 120 : undefined),
         }}
         isResizing={isResizing}
         setIsResizing={setIsResizing}

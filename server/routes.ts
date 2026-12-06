@@ -16693,11 +16693,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Revenue = invoices issued in the period (shared/businessMoney.ts).
       // Was: money RECEIVED, but dated by invoice date — neither basis.
       const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
-      const [rows, prevRows] = await Promise.all([
+      // hasSource: has this company ever issued an invoice? A $0 with no
+      // invoices at all is "no data yet", not a real zero.
+      const hasAnyIssuedInvoice = async () => {
+        const projectIds = Array.from(await loadCompanyProjectIdSet(companyId));
+        if (projectIds.length === 0) return false;
+        const found = await db
+          .select({ id: clientInvoices.id })
+          .from(clientInvoices)
+          .where(
+            and(
+              inArray(clientInvoices.projectId, projectIds),
+              inArray(clientInvoices.status, Array.from(ISSUED_INVOICE_STATUS_SET)),
+            ),
+          )
+          .limit(1);
+        return found.length > 0;
+      };
+      const [rows, prevRows, hasSource] = await Promise.all([
         loadCompanyMoneyRows(companyId, { from: start, to: end }),
         loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }),
+        hasAnyIssuedInvoice(),
       ]);
-      res.json(withPreviousMoney(kpiMoney(sumMoneyRows(rows.invoiced)), sumMoneyRows(prevRows.invoiced)));
+      res.json({ ...withPreviousMoney(kpiMoney(sumMoneyRows(rows.invoiced)), sumMoneyRows(prevRows.invoiced)), hasSource });
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
