@@ -29,7 +29,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ChevronDown, GripVertical, Lock, X } from "lucide-react";
+import { ChevronDown, GripVertical, Info, Lock, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Drawer, DrawerContent, DrawerTitle, DrawerDescription } from "@/components/ui/drawer";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -200,6 +200,51 @@ interface RowProps {
   onCash: (c: KpiSettings["cash"]) => void;
 }
 
+/**
+ * (i) next to a KPI name: what the figure is and where it comes from. Hover
+ * on desktop; tap on a phone (Radix tooltips ignore touch, so a click opens
+ * it too). Follows the Morada / Xero switch because `kpiKey` is the concrete key.
+ */
+function KpiInfo({ kpiKey, label }: { kpiKey: KPIKey; label: string }) {
+  const [open, setOpen] = useState(false);
+  const def = KPI_DEFINITIONS[kpiKey];
+  return (
+    <Tooltip open={open} onOpenChange={setOpen} delayDuration={150}>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="-m-1 flex shrink-0 items-center justify-center rounded p-1 text-bp-muted/70 hover:text-bp-card-foreground focus-visible:text-bp-card-foreground"
+          aria-label={`How ${label} is worked out`}
+          data-testid={`kpi-info-${kpiKey}`}
+        >
+          <Info className="h-3.5 w-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        align="start"
+        collisionPadding={12}
+        className="max-w-[300px] space-y-1.5 px-3 py-2.5 text-[12px] leading-snug"
+        data-testid={`kpi-info-content-${kpiKey}`}
+      >
+        <p className="font-semibold">
+          {def.label}
+          {def.labelDetail ? <span className="font-normal text-muted-foreground"> · {def.labelDetail}</span> : null}
+        </p>
+        <p>{def.source}</p>
+        <p className="text-muted-foreground">
+          {def.periodFilter
+            ? "Follows the period: month or quarter to date, or financial year to date. The change compares with the whole previous period."
+            : kpiKey === "overdue_tasks"
+            ? "The count is always as of today."
+            : "Always as of today; the period doesn't change it."}
+        </p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function KpiRow(props: RowProps) {
   const { item, ticked, source, access, period, targets, cash, compact } = props;
   const key = keyFor(item, source);
@@ -285,7 +330,7 @@ function KpiRow(props: RowProps) {
           aria-label={`Show ${label}`}
           data-testid={`kpi-check-${item}`}
         />
-        <div className={cn("flex min-w-0 items-center gap-2", locked && "opacity-50")} title={def.description}>
+        <div className={cn("flex min-w-0 items-center gap-2", locked && "opacity-50")}>
           <span
             className="h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: `hsl(var(${ACCENT_VAR[def.accent]}))` }}
@@ -296,6 +341,7 @@ function KpiRow(props: RowProps) {
           >
             {label}
           </span>
+          <KpiInfo kpiKey={key} label={label} />
           {def.financialGated && <FinancialTag />}
         </div>
         {!compact && (
