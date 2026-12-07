@@ -11,7 +11,7 @@
  *   columns       1–4 (absent = auto; tiles only)
  *   showChange    false hides change chips (absent = shown)
  *   showTarget    false hides target bars (absent = shown)
- *   cashXero      { accountIds, balanceType }
+ *   cashXero      { accountIds, balanceType, showAccounts? }
  *   pipelineStages "lead" | "pre_construction" (absent = both)
  *   jobValues     KPIKey[]   job-count KPIs that also show their $ total
  *   period        "month" | "quarter" | "year"
@@ -137,6 +137,8 @@ export type KpiColumns = "auto" | 1 | 2 | 3 | 4;
 export interface KpiCashConfig {
   accountIds: string[];
   balanceType: "statement" | "xero";
+  /** Also list each bank account's balance under the total. */
+  showAccounts?: boolean;
 }
 
 export interface KpiSettings {
@@ -179,6 +181,7 @@ export function readKpiSettings(config: Record<string, any> | undefined): KpiSet
         : [],
       // Default is the reconciled Xero balance (Jed, 2026-10-23).
       balanceType: rawCash.balanceType === "statement" ? "statement" : "xero",
+      showAccounts: rawCash.showAccounts === true,
     },
     jobValues: Array.isArray(c.jobValues)
       ? c.jobValues.filter((k: unknown): k is KPIKey => typeof k === "string" && !!KPI_DEFINITIONS[k as KPIKey]?.jobStage)

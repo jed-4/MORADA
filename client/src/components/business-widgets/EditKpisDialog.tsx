@@ -312,6 +312,17 @@ function KpiRow(props: RowProps) {
       options={(["lead", "pre_construction", "both"] as const).map((v) => ({ value: v, label: PIPELINE_STAGE_LABEL[v] }))}
       testId="kpi-pipeline-stages"
     />
+  ) : item === "cash_xero" && !needsXero ? (
+    <Segmented
+      size="sm"
+      value={cash.showAccounts ? "accounts" : "total"}
+      onChange={(v) => props.onCash({ ...cash, showAccounts: v === "accounts" })}
+      options={[
+        { value: "total", label: "Total" },
+        { value: "accounts", label: "+ Accounts", title: "Also list each bank account's balance" },
+      ]}
+      testId="kpi-cash-show-accounts"
+    />
   ) : needsXero ? (
     <span className="inline-flex h-5 items-center gap-1 rounded-md bg-bp-subtle px-[7px] text-[11px]">
       <span className="text-bp-muted">Requires Xero ·</span>
@@ -387,7 +398,7 @@ function KpiRow(props: RowProps) {
       {compact && !locked && (isMerged(item) || ticked || needsXero) && (
         // Phone: source and target sit on a second line under the name.
         <div className="flex items-center gap-2 pb-2 pl-[46px] pr-1">
-          {(isMerged(item) || needsXero || item === "pipeline_value" || def.jobStage) && sourceCell}
+          {(isMerged(item) || needsXero || item === "pipeline_value" || item === "cash_xero" || def.jobStage) && sourceCell}
           {ticked && (
             <div className="min-w-0 flex-1">
               <TargetField item={item} kpiKey={key} period={period} targets={targets} onChange={props.onTargets} />

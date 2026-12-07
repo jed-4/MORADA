@@ -45,6 +45,8 @@ interface CashKpiResponse {
 interface CashConfig {
   accountIds: string[];
   balanceType: CashBalanceType;
+  /** Also list each bank account's balance under the total. */
+  showAccounts?: boolean;
 }
 
 function useXeroStatus() {
@@ -438,6 +440,20 @@ function KPICell({
       </div>
       {showTargetBar && <TargetCell def={def} current={currentVal!} target={target} />}
       {showSparkline && <KPISparkline data={trendPoints} positiveIsGood={positiveIsGood} />}
+      {isCash && cashConfig.showAccounts && !xeroUnavailable && !isLoading && cashAccounts.length > 0 && (
+        <ul className="mt-1 space-y-0.5" data-testid="kpi-cash-accounts">
+          {cashAccounts.map((a) => (
+            <li key={a.id} className="flex items-baseline justify-between gap-2 text-[12px]">
+              <span className="truncate text-bp-muted" title={a.name}>
+                {a.name}
+              </span>
+              <span className="shrink-0 tabular-nums text-bp-card-foreground">
+                {formatKPIValue(cashConfig.balanceType === "xero" ? a.xeroBalance : a.statementBalance, "currency")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {isCash && !xeroUnavailable && !isLoading && cashAccounts.length > 0 && (
         <div className="text-[11px] text-bp-muted mt-auto">
           {cashAccounts.length} {cashAccounts.length === 1 ? "account" : "accounts"} ·{" "}
