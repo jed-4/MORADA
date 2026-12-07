@@ -409,7 +409,11 @@ export default function EstimateDetail() {
   // Inline editing state
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
-  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>('estimate');
+  // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
+  // off page links here: each estimate and revision has its own).
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
+    () => (urlParams.get('tab') === 'takeoff' ? 'takeoff' : 'estimate'),
+  );
   // The other tabs are built the first time they're opened, then kept (so
   // switching back keeps their scroll and state). Building them hidden on
   // every open cost a dozen extra requests, contacts and labour included.

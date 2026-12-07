@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { useParams } from "wouter";
+import { useMemo, useState } from "react";
+import { Link, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { Estimate, TakeoffMeasurement, TakeoffPlan } from "@shared/schema";
 import TakeoffPlansTab from "@/components/takeoff/TakeoffPlansTab";
@@ -15,41 +15,29 @@ import {
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { Copy, Lock } from "lucide-react";
-
-/** Radix Select can't hold "" — the job's unassigned measurements use this. */
-const UNASSIGNED = "__unassigned__";
-
-const storageKey = (projectId: string) => `takeoff-estimate:${projectId}`;
+import { ChevronRight, Copy, Lock } from "lucide-react";
 
 const estimateLabel = (e: Estimate) => `${e.name}${e.version > 1 ? ` (v${e.version})` : ""}`;
 
-/**
- * The estimate whose take-off opens by default: the one in the address
- * (?estimate=, from an estimate's own Take-off link), else the last one opened
- * on this job, else the newest unlocked latest revision.
- */
-function pickDefault(projectId: string, estimates: Estimate[]): string | null {
-  const ids = new Set(estimates.map((e) => e.id));
-  const fromUrl = new URLSearchParams(window.location.search).get("estimate");
-  if (fromUrl && ids.has(fromUrl)) return fromUrl;
-  const remembered = localStorage.getItem(storageKey(projectId));
-  if (remembered && ids.has(remembered)) return remembered;
-  const latest = new Map<string, Estimate>();
-  for (const e of estimates) {
-    const root = e.parentEstimateId || e.id;
-    const cur = latest.get(root);
-    if (!cur || e.version > cur.version) latest.set(root, e);
-  }
-  const byNewest = (a: Estimate, b: Estimate) =>
-    new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime();
-  const candidates = Array.from(latest.values()).sort(byNewest);
-  return (candidates.find((e) => !e.isLocked) ?? candidates[0] ?? null)?.id ?? null;
-}
+const newestFirst = (a: Estimate, b: Estimate) =>
+  new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime();
 
-export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEstimateId }: {
+/**
+ * Take-off.
+ *
+ * Each estimate — and each revision of it — has its own take-off (migration
+ * 0153), so the take-off is always opened FROM an estimate: its Takeoff tab
+ * renders this with `estimateId`. The plans and their scales are the job's and
+ * shared; the measurements are the estimate's.
+ *
+ * Reached without an estimate (the job's "Take off" tab), it lists the job's
+ * estimates, each linking to its own take-off. A job with no estimate yet still
+ * gets a working take-off: measurements made then belong to no estimate, and
+ * the first estimate's take-off offers to take them over.
+ */
+export default function Takeoff({ projectId: projectIdProp, estimateId }: {
   projectId?: string;
-  /** Inside an estimate's own Take-off tab: that estimate's take-off, no picker. */
+  /** The estimate (revision) whose take-off this is. */
   estimateId?: string;
 } = {}) {
   const params = useParams<{ projectId?: string }>();
@@ -57,7 +45,6 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<"plans" | "measurements">("plans");
   const [viewingPlan, setViewingPlan] = useState<{ plan: TakeoffPlan; page: number } | null>(null);
-  const [selected, setSelected] = useState<string | null | undefined>(undefined);
   const [copyOpen, setCopyOpen] = useState(false);
   const [copyFrom, setCopyFrom] = useState<string>("");
 
@@ -71,27 +58,9 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
     enabled: !!projectId,
   });
 
-  const sortedEstimates = useMemo(
-    () => [...estimates].sort((a, b) =>
-      new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime()),
-    [estimates],
-  );
-
-  // Settle the default once the estimates arrive.
-  useEffect(() => {
-    if (pinnedEstimateId || !projectId || selected !== undefined || estimatesLoading) return;
-    setSelected(pickDefault(projectId, estimates));
-  }, [pinnedEstimateId, projectId, estimates, estimatesLoading, selected]);
-
-  const estimateId = pinnedEstimateId ?? selected ?? null;
-  const current = estimates.find((e) => e.id === estimateId) ?? null;
+  const sortedEstimates = useMemo(() => [...estimates].sort(newestFirst), [estimates]);
+  const current = estimateId ? estimates.find((e) => e.id === estimateId) ?? null : null;
   const locked = !!current?.isLocked;
-
-  const choose = (value: string) => {
-    const id = value === UNASSIGNED ? null : value;
-    setSelected(id);
-    if (projectId && id) localStorage.setItem(storageKey(projectId), id);
-  };
 
   const copyTakeoff = useMutation({
     mutationFn: async (fromEstimateId: string) =>
@@ -104,7 +73,7 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
       const linked = r?.linkedItems?.length ?? 0;
       toast({
         title: fromEstimateId === "none"
-          ? `Moved ${r?.count ?? 0} measurement${r?.count === 1 ? "" : "s"} onto ${current ? estimateLabel(current) : "this estimate"}`
+          ? `Moved ${r?.count ?? 0} measurement${r?.count === 1 ? "" : "s"} onto this estimate`
           : (r?.count ?? 0) === 0
             ? "Nothing to copy: this estimate already has every item"
             : `Copied ${r.count} measurement${r.count === 1 ? "" : "s"}`,
@@ -125,34 +94,53 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
     );
   }
 
-  const scope = { estimateId, locked };
-  const scopeKey = estimateId ?? UNASSIGNED;
-
-  const estimateBar = (
-    <div className="flex flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2">
-      <span className="text-sm text-muted-foreground">Take-off for</span>
-      {pinnedEstimateId ? (
-        <span className="text-sm font-medium" data-testid="text-takeoff-estimate">
-          {current ? estimateLabel(current) : "this estimate"}
-        </span>
-      ) : (
-      <Select value={selected === undefined ? undefined : scopeKey} onValueChange={choose}>
-        <SelectTrigger className="h-8 w-[280px]" data-testid="select-takeoff-estimate">
-          <SelectValue placeholder={estimatesLoading ? "Loading…" : "Choose an estimate"} />
-        </SelectTrigger>
-        <SelectContent>
-          {sortedEstimates.map((e) => (
-            <SelectItem key={e.id} value={e.id}>
-              {estimateLabel(e)}{e.isLocked ? " · locked" : ""}
-            </SelectItem>
-          ))}
-          {(unassigned.length > 0 || estimates.length === 0) && (
-            <SelectItem value={UNASSIGNED}>Not on an estimate ({unassigned.length})</SelectItem>
+  // The job's Take off tab, once the job has estimates: pick one to work in.
+  if (!estimateId && (estimatesLoading || estimates.length > 0)) {
+    return (
+      <div className="h-full overflow-auto bg-background">
+        <div className="mx-auto max-w-3xl p-6">
+          <h2 className="text-lg font-semibold">Take-off</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Each estimate and each revision has its own take-off. The plans are shared across
+            the job. Open the estimate you're measuring for.
+          </p>
+          <div className="mt-4 divide-y divide-border rounded-lg border border-border bg-card">
+            {estimatesLoading && (
+              <div className="p-4 text-sm text-muted-foreground">Loading estimates…</div>
+            )}
+            {sortedEstimates.map((e) => (
+              <Link
+                key={e.id}
+                href={`/estimates/${e.id}?tab=takeoff`}
+                className="flex items-center gap-3 px-4 py-3 text-sm hover:bg-muted/50"
+                data-testid={`link-estimate-takeoff-${e.id}`}
+              >
+                <span className="flex-1 font-medium">{estimateLabel(e)}</span>
+                {e.isLocked && (
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                    <Lock className="h-3 w-3" /> Locked
+                  </span>
+                )}
+                <ChevronRight className="h-4 w-4 text-muted-foreground" />
+              </Link>
+            ))}
+          </div>
+          {unassigned.length > 0 && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {unassigned.length} measurement{unassigned.length === 1 ? " was" : "s were"} taken off
+              before this job had an estimate. Open an estimate's take-off to move them onto it.
+            </p>
           )}
-        </SelectContent>
-      </Select>
-      )}
-      {estimateId && !locked && estimates.length > 1 && (
+        </div>
+      </div>
+    );
+  }
+
+  const scope = { estimateId: estimateId ?? null, locked };
+
+  const estimateBar = estimateId ? (
+    <div className="flex flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2 min-h-[44px]">
+      {!locked && estimates.length > 1 && (
         <Button variant="outline" size="sm" className="h-8" onClick={() => setCopyOpen(true)} data-testid="button-takeoff-copy-from">
           <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy take-off from…
         </Button>
@@ -163,9 +151,9 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
           This estimate is locked, so its take-off is read-only. Start a new revision to change it.
         </span>
       )}
-      {estimateId && !locked && unassigned.length > 0 && (
+      {!locked && unassigned.length > 0 && (
         <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-          {unassigned.length} measurement{unassigned.length === 1 ? " isn't" : "s aren't"} on an estimate yet.
+          {unassigned.length} measurement{unassigned.length === 1 ? " was" : "s were"} taken off before this job had an estimate.
           <Button
             variant="ghost" size="sm" className="h-7 px-2"
             disabled={copyTakeoff.isPending}
@@ -176,15 +164,16 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
           </Button>
         </span>
       )}
-      {estimates.length === 0 && !estimatesLoading && (
-        <span className="text-xs text-muted-foreground">
-          This job has no estimate yet. Measurements go on the job until one is created.
-        </span>
-      )}
+    </div>
+  ) : (
+    <div className="border-b border-border bg-background px-4 py-2 text-xs text-muted-foreground">
+      This job has no estimate yet. When it has one, this take-off can be moved onto it.
     </div>
   );
+  // Nothing to say on an unlocked estimate with no other estimates to copy from.
+  const showBar = !estimateId || locked || unassigned.length > 0 || estimates.length > 1;
 
-  const copyDialog = (
+  const copyDialog = estimateId ? (
     <Dialog open={copyOpen} onOpenChange={(o) => { setCopyOpen(o); if (!o) setCopyFrom(""); }}>
       <DialogContent>
         <DialogHeader>
@@ -217,13 +206,13 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+  ) : null;
 
   if (viewingPlan) {
     return (
       <TakeoffScopeProvider scope={scope}>
         <div className="flex flex-col h-full min-h-0">
-          {estimateBar}
+          {showBar && estimateBar}
           <div className="flex-1 min-h-0">
             <TakeoffPlanViewer
               /* A different plan is a different PDF. The viewer holds a page count
@@ -231,10 +220,8 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
                  it can only be reached by closing this one first — so a swap in
                  place is impossible and nothing resets them. The key keeps that
                  true if a plan switcher is ever added inside the viewer, rather
-                 than leaving the next person a stale-state bug to find. The
-                 estimate is in the key too: a selected or half-drawn item belongs
-                 to the take-off it was started on. */
-              key={`${viewingPlan.plan.id}:${scopeKey}`}
+                 than leaving the next person a stale-state bug to find. */
+              key={viewingPlan.plan.id}
               plan={viewingPlan.plan}
               initialPage={viewingPlan.page}
               projectId={projectId}
@@ -255,7 +242,7 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
   return (
     <TakeoffScopeProvider scope={scope}>
       <div className="flex flex-col h-full bg-background">
-        {estimateBar}
+        {showBar && estimateBar}
         <div className="border-b border-border bg-background px-4 flex gap-1 pt-2">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
@@ -282,7 +269,7 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
               onOpenPlan={(plan, page) => setViewingPlan({ plan, page })}
             />
           ) : (
-            <TakeoffMeasurementsTab key={scopeKey} projectId={projectId} />
+            <TakeoffMeasurementsTab projectId={projectId} />
           )}
         </div>
         {copyDialog}
