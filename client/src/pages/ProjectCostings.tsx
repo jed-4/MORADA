@@ -9,6 +9,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { formatCurrency } from "@/lib/formatters";
 import { formatCents } from "@shared/money";
 import { estimateItemBuilderCostExTax } from "@shared/pricing";
+import { findContractEstimate } from "@shared/projectMetrics";
 import type { Project, Estimate, EstimateItem } from "@shared/schema";
 
 interface Params {
@@ -39,14 +40,16 @@ export default function ProjectCostings() {
     enabled: !!projectId,
   });
 
-  const contractEstimateId = project?.selectedEstimateId ?? undefined;
-
   usePageTitle({ pageName: project ? `${project.name} · Costings` : "Costings" });
 
-  const { data: estimate } = useQuery<Estimate>({
-    queryKey: ["/api/estimates", contractEstimateId],
-    enabled: !!contractEstimateId,
+  // The contract estimate = the one marked "contract" (Jed, 2026-12-07), the
+  // same estimate the Budget page counts. Was: the selected (working) estimate.
+  const { data: projectEstimates = [], isLoading: estimatesLoading } = useQuery<Estimate[]>({
+    queryKey: [`/api/estimates?projectId=${projectId}`],
+    enabled: !!projectId,
   });
+  const estimate = findContractEstimate(projectEstimates) ?? undefined;
+  const contractEstimateId = estimate?.id;
 
   const { data: items = [], isLoading: itemsLoading } = useQuery<EstimateItem[]>({
     queryKey: [`/api/estimates/${contractEstimateId}/items`],
@@ -79,7 +82,7 @@ export default function ProjectCostings() {
 
   const grandTotalCostCents = groups.reduce((s, g) => s + g.costCents, 0);
 
-  if (projectLoading) {
+  if (projectLoading || estimatesLoading) {
     return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
   }
 

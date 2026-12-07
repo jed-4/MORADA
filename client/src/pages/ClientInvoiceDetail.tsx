@@ -7,6 +7,7 @@ import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invoices/InvoiceDocumentView";
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
 import { invoiceBalanceCents } from "@shared/invoiceMetrics";
+import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
 import { billSubtotalCostExGstCents } from "@shared/billTotals";
@@ -886,13 +887,10 @@ function ClientInvoiceDetailInner() {
   // revised here would double-count approved variations on the invoice.
   // Surfaces that need the revised total (Project Total panel, project header)
   // call /api/projects/:id/contract-metrics or use useProjectMetrics.
-  // Progress claims are only available once the project's selected estimate is
-  // marked as Contract — a draft/approved estimate isn't a contract yet, so
-  // there is nothing to claim against.
-  const selectedProjectEstimate = estimates.find(
-    (e: any) => e.id === (currentProject as any)?.selectedEstimateId
-  );
-  const hasContractEstimate = (selectedProjectEstimate as any)?.status === "contract";
+  // Progress claims are only available once the project HAS a contract
+  // estimate (status "contract") — there is nothing to claim against before
+  // that. Was: only when the SELECTED estimate happened to be the contract.
+  const hasContractEstimate = !!findContractEstimate(estimates as any[]);
 
   // Contract price for claims:
   // - DRAFT invoices read the LIVE original contract price (computed from the
@@ -904,9 +902,9 @@ function ClientInvoiceDetailInner() {
     if (invoice && invoice.status !== "draft" && invoice.lockedContractPrice != null) {
       return invoice.lockedContractPrice;
     }
-    return (contractMetrics?.originalContractPriceIncGstCents
-      ?? (currentProject as any)?.contractPrice
-      ?? null);
+    // No contract estimate = no contract price (Jed, 2026-12-07). Was: fell
+    // back to projects.contractPrice, the working estimate's cached total.
+    return contractMetrics?.originalContractPriceIncGstCents ?? null;
   };
 
   // True when the live contract price has drifted from what this (sent)

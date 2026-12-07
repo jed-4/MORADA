@@ -239,7 +239,7 @@ export default function CustomizableProjectOverview() {
     // Contract money is the builder's; refused for a client session. Each
     // `!isClient` below is the same: a request clientAccessGate refuses, fired
     // on every project page a client opened.
-    enabled: !!currentProject?.id && !!currentProject?.selectedEstimateId && !isClient,
+    enabled: !!currentProject?.id && !isClient,
   });
 
   // Resolve the project's client contact so the header chip can open the

@@ -83,6 +83,19 @@ export interface FrozenContractTotalCents {
  * present for the freeze to be meaningful (a half-written row falls back to
  * the live estimate rather than reporting a zero contract).
  */
+/** The status an estimate carries once it IS the contract (one per project). */
+export const CONTRACT_ESTIMATE_STATUS = "contract";
+
+/**
+ * The project's contract estimate: the one marked "contract" by the finalise-
+ * contract process. Jed's ruling 2026-12-07 — not `projects.selectedEstimateId`
+ * (the working estimate), not "any approved estimate". A job with none has NO
+ * contract value yet. Returns null when there isn't one.
+ */
+export function findContractEstimate<T extends { status?: string | null }>(estimates: readonly T[]): T | null {
+  return estimates.find((e) => e.status === CONTRACT_ESTIMATE_STATUS) ?? null;
+}
+
 export function frozenContractTotalFrom(project: {
   contractedAt?: Date | string | null;
   contractedTotalExGstCents?: number | null;

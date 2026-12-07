@@ -256,12 +256,10 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     // (zero balance) are excluded so this reconciles with the per-row "Due" column.
     const balanceTotal  = summary.outstandingCents;
 
-    // Original contract = LIVE total from the selected estimate (inc-GST cents),
-    // falling back to the stamped snapshot if metrics haven't loaded.
-    const contractPriceCents =
-      contractMetrics?.originalContractPriceIncGstCents
-      ?? (currentProject as any)?.contractPrice
-      ?? 0;
+    // Original contract (inc-GST cents) from /contract-metrics: the frozen sum,
+    // else the contract estimate; $0 before a contract exists. Was: fell back
+    // to projects.contractPrice, the working estimate's cached total.
+    const contractPriceCents = contractMetrics?.originalContractPriceIncGstCents ?? 0;
     // Approved variations total (inc-GST cents) — drives the revised contract price.
     const approvedVariationsTotal = projectVariations
       .filter((v) => isApprovedVariationStatus(v.status))
