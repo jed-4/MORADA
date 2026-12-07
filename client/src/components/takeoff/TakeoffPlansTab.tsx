@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import type { TakeoffPlan, TakeoffPlanPage, TakeoffMeasurement } from "@shared/schema";
 import { normalizeEntries } from "./useTakeoffGeometry";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
 
 interface Props {
   projectId: string;
@@ -88,8 +89,10 @@ export default function TakeoffPlansTab({ projectId, onOpenPlan }: Props) {
   const { data: plans = [], isLoading } = useQuery<TakeoffPlan[]>({
     queryKey: plansKey,
   });
+  // Page counts are this estimate's marks (each estimate has its own take-off).
+  const { estimateId } = useTakeoffScope();
   const { data: measurements = [] } = useQuery<TakeoffMeasurement[]>({
-    queryKey: ["/api/projects", projectId, "takeoff/measurements"],
+    queryKey: scopedMeasurementsKey(projectId, estimateId),
   });
 
   // Pull every plan's pages so we can derive a global "Active" list

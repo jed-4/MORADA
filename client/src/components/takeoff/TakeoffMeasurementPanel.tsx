@@ -55,6 +55,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useTakeoffScope, usageKey as scopedUsageKey } from "./takeoffScope";
 
 interface Props {
   projectId: string;
@@ -121,7 +122,8 @@ export default function TakeoffMeasurementPanel({
   /* Estimate lines can be built on a measurement, so deleting one is not a
      private act. This is what the row's "used by" note and the delete warning
      are made of. */
-  const usageKey = ["/api/projects", projectId, "takeoff/measurement-usage"];
+  const { estimateId } = useTakeoffScope();
+  const usageKey = scopedUsageKey(projectId, estimateId);
   const { data: usage = [] } = useQuery<
     Array<{ measurementId: string; items: Array<{ itemId: string; itemName: string; estimateName: string }> }>
   >({
@@ -133,6 +135,7 @@ export default function TakeoffMeasurementPanel({
     [usage],
   );
 
+  // Prefix: covers every estimate's list (the scope is the key's last part).
   const measurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
   const pageMeasurementsKeyPrefix = ["/api/projects", projectId, "takeoff/pages"];
   const categoriesKey = ["/api/projects", projectId, "takeoff/categories"];

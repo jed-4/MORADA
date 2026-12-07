@@ -1208,6 +1208,7 @@
     "server/routes.ts POST /api/projects/:projectId/scope/bulk",
     "server/routes.ts POST /api/projects/:projectId/share-payment-schedule",
     "server/routes.ts POST /api/projects/:projectId/takeoff/categories",
+    "server/routes.ts POST /api/projects/:projectId/takeoff/copy",
     "server/routes.ts POST /api/projects/:projectId/takeoff/measurements",
     "server/routes.ts POST /api/projects/:projectId/takeoff/plans",
     "server/routes.ts POST /api/projects/:projectId/takeoff/plans/:planId/markups",

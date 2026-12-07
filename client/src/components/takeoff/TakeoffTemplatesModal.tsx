@@ -18,6 +18,7 @@ import { Trash2 } from "lucide-react";
 import type { TakeoffMeasurement, TakeoffCategory } from "@shared/schema";
 import { defaultUnitForType, unitForType } from "./useTakeoffGeometry";
 import { takeoffTypeLabel } from "@shared/takeoffTypes";
+import { useTakeoffScope } from "./takeoffScope";
 
 export type TemplateItem = {
   name: string;
@@ -189,6 +190,8 @@ interface LoadProps {
 }
 
 export function LoadTemplateModal({ open, onOpenChange, projectId, plans, categories, targetPageNumber = 1, onSuccess }: LoadProps) {
+  // Loaded onto the estimate whose take-off is open (each has its own).
+  const { estimateId } = useTakeoffScope();
   const { toast } = useToast();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Read through the take-off templates route, which is the same blob the
@@ -246,6 +249,7 @@ export function LoadTemplateModal({ open, onOpenChange, projectId, plans, catego
           }
         }
         await apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", {
+          estimateId,
           planId: targetPlanId,
           pageId: page.id,
           order: nextMeasurementOrder++,

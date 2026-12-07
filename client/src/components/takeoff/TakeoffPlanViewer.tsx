@@ -34,6 +34,7 @@ import {
   unitForType, polygonSelfIntersects, canDeduct,
   type Point, type Shape,
 } from "./useTakeoffGeometry";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey } from "./takeoffScope";
 
 interface Props {
   plan: TakeoffPlan;
@@ -256,7 +257,9 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   // All measurements across this plan — used to figure out which pages are
   // "active" (have a scale set or any measurement on them) so we can show
   // them as tabs automatically.
-  const allMeasurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
+  // This estimate's measurements only: each estimate has its own take-off.
+  const { estimateId } = useTakeoffScope();
+  const allMeasurementsKey = scopedMeasurementsKey(projectId, estimateId);
   const { data: allMeasurements = [] } = useQuery<TakeoffMeasurement[]>({ queryKey: allMeasurementsKey });
   const planMeasurements = useMemo(
     () => allMeasurements.filter((m) => m.planId === plan.id),
@@ -306,7 +309,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   const { data: categories = [] } = useQuery<TakeoffCategory[]>({ queryKey: categoriesKey });
 
   const pageMeasurementsKey = currentPageData
-    ? ["/api/projects", projectId, "takeoff/pages", currentPageData.id, "measurements"]
+    ? scopedPageMeasurementsKey(projectId, currentPageData.id, estimateId)
     : null;
   // Measurements are read plan-wide (planMeasurements). This query is still
   // registered so the per-page cache is warm and invalidations below land
@@ -339,7 +342,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
 
   const createMeasurement = useMutation({
     mutationFn: async (data: Partial<TakeoffMeasurement>) =>
-      apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", data),
+      // Drawn onto the estimate whose take-off is open.
+      apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", { ...data, estimateId }),
     onSuccess: () => {
       if (pageMeasurementsKey) queryClient.invalidateQueries({ queryKey: pageMeasurementsKey });
       queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/measurements"] });

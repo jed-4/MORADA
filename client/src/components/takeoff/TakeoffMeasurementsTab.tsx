@@ -24,6 +24,7 @@ import TakeoffColorPicker from "./TakeoffColorPicker";
 import { SaveTemplateModal, LoadTemplateModal } from "./TakeoffTemplatesModal";
 import { unitForType } from "./useTakeoffGeometry";
 import { takeoffTypeLabel } from "@shared/takeoffTypes";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
 
 /** The unit a row shows: its own if it fits what the item measures, else the honest one. */
 const shownUnit = (m: TakeoffMeasurement) =>
@@ -43,7 +44,9 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
   const [loadOpen, setLoadOpen] = useState(false);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-  const measurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
+  // This estimate's take-off only (each estimate has its own).
+  const { estimateId } = useTakeoffScope();
+  const measurementsKey = scopedMeasurementsKey(projectId, estimateId);
 
   const { data: measurements = [], isLoading } = useQuery<TakeoffMeasurement[]>({
     queryKey: measurementsKey,
@@ -133,7 +136,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
         <div>
           <h2 className="text-xl font-semibold">Measurements</h2>
           <p className="text-sm text-muted-foreground">
-            All measurements across every plan in this project
+            This estimate's measurements, across every plan on the job
           </p>
         </div>
         <div className="flex items-center gap-2">
