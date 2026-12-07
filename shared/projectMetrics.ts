@@ -39,7 +39,14 @@ export interface ContractMetrics extends ContractMetricsCents {
   revisedContractPriceIncGst: number;
 }
 
-const APPROVED_VARIATION_STATUSES = new Set(["approved", "released"]);
+/**
+ * The ONE list of variation statuses that change what the client owes — and,
+ * through BUDGET_VARIATION_STATUSES, the cost budget. Jed's ruling 2026-12-07:
+ * approved only. "released" isn't a variation status any more (schema enum is
+ * draft | action | pending | approved | rejected); it used to count here.
+ */
+export const APPROVED_VARIATION_STATUS_LIST: readonly string[] = ["approved"];
+const APPROVED_VARIATION_STATUSES = new Set<string>(APPROVED_VARIATION_STATUS_LIST);
 
 export function isApprovedVariationStatus(status: string | null | undefined): boolean {
   return !!status && APPROVED_VARIATION_STATUSES.has(status);

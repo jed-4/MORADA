@@ -74,8 +74,9 @@ check("revised = frozen + approved variations (variations apply ON TOP)", () => 
     items,
     [
       { status: "approved", subtotal: 454545, totalAmount: 500000 },
-      { status: "released", subtotal: 90909, totalAmount: 100000 },
-      // Neither of these may touch the contract.
+      { status: "approved", subtotal: 90909, totalAmount: 100000 },
+      // None of these may touch the contract ("released" is a retired status).
+      { status: "released", subtotal: 909091, totalAmount: 1000000 },
       { status: "pending", subtotal: 909091, totalAmount: 1000000 },
       { status: "rejected", subtotal: 909091, totalAmount: 1000000 },
     ],

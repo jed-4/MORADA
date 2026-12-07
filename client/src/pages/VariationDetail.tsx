@@ -476,11 +476,8 @@ export default function VariationDetail() {
 
   const currentProjectId = form.watch("projectId");
   const currentProject = projects.find((p) => p.id === currentProjectId);
-  // Fetch every variation on the project and filter locally: "approved" for
-  // contract purposes means approved OR released, and the server's
-  // ?status=approved filter matches the literal status only — so a released
-  // variation used to vanish from the Revised Contract shown here and on the
-  // variation PDF sent to the client.
+  // Fetch every variation on the project and filter locally with
+  // isApprovedVariationStatus — the one definition of "approved".
   const { data: projectVariationsForContract = [] } = useQuery<any[]>({
     queryKey: [`/api/variations?projectId=${currentProjectId}`],
     enabled: !!currentProjectId,

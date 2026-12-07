@@ -16824,7 +16824,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * Unarchived jobs in these stages: how many, and what they're worth (inc
    * and ex GST cents). A job's worth (Jed, 12-07):
    *   1. Marked as Contract: the REVISED contract sum — frozen contract sum
-   *      + approved variations ("approved" and "released"), the same figure
+   *      + approved variations (isApprovedVariationStatus), the same figure
    *      as computeContractMetrics' revisedContractPrice
    *   2. else the linked estimate's total: projects.contractPrice, the cached
    *      estimate total (inc GST) kept in step with the estimate until the
@@ -26681,12 +26681,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
       }
-      const APPROVED = new Set(["approved", "released"]);
       const projectsAffected = new Set<string>();
       previous.forEach((prev: any) => {
         if (!prev) return;
-        const wasApproved = APPROVED.has(prev.status ?? "");
-        const isApproved = APPROVED.has(status);
+        const wasApproved = isApprovedVariationStatus(prev.status);
+        const isApproved = isApprovedVariationStatus(status);
         if (wasApproved !== isApproved && prev.projectId) projectsAffected.add(prev.projectId);
       });
       if (projectsAffected.size > 0) {
@@ -27004,8 +27003,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Task #257: emit a marker log whenever a variation crosses the approved
       // boundary so downstream consumers (and operators tailing logs) can
       // confirm contract-metrics will recompute on the next client fetch.
-      const prevApproved = ["approved", "released"].includes((prevVariation as any)?.status ?? "");
-      const nextApproved = ["approved", "released"].includes((variation as any)?.status ?? "");
+      const prevApproved = isApprovedVariationStatus((prevVariation as any)?.status);
+      const nextApproved = isApprovedVariationStatus((variation as any)?.status);
       if (prevApproved !== nextApproved && (variation as any).projectId) {
         console.log(
           `[ContractMetrics] variation ${req.params.id} approved-status changed (${(prevVariation as any)?.status ?? "none"} → ${(variation as any).status}); recomputing budget for project ${(variation as any).projectId}`,
@@ -53670,10 +53669,8 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       const [invoiceRows, billRows, variationRows, timesheetRows] = await Promise.all([
         db.select().from(invoicesTbl).where(eq(invoicesTbl.projectId, projectId)),
         db.select().from(billsTbl).where(eq(billsTbl.projectId, projectId)),
-        // "Approved" for contract purposes means approved OR released — see
-        // isApprovedVariationStatus, the single definition every other surface
-        // uses. Filtering to "approved" alone silently dropped released
-        // variations from the contract + variations ceiling.
+        // Filtered below with isApprovedVariationStatus, the single definition
+        // of "approved" every surface uses.
         db
           .select()
           .from(variationsTbl)

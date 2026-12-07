@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useProject } from "@/contexts/ProjectContext";
 import { usePermission } from "@/hooks/use-permission";
 import type { Estimate, Bill, Variation, ClientInvoice } from "@shared/schema";
-import { computeContractMetrics, frozenContractTotalFrom, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
+import { computeContractMetrics, frozenContractTotalFrom, isApprovedVariationStatus, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
 import { exGstFromInc } from "@shared/money";
 import { computeProjectCost, timesheetLabourCents, BUDGET_VARIATION_STATUSES, type ProjectCostTotals } from "@shared/projectCost";
 import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice, remainingToInvoiceCents } from "@shared/invoiceMetrics";
@@ -399,7 +399,7 @@ export function useProjectMetrics() {
 
     // Contract Costs: Estimate values without markup.
     // Variation status buckets (for counts + pending value)
-    const approvedVariationsList = variations.filter(v => v.status === 'approved' || v.status === 'released');
+    const approvedVariationsList = variations.filter(v => isApprovedVariationStatus(v.status));
     const pendingVariationsList = variations.filter(v => isPendingVariationStatus(v.status));
     const rejectedVariationsList = variations.filter(v => v.status === 'rejected');
     const actionVariationsList = variations.filter(v => v.status === 'action');
@@ -540,7 +540,10 @@ export function useProjectMetrics() {
     // counting them overstated revenue and drove "% of contract" to 100% on
     // jobs that still had real money left to bill.
     const invoicedAmount = invoiceSummary.invoicedCents / 100;
-    const paidInvoicesAmount = invoiceSummary.paidCents / 100;
+    // "Paid" = money collected, part payments included (Jed, 2026-12-07) —
+    // the same figure as the /client-invoices header. Was: fully paid
+    // invoices only, so a part-paid claim's money didn't show.
+    const paidInvoicesAmount = invoiceSummary.collectedCents / 100;
     const partialAmount = invoiceSummary.partialCents / 100;
     const draftAmount = invoiceSummary.draftCents / 100;
     // "Outstanding" = unpaid balance across every issued invoice. Summing the
