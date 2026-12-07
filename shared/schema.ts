@@ -9478,6 +9478,10 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
   pageId: varchar("page_id").notNull().references(() => takeoffPlanPages.id, { onDelete: "cascade" }),
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   companyId: varchar("company_id").notNull().references(() => companies.id),
+  // The estimate this measurement prices. Each estimate — and each revision —
+  // has its own take-off; the plans and pages stay shared at job level. NULL
+  // only for a job's take-off made before it had any estimate. Migration 0153.
+  estimateId: varchar("estimate_id").references((): AnyPgColumn => estimates.id, { onDelete: "cascade" }),
   categoryId: varchar("category_id").references(() => takeoffCategories.id),
   name: text("name").notNull(),
   measurementType: text("measurement_type").notNull(),

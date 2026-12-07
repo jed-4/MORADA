@@ -46,7 +46,7 @@ import {
 import { PriceListItemPicker } from "@/components/estimates/PriceListItemPicker";
 import QuantityFormulaEditor from "@/components/estimates/QuantityFormulaEditor";
 import { extractNameRefs, formulaToDisplay, normaliseTakeoffName } from "@shared/quantityFormula";
-import { isFixedPriceLine, isLumpSumLine } from "@shared/pricing";
+import { isFixedPriceLine, isLumpSumLine, orderQuantity } from "@shared/pricing";
 import { isAssemblyComponentLine, isAssemblyLine, recipeToDisplay, type AssemblyInputValue } from "@shared/assemblies";
 import { AssemblyInputsPopover } from "@/components/estimates/AssemblyInputsPopover";
 import type {
@@ -983,11 +983,17 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
             </div>
           );
         }
-        // Show the BASE quantity (not wastage-adjusted) so it's unambiguous
-        // which number is the real qty. Wastage's effect is shown as a ring on
-        // the Builder Cost cell instead (see the builderCost case).
+        // The quantity ORDERED: measured + wastage (13.42 + 10% = 14.76), so
+        // Qty × rate is the builder cost and the waste is visible where tiles
+        // and the like are ordered from. The cell still EDITS the measured
+        // quantity; the tooltip shows both.
         const baseQuantity = item.quantity;
         const wastage = (item as any).wastagePercent || 0;
+        const fmtQty = (n: number) => n.toFixed(2).replace(/\.?0+$/, '');
+        const shownQuantity = orderQuantity(baseQuantity, wastage);
+        const wasteNote = wastage > 0
+          ? `${fmtQty(Number(baseQuantity) || 0)} measured + ${wastage}% waste = ${fmtQty(shownQuantity)}`
+          : '';
         // A quantity that came off the plan says so, and says what from.
         const formula = (item as any).quantityFormula as string | null | undefined;
         const formulaWords = formula && takeoff ? formulaToDisplay(formula, takeoff.names) : null;
@@ -1023,8 +1029,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
               isLocked
                 ? ''
                 : formulaWords
-                  ? formulaTitle
-                  : `Click to edit${wastage > 0 ? ` (builder cost includes +${wastage}% waste)` : ''}`
+                  ? `${formulaTitle}${wasteNote ? `. ${wasteNote}` : ''}`
+                  : `Click to edit the measured quantity${wasteNote ? ` (${wasteNote})` : ''}`
             }
             onClick={(e) => {
               e.stopPropagation();
@@ -1110,7 +1116,14 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 {waitingFor.join(", ")}
               </span>
             ) : isLumpSumLine(item.unitCostExTax, item.priceIncTax) && !formulaWords ? null : (
-              <span>{baseQuantity.toFixed(2).replace(/\.?0+$/, '')}</span>
+              /* The Waste column beside it says the %, so a dotted underline
+                 is enough here — a "+10%" tag pushed the number out of view. */
+              <span
+                className={wastage > 0 ? "underline decoration-dotted decoration-amber underline-offset-2" : undefined}
+                data-testid={wastage > 0 ? `quantity-waste-${item.id}` : undefined}
+              >
+                {fmtQty(shownQuantity)}
+              </span>
             )}
           </div>
         );

@@ -115,6 +115,32 @@ export function totalQuantity(
   return Math.max(0, Math.round(total * 100) / 100);
 }
 
+/**
+ * The right total for a vertical wall whose saved quantity is wrong, or null
+ * when it is right (or can't be judged). Walls only, and only when every mark
+ * carries its measured length — a legacy mark without one would total 0.
+ */
+export function wallTotalIfWrong(m: {
+  measurementType: string;
+  heightMm?: number | null;
+  geometry: unknown;
+  pageId: string | null;
+  quantity: number | null;
+}): number | null {
+  const heightMm = m.heightMm ?? null;
+  const isWall = m.measurementType === "wall" || (m.measurementType === "linear" && !!heightMm);
+  if (!isWall || !heightMm) return null;
+  const raw = Array.isArray(m.geometry) ? (m.geometry as unknown[]) : [];
+  if (raw.length === 0) return null;
+  const allMeasured = raw.every(
+    (e) => !!e && typeof e === "object" && !Array.isArray(e) && Number.isFinite(Number((e as { qty?: unknown }).qty)),
+  );
+  if (!allMeasured) return null;
+  const right = totalQuantity(normalizeEntries(m.geometry, m.pageId), m.measurementType, heightMm);
+  const saved = Number(m.quantity) || 0;
+  return Math.abs(right - saved) > 0.005 ? right : null;
+}
+
 /** What one mark adds (+) or takes off (−), in the item's own unit. */
 export function markContribution(entry: Shape, type: string, heightMm?: number | null): number {
   if (type === "count") return entry.points.length;

@@ -17,6 +17,7 @@ import {
   computeQuantity,
   markContribution,
   canDeduct,
+  wallTotalIfWrong,
 } from "../../client/src/components/takeoff/useTakeoffGeometry";
 
 let passed = 0;
@@ -213,6 +214,31 @@ check("cutting out more than was drawn gives 0, never a negative", () => {
 check("scissors work on areas, runs and walls only", () => {
   assert.ok(canDeduct("area") && canDeduct("linear") && canDeduct("wall"));
   assert.ok(!canDeduct("count") && !canDeduct("manual"));
+});
+
+
+// 8 Lutana "LG Ensuite Wall Tiles": one 4.97 m run at 2.7 m saved as 4.97.
+const wall = (quantity: number, geometry: unknown, heightMm: number | null = 2700, type = "wall") =>
+  ({ measurementType: type, heightMm, geometry, pageId: "p6", quantity });
+const run = (qty: number, extra: Record<string, unknown> = {}) => ({ pageId: "p6", points: [{ x: 0, y: 0 }, { x: 1, y: 0 }], qty, ...extra });
+
+check("a wall saved without its height gets marks × height", () => {
+  assert.strictEqual(wallTotalIfWrong(wall(4.97, [run(4.97)])), 13.42);
+});
+check("a wall that is right is left alone", () => {
+  assert.strictEqual(wallTotalIfWrong(wall(13.42, [run(4.97)])), null);
+  // An opening at its own height comes off: 4.32×2.1 − 0.9×2.04 = 7.24
+  assert.strictEqual(wallTotalIfWrong(wall(7.24, [run(4.32), run(0.9, { deduct: true, heightMm: 2040 })], 2100)), null);
+});
+check("linear with a height counts as a wall; without one it is not judged", () => {
+  assert.strictEqual(wallTotalIfWrong(wall(4.97, [run(4.97)], 2700, "linear")), 13.42);
+  assert.strictEqual(wallTotalIfWrong(wall(4.97, [run(4.97)], null, "linear")), null);
+});
+check("areas, undrawn walls and legacy marks with no length are never touched", () => {
+  assert.strictEqual(wallTotalIfWrong(wall(4.97, [run(4.97)], 2700, "area")), null);
+  assert.strictEqual(wallTotalIfWrong(wall(12, [])), null);
+  assert.strictEqual(wallTotalIfWrong(wall(12, [[{ x: 0, y: 0 }, { x: 1, y: 0 }]])), null);
+  assert.strictEqual(wallTotalIfWrong(wall(12, [{ pageId: "p6", points: [] }])), null);
 });
 
 console.log(`\ntakeoff-geometry: ${passed} checks passed\n`);

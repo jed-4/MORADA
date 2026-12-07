@@ -423,7 +423,8 @@ export async function applyAssemblyPatchRules(
       }
       if (merged.some((i) => i.formula) && projectId) {
         const { loadMeasurementQuantities } = await import("./services/quantityFormulas");
-        const r = resolveInputFormulas(merged, await loadMeasurementQuantities(projectId));
+        // The line's own estimate's take-off (each estimate has its own).
+        const r = resolveInputFormulas(merged, await loadMeasurementQuantities(existing.estimateId));
         if (r.errors.length > 0) return r.errors[0];
         updateData.assemblyInputs = r.inputs;
       } else {

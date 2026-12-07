@@ -132,6 +132,17 @@ import { priceListSearchTokens } from "@shared/priceListSearch";
 import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
 import { withTakeoffType } from "@shared/takeoffTypes";
+
+/**
+ * Whose take-off to read: an estimate id = that estimate's measurements; null =
+ * the job's unassigned ones (taken off before it had an estimate); undefined =
+ * every measurement on the job.
+ */
+function takeoffEstimateFilter(estimateId: string | null | undefined) {
+  if (estimateId === undefined) return undefined;
+  if (estimateId === null) return isNull(schema.takeoffMeasurements.estimateId);
+  return eq(schema.takeoffMeasurements.estimateId, estimateId);
+}
 import { computeBillTotalsCents, billLineExGstCents } from "@shared/billTotals";
 import { deriveRfqStatus } from "@shared/rfqStatus";
 import { pickSchedule } from "@shared/schedulePick";
@@ -1739,8 +1750,9 @@ export interface IStorage {
   updateTakeoffCategory(id: string, companyId: string, data: Partial<import("@shared/schema").InsertTakeoffCategory>): Promise<import("@shared/schema").TakeoffCategory | undefined>;
   deleteTakeoffCategory(id: string, companyId: string): Promise<void>;
 
-  getTakeoffMeasurements(projectId: string, companyId: string): Promise<import("@shared/schema").TakeoffMeasurement[]>;
-  getTakeoffMeasurementsByPage(pageId: string): Promise<import("@shared/schema").TakeoffMeasurement[]>;
+  /** estimateId: a string = that estimate's take-off; null = the job's unassigned rows; undefined = all. */
+  getTakeoffMeasurements(projectId: string, companyId: string, estimateId?: string | null): Promise<import("@shared/schema").TakeoffMeasurement[]>;
+  getTakeoffMeasurementsByPage(pageId: string, estimateId?: string | null): Promise<import("@shared/schema").TakeoffMeasurement[]>;
   createTakeoffMeasurement(data: import("@shared/schema").InsertTakeoffMeasurement): Promise<import("@shared/schema").TakeoffMeasurement>;
   updateTakeoffMeasurement(id: string, companyId: string, data: Partial<import("@shared/schema").InsertTakeoffMeasurement>): Promise<import("@shared/schema").TakeoffMeasurement | undefined>;
   deleteTakeoffMeasurement(id: string, companyId: string): Promise<void>;
@@ -5515,9 +5527,8 @@ export class MemStorage implements IStorage {
         estimateId: newId,
         groupId: item.groupId ? (groupMapping.get(item.groupId) ?? null) : null,
         parentItemId: item.parentItemId ? (itemMapping.get(item.parentItemId) ?? null) : null,
-        // A copy keeps the NUMBER but not the link to the take-off, same as
-        // DbStorage: the new revision is its own document.
-        quantityFormula: null,
+        // The formula is kept, same as DbStorage: the route copies the take-off
+        // onto the new revision and re-points it (copyEstimateTakeoff).
         createdAt: now,
         updatedAt: now,
       };
@@ -13433,7 +13444,8 @@ export class DbStorage implements IStorage {
         ...item[0],
         id: undefined,
         name: `${item[0].name} (Copy)`,
-        // Same rule as a new revision: the copy keeps the number, not the link.
+        // The copy keeps the number, not the link: two lines silently following
+        // one measurement is how a quantity gets counted twice.
         quantityFormula: null,
         createdAt: undefined,
         updatedAt: undefined,
@@ -14144,11 +14156,11 @@ export class DbStorage implements IStorage {
         estimateId: newId,
         groupId: item.groupId ? (groupMapping.get(item.groupId) ?? null) : null,
         parentItemId: item.parentItemId ? (itemMapping.get(item.parentItemId) ?? null) : null,
-        // A copy keeps the NUMBER but not the link to the take-off: the new
-        // revision is its own document, and a quantity that moved under it later
-        // — because someone re-measured a plan — would be a change nobody made
-        // to it. Re-link from the cell if that is what you want.
-        quantityFormula: null,
+        // The formula is kept. It still names the PREVIOUS revision's
+        // measurements here; the route then copies that take-off onto the new
+        // revision and re-points these lines at the copies
+        // (copyEstimateTakeoff), so the new revision follows its own take-off
+        // and the old one is never moved by it.
         createdAt: now,
         updatedAt: now,
       });
@@ -30906,16 +30918,20 @@ export class DbStorage implements IStorage {
       .where(and(eq(schema.takeoffCategories.id, id), eq(schema.takeoffCategories.companyId, companyId)));
   }
 
-  async getTakeoffMeasurements(projectId: string, companyId: string): Promise<schema.TakeoffMeasurement[]> {
+  async getTakeoffMeasurements(projectId: string, companyId: string, estimateId?: string | null): Promise<schema.TakeoffMeasurement[]> {
     const rows = await db.select().from(schema.takeoffMeasurements)
-      .where(and(eq(schema.takeoffMeasurements.projectId, projectId), eq(schema.takeoffMeasurements.companyId, companyId)))
+      .where(and(
+        eq(schema.takeoffMeasurements.projectId, projectId),
+        eq(schema.takeoffMeasurements.companyId, companyId),
+        takeoffEstimateFilter(estimateId),
+      ))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
     return rows.map(withTakeoffType);
   }
 
-  async getTakeoffMeasurementsByPage(pageId: string): Promise<schema.TakeoffMeasurement[]> {
+  async getTakeoffMeasurementsByPage(pageId: string, estimateId?: string | null): Promise<schema.TakeoffMeasurement[]> {
     const rows = await db.select().from(schema.takeoffMeasurements)
-      .where(eq(schema.takeoffMeasurements.pageId, pageId))
+      .where(and(eq(schema.takeoffMeasurements.pageId, pageId), takeoffEstimateFilter(estimateId)))
       .orderBy(asc(schema.takeoffMeasurements.order), asc(schema.takeoffMeasurements.createdAt));
     return rows.map(withTakeoffType);
   }

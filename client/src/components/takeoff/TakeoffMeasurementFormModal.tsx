@@ -489,23 +489,16 @@ export default function TakeoffMeasurementFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="m-multiplier">Multiplier</Label>
-              <Input
-                id="m-multiplier" type="number" step="0.01"
-                value={multiplier} onChange={(e) => setMultiplier(e.target.value)}
-                data-testid="input-multiplier"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="m-waste">Waste %</Label>
-              <Input
-                id="m-waste" type="number" step="0.1"
-                value={wastePercent} onChange={(e) => setWastePercent(e.target.value)}
-                data-testid="input-waste-percent"
-              />
-            </div>
+          {/* Waste lives on the estimate line (its Wastage %), where it shows
+              in the quantity ordered. The take-off's own waste % was never
+              used and is no longer offered; a stored value is kept as is. */}
+          <div className="space-y-1.5">
+            <Label htmlFor="m-multiplier">Multiplier</Label>
+            <Input
+              id="m-multiplier" type="number" step="0.01"
+              value={multiplier} onChange={(e) => setMultiplier(e.target.value)}
+              data-testid="input-multiplier"
+            />
           </div>
         </div>
 

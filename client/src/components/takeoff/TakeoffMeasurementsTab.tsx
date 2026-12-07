@@ -24,6 +24,8 @@ import TakeoffColorPicker from "./TakeoffColorPicker";
 import { SaveTemplateModal, LoadTemplateModal } from "./TakeoffTemplatesModal";
 import { unitForType } from "./useTakeoffGeometry";
 import { takeoffTypeLabel } from "@shared/takeoffTypes";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
+import { useHealWallTotals } from "./useHealWallTotals";
 
 /** The unit a row shows: its own if it fits what the item measures, else the honest one. */
 const shownUnit = (m: TakeoffMeasurement) =>
@@ -43,11 +45,15 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
   const [loadOpen, setLoadOpen] = useState(false);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-  const measurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
+  // This estimate's take-off only (each estimate has its own).
+  const { estimateId, locked: scopeLocked } = useTakeoffScope();
+  const measurementsKey = scopedMeasurementsKey(projectId, estimateId);
 
   const { data: measurements = [], isLoading } = useQuery<TakeoffMeasurement[]>({
     queryKey: measurementsKey,
   });
+  // A wall saved without its height applied is put right on sight.
+  useHealWallTotals(projectId, measurements, scopeLocked);
   const { data: categories = [] } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
   });
@@ -133,7 +139,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
         <div>
           <h2 className="text-xl font-semibold">Measurements</h2>
           <p className="text-sm text-muted-foreground">
-            All measurements across every plan in this project
+            This estimate's measurements, across every plan on the job
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -215,7 +221,6 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
                             }}
                             onColor={(color) => updateMeasurement.mutate({ id: m.id, data: { color } as any })}
                             onMultiplier={(v) => updateMeasurement.mutate({ id: m.id, data: { multiplier: v } as any })}
-                            onWaste={(v) => updateMeasurement.mutate({ id: m.id, data: { wastePercent: v } as any })}
                             onDelete={() => deleteMeasurement.mutate(m.id)}
                           />
                         ))}
@@ -248,7 +253,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
 
 function SortableTabRow({
   m, planName, editing, editName, setEditName, onStartEdit, onCommitName,
-  onColor, onMultiplier, onWaste, onDelete,
+  onColor, onMultiplier, onDelete,
 }: {
   m: TakeoffMeasurement;
   planName: string;
@@ -259,7 +264,6 @@ function SortableTabRow({
   onCommitName: () => void;
   onColor: (c: string) => void;
   onMultiplier: (v: number) => void;
-  onWaste: (v: number) => void;
   onDelete: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -304,16 +308,6 @@ function SortableTabRow({
           min={0}
           className="flex h-7 w-16 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/35"
         />
-      </div>
-      <div className="flex items-center gap-1">
-        <NumericInput
-          value={m.wastePercent ?? 0}
-          onCommit={(v) => onWaste(v ?? 0)}
-          emptyValue={0}
-          min={0}
-          className="flex h-7 w-16 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/35"
-        />
-        <span className="text-[10px] text-muted-foreground">% waste</span>
       </div>
       <div className="text-sm tabular-nums w-28 text-right">
         {Math.round((m.quantity ?? 0) * 100) / 100} {shownUnit(m)}

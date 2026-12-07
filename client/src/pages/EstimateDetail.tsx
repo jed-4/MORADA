@@ -196,6 +196,7 @@ import { EstimateChecklistPopover } from "@/components/estimates/EstimateCheckli
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
+import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
 
 interface EstimateDetailParams {
   id?: string;
@@ -408,7 +409,11 @@ export default function EstimateDetail() {
   // Inline editing state
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
-  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>('estimate');
+  // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
+  // off page links here: each estimate and revision has its own).
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
+    () => (urlParams.get('tab') === 'takeoff' ? 'takeoff' : 'estimate'),
+  );
   // The other tabs are built the first time they're opened, then kept (so
   // switching back keeps their scroll and state). Building them hidden on
   // every open cost a dozen extra requests, contacts and labour included.
@@ -621,12 +626,12 @@ export default function EstimateDetail() {
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
-  /* Take-off measurements are project-wide, so any estimate or revision in the
-     project can build a quantity on them. Read-only here: the numbers are the
-     take-off's, and this page only references them. */
+  /* This estimate's own take-off measurements: each estimate and revision has
+     its own (migration 0153), so a line can only follow those. Read-only here:
+     the numbers are the take-off's, and this page only references them. */
   const { data: takeoffMeasurements = EMPTY_LIST } = useQuery<TakeoffMeasurement[]>({
-    queryKey: ["/api/projects", projectId, "takeoff/measurements"],
-    enabled: !!projectId,
+    queryKey: takeoffMeasurementsKey(projectId ?? "", effectiveEstimateId ?? null),
+    enabled: !!projectId && !!effectiveEstimateId && !isNewEstimate,
   });
   const { data: takeoffCategories = EMPTY_LIST } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
@@ -5568,7 +5573,8 @@ export default function EstimateDetail() {
 
         <div className={estimateTab !== 'takeoff' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
           {!visitedTabsRef.current.has('takeoff') ? null : project?.id ? (
-            <Takeoff projectId={project.id} />
+            /* This estimate's own take-off (each estimate and revision has its own). */
+            <Takeoff projectId={project.id} estimateId={effectiveEstimateId ?? undefined} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
           )}
