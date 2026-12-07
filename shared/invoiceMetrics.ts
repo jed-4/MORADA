@@ -79,16 +79,14 @@ export interface InvoiceSummary {
   outstandingCents: number;
   outstandingCount: number;
   /**
-   * Value of FULLY paid invoices (status "paid"). The CASH dashboard's "Paid".
-   * Open question 4 in docs/MONEY_REGISTER.md: should "Paid" be this, or
-   * collectedCents? Until ruled, the two screens keep their own meaning but
-   * both read it from here.
+   * Value of invoices in status "paid" (fully paid). NOT "Paid" — Jed ruled
+   * 2026-12-07 that "Paid" on every screen is collectedCents.
    */
-  paidCents: number;
+  fullyPaidCents: number;
   paidCount: number;
   /**
-   * Money received against invoices that weren't cancelled, part payments
-   * included (Σ paidAmount). The /client-invoices header's "Paid".
+   * "Paid": money received against invoices that weren't cancelled, part
+   * payments included (Σ paidAmount). Every screen's "Paid" reads this.
    */
   collectedCents: number;
   partialCents: number;
@@ -113,7 +111,7 @@ export function summariseInvoices(rows: readonly InvoiceMoneyRow[]): InvoiceSumm
     contractInvoicedCents: 0,
     outstandingCents: 0,
     outstandingCount: 0,
-    paidCents: 0,
+    fullyPaidCents: 0,
     paidCount: 0,
     collectedCents: 0,
     partialCents: 0,
@@ -154,7 +152,7 @@ export function summariseInvoices(rows: readonly InvoiceMoneyRow[]): InvoiceSumm
     }
 
     if (inv.status === "paid") {
-      summary.paidCents += total;
+      summary.fullyPaidCents += total;
       summary.paidCount++;
     }
     if (inv.status === "partial") {

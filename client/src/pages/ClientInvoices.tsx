@@ -48,6 +48,7 @@ import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/formatters";
 import { effectiveInvoiceStatus } from "@/lib/invoiceStatus";
 import { summariseInvoices, isIssuedInvoice, invoiceBalanceCents, remainingToInvoiceCents } from "@shared/invoiceMetrics";
+import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { EmptyState } from "@/components/EmptyState";
 
 // ── Status chip colours ────────────────────────────────────────────────────
@@ -263,7 +264,7 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
       ?? 0;
     // Approved variations total (inc-GST cents) — drives the revised contract price.
     const approvedVariationsTotal = projectVariations
-      .filter((v) => v.status === "approved" || v.status === "released")
+      .filter((v) => isApprovedVariationStatus(v.status))
       .reduce((s, v) => s + (v.totalAmount ?? 0), 0);
 
     // getProjectAllowances re-resolves each line and returns item.priceIncTax

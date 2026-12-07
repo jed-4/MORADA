@@ -30,17 +30,16 @@
  */
 import { estimateItemBuilderCostExTax, type EstimateItemSummaryInput } from "./pricing";
 import { billLineExGstCents } from "./billTotals";
+import { APPROVED_VARIATION_STATUS_LIST } from "./projectMetrics";
 
 export const UNCATEGORISED_KEY = "uncategorised";
 
 /**
- * Variation statuses whose builder cost joins the revised budget. ONE list, used
- * by the server's cost queries and the CASH dashboard's fallback, so they can't
- * drift. Note the contract side (isApprovedVariationStatus) also counts
- * "released" — whether the budget should too is open question 2 in
- * docs/MONEY_REGISTER.md. Changing this line changes every budget at once.
+ * Variation statuses whose builder cost joins the revised budget: the same
+ * list as the contract side (isApprovedVariationStatus), so a variation is in
+ * both the revised contract and the revised budget, or in neither.
  */
-export const BUDGET_VARIATION_STATUSES: readonly string[] = ["approved"];
+export const BUDGET_VARIATION_STATUSES: readonly string[] = APPROVED_VARIATION_STATUS_LIST;
 export const VARIATIONS_KEY = "variations";
 export const categoryKey = (categoryId: string) => `cat:${categoryId}`;
 

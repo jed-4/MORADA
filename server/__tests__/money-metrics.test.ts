@@ -153,8 +153,8 @@ check("collected = every payment received, part payments in, cancelled out", () 
   ]);
   // 4 fully paid + CI-005's $60,000.01; the cancelled invoice's $5,000 is not money in.
   assert.strictEqual(s.collectedCents, D(60000 + 44348.24 + 20174.12 + 20174.12 + 60000.01));
-  // Fully-paid only (the CASH "Paid") stays its own figure until open question 4.
-  assert.strictEqual(s.paidCents, D(60000 + 44348.24 + 20174.12 + 20174.12));
+  // Fully-paid only is a separate figure, never shown as "Paid".
+  assert.strictEqual(s.fullyPaidCents, D(60000 + 44348.24 + 20174.12 + 20174.12));
 });
 
 check("to invoice: contract invoices only, 5c tolerance, never negative", () => {
