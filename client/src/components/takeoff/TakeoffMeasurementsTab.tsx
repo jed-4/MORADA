@@ -3,7 +3,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
-import { NumericInput } from "@/components/ui/numeric-input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -220,7 +219,6 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
                               setEditingId(null);
                             }}
                             onColor={(color) => updateMeasurement.mutate({ id: m.id, data: { color } as any })}
-                            onMultiplier={(v) => updateMeasurement.mutate({ id: m.id, data: { multiplier: v } as any })}
                             onDelete={() => deleteMeasurement.mutate(m.id)}
                           />
                         ))}
@@ -253,7 +251,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
 
 function SortableTabRow({
   m, planName, editing, editName, setEditName, onStartEdit, onCommitName,
-  onColor, onMultiplier, onDelete,
+  onColor, onDelete,
 }: {
   m: TakeoffMeasurement;
   planName: string;
@@ -263,7 +261,6 @@ function SortableTabRow({
   onStartEdit: () => void;
   onCommitName: () => void;
   onColor: (c: string) => void;
-  onMultiplier: (v: number) => void;
   onDelete: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -297,18 +294,6 @@ function SortableTabRow({
         <div className="text-xs text-muted-foreground truncate">{planName}</div>
       </div>
       <Badge variant="outline" className="text-xs whitespace-nowrap">{takeoffTypeLabel(m.measurementType)}</Badge>
-      <div className="flex items-center gap-1">
-        <span className="text-[10px] text-muted-foreground">×</span>
-        {/* A multiplier is fractional by nature (×1.5, ×0.75) — the one thing
-            `type="number"` + `|| 0` made impossible to type. */}
-        <NumericInput
-          value={m.multiplier ?? 1}
-          onCommit={(v) => onMultiplier(v ?? 0)}
-          emptyValue={0}
-          min={0}
-          className="flex h-7 w-16 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/35"
-        />
-      </div>
       <div className="text-sm tabular-nums w-28 text-right">
         {Math.round((m.quantity ?? 0) * 100) / 100} {shownUnit(m)}
       </div>
