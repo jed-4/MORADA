@@ -1,6 +1,6 @@
 import { Text, View, StyleSheet } from "@react-pdf/renderer";
 import type { ProposalSection, Estimate, EstimateGroup, EstimateItem } from "@shared/schema";
-import { computeEstimateItemPrice, computeEstimateSummary, round2 } from "@shared/pricing";
+import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2 } from "@shared/pricing";
 import {
   allowanceLineAmounts,
   clientLineAmounts,
@@ -527,7 +527,8 @@ export function EstimateSection({
   const columns: Array<PdfTableColumn<EstimateItem>> = [];
   if (toggles.quantity)
     columns.push({ key: "qty", label: "Qty", width: 34, align: "right",
-      value: (i) => formatQuantity(i.quantity) });
+      // The quantity ordered (measured + wastage), so Qty × Unit is the amount.
+      value: (i) => formatQuantity(orderQuantity(i.quantity, (i as { wastagePercent?: number | null }).wastagePercent)) });
   if (toggles.unit)
     columns.push({ key: "unit", label: "Unit", width: 32, align: "left",
       value: (i) => i.unitType || "" });

@@ -140,7 +140,6 @@ const COLUMNS: ResizableColumn[] = [
   { key: "fillPattern", defaultWidth: 130 },
   { key: "lineType", defaultWidth: 115 },
   { key: "lineSize", defaultWidth: 85 },
-  { key: "wastePercent", defaultWidth: 85 },
 ];
 
 const COLUMN_LABELS: Record<string, string> = {
@@ -153,7 +152,6 @@ const COLUMN_LABELS: Record<string, string> = {
   fillPattern: "Fill",
   lineType: "Line",
   lineSize: "Weight",
-  wastePercent: "Waste %",
 };
 
 function defaultUnitFor(type: string): string {
@@ -517,18 +515,6 @@ export default function TakeoffTemplateDetail() {
               ))}
             </SelectContent>
           </Select>
-        );
-
-      case "wastePercent":
-        return (
-          <Input
-            type="number"
-            value={item.wastePercent}
-            onChange={(e) => update(index, { wastePercent: Number(e.target.value) || 0 })}
-            className="h-8 w-full"
-            title="Waste %"
-            data-testid={`input-waste-${index}`}
-          />
         );
 
       default:

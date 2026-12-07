@@ -35,6 +35,7 @@ import {
   type Point, type Shape,
 } from "./useTakeoffGeometry";
 import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey } from "./takeoffScope";
+import { useHealWallTotals } from "./useHealWallTotals";
 
 interface Props {
   plan: TakeoffPlan;
@@ -258,9 +259,11 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   // "active" (have a scale set or any measurement on them) so we can show
   // them as tabs automatically.
   // This estimate's measurements only: each estimate has its own take-off.
-  const { estimateId } = useTakeoffScope();
+  const { estimateId, locked: scopeLocked } = useTakeoffScope();
   const allMeasurementsKey = scopedMeasurementsKey(projectId, estimateId);
   const { data: allMeasurements = [] } = useQuery<TakeoffMeasurement[]>({ queryKey: allMeasurementsKey });
+  // A wall saved without its height applied is put right on sight.
+  useHealWallTotals(projectId, allMeasurements, scopeLocked);
   const planMeasurements = useMemo(
     () => allMeasurements.filter((m) => m.planId === plan.id),
     [allMeasurements, plan.id],
