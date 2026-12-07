@@ -43,6 +43,8 @@ export interface ClientVariationDocument {
   labourIncCents: number;
   notItemisedIncCents: number;
   globalMarkupIncCents: number;
+  /** The margin as shown in the totals: ex GST, part of subtotalCents. */
+  globalMarkupExCents: number;
   globalMarkupPercent: number;
   subtotalCents: number;
   gstCents: number;
@@ -104,6 +106,7 @@ export function buildClientVariationDocument(payload: {
     labourIncCents: model.labourIncCents,
     notItemisedIncCents: model.notItemisedIncCents,
     globalMarkupIncCents: model.globalMarkupIncCents,
+    globalMarkupExCents: model.globalMarkupExCents,
     globalMarkupPercent: model.globalMarkupPercent,
     subtotalCents: model.subtotalCents,
     gstCents: model.gstCents,
