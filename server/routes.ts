@@ -39,7 +39,7 @@ import {
   compareWorstMarginFirst,
   type MoneyPair,
 } from "@shared/businessMoney";
-import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, previousKpiPeriodRange } from "@shared/businessPeriod";
+import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, sameTimeLastYearRange } from "@shared/businessPeriod";
 import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents, isIssuedInvoice, CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
 import { timesheetLabourCents } from "@shared/projectCost";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
@@ -16756,22 +16756,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return { value: pair.exGstCents / 100, valueEx: pair.exGstCents / 100, valueInc: pair.incGstCents / 100 };
   }
 
-  // The whole previous month / quarter / financial year, for the widget's
-  // "Last month" column (shared/businessPeriod.ts).
-  async function resolvePreviousKpiPeriodRange(
-    companyId: string,
-    period: KPIPeriod,
-  ): Promise<{ start: Date; end: Date }> {
-    return previousKpiPeriodRange(period, new Date(), await loadFyStartMonth(companyId));
+  // Same time last year, like for like: last FY from 1 July to today's date
+  // last year (or the same month / quarter last year, cut off at the same
+  // day), plus that whole period for the tooltip (shared/businessPeriod.ts).
+  async function resolveLastYearKpiRange(companyId: string, period: KPIPeriod) {
+    return sameTimeLastYearRange(period, new Date(), await loadFyStartMonth(companyId));
   }
 
-  // Adds the previous period's figure to a money KPI, in both GST bases.
-  function withPreviousMoney<T extends object>(payload: T, prev: MoneyPair) {
+  // Adds last year's figure to a money KPI, in both GST bases: the like-for-
+  // like window (`previousValue*`), that whole period (`previousFull*`) and
+  // the window's dates.
+  function withPreviousMoney<T extends object>(
+    payload: T,
+    prev: MoneyPair,
+    full: MoneyPair,
+    range: { start: Date; end: Date },
+  ) {
     return {
       ...payload,
       previousValue: prev.exGstCents / 100,
       previousValueEx: prev.exGstCents / 100,
       previousValueInc: prev.incGstCents / 100,
+      previousFullValueEx: full.exGstCents / 100,
+      previousFullValueInc: full.incGstCents / 100,
+      previousFrom: localYmd(range.start),
+      previousTo: localYmd(range.end),
     };
   }
 
@@ -17003,7 +17012,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       // Revenue = invoices issued in the period (shared/businessMoney.ts).
       // Was: money RECEIVED, but dated by invoice date — neither basis.
-      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
       // hasSource: has this company ever issued an invoice? A $0 with no
       // invoices at all is "no data yet", not a real zero.
       const hasAnyIssuedInvoice = async () => {
@@ -17021,12 +17030,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .limit(1);
         return found.length > 0;
       };
-      const [rows, prevRows, hasSource] = await Promise.all([
+      const [rows, prevRows, fullRows, hasSource] = await Promise.all([
         loadCompanyMoneyRows(companyId, { from: start, to: end }),
         loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.fullStart, to: prevRange.fullEnd }),
         hasAnyIssuedInvoice(),
       ]);
-      res.json({ ...withPreviousMoney(kpiMoney(sumMoneyRows(rows.invoiced)), sumMoneyRows(prevRows.invoiced)), hasSource });
+      res.json({
+        ...withPreviousMoney(
+          kpiMoney(sumMoneyRows(rows.invoiced)),
+          sumMoneyRows(prevRows.invoiced),
+          sumMoneyRows(fullRows.invoiced),
+          prevRange,
+        ),
+        hasSource,
+      });
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -17062,12 +17080,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
         };
       };
-      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
-      const [cur, prev] = await Promise.all([
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
+      const [cur, prev, full] = await Promise.all([
         approvedIn(start, end),
         approvedIn(prevRange.start, prevRange.end),
+        approvedIn(prevRange.fullStart, prevRange.fullEnd),
       ]);
-      res.json(withPreviousMoney(kpiMoney(cur), prev));
+      res.json(withPreviousMoney(kpiMoney(cur), prev, full, prevRange));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -17132,24 +17151,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const connection = await storage.getXeroConnectionByCompanyId(companyId);
       if (!connection) return res.status(503).json({ error: "xero_unavailable" });
 
-      // "revenue-prev": payloads now carry previousValue; older cached ones don't.
-      const cacheKey = `${connection.id}:revenue-prev:${period}`;
+      // "revenue-ly": payloads now compare with the same time last year;
+      // older cached ones held the whole previous period. The day is in the
+      // key so a cached figure never outlives its date window.
+      const { start, end } = await resolveKpiPeriodRange(companyId, period);
+      const cacheKey = `${connection.id}:revenue-ly:${period}:${localYmd(end)}`;
       const cached = xeroKpiCacheGet(cacheKey);
       if (cached !== null) return res.json(cached);
 
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const prevRange = await resolvePreviousKpiPeriodRange(companyId, period);
-      const [total, prevTotal] = await Promise.all([
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
+      const [total, prevTotal, fullTotal] = await Promise.all([
         xeroService.getRevenueTotal(connection.id, localYmd(start), localYmd(end)),
         xeroService.getRevenueTotal(connection.id, localYmd(prevRange.start), localYmd(prevRange.end)),
+        xeroService.getRevenueTotal(connection.id, localYmd(prevRange.fullStart), localYmd(prevRange.fullEnd)),
       ]);
       // Xero's P&L income is ex GST; the inc figure is grossed up at 10%.
-      const exCents = Math.round(total * 100);
-      const prevExCents = Math.round(prevTotal * 100);
-      const payload = withPreviousMoney(
-        kpiMoney({ exGstCents: exCents, incGstCents: incGstFromEx(exCents) }),
-        { exGstCents: prevExCents, incGstCents: incGstFromEx(prevExCents) },
-      );
+      const pair = (dollars: number): MoneyPair => {
+        const ex = Math.round(dollars * 100);
+        return { exGstCents: ex, incGstCents: incGstFromEx(ex) };
+      };
+      const payload = withPreviousMoney(kpiMoney(pair(total)), pair(prevTotal), pair(fullTotal), prevRange);
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.revenue);
       res.json(payload);
     } catch (err: any) {
