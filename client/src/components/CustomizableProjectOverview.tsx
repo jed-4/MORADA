@@ -50,6 +50,7 @@ const Minutes = lazy(() => import("@/pages/Minutes"));
 // builder's working screens with the buttons hidden — see client/src/pages/client.
 const ClientSchedule = lazy(() => import("@/pages/client/ClientSchedule"));
 const ClientAllowances = lazy(() => import("@/pages/client/ClientAllowances"));
+const ClientOverview = lazy(() => import("@/pages/client/ClientOverview"));
 const ClientSiteDiary = lazy(() => import("@/pages/client/ClientSiteDiary"));
 const ClientDefectsTab = lazy(() => import("@/pages/client/ClientDefectsTab"));
 const ClientSelections = lazy(() => import("@/pages/client/ClientSelections"));
@@ -1097,6 +1098,9 @@ export default function CustomizableProjectOverview() {
         return <ProjectChecklists />;
       case "minutes":
         return <Minutes embedded />;
+      case "overview":
+        // The client's own overview; the team's widget dashboard renders below.
+        return isClient ? <ClientOverview /> : null;
       default:
         return null; // overview renders inline below
     }
@@ -1104,7 +1108,8 @@ export default function CustomizableProjectOverview() {
 
   // Check if we're on the overview tab (renders the widget dashboard)
   // Never for clients: the overview is the builder's widget dashboard (cash
-  // flow, budget vs actual, margins) and has no permission key of its own.
+  // flow, budget vs actual, margins). Clients get ClientOverview instead,
+  // through renderTabContent.
   const isOverviewTab = activeTab === "overview" && !isClient;
 
   const isAdminOrOwner = user?.role === "owner" || user?.role === "admin";

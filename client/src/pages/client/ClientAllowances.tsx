@@ -10,6 +10,7 @@ import {
   ClientMarker,
 } from "@/components/client/ClientListPage";
 import { ClientStatus, type ClientTone } from "@/components/client/ClientPage";
+import { htmlToInlineText } from "@/lib/htmlText";
 
 /**
  * Allowances (Prime Cost and Provisional Sum) as the client sees them.
@@ -49,10 +50,16 @@ export default function ClientAllowances() {
   const { projectId } = useParams<{ projectId: string }>();
   const [search, setSearch] = useState("");
 
-  const { data: rows = [], isLoading } = useQuery<AllowanceRow[]>({
+  const { data: rawRows = [], isLoading } = useQuery<AllowanceRow[]>({
     queryKey: [`/api/projects/${projectId}/allowances`],
     enabled: !!projectId,
   });
+  // Descriptions come from the estimate's rich-text editor, so they arrive as
+  // HTML ("<p>Avi Pop-Up Waste</p>"). Show the words, and search the words.
+  const rows = useMemo(
+    () => rawRows.map((r) => ({ ...r, item: { ...r.item, description: htmlToInlineText(r.item.description) || null } })),
+    [rawRows],
+  );
 
   // Grouped the way the estimate groups them, so an allowance sits with the
   // part of the house it belongs to.
