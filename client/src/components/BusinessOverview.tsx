@@ -72,8 +72,8 @@ import DashboardWidgetContainer from "./dashboard/DashboardWidgetContainer";
 const businessDashboard = dashboardConfigs.business;
 const businessPersistence = dashboardPersistence.business;
 import {
-  BusinessFinancialsPeriodBadge,
   BusinessFinancialsMenuItems,
+  FinancialSummaryFoldedRow,
 } from "./business-widgets/BusinessFinancialsWidget";
 import {
   BusinessPnLHeaderExtra,
@@ -110,8 +110,9 @@ const DEFAULT_WIDGETS: Widget[] = [
   { id: "3", type: "businessActivity", title: "Recent Activity", size: "md", dimensions: { columns: 3 } },
   { id: "4", type: "businessAlerts", title: "Alerts & Reminders", size: "md", dimensions: { columns: 3 } },
   { id: "5", type: "businessProjects", title: "Active Projects", size: "lg", dimensions: { columns: 4 } },
-  { id: "6", type: "businessFinancials", title: "Financial Summary", size: "md", dimensions: { columns: 4 } },
   { id: "7", type: "businessTimesheets", title: "Timesheets", size: "md", dimensions: { columns: 4 } },
+  // Full width under the projects board (Figma 36:590).
+  { id: "6", type: "businessFinancials", title: "Financial Summary", size: "xl", dimensions: { columns: 8 } },
 ];
 
 function BusinessKpisPeriodTabs({
@@ -271,6 +272,10 @@ function SortableWidget({
   const isLocked = definition.requiredPermission
     ? !hasSpecificPermission
     : !!definition.financialGated && !hasFinancialAccess;
+  const isFinancialSummary = widget.type === "businessFinancials";
+  // Financial Summary isn't shown at all without the permission (the server
+  // won't send its figures either), rather than as a locked card.
+  if (isFinancialSummary && isLocked) return null;
 
   const sizeClasses: Record<string, string> = {
     sm: "md:col-span-2",
@@ -309,6 +314,18 @@ function SortableWidget({
     opacity: isDragging ? 0.5 : 1,
   };
 
+  if (isFinancialSummary && widget.config?.folded === true) {
+    return (
+      <div ref={setNodeRef} style={style} className="md:col-span-8">
+        <FinancialSummaryFoldedRow
+          widget={widget}
+          onUpdate={onUpdate}
+          onRemove={readOnly ? undefined : () => onRemove(widget.id)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={setNodeRef}
@@ -321,7 +338,8 @@ function SortableWidget({
         icon={<definition.icon className="h-3.5 w-3.5" />}
         onRemove={readOnly ? undefined : () => onRemove(widget.id)}
         onConfigure={
-          readOnly || widget.type === "businessKPIs"
+          // These two open their own Edit dialog from the ⋮ menu.
+          readOnly || widget.type === "businessKPIs" || isFinancialSummary
             ? undefined
             : definition.configurable
             ? () => onConfigure(widget.id)
@@ -338,7 +356,7 @@ function SortableWidget({
           // The KPI List view sizes to its rows (no empty space under the
           // last one); a saved height still applies to Tiles.
           height:
-            widget.type === "businessKPIs" && widget.config?.view === "list"
+            (widget.type === "businessKPIs" && widget.config?.view === "list") || isFinancialSummary
               ? undefined
               : widget.dimensions?.height ??
                 (definition.defaultRowSpan ? definition.defaultRowSpan * 120 : undefined),
@@ -352,8 +370,6 @@ function SortableWidget({
         headerExtra={
           widget.type === "businessKPIs" ? (
             <BusinessKpisPeriodTabs widget={widget} onUpdate={onUpdate} />
-          ) : widget.type === "businessFinancials" ? (
-            <BusinessFinancialsPeriodBadge widget={widget} />
           ) : widget.type === "businessPnL" ? (
             <BusinessPnLHeaderExtra widget={widget} onUpdate={onUpdate} />
           ) : widget.type === "businessRevenue" ? (
@@ -378,7 +394,11 @@ function SortableWidget({
               onOpenEdit={() => onConfigure(widget.id)}
             />
           ) : widget.type === "businessFinancials" ? (
-            <BusinessFinancialsMenuItems widget={widget} onUpdate={onUpdate} />
+            <BusinessFinancialsMenuItems
+              widget={widget}
+              onUpdate={onUpdate}
+              onOpenEdit={() => onConfigure(widget.id)}
+            />
           ) : widget.type === "businessPnL" ? (
             <BusinessPnLMenuItems widget={widget} onUpdate={onUpdate} />
           ) : undefined
@@ -689,7 +709,11 @@ export default function BusinessOverview() {
 
   const activeView = savedViews.find(v => v.id === activeViewId);
   const layoutEditable = canEditLayout(activeView);
-  const availableWidgets = getAvailableWidgets("business");
+  const canFinancialDashboard = usePermission("dashboard.financial", "view");
+  // Financial Summary isn't offered without the permission.
+  const availableWidgets = getAvailableWidgets("business").filter(
+    (d) => d.type !== "businessFinancials" || canFinancialDashboard,
+  );
   const addedWidgetTypes = new Set(
     widgets
       .filter(w => !businessDashboard.getDefinition(w.type)?.multiInstance)
