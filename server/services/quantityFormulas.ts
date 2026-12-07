@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { db } from "../db";
 import * as schema from "@shared/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -44,12 +45,18 @@ export function lineTakeoffFormulas(item: { quantityFormula?: string | null; ass
  * quietly re-pricing it at zero would put a hole in a quote nobody looked at.
  */
 
-/** Every take-off measurement in a project, id → its quantity. */
-export async function loadMeasurementQuantities(projectId: string): Promise<Map<string, number>> {
+/**
+ * Every take-off measurement of ONE estimate, id → its quantity.
+ *
+ * Each estimate (and each revision) has its own take-off (migration 0153), so a
+ * line can only follow its own estimate's measurements. A formula naming
+ * another estimate's measurement fails to evaluate and keeps its number.
+ */
+export async function loadMeasurementQuantities(estimateId: string): Promise<Map<string, number>> {
   const rows = await db
     .select({ id: schema.takeoffMeasurements.id, quantity: schema.takeoffMeasurements.quantity })
     .from(schema.takeoffMeasurements)
-    .where(eq(schema.takeoffMeasurements.projectId, projectId));
+    .where(eq(schema.takeoffMeasurements.estimateId, estimateId));
   return new Map(rows.map((r) => [r.id, Number(r.quantity) || 0] as const));
 }
 
@@ -69,7 +76,7 @@ export type FormulaWriteOutcome =
 export async function resolveFormulaOnWrite(
   data: Record<string, any>,
   existing: { quantity?: number | null; quantityFormula?: string | null } | null,
-  projectId: string,
+  estimateId: string,
 ): Promise<FormulaWriteOutcome> {
   const hasFormulaField = Object.prototype.hasOwnProperty.call(data, "quantityFormula");
   const formula = hasFormulaField ? (data.quantityFormula ?? null) : undefined;
@@ -80,7 +87,7 @@ export async function resolveFormulaOnWrite(
   }
 
   if (hasFormulaField) {
-    const quantities = await loadMeasurementQuantities(projectId);
+    const quantities = await loadMeasurementQuantities(estimateId);
     const result = evaluateQuantityFormula(String(formula), quantities);
     if (!result.ok) return { ok: false, error: result.error };
     data.quantityFormula = String(formula).trim();
@@ -155,10 +162,11 @@ export async function repriceLinesForMeasurement(measurementId: string): Promise
   // The latest revision of each family is the only one that follows the plan.
   const latestOfFamily = await resolveLatestRevisions(estimates);
 
-  const projectIds = Array.from(new Set(estimates.map((e) => e.projectId)));
-  const quantitiesByProject = new Map<string, Map<string, number>>();
-  for (const pid of projectIds) {
-    quantitiesByProject.set(pid, await loadMeasurementQuantities(pid));
+  // In practice one estimate: a measurement belongs to one, and only its lines
+  // reference it. Loaded per estimate so that stays true by construction.
+  const quantitiesByEstimate = new Map<string, Map<string, number>>();
+  for (const eid of estimateIds) {
+    quantitiesByEstimate.set(eid, await loadMeasurementQuantities(eid));
   }
 
   const moved: string[] = [];
@@ -167,7 +175,7 @@ export async function repriceLinesForMeasurement(measurementId: string): Promise
     if (!estimate || estimate.isLocked) continue;
     if (!latestOfFamily.has(estimate.id)) continue;
 
-    const quantities = quantitiesByProject.get(estimate.projectId);
+    const quantities = quantitiesByEstimate.get(estimate.id);
     if (!quantities) continue;
     // An assembly line can follow the take-off through its named inputs as
     // well as its quantity (phase 3); either moving rescales its components.
@@ -242,9 +250,9 @@ export type MeasurementUsage = {
 /**
  * Which estimate lines use each take-off measurement in a project — the
  * "used by 3 estimate lines" note in the take-off list, and the warning shown
- * before one is deleted.
+ * before one is deleted. With estimateId, only that estimate's measurements.
  */
-export async function getMeasurementUsage(projectId: string): Promise<MeasurementUsage[]> {
+export async function getMeasurementUsage(projectId: string, estimateId?: string): Promise<MeasurementUsage[]> {
   const rows = await db
     .select({
       measurementId: schema.estimateItemTakeoffRefs.measurementId,
@@ -264,7 +272,11 @@ export async function getMeasurementUsage(projectId: string): Promise<Measuremen
       schema.takeoffMeasurements,
       eq(schema.takeoffMeasurements.id, schema.estimateItemTakeoffRefs.measurementId),
     )
-    .where(and(eq(schema.estimates.projectId, projectId), eq(schema.takeoffMeasurements.projectId, projectId)));
+    .where(and(
+      eq(schema.estimates.projectId, projectId),
+      eq(schema.takeoffMeasurements.projectId, projectId),
+      estimateId ? eq(schema.takeoffMeasurements.estimateId, estimateId) : undefined,
+    ));
 
   const byMeasurement = new Map<string, MeasurementUsage>();
   for (const r of rows) {
@@ -281,8 +293,8 @@ export async function getMeasurementUsage(projectId: string): Promise<Measuremen
   return Array.from(byMeasurement.values());
 }
 
-/** A project's take-off, indexed for linking names: one query. */
-export async function loadTakeoffIndex(projectId: string) {
+/** One estimate's take-off, indexed for linking names: one query. */
+export async function loadTakeoffIndex(estimateId: string) {
   const rows = await db
     .select({
       id: schema.takeoffMeasurements.id,
@@ -290,7 +302,7 @@ export async function loadTakeoffIndex(projectId: string) {
       quantity: schema.takeoffMeasurements.quantity,
     })
     .from(schema.takeoffMeasurements)
-    .where(eq(schema.takeoffMeasurements.projectId, projectId));
+    .where(eq(schema.takeoffMeasurements.estimateId, estimateId));
   return {
     byName: indexTakeoffByName(rows),
     quantities: new Map(rows.map((r) => [r.id, Number(r.quantity) || 0] as const)),
@@ -323,17 +335,18 @@ export async function insertRefsForNewItems(
  *
  * A line loaded from a template before its item was measured keeps the item's
  * NAME in its formula (`{Wall tiles} * 1.1`) at quantity 0. Call this whenever
- * a project's take-off gains a name — an item created (drawn, or loaded from a
- * take-off template) or renamed — and every waiting line that now matches
- * exactly one item is linked, evaluated and re-priced. So it doesn't matter
- * which was loaded first, the estimate template or the take-off.
+ * an estimate's take-off gains a name — an item created (drawn, or loaded from a
+ * take-off template, or copied from another estimate) or renamed — and every
+ * waiting line IN THAT ESTIMATE that now matches exactly one item is linked,
+ * evaluated and re-priced. So it doesn't matter which was loaded first, the
+ * estimate template or the take-off.
  *
  * Same exclusions as re-measuring: locked estimates and superseded revisions
  * are records, not working documents, and are left as they are.
  *
  * Returns the ids of the lines it changed.
  */
-export async function linkWaitingLines(projectId: string): Promise<string[]> {
+export async function linkWaitingLines(estimateId: string): Promise<string[]> {
   // Only lines with a NAME in braces; id references (`{takeoff:…}`) are the
   // linked ones. Postgres ARE supports the lookahead.
   const rows = await db
@@ -342,7 +355,7 @@ export async function linkWaitingLines(projectId: string): Promise<string[]> {
     .innerJoin(schema.estimates, eq(schema.estimates.id, schema.estimateItems.estimateId))
     .where(
       and(
-        eq(schema.estimates.projectId, projectId),
+        eq(schema.estimates.id, estimateId),
         // …or an assembly line whose named input waits for one. In the jsonb
         // text every object brace is followed by a quote or a closing brace,
         // so those are excluded.
@@ -359,7 +372,7 @@ export async function linkWaitingLines(projectId: string): Promise<string[]> {
   const candidates = waiting.filter((r) => latest.has(r.estimate.id));
   if (candidates.length === 0) return [];
 
-  const { byName, quantities } = await loadTakeoffIndex(projectId);
+  const { byName, quantities } = await loadTakeoffIndex(estimateId);
   const changed: Array<{ id: string; quantityFormula: string | null; assemblyInputs?: unknown }> = [];
   for (const { item, estimate } of candidates) {
     // Named inputs first: link each waiting name, evaluate the fully linked.
@@ -410,4 +423,83 @@ export async function linkWaitingLines(projectId: string): Promise<string[]> {
   }
   await insertRefsForNewItems(changed, new Set(quantities.keys()));
   return changed.map((c) => c.id);
+}
+
+/**
+ * Copy one estimate's take-off measurements onto another estimate.
+ *
+ * Each estimate (and each revision) owns its take-off, so copying is how one
+ * starts from another's:
+ *
+ *   - New revision (`remapLines: true`): the new revision's lines were cloned
+ *     with formulas still naming the OLD revision's measurements. They are
+ *     re-pointed at the copies, so Rev B follows its own take-off from the
+ *     start and Rev A — locked — keeps its own, untouched.
+ *   - "Copy take-off from…" on the take-off page (`remapLines: false`): the
+ *     copies are added alongside whatever the target already has, and any of
+ *     its lines waiting on a name are linked (linkWaitingLines).
+ *
+ * Plans, pages and categories are job-level and shared, so a copy points at the
+ * same ones. Returns old id → new id.
+ */
+export async function copyEstimateTakeoff(
+  fromEstimateId: string,
+  toEstimateId: string,
+  opts: { remapLines: boolean },
+): Promise<Map<string, string>> {
+  const source = await db
+    .select()
+    .from(schema.takeoffMeasurements)
+    .where(eq(schema.takeoffMeasurements.estimateId, fromEstimateId));
+  const mapping = new Map<string, string>();
+  if (source.length === 0) return mapping;
+
+  // Appended after anything the target already has, in the source's order.
+  const [{ maxOrder }] = await db
+    .select({ maxOrder: sql<number>`coalesce(max(${schema.takeoffMeasurements.order}), -1)` })
+    .from(schema.takeoffMeasurements)
+    .where(eq(schema.takeoffMeasurements.estimateId, toEstimateId));
+  const base = opts.remapLines ? 0 : Number(maxOrder) + 1;
+
+  const now = new Date();
+  const rows = source.map((m) => {
+    const id = randomUUID();
+    mapping.set(m.id, id);
+    return { ...m, id, estimateId: toEstimateId, order: base + (m.order ?? 0), createdAt: now, updatedAt: now };
+  });
+  // Chunked: a big take-off is a few hundred rows of JSON geometry.
+  for (let i = 0; i < rows.length; i += 200) {
+    await db.insert(schema.takeoffMeasurements).values(rows.slice(i, i + 200));
+  }
+
+  if (!opts.remapLines) return mapping;
+
+  const items = await db
+    .select({
+      id: schema.estimateItems.id,
+      quantityFormula: schema.estimateItems.quantityFormula,
+      assemblyInputs: schema.estimateItems.assemblyInputs,
+    })
+    .from(schema.estimateItems)
+    .where(and(
+      eq(schema.estimateItems.estimateId, toEstimateId),
+      sql`(${schema.estimateItems.quantityFormula} LIKE '%{takeoff:%' OR ${schema.estimateItems.assemblyInputs}::text LIKE '%{takeoff:%')`,
+    ));
+  const remap = (f: string | null | undefined) =>
+    f ? f.replace(/\{takeoff:([0-9a-zA-Z_-]+)\}/g, (whole, id) => (mapping.has(id) ? `{takeoff:${mapping.get(id)}}` : whole)) : f;
+
+  const changed: Array<{ id: string; quantityFormula: string | null; assemblyInputs?: unknown }> = [];
+  for (const item of items) {
+    const quantityFormula = remap(item.quantityFormula) ?? null;
+    const inputs = Array.isArray(item.assemblyInputs)
+      ? (item.assemblyInputs as AssemblyInputValue[]).map((i) => (i.formula ? { ...i, formula: remap(i.formula) ?? null } : i))
+      : item.assemblyInputs;
+    await db
+      .update(schema.estimateItems)
+      .set({ quantityFormula, assemblyInputs: inputs as any })
+      .where(eq(schema.estimateItems.id, item.id));
+    changed.push({ id: item.id, quantityFormula, assemblyInputs: inputs });
+  }
+  await insertRefsForNewItems(changed, new Set(mapping.values()));
+  return mapping;
 }

@@ -403,7 +403,7 @@ import { takeoffMarksSurvive } from "@shared/takeoffTypes";
 import { computeEstimateItemPrice, resolveEstimateStoredPrice, resolveUnitCostBasis } from "@shared/pricing";
 import {
   resolveFormulaOnWrite, syncItemRefs, lineTakeoffFormulas, repriceLinesForMeasurement, getMeasurementUsage,
-  loadTakeoffIndex, insertRefsForNewItems, linkWaitingLines,
+  loadTakeoffIndex, insertRefsForNewItems, linkWaitingLines, copyEstimateTakeoff,
 } from "./services/quantityFormulas";
 import { linkTemplateFormula } from "@shared/quantityFormula";
 import { compareNumberedNames } from "@shared/utils";
@@ -9321,7 +9321,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // A quantity can be a formula over take-off measurements. Evaluated here,
       // server-side, so what gets stored is never just what a client posted.
-      const formulaOutcome = await resolveFormulaOnWrite(req.body, null, estimate.projectId);
+      const formulaOutcome = await resolveFormulaOnWrite(req.body, null, estimate.id);
       if (!formulaOutcome.ok) {
         return res.status(400).json({ error: formulaOutcome.error });
       }
@@ -9530,7 +9530,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         (typeof i?.quantityFormula === "string" && i.quantityFormula.trim())
         || (Array.isArray(i?.assemblyInputs) && i.assemblyInputs.some((x: any) => typeof x?.formula === "string" && x.formula.trim()));
       const takeoffIndex = items.some(needsTakeoff)
-        ? await loadTakeoffIndex(estimate.projectId)
+        ? await loadTakeoffIndex(estimate.id)
         : null;
       const takeoffSummary = { linked: 0, waiting: 0, waitingFor: [] as string[], ambiguous: [] as string[] };
       const noteName = (list: string[], name: string) => {
@@ -10343,7 +10343,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // number in its place takes the line off the take-off, exactly as editing
       // a unit cost takes it off the catalogue above.
       const formulaOutcome = await resolveFormulaOnWrite(
-        updateData, existingItem as any, estimate.projectId,
+        updateData, existingItem as any, estimate.id,
       );
       if (!formulaOutcome.ok) {
         return res.status(400).json({ error: formulaOutcome.error });
@@ -10929,6 +10929,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!(await getOwnedEstimate(req, res, req.params.id))) return;
       const newVersion = await storage.createEstimateVersion(req.params.id, req.body);
+      // Each revision has its own take-off: copy the previous revision's onto
+      // this one and point its cloned lines at the copies. The old revision is
+      // locked and keeps its own measurements, so re-measuring the new one
+      // never moves it.
+      await copyEstimateTakeoff(req.params.id, newVersion.id, { remapLines: true });
       res.status(201).json(newVersion);
     } catch (error: any) {
       if (error.message === "Estimate not found") {
@@ -15014,11 +15019,110 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
 
     // Measurements
+    /**
+     * Whose take-off a request is about (migration 0153: each estimate, and
+     * each revision, has its own measurements; plans and pages are shared).
+     *
+     *   ?estimateId=<id>   that estimate's — it must be on this job
+     *   ?estimateId=none   the job's unassigned ones (taken off before it had
+     *                      an estimate)
+     *   (absent)           every measurement on the job
+     *
+     * Returns false after sending a 404 for an estimate that isn't this job's.
+     */
+    const takeoffEstimateParam = async (
+      req: any, res: any, raw: unknown,
+    ): Promise<{ ok: true; estimateId: string | null | undefined } | { ok: false }> => {
+      if (raw === undefined || raw === "") return { ok: true, estimateId: undefined };
+      if (raw === null || raw === "none") return { ok: true, estimateId: null };
+      if (typeof raw !== "string") {
+        res.status(400).json({ error: "Invalid estimate" });
+        return { ok: false };
+      }
+      const estimate = await storage.getEstimate(raw);
+      if (!estimate || estimate.projectId !== req.params.projectId) {
+        res.status(404).json({ error: "Estimate not found" });
+        return { ok: false };
+      }
+      return { ok: true, estimateId: estimate.id };
+    };
+
+    /**
+     * A locked estimate is a record — a sent quote, or a revision superseded by
+     * a newer one — and its take-off is part of that record. Same rule as its
+     * lines: unlock it, or start a new revision (which gets its own copy).
+     */
+    const takeoffLockedReason = async (m: { estimateId: string | null }): Promise<string | null> => {
+      if (!m.estimateId) return null;
+      const estimate = await storage.getEstimate(m.estimateId);
+      return estimate?.isLocked
+        ? "This estimate is locked, so its take-off is too. Unlock it, or start a new revision."
+        : null;
+    };
+
     app.get("/api/projects/:projectId/takeoff/measurements", requireAuth, requireTeamMember, async (req: any, res) => {
       try {
-        const ms = await storage.getTakeoffMeasurements(req.params.projectId, req.user.companyId);
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        const ms = await storage.getTakeoffMeasurements(req.params.projectId, req.user.companyId, scope.estimateId);
         res.json(ms);
       } catch (e) { console.error("[takeoff] getMeasurements:", e); res.status(500).json({ error: "Failed to load measurements" }); }
+    });
+
+    /**
+     * Start one estimate's take-off from another's.
+     *
+     *   { fromEstimateId: <id>,   toEstimateId } — COPY: the target gets its own
+     *     copies of every measurement, added alongside what it has. Neither
+     *     estimate's later edits touch the other's.
+     *   { fromEstimateId: "none", toEstimateId } — MOVE the job's unassigned
+     *     measurements onto the estimate (they had no owner to keep a copy).
+     *
+     * Lines in the target waiting on a take-off name are linked afterwards.
+     */
+    app.post("/api/projects/:projectId/takeoff/copy", requireAuth, requireTeamMember, async (req: any, res) => {
+      try {
+        const project = await storage.getProject(req.params.projectId);
+        if (!project || project.companyId !== req.user.companyId) {
+          return res.status(404).json({ error: "Project not found" });
+        }
+        const from = await takeoffEstimateParam(req, res, req.body?.fromEstimateId ?? "none");
+        if (!from.ok) return;
+        const to = await takeoffEstimateParam(req, res, req.body?.toEstimateId);
+        if (!to.ok) return;
+        if (!to.estimateId) return res.status(400).json({ error: "Choose the estimate to copy the take-off to" });
+        if (from.estimateId === to.estimateId) return res.status(400).json({ error: "That is the same estimate" });
+        const target = await storage.getEstimate(to.estimateId);
+        if (target?.isLocked) {
+          return res.status(409).json({ error: "That estimate is locked. Unlock it, or start a new revision." });
+        }
+
+        let count = 0;
+        if (from.estimateId === null) {
+          const moved = await db.update(schema.takeoffMeasurements)
+            .set({ estimateId: to.estimateId, updatedAt: new Date() })
+            .where(and(
+              eq(schema.takeoffMeasurements.projectId, req.params.projectId),
+              eq(schema.takeoffMeasurements.companyId, req.user.companyId),
+              isNull(schema.takeoffMeasurements.estimateId),
+            ))
+            .returning({ id: schema.takeoffMeasurements.id });
+          count = moved.length;
+        } else {
+          count = (await copyEstimateTakeoff(from.estimateId!, to.estimateId, { remapLines: false })).size;
+        }
+
+        let linkedItems: string[] = [];
+        try {
+          linkedItems = await linkWaitingLines(to.estimateId);
+        } catch (e) {
+          console.error("[takeoff] linkWaitingLines:", e);
+        }
+        res.json({ count, linkedItems });
+      } catch (e) {
+        console.error("[takeoff] copy:", e);
+        res.status(500).json({ error: "Failed to copy the take-off" });
+      }
     });
 
     // Which estimate lines are built on each measurement — the note in the
@@ -15029,7 +15133,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!project || project.companyId !== req.user.companyId) {
           return res.status(404).json({ error: "Project not found" });
         }
-        res.json(await getMeasurementUsage(req.params.projectId));
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        res.json(await getMeasurementUsage(req.params.projectId, scope.estimateId ?? undefined));
       } catch (e) {
         console.error("[takeoff] measurementUsage:", e);
         res.status(500).json({ error: "Failed to load usage" });
@@ -15042,7 +15148,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!page) return res.status(404).json({ error: "Page not found" });
         const plan = await storage.getTakeoffPlan(page.planId, req.user.companyId);
         if (!plan || plan.projectId !== req.params.projectId) return res.status(404).json({ error: "Page not found" });
-        const ms = await storage.getTakeoffMeasurementsByPage(req.params.pageId);
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        const ms = await storage.getTakeoffMeasurementsByPage(req.params.pageId, scope.estimateId);
         res.json(ms.filter(m => m.companyId === req.user.companyId));
       } catch (e) { console.error("[takeoff] getPageMeasurements:", e); res.status(500).json({ error: "Failed to load measurements" }); }
     });
@@ -15055,6 +15163,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           companyId: req.user.companyId,
         });
         if (!parsed.success) return res.status(400).json({ error: "Invalid measurement data", details: parsed.error.flatten() });
+        // Whose take-off this goes on. An estimate on this job, or none only
+        // while the job has no estimate to put it on.
+        const scope = await takeoffEstimateParam(req, res, parsed.data.estimateId ?? "none");
+        if (!scope.ok) return;
+        if (scope.estimateId) {
+          const owner = await storage.getEstimate(scope.estimateId);
+          if (owner?.isLocked) {
+            return res.status(409).json({ error: "This estimate is locked, so its take-off is too. Unlock it, or start a new revision." });
+          }
+        }
+        parsed.data.estimateId = scope.estimateId ?? null;
         // Verify plan belongs to this project + company.
         const plan = await storage.getTakeoffPlan(parsed.data.planId, req.user.companyId);
         if (!plan || plan.projectId !== req.params.projectId) return res.status(403).json({ error: "Plan does not belong to this project" });
@@ -15071,7 +15190,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // that were waiting for an item called this link to it now.
         let linkedItems: string[] = [];
         try {
-          linkedItems = await linkWaitingLines(req.params.projectId);
+          if (m.estimateId) linkedItems = await linkWaitingLines(m.estimateId);
         } catch (e) {
           console.error("[takeoff] linkWaitingLines:", e);
         }
@@ -15083,6 +15202,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const existing = await storage.getTakeoffMeasurement(req.params.id, req.user.companyId);
         if (!existing || existing.projectId !== req.params.projectId) return res.status(404).json({ error: "Measurement not found" });
+        const locked = await takeoffLockedReason(existing);
+        if (locked) return res.status(409).json({ error: locked });
         const parsed = updateTakeoffMeasurementSchema.safeParse(req.body);
         if (!parsed.success) return res.status(400).json({ error: "Invalid measurement data", details: parsed.error.flatten() });
         // If categoryId is being changed (to a non-null id), verify it belongs to this project.
@@ -15121,7 +15242,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let linkedItems: string[] = [];
         if (parsed.data.name !== undefined && parsed.data.name !== existing.name) {
           try {
-            linkedItems = await linkWaitingLines(req.params.projectId);
+            if (existing.estimateId) linkedItems = await linkWaitingLines(existing.estimateId);
           } catch (e) {
             console.error("[takeoff] linkWaitingLines:", e);
           }
@@ -15134,6 +15255,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const existing = await storage.getTakeoffMeasurement(req.params.id, req.user.companyId);
         if (!existing || existing.projectId !== req.params.projectId) return res.status(404).json({ error: "Measurement not found" });
+        const locked = await takeoffLockedReason(existing);
+        if (locked) return res.status(409).json({ error: locked });
         await storage.deleteTakeoffMeasurement(req.params.id, req.user.companyId);
         res.status(204).send();
       } catch (e) { console.error("[takeoff] deleteMeasurement:", e); res.status(500).json({ error: "Failed to delete measurement" }); }
