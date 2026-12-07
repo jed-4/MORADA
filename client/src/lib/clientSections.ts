@@ -76,7 +76,8 @@ export const SIDEBAR_TITLE_TO_TAB: Record<string, string> = {
  * have permission for is where they land on their project.
  */
 export const CLIENT_LANDING_TAB_ORDER = [
-  // First: the section that is waiting on the client, not just informing them.
+  // The overview leads with whatever is waiting on the client.
+  "overview",
   "reviews",
   "schedule",
   "selections",
@@ -101,6 +102,9 @@ export interface ClientProjectSwitches {
 
 /** Can a client see this project tab? */
 export function canClientSeeTab(tabId: string, hasPermission: PermissionCheck, project?: ClientProjectSwitches | null): boolean {
+  // Every client sees their project's overview. It holds no data of its own:
+  // it summarises only the sections below that the role already allows.
+  if (tabId === "overview") return true;
   const section = TAB_PERMISSIONS[tabId];
   if (!section) return false; // no key → deny by default
   if (tabId === "defects" && project) {
