@@ -6768,7 +6768,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // and any consumer that needs the revised contract price server-side).
   app.get("/api/projects/:id/contract-metrics", requireAuth, async (req, res) => {
     try {
-      const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
       const project = await storage.getProject(req.params.id);
       if (!project) return res.status(404).json({ error: "Project not found" });
 
@@ -6779,38 +6778,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Project not found" });
       }
 
-      const items = project.selectedEstimateId
-        ? await storage.getEstimateItems(project.selectedEstimateId)
-        : [];
-      const variations = await storage.getVariations(req.params.id);
-      const selectedEstimate = project.selectedEstimateId
-        ? await storage.getEstimate(project.selectedEstimateId)
-        : null;
-      const projectMarkupPercent =
-        (selectedEstimate as any)?.projectMarkupPercent ?? 0;
-      const taxRate = (selectedEstimate as any)?.taxRate ?? 10;
-
-      // Once contracted, the original contract is the FROZEN sum — the estimate
-      // items below no longer influence it. Approved variations still apply on
-      // top, so Revised = frozen + approved variations.
-      const metrics = computeContractMetrics(
-        items.map((i: any) => ({
-          priceIncTax: i.priceIncTax,
-          taxAmount: i.taxAmount,
-          unitCostExTax: i.unitCostExTax,
-          quantity: i.quantity,
-          markupPercent: i.markupPercent,
-        })),
-        variations.map((v: any) => ({
-          status: v.status ?? null,
-          subtotal: v.subtotal ?? null,
-          totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-        })),
-        projectMarkupPercent,
-        taxRate,
-        frozenContractTotalFrom(project as any),
-      );
-      res.json(metrics);
+      // The contract estimate (status "contract"), frozen sum winning once
+      // contracted; no contract estimate = no contract value yet.
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      res.json(await loadContractMetrics(project));
     } catch (error) {
       console.error("[GET /api/projects/:id/contract-metrics] Error:", error);
       res.status(500).json({ error: "Failed to compute contract metrics" });
@@ -30196,7 +30167,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // silently change a claim on an invoice the client has already received.
   const computeProjectContractPriceCents = async (projectId: string): Promise<number | null> => {
     try {
-      const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
+      const { frozenContractTotalFrom } = await import("@shared/projectMetrics");
       const project = await storage.getProject(projectId);
       if (!project) return null;
       // Contracted job: the frozen sum IS the contract price, with no estimate
@@ -30204,27 +30175,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // which is the point: the base can no longer drift under a sent claim.
       const frozenForLock = frozenContractTotalFrom(project as any);
       if (frozenForLock) return frozenForLock.incGstCents;
-      if (!project.selectedEstimateId) return (project as any)?.contractPrice ?? null;
-      const items = await storage.getEstimateItems(project.selectedEstimateId);
-      const variations = await storage.getVariations(projectId);
-      const selectedEstimate = await storage.getEstimate(project.selectedEstimateId);
-      const metrics = computeContractMetrics(
-        items.map((i: any) => ({
-          priceIncTax: i.priceIncTax,
-          taxAmount: i.taxAmount,
-          unitCostExTax: i.unitCostExTax,
-          quantity: i.quantity,
-          markupPercent: i.markupPercent,
-        })),
-        variations.map((v: any) => ({
-          status: v.status ?? null,
-          subtotal: v.subtotal ?? null,
-          totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-        })),
-        (selectedEstimate as any)?.projectMarkupPercent ?? 0,
-        (selectedEstimate as any)?.taxRate ?? 10,
-      );
-      return (metrics as any)?.originalContractPriceIncGstCents ?? null;
+      // Otherwise the contract estimate (status "contract"). No contract
+      // estimate = no contract price to lock (was: the working estimate, or
+      // the projects.contractPrice cache of it).
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      const metrics = await loadContractMetrics(project);
+      return metrics.contractEstimateId ? metrics.originalContractPriceIncGstCents : null;
     } catch (e) {
       console.error("[client-invoices] failed to compute contract price for lock:", e);
       return null;
@@ -53703,54 +53659,15 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         addToBucket((ts as any).date, "labourOut", timesheetLabourCents(ts as any));
       }
 
-      // The frozen contract sum wins outright on a contracted job — the ceiling
-      // is what the client agreed to pay, not what the estimate currently says.
-      const frozenCeiling = frozenContractTotalFrom(project as any);
-      let contractCeiling =
-        frozenCeiling?.incGstCents
-        || Number((project as any).contractPrice)
-        || Number((project as any).contractCost)
-        || 0;
-
-      // Fallback: when the project's contractPrice/contractCost isn't set,
-      // derive the ceiling from the selected estimate or any contract-status
-      // estimate. getEstimateSummary returns dollars so we convert ×100 to
-      // match the cents-denominated bill/invoice amounts used on the chart.
-      if (contractCeiling <= 0) {
-        try {
-          // Prefer the project's selected estimate (same source as Budget page).
-          const selectedEstId =
-            (project as any).selectedEstimateId as string | null | undefined;
-          let fallbackEstimateId: string | undefined = selectedEstId || undefined;
-
-          if (!fallbackEstimateId) {
-            const { estimates: estimatesTbl } = await import("@shared/schema");
-            const contractEstimateRows = await db
-              .select()
-              .from(estimatesTbl)
-              .where(and(eq(estimatesTbl.projectId, projectId), eq(estimatesTbl.status, "contract")))
-              .limit(1);
-            if (contractEstimateRows[0]) {
-              fallbackEstimateId = contractEstimateRows[0].id;
-            }
-          }
-
-          if (fallbackEstimateId) {
-            const summary = await storage.getEstimateSummary(fallbackEstimateId);
-            // summary.total is in dollars; convert to cents to match chart scale.
-            if (summary && Number(summary.total) > 0) {
-              contractCeiling = Math.round(Number(summary.total) * 100);
-            }
-          }
-        } catch (e) {
-          console.warn("[cash-flow] contract-estimate fallback failed:", e);
-        }
-      }
-      const approvedVarTotal = (variationRows as any[]).reduce(
-        (s, v) => (isApprovedVariationStatus(v.status) ? s + (Number(v.totalAmount) || 0) : s),
-        0,
-      );
-      const contractPlusVariationsCeiling = contractCeiling + approvedVarTotal;
+      // Ceiling = the contract, inc GST cents, exactly as /contract-metrics
+      // serves it: the frozen sum once contracted, else the contract estimate
+      // (status "contract"); $0 when there's no contract yet. Was: frozen, else
+      // the projects.contractPrice / contractCost caches, else the working
+      // (selected) estimate.
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      const contractMetricsForChart = await loadContractMetrics(project as any);
+      const contractCeiling = contractMetricsForChart.originalContractPriceIncGstCents;
+      const contractPlusVariationsCeiling = contractMetricsForChart.revisedContractPriceIncGstCents;
 
       const periods = Array.from(periodsMap.values()).sort(
         (a, b) => a.periodStart.getTime() - b.periodStart.getTime(),

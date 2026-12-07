@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useProject } from "@/contexts/ProjectContext";
 import { usePermission } from "@/hooks/use-permission";
 import type { Estimate, Bill, Variation, ClientInvoice } from "@shared/schema";
-import { computeContractMetrics, frozenContractTotalFrom, isApprovedVariationStatus, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
+import { computeContractMetrics, findContractEstimate, frozenContractTotalFrom, isApprovedVariationStatus, isPendingVariationStatus, type ContractMetrics } from "@shared/projectMetrics";
 import { exGstFromInc } from "@shared/money";
 import { computeProjectCost, timesheetLabourCents, BUDGET_VARIATION_STATUSES, type ProjectCostTotals } from "@shared/projectCost";
 import { summariseInvoices, invoiceBalanceCents, isIssuedInvoice, remainingToInvoiceCents } from "@shared/invoiceMetrics";
@@ -151,27 +151,25 @@ export function useProjectMetrics() {
     enabled: !!projectId,
   });
 
-  // Prefer the selected estimate's items so widget metrics match the
-  // contract-metrics endpoint used by the Budget page. Fall back to all
-  // project estimate items only when no selected estimate is set.
-  const selectedEstimateIdForItems =
-    (currentProject as any)?.selectedEstimateId || null;
+  // The CONTRACT estimate's items (status "contract"), the same estimate
+  // /contract-metrics and the Budget page read. No contract estimate = no
+  // items = no contract value yet (Jed, 2026-12-07). Was: the selected
+  // (working) estimate, or EVERY estimate's items when none was selected.
+  const contractEstimate = findContractEstimate(estimates);
+  const contractEstimateId = contractEstimate?.id ?? null;
   const { data: estimateItems = [], isLoading: itemsLoading, isError: itemsError } = useQuery<EstimateItem[]>({
     queryKey: [
       "/api/estimates",
       "items",
-      { projectId, selectedEstimateId: selectedEstimateIdForItems },
+      { projectId, contractEstimateId },
     ],
     queryFn: async () => {
-      if (!projectId) return [];
-      const url = selectedEstimateIdForItems
-        ? `/api/estimates/${selectedEstimateIdForItems}/items`
-        : `/api/projects/${projectId}/estimate-items`;
-      const response = await fetch(url, { credentials: "include" });
+      if (!projectId || !contractEstimateId) return [];
+      const response = await fetch(`/api/estimates/${contractEstimateId}/items`, { credentials: "include" });
       if (!response.ok) throw new Error(`Failed to load estimate items (${response.status})`);
       return response.json();
     },
-    enabled: !!projectId,
+    enabled: !!projectId && !estimatesLoading,
   });
 
   const { data: bills = [], isLoading: billsLoading, isError: billsError } = useQuery<Bill[]>({
@@ -356,13 +354,9 @@ export function useProjectMetrics() {
     // variations.subtotal is ex-GST cents and variations.totalAmount is inc-GST cents.
     // computeContractMetricsCents converts the dollar amounts and applies the
     // selected estimate's project_markup_percent on top.
-    const selectedEstimateId = (currentProject as any)?.selectedEstimateId;
-    const selectedEstimate = selectedEstimateId
-      ? (estimates as any[]).find((e) => e.id === selectedEstimateId)
-      : null;
     const projectMarkupPercent =
-      (selectedEstimate as any)?.projectMarkupPercent ?? 0;
-    const taxRate = (selectedEstimate as any)?.taxRate ?? 10;
+      (contractEstimate as any)?.projectMarkupPercent ?? 0;
+    const taxRate = (contractEstimate as any)?.taxRate ?? 10;
     const contractMetrics = computeContractMetrics(
       estimateItems.map((i) => ({
         priceIncTax: i.priceIncTax,

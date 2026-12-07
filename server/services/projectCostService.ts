@@ -312,27 +312,10 @@ export interface PossibleDoubleCount {
  */
 export async function loadRevisedContractExCents(projectId: string): Promise<number | null> {
   const { storage } = await import("../storage");
-  const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
+  const { loadContractMetrics } = await import("./contractMetricsService");
   const project: any = await storage.getProject(projectId);
   if (!project) return null;
-  const [items, variations, estimate] = await Promise.all([
-    project.selectedEstimateId ? storage.getEstimateItems(project.selectedEstimateId) : Promise.resolve([]),
-    storage.getVariations(projectId),
-    project.selectedEstimateId ? storage.getEstimate(project.selectedEstimateId) : Promise.resolve(null),
-  ]);
-  const metrics = computeContractMetrics(
-    (items as any[]).map((i) => ({
-      priceIncTax: i.priceIncTax, taxAmount: i.taxAmount, unitCostExTax: i.unitCostExTax,
-      quantity: i.quantity, markupPercent: i.markupPercent,
-    })),
-    (variations as any[]).map((v) => ({
-      status: v.status ?? null, subtotal: v.subtotal ?? null, totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-    })),
-    (estimate as any)?.projectMarkupPercent ?? 0,
-    (estimate as any)?.taxRate ?? 10,
-    frozenContractTotalFrom(project),
-  );
-  return metrics.revisedContractPriceExGstCents;
+  return (await loadContractMetrics(project)).revisedContractPriceExGstCents;
 }
 
 /**
