@@ -1431,6 +1431,10 @@ export const companySettings = pgTable("company_settings", {
   // System settings
   taxRate: numeric("tax_rate", { precision: 5, scale: 2 }).notNull().default("10.00"), // Tax rate as percentage (e.g., 10.00 for 10%)
   defaultBuilderMarginPercent: doublePrecision("default_builder_margin_percent").notNull().default(0), // Company default builder's margin (project markup %) seeded onto new estimates
+  // Company default Global Markup % seeded onto new variations (0155). Null =
+  // no default (a new variation starts blank, as before). Separate from the
+  // builder's margin: contracts often charge variations at their own rate.
+  defaultVariationMarkupPercent: doublePrecision("default_variation_markup_percent"),
 
   // Calendar & week settings
   weekStartDay: integer("week_start_day").notNull().default(1), // 0 = Sunday, 1 = Monday (default)

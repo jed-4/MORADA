@@ -26754,6 +26754,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /** Company default Global Markup % for new variations, or null when unset. */
+  const companyVariationMarkupDefault = async (companyId: string | null | undefined): Promise<number | null> => {
+    if (!companyId) return null;
+    const settings = await storage.getCompanySettings(companyId);
+    const def = (settings as any)?.defaultVariationMarkupPercent;
+    return typeof def === "number" && Number.isFinite(def) && def >= 0 ? def : null;
+  };
+
   app.post("/api/variations", requireAuth, async (req, res) => {
     try {
       const validationResult = createVariationSchema.safeParse(req.body);
@@ -26776,6 +26784,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const autoNumber = !providedNumber || providedNumber === "Auto-generated";
       const generateVariationNumber = (bump: number) =>
         nextVariationNumber(validationResult.data.projectId, bump);
+
+      // Seed Global Markup from the company default when none was set (checked
+      // on the raw body — a blank field arrives as null). A typed 0 stays 0.
+      if (req.body.globalMarkupPercent === undefined || req.body.globalMarkupPercent === null) {
+        const def = await companyVariationMarkupDefault(getSessionCompanyId(req));
+        if (def !== null) (validationResult.data as any).globalMarkupPercent = def;
+      }
 
       // Money totals start at zero — recomputeVariationTotals fills them as
       // items/bills/timesheets are attached (guarded fields are stripped from

@@ -264,6 +264,11 @@ const companyInfoSchema = z.object({
   address: z.string().optional(),
   taxRate: z.coerce.number().min(0).max(100).default(10),
   defaultBuilderMarginPercent: z.coerce.number().min(0).max(100).default(0),
+  // Blank = no default (null), so new variations start blank as before.
+  defaultVariationMarkupPercent: z.preprocess(
+    (v) => (v === "" || v === undefined || v === null || Number.isNaN(v) ? null : Number(v)),
+    z.number().min(0).max(100).nullable(),
+  ),
   weekStartDay: z.coerce.number().min(0).max(1).default(1),
   standardWorkStart: z.string().optional(),
   standardWorkEnd: z.string().optional(),
@@ -371,6 +376,7 @@ export default function Settings() {
       address: "",
       taxRate: 10,
       defaultBuilderMarginPercent: 0,
+      defaultVariationMarkupPercent: null,
       weekStartDay: 1,
       standardWorkStart: "07:00",
       standardWorkEnd: "15:30",
@@ -420,6 +426,7 @@ export default function Settings() {
         address: companySettings.address || "",
         taxRate: companySettings.taxRate ? parseFloat(companySettings.taxRate as string) : 10,
         defaultBuilderMarginPercent: (companySettings as any).defaultBuilderMarginPercent ?? 0,
+        defaultVariationMarkupPercent: (companySettings as any).defaultVariationMarkupPercent ?? null,
         weekStartDay: companySettings.weekStartDay ?? 1,
         standardWorkStart: companySettings.standardWorkStart || "07:00",
         standardWorkEnd: companySettings.standardWorkEnd || "15:30",
@@ -1587,6 +1594,37 @@ export default function Settings() {
                       </div>
                     </FormControl>
                     <FormDescription>Seeded onto new estimates as the project markup (builder's margin).</FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={companyForm.control}
+                name="defaultVariationMarkupPercent"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Default Variation Markup</FormLabel>
+                    <FormControl>
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="None"
+                          value={field.value ?? ""}
+                          onChange={(e) => field.onChange(e.target.value === "" ? null : parseFloat(e.target.value))}
+                          disabled={!isEditing}
+                          className="pr-7"
+                          data-testid="default-variation-markup-input"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground pointer-events-none">%</span>
+                      </div>
+                    </FormControl>
+                    <FormDescription>
+                      Filled in as the Global Markup on every new variation. Leave blank for none. Existing variations don't change.
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
