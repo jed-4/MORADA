@@ -28,6 +28,8 @@ import { KPI_GROUPS, groupOf, kpiDefFor, type KpiTargets, type PipelineStages } 
 export interface KpiListCashConfig {
   accountIds: string[];
   balanceType: "statement" | "xero";
+  /** Also list each bank account's balance under the total. */
+  showAccounts?: boolean;
 }
 
 /** Saved in the widget's config as `kpiTargets`. "all" = KPIs that don't follow the period. */
@@ -80,6 +82,8 @@ interface KpiResponse {
   previousValueInc?: number | null;
   totalStatement?: number | null;
   totalXero?: number | null;
+  /** Cash: the chosen bank accounts. */
+  accounts?: { id: string; name: string; statementBalance: number; xeroBalance: number }[];
   /** Job-count KPIs: the jobs' total value (only for financial viewers). */
   totalEx?: number | null;
   totalInc?: number | null;
@@ -95,7 +99,14 @@ type RowState =
   | { kind: "xero_down" }
   | { kind: "error"; retry: () => void }
   | { kind: "no_data"; hint: string; href?: string }
-  | { kind: "ok"; current: number; previous: number | null; total: number | null };
+  | {
+      kind: "ok";
+      current: number;
+      previous: number | null;
+      total: number | null;
+      /** Cash: each bank account's balance (the chosen balance type). */
+      accounts: { id: string; name: string; balance: number }[];
+    };
 
 function useKpiRow(
   def: KPIDefinition,
@@ -160,6 +171,13 @@ function useKpiRow(
     current,
     previous: previous != null && Number.isFinite(previous) ? previous : null,
     total: total != null && Number.isFinite(total) ? total : null,
+    accounts: isCash
+      ? (d.accounts ?? []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          balance: Number(cash.balanceType === "xero" ? a.xeroBalance : a.statementBalance) || 0,
+        }))
+      : [],
   };
 }
 
@@ -434,8 +452,11 @@ function Row({
   const withTotal = !!ok && showValue && ok.total != null;
   const first = hasCount ? 3 : 2; // the value column's grid position
   const change = showChange && ok && ok.previous != null ? changeFor(def, ok.current, ok.previous) : null;
+  // Cash with "Total + accounts": one quiet line per bank account under it.
+  const accountRows = ok && cash.showAccounts ? ok.accounts : [];
 
   return (
+    <>
     <div
       role={clickable ? "link" : undefined}
       tabIndex={clickable ? 0 : undefined}
@@ -513,6 +534,23 @@ function Row({
         <ArrowRight className="pointer-events-none absolute -right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-bp-muted opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-visible/row:opacity-100" />
       )}
     </div>
+    {accountRows.map((a) => (
+      <div
+        key={a.id}
+        className="grid h-[28px] items-center gap-x-3 px-2"
+        style={{ gridTemplateColumns: cols }}
+        data-testid={`kpi-list-account-${a.id}`}
+      >
+        <span className="truncate pl-3.5 text-[13px] text-bp-muted" title={a.name}>
+          {a.name}
+        </span>
+        {hasCount && <span />}
+        <span className="truncate text-right text-[13px] tabular-nums text-bp-card-foreground">
+          {formatKPIValue(a.balance, "currency")}
+        </span>
+      </div>
+    ))}
+    </>
   );
 }
 
