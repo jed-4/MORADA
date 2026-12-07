@@ -105,7 +105,9 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
       toast({
         title: fromEstimateId === "none"
           ? `Moved ${r?.count ?? 0} measurement${r?.count === 1 ? "" : "s"} onto ${current ? estimateLabel(current) : "this estimate"}`
-          : `Copied ${r?.count ?? 0} measurement${r?.count === 1 ? "" : "s"}`,
+          : (r?.count ?? 0) === 0
+            ? "Nothing to copy: this estimate already has every item"
+            : `Copied ${r.count} measurement${r.count === 1 ? "" : "s"}`,
         description: linked > 0 ? `${linked} estimate line${linked === 1 ? "" : "s"} linked to them.` : undefined,
       });
       setCopyOpen(false);
@@ -189,8 +191,8 @@ export default function Takeoff({ projectId: projectIdProp, estimateId: pinnedEs
           <DialogTitle>Copy take-off from another estimate</DialogTitle>
           <DialogDescription>
             {current ? estimateLabel(current) : "This estimate"} gets its own copy of every
-            measurement, added alongside what it already has. Changes to either estimate's
-            take-off after this won't affect the other.
+            measurement it doesn't already have (matched by name). Changes to either
+            estimate's take-off after this won't affect the other.
           </DialogDescription>
         </DialogHeader>
         <Select value={copyFrom || undefined} onValueChange={setCopyFrom}>

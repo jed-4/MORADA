@@ -136,7 +136,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
         <div>
           <h2 className="text-xl font-semibold">Measurements</h2>
           <p className="text-sm text-muted-foreground">
-            All measurements across every plan in this project
+            This estimate's measurements, across every plan on the job
           </p>
         </div>
         <div className="flex items-center gap-2">

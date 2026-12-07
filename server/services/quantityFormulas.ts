@@ -7,6 +7,7 @@ import {
   extractTakeoffRefs,
   indexTakeoffByName,
   isWaitingFormula,
+  normaliseTakeoffName,
   resolveNameRefs,
 } from "@shared/quantityFormula";
 import { resolveEstimateStoredPrice } from "@shared/pricing";
@@ -447,11 +448,22 @@ export async function copyEstimateTakeoff(
   toEstimateId: string,
   opts: { remapLines: boolean },
 ): Promise<Map<string, string>> {
-  const source = await db
+  let source = await db
     .select()
     .from(schema.takeoffMeasurements)
     .where(eq(schema.takeoffMeasurements.estimateId, fromEstimateId));
   const mapping = new Map<string, string>();
+  // Copying into an estimate that already has a take-off: an item it already
+  // has (same name) is skipped, not doubled — two "Floor" items would make
+  // every line that names one ambiguous.
+  if (!opts.remapLines && source.length > 0) {
+    const have = await db
+      .select({ name: schema.takeoffMeasurements.name })
+      .from(schema.takeoffMeasurements)
+      .where(eq(schema.takeoffMeasurements.estimateId, toEstimateId));
+    const names = new Set(have.map((h) => normaliseTakeoffName(h.name)));
+    source = source.filter((m) => !names.has(normaliseTakeoffName(m.name)));
+  }
   if (source.length === 0) return mapping;
 
   // Appended after anything the target already has, in the source's order.
