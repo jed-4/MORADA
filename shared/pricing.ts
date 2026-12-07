@@ -41,6 +41,18 @@
 
 export const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+/**
+ * What a line ORDERS: its quantity plus its wastage (13.42 m² + 10% = 14.76).
+ * The same quantity computeEstimateItemPrice prices, so Qty × rate on screen
+ * and on the proposal is the builder cost. Display only: the stored quantity
+ * stays the measured one, and editing the Qty cell edits that.
+ */
+export function orderQuantity(quantity: number | null | undefined, wastagePercent: number | null | undefined): number {
+  const qty = Number(quantity) || 0;
+  const w = Number(wastagePercent ?? 0) || 0;
+  return w ? round2(qty * (1 + w / 100)) : qty;
+}
+
 export interface EstimateItemPriceInput {
   unitCostExTax: number;
   quantity: number;
