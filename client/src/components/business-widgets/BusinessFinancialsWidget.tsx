@@ -9,12 +9,14 @@
  * loading is grey shapes, no Xero is a "Connect Xero" row, and a failed
  * refresh keeps the last good figures greyed with Retry.
  *
- * Sizes follow the widget's own width (not the window): Wide (3 columns +
- * footer), Normal, Compact; phones get their own stack. Folded (one line) is
- * saved in the widget's config and drawn by BusinessOverview.
+ * Each user picks which sections show (Cash in bank, Forecast, Coming in,
+ * Going out, P&L footer) per dashboard; only those are fetched. The columns
+ * reflow to the sections that are on and to the widget's own width (see
+ * DesktopLayout); phones get their own stack. Folded (one line) is saved in
+ * the widget's config and drawn by BusinessOverview.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import {
   AlertTriangle,
@@ -29,7 +31,7 @@ import {
 } from "lucide-react";
 import type { WidgetProps, Widget } from "@/types/widgets";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,16 +40,25 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/use-permission";
+import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import {
+  ALL_FS_SECTIONS_ON,
   DEFAULT_FS_SETTINGS,
   FS_HORIZONS,
+  FS_SECTION_LABELS,
+  FS_SECTIONS,
+  readFsSections,
   readFsSettings,
+  sectionsToParam,
+  type FsSection,
+  type FsSections,
   type FinancialSummaryFigures,
   type FinancialSummaryResponse,
   type FinancialSummarySettings,
@@ -99,8 +110,31 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 // ── Data ────────────────────────────────────────────────────────────────────
 
-export function readFsConfig(widget: Widget): { settings: FinancialSummarySettings; folded: boolean } {
-  return { settings: readFsSettings(widget.config?.fs), folded: widget.config?.folded === true };
+/**
+ * Sections are saved per user per dashboard view (user view preferences), so
+ * one person hiding Going out doesn't hide it for the rest of the company.
+ * Horizon, buffer and the forecast extras stay in the widget's config.
+ */
+const sectionsPrefKey = (widget: Widget, viewId?: string) => `business_fs_sections:${viewId || "default"}:${widget.id}`;
+const sectionsQueryKey = (widget: Widget, viewId?: string) => ["/api/user-view-preferences", sectionsPrefKey(widget, viewId)] as const;
+
+export function useFsSections(widget: Widget, viewId?: string) {
+  const qc = useQueryClient();
+  const key = sectionsQueryKey(widget, viewId);
+  const q = useQuery<{ preferences?: unknown } | null>({ queryKey: key, staleTime: Infinity });
+  const sections = readFsSections(q.data?.preferences);
+  const save = (next: FsSections) => {
+    // Show it straight away; the save follows.
+    qc.setQueryData(key, { ...(q.data || {}), preferences: next });
+    void apiRequest("/api/user-view-preferences", "POST", { viewKey: sectionsPrefKey(widget, viewId), preferences: next }).catch(() => {
+      void qc.invalidateQueries({ queryKey: key });
+    });
+  };
+  return { sections, save, loaded: !q.isLoading };
+}
+
+export function readFsConfig(widget: Widget, sections?: FsSections): { settings: FinancialSummarySettings; folded: boolean } {
+  return { settings: readFsSettings(widget.config?.fs, sections), folded: widget.config?.folded === true };
 }
 
 function summaryUrl(s: FinancialSummarySettings, refresh = false): string {
@@ -109,7 +143,7 @@ function summaryUrl(s: FinancialSummarySettings, refresh = false): string {
     buffer: String(s.bufferCents),
     claims: s.claims ? "1" : "0",
     overheads: s.overheads ? "1" : "0",
-    pnl: s.pnl ? "1" : "0",
+    sections: sectionsToParam(s.sections),
   });
   if (refresh) q.set("refresh", "1");
   return `/api/business/financial-summary/xero?${q}`;
@@ -126,15 +160,19 @@ async function fetchSummary(url: string): Promise<FinancialSummaryResponse> {
 }
 
 /** The summary, plus a Refresh that asks the server to re-read Xero. */
-export function useFinancialSummary(widget: Widget) {
+export function useFinancialSummary(widget: Widget, viewId?: string) {
   const canSee = usePermission("dashboard.financial", "view");
-  const { settings } = readFsConfig(widget);
+  const fsSections = useFsSections(widget, viewId);
+  const { settings } = readFsConfig(widget, fsSections.sections);
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: summaryKey(settings),
     queryFn: () => fetchSummary(summaryUrl(settings)),
-    enabled: canSee,
+    // Wait for the saved sections so we don't fetch every section first.
+    enabled: canSee && fsSections.loaded,
     staleTime: 5 * 60 * 1000,
+    // Changing a setting keeps the old figures up until the new ones land.
+    placeholderData: keepPreviousData,
     retry: (n, err: any) => err?.message !== "forbidden" && n < 1,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -148,8 +186,9 @@ export function useFinancialSummary(widget: Widget) {
       setRefreshing(false);
     }
   };
-  return { canSee, settings, q, refresh, refreshing };
+  return { canSee, settings, q, refresh, refreshing, fsSections };
 }
+
 
 // ── Small parts ─────────────────────────────────────────────────────────────
 
@@ -496,7 +535,7 @@ function GoingOut({ f, full }: { f: FinancialSummaryFigures; full: boolean }) {
 
 // ── Footer: this month's P&L + GST ──────────────────────────────────────────
 
-function Footer({ f }: { f: FinancialSummaryFigures }) {
+function Footer({ f, bare = false }: { f: FinancialSummaryFigures; bare?: boolean }) {
   const p = f.pnl;
   const gp = p && p.revenueCents ? (p.grossProfitCents / p.revenueCents) * 100 : null;
   const item = (label: string, value: ReactNode, tip: string, cls?: string) => (
@@ -506,7 +545,10 @@ function Footer({ f }: { f: FinancialSummaryFigures }) {
     </Src>
   );
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-bp-border pt-3 text-[12px]" data-testid="fs-footer">
+    <div
+      className={cn("flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[12px]", !bare && "border-t border-bp-border pt-3")}
+      data-testid="fs-footer"
+    >
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
         <span className="text-bp-muted">This month</span>
         {p ? (
@@ -538,18 +580,23 @@ function Footer({ f }: { f: FinancialSummaryFigures }) {
 
 // ── States ──────────────────────────────────────────────────────────────────
 
-function LoadingState() {
-  return (
-    <div className="grid grid-cols-1 gap-8 md:grid-cols-[1fr_1.6fr_1fr]" data-testid="fs-loading">
-      <div className="space-y-3">
+/** Grey shapes for one section while its figures load. */
+function SectionSkeleton({ section }: { section: FsSection }) {
+  const title = (t: string) => <div className="text-[13px] font-medium text-bp-card-foreground">{t}</div>;
+  if (section === "cash")
+    return (
+      <div className="space-y-3" data-testid="fs-skeleton-cash">
         <div className="text-[13px] text-bp-muted">Cash in bank</div>
         <Skeleton className="h-9 w-40 bg-bp-subtle" />
         <Skeleton className="h-3 w-28 bg-bp-subtle" />
         <Skeleton className="mt-4 h-1.5 w-full bg-bp-subtle" />
         <div className="pt-6 text-[11px] text-bp-muted">• Reading Xero…</div>
       </div>
-      <div className="space-y-3">
-        <div className="text-[13px] font-medium text-bp-card-foreground">Cash forecast</div>
+    );
+  if (section === "forecast")
+    return (
+      <div className="space-y-3" data-testid="fs-skeleton-forecast">
+        {title("Cash forecast")}
         <Skeleton className="h-3 w-48 bg-bp-subtle" />
         <div className="flex h-32 items-end gap-3">
           {[60, 75, 50, 30, 40, 52].map((h, i) => (
@@ -557,13 +604,23 @@ function LoadingState() {
           ))}
         </div>
       </div>
-      <div className="space-y-3">
-        <div className="text-[13px] font-medium text-bp-card-foreground">Coming in</div>
-        <Skeleton className="h-6 w-24 bg-bp-subtle" />
-        <Skeleton className="h-1.5 w-full bg-bp-subtle" />
-        <div className="pt-2 text-[13px] font-medium text-bp-card-foreground">Going out</div>
-        <Skeleton className="h-6 w-32 bg-bp-subtle" />
+    );
+  if (section === "pnl")
+    return (
+      <div className="flex items-center gap-6 border-t border-bp-border pt-3" data-testid="fs-skeleton-pnl">
+        <span className="text-[12px] text-bp-muted">This month</span>
+        <Skeleton className="h-3 w-24 bg-bp-subtle" />
+        <Skeleton className="h-3 w-24 bg-bp-subtle" />
+        <Skeleton className="h-3 w-16 bg-bp-subtle" />
       </div>
+    );
+  return (
+    <div className="space-y-3" data-testid={`fs-skeleton-${section}`}>
+      {title(section === "comingIn" ? "Coming in" : "Going out")}
+      <Skeleton className="h-6 w-28 bg-bp-subtle" />
+      <Skeleton className="h-1.5 w-full bg-bp-subtle" />
+      <Skeleton className="h-3 w-full bg-bp-subtle" />
+      <Skeleton className="h-3 w-4/5 bg-bp-subtle" />
     </div>
   );
 }
@@ -627,26 +684,44 @@ function StaleBanner({ fetchedAt, error, onRefresh, refreshing }: { fetchedAt: s
 }
 
 // ── Layouts ─────────────────────────────────────────────────────────────────
+//
+// The columns are whichever of Cash / Forecast / Coming in / Going out are on.
+// They share the width evenly, except Forecast, which takes two shares (Cash +
+// Forecast = 1/3 + 2/3; Forecast alone = full width). When they don't all fit
+// on one line, Coming in + Going out move to a second line; below
+// COMPACT_BELOW everything stacks. Nothing is hidden for lack of room: the
+// widget grows to fit (BusinessOverview gives it no fixed height).
 
-type Density = "wide" | "normal" | "compact";
-const MIN_NORMAL = 760;
-const MIN_WIDE = 1040;
+const TOP_SECTIONS: FsSection[] = ["cash", "forecast", "comingIn", "goingOut"];
+const MIN_COL: Record<FsSection, number> = { cash: 220, forecast: 340, comingIn: 240, goingOut: 240, pnl: 0 };
+const COL_GAP = 40;
+const COMPACT_BELOW = 560;
+/** A Forecast column at least this wide fits the full legend. */
+const FULL_LEGEND_FROM = 430;
 
-function useDensity(): [React.RefObject<HTMLDivElement>, Density] {
+function useWidth(): [React.RefObject<HTMLDivElement>, number] {
   const ref = useRef<HTMLDivElement>(null);
-  const [density, setDensity] = useState<Density>("normal");
+  const [width, setWidth] = useState(0);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(([entry]) => {
-      const w = entry.contentRect.width;
-      setDensity(w >= MIN_WIDE ? "wide" : w >= MIN_NORMAL ? "normal" : "compact");
-    });
+    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  return [ref, density];
+  return [ref, width];
 }
+
+/** Lines of columns that fit `width`. */
+function planRows(on: FsSection[], width: number): FsSection[][] {
+  const need = (row: FsSection[]) => row.reduce((s, k) => s + MIN_COL[k], 0) + COL_GAP * (row.length - 1);
+  if (on.length <= 1 || need(on) <= width) return [on];
+  const money = on.filter((k) => k === "cash" || k === "forecast");
+  const flows = on.filter((k) => k === "comingIn" || k === "goingOut");
+  return [money, flows].filter((r) => r.length > 0);
+}
+
+const shares = (k: FsSection, row: FsSection[]) => (k === "forecast" && row.length > 1 ? 2 : 1);
 
 function NextTwoWeeks({ f }: { f: FinancialSummaryFigures }) {
   const [a, b] = f.forecast.weeks;
@@ -656,7 +731,7 @@ function NextTwoWeeks({ f }: { f: FinancialSummaryFigures }) {
   const low = f.forecast.weeks[f.forecast.lowest.index];
   const below = low && f.forecast.lowest.closeCents < f.bufferCents;
   return (
-    <div className="space-y-2 border-t border-bp-border pt-3" data-testid="fs-next-two-weeks">
+    <div className="space-y-2" data-testid="fs-next-two-weeks">
       <Src tip={forecastSourcesTip(f)} className="block text-[12px] text-bp-muted">Next 2 weeks</Src>
       <div className="flex items-baseline gap-3 text-[13px]">
         <span className="text-[20px] font-semibold tabular-nums text-status-success">+{moneyK(inC)}</span>
@@ -678,150 +753,377 @@ function NextTwoWeeks({ f }: { f: FinancialSummaryFigures }) {
   );
 }
 
-function PhoneLayout({ f, fetchedAt, stale }: { f: FinancialSummaryFigures; fetchedAt: string; stale: boolean }) {
-  const card = "flex items-center justify-between rounded-xl border border-bp-border px-4 py-3";
+interface Shown {
+  /** null while the first read is in flight. */
+  f: FinancialSummaryFigures | null;
+  fetchedAt: string;
+  stale: boolean;
+}
+
+/** One section, or its skeleton while its figures aren't here yet. */
+function SectionView({ k, s, compact, colWidth, bare }: { k: FsSection; s: Shown; compact: boolean; colWidth: number; bare?: boolean }) {
+  const f = s.f;
+  if (!f || !f.sections[k]) return <SectionSkeleton section={k} />;
+  switch (k) {
+    case "cash":
+      return <CashBlock f={f} fetchedAt={s.fetchedAt} stale={s.stale} />;
+    case "forecast":
+      return compact ? (
+        <NextTwoWeeks f={f} />
+      ) : (
+        <ForecastBlock f={f} chartHeight={colWidth >= 600 ? 150 : 130} fullLegend={colWidth >= FULL_LEGEND_FROM} />
+      );
+    case "comingIn":
+      return <ComingIn f={f} full />;
+    case "goingOut":
+      return <GoingOut f={f} full />;
+    case "pnl":
+      return <Footer f={f} bare={bare} />;
+  }
+}
+
+function DesktopLayout({ sections, s, width }: { sections: FsSections; s: Shown; width: number }) {
+  const top = TOP_SECTIONS.filter((k) => sections[k]);
+  const compact = width > 0 && width < COMPACT_BELOW;
+  const footer = sections.pnl ? <SectionView k="pnl" s={s} compact={compact} colWidth={width} bare={top.length === 0} /> : null;
+  if (compact) {
+    return (
+      <div className="space-y-5" data-testid="fs-rows">
+        {top.map((k) => (
+          <SectionView key={k} k={k} s={s} compact colWidth={width} />
+        ))}
+        {footer}
+      </div>
+    );
+  }
+  const rows = planRows(top, width);
   return (
-    <div className="space-y-5" data-testid="fs-phone">
-      <CashBlock f={f} fetchedAt={fetchedAt} stale={stale} />
-      <ForecastBlock f={f} chartHeight={120} scroll fullLegend={false} title={`${f.forecast.weeks.length}-week cash forecast`} />
-      <Link href={CASHFLOW_HREF} className={card}>
-        <div>
-          <div className="text-[12px] text-bp-muted">Coming in</div>
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-[20px] font-semibold tabular-nums">{moneyK(f.comingIn.owedCents)}</span>
-            <span className="text-[12px] text-bp-muted">owed · {moneyK(f.comingIn.dueThisWeekCents)} due this week</span>
+    <div className="space-y-6" data-testid="fs-rows">
+      {rows.map((row) => {
+        const total = row.reduce((n, k) => n + shares(k, row), 0);
+        return (
+          <div
+            key={row.join("-")}
+            className="grid"
+            style={{ gridTemplateColumns: row.map((k) => `minmax(0, ${shares(k, row)}fr)`).join(" "), columnGap: COL_GAP }}
+            data-testid="fs-row"
+          >
+            {row.map((k) => (
+              <SectionView key={k} k={k} s={s} compact={false} colWidth={((width - COL_GAP * (row.length - 1)) * shares(k, row)) / total} />
+            ))}
           </div>
-        </div>
-        <ChevronRight className="h-4 w-4 text-bp-muted" />
-      </Link>
-      <Link href={CASHFLOW_HREF} className={card}>
-        <div>
-          <div className="text-[12px] text-bp-muted">Going out</div>
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-[20px] font-semibold tabular-nums">{moneyK(f.goingOut.thisWeekCents)}</span>
-            <span className="text-[12px] text-bp-muted">due this week · {moneyK(f.goingOut.nextWeekCents)} next</span>
-          </div>
-        </div>
-        <ChevronRight className="h-4 w-4 text-bp-muted" />
-      </Link>
+        );
+      })}
+      {footer}
     </div>
   );
 }
 
-// ── Edit ────────────────────────────────────────────────────────────────────
+function PhoneLayout({ sections, s }: { sections: FsSections; s: Shown }) {
+  const f = s.f;
+  const card = "flex items-center justify-between rounded-xl border border-bp-border px-4 py-3";
+  const ready = (k: FsSection) => !!f && f.sections[k];
+  return (
+    <div className="space-y-5" data-testid="fs-phone">
+      {sections.cash && (ready("cash") ? <CashBlock f={f!} fetchedAt={s.fetchedAt} stale={s.stale} /> : <SectionSkeleton section="cash" />)}
+      {sections.forecast &&
+        (ready("forecast") ? (
+          <ForecastBlock f={f!} chartHeight={120} scroll fullLegend={false} />
+        ) : (
+          <SectionSkeleton section="forecast" />
+        ))}
+      {sections.comingIn &&
+        (ready("comingIn") ? (
+          <Link href={CASHFLOW_HREF} className={card} data-testid="fs-phone-coming-in">
+            <div>
+              <div className="text-[12px] text-bp-muted">Coming in</div>
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[20px] font-semibold tabular-nums">{moneyK(f!.comingIn.owedCents)}</span>
+                <span className="text-[12px] text-bp-muted">owed · {moneyK(f!.comingIn.dueThisWeekCents)} due this week</span>
+              </div>
+            </div>
+            <ChevronRight className="h-4 w-4 text-bp-muted" />
+          </Link>
+        ) : (
+          <SectionSkeleton section="comingIn" />
+        ))}
+      {sections.goingOut &&
+        (ready("goingOut") ? (
+          <Link href={CASHFLOW_HREF} className={card} data-testid="fs-phone-going-out">
+            <div>
+              <div className="text-[12px] text-bp-muted">Going out</div>
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[20px] font-semibold tabular-nums">{moneyK(f!.goingOut.thisWeekCents)}</span>
+                <span className="text-[12px] text-bp-muted">due this week · {moneyK(f!.goingOut.nextWeekCents)} next</span>
+              </div>
+            </div>
+            <ChevronRight className="h-4 w-4 text-bp-muted" />
+          </Link>
+        ) : (
+          <SectionSkeleton section="goingOut" />
+        ))}
+      {sections.pnl && (ready("pnl") ? <Footer f={f!} bare={!TOP_SECTIONS.some((k) => sections[k])} /> : <SectionSkeleton section="pnl" />)}
+    </div>
+  );
+}
 
-function EditDialog({
-  open,
-  onClose,
-  settings,
-  onSave,
-}: {
-  open: boolean;
-  onClose: () => void;
-  settings: FinancialSummarySettings;
-  onSave: (s: FinancialSummarySettings) => void;
-}) {
+// ── Edit (Figma 88:524) ─────────────────────────────────────────────────────
+//
+// An anchored popover under the ⋮ menu on desktop, a bottom sheet on phones.
+// No Save / Cancel: every change applies to the widget as you make it (saved
+// after a short pause, and straight away when the popover closes).
+
+const SAVE_AFTER_MS = 400;
+
+function useLiveEdit(
+  settings: FinancialSummarySettings,
+  persist: (next: FinancialSummarySettings) => void,
+) {
   const [draft, setDraft] = useState(settings);
+  const timer = useRef<number | null>(null);
+  const pending = useRef<FinancialSummarySettings | null>(null);
+  const persistRef = useRef(persist);
+  persistRef.current = persist;
+  const flush = () => {
+    if (timer.current != null) window.clearTimeout(timer.current);
+    timer.current = null;
+    if (pending.current) persistRef.current(pending.current);
+    pending.current = null;
+  };
+  const change = (next: FinancialSummarySettings) => {
+    setDraft(next);
+    pending.current = next;
+    if (timer.current != null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(flush, SAVE_AFTER_MS);
+  };
+  // Save anything still waiting when the editor goes away.
+  useEffect(() => () => flush(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { draft, setDraft, change, flush };
+}
+
+function EditPanel({
+  settings,
+  onChange,
+  onClose,
+}: {
+  settings: FinancialSummarySettings;
+  onChange: (next: FinancialSummarySettings) => void;
+  onClose: () => void;
+}) {
+  const { draft, change, flush } = useLiveEdit(settings, onChange);
   const [bufferText, setBufferText] = useState(String(settings.bufferCents / 100));
-  useEffect(() => {
-    if (open) {
-      setDraft(settings);
-      setBufferText(String(settings.bufferCents / 100));
-    }
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const canCashflow = usePermission("business.cashflow", "view");
+  const onCount = FS_SECTIONS.filter((k) => draft.sections[k]).length;
+
   const row = (label: string, hint: string, control: ReactNode, testId?: string) => (
     <div className="flex items-center justify-between gap-4 py-2" data-testid={testId}>
-      <div>
+      <div className="min-w-0">
         <div className="text-[14px] text-bp-card-foreground">{label}</div>
         <div className="text-[12px] text-bp-muted">{hint}</div>
       </div>
       {control}
     </div>
   );
-  const section = (t: string) => <div className="pt-3 text-[11px] font-medium uppercase tracking-[0.06em] text-bp-muted">{t}</div>;
+  const heading = (t: string) => <div className="pt-3 text-[11px] font-medium uppercase tracking-[0.06em] text-bp-muted">{t}</div>;
   const setBuffer = (text: string) => {
     setBufferText(text);
     const n = Number(text.replace(/[$,\s]/g, ""));
-    if (Number.isFinite(n) && n >= 0) setDraft((d) => ({ ...d, bufferCents: Math.round(n * 100) }));
+    if (Number.isFinite(n) && n >= 0) change({ ...draft, bufferCents: Math.round(n * 100) });
   };
+  const extrasHint = (base: string) => (!canCashflow ? "needs the Cashflow permission" : !draft.sections.forecast ? "Forecast is off" : base);
+  const SECTION_HINTS: Record<FsSection, string> = {
+    cash: "bank balances against your buffer",
+    forecast: "weekly closing cash",
+    comingIn: "what you're owed, oldest first",
+    goingOut: "bills due this week and next",
+    pnl: "this month from Xero, ex GST",
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-[420px]" data-testid="fs-edit">
-        <DialogHeader>
-          <DialogTitle>Edit Financial Summary</DialogTitle>
-          <DialogDescription>Applies to this widget on the dashboard</DialogDescription>
-        </DialogHeader>
-        <div>
-          {section("Forecast")}
-          {row(
-            "Horizon",
-            "weeks of cash forecast",
-            <div className="inline-flex rounded-md bg-bp-subtle p-0.5">
-              {FS_HORIZONS.map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => setDraft((d) => ({ ...d, weeks: w as FsHorizon }))}
-                  className={cn(
-                    "h-7 w-8 rounded text-[13px] tabular-nums",
-                    draft.weeks === w ? "bg-bp-card font-medium text-primary shadow-sm" : "text-bp-muted",
-                  )}
-                  data-testid={`fs-edit-weeks-${w}`}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>,
-          )}
-          {row(
-            "Safety buffer",
-            "dashed line and the low-week warning",
-            <div className="relative w-[120px]">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-bp-muted">$</span>
-              <Input
-                value={bufferText}
-                onChange={(e) => setBuffer(e.target.value)}
-                inputMode="decimal"
-                className="h-9 pl-6 text-right tabular-nums"
-                data-testid="fs-edit-buffer"
-              />
-            </div>,
-          )}
-          {section("Include in the forecast")}
-          {row(
-            "Claims scheduled, not yet invoiced",
-            canCashflow ? "from claim schedule due dates" : "needs the Cashflow permission",
-            <Switch checked={draft.claims && canCashflow} disabled={!canCashflow} onCheckedChange={(v) => setDraft((d) => ({ ...d, claims: v }))} data-testid="fs-edit-claims" />,
-          )}
-          {row(
-            "Recurring overheads",
-            canCashflow ? "recurring expenses from Cashflow (fed by Overheads)" : "needs the Cashflow permission",
-            <Switch checked={draft.overheads && canCashflow} disabled={!canCashflow} onCheckedChange={(v) => setDraft((d) => ({ ...d, overheads: v }))} data-testid="fs-edit-overheads" />,
-          )}
-          {section("Display")}
-          {row(
-            "P&L footer",
-            "this month from Xero, ex GST",
-            <Switch checked={draft.pnl} onCheckedChange={(v) => setDraft((d) => ({ ...d, pnl: v }))} data-testid="fs-edit-pnl" />,
-          )}
-        </div>
-        <div className="flex items-center justify-between pt-2">
-          <button type="button" className="text-[13px] text-bp-muted hover:underline" onClick={() => { setDraft(DEFAULT_FS_SETTINGS); setBufferText(String(DEFAULT_FS_SETTINGS.bufferCents / 100)); }}>
-            Reset to default
-          </button>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>Cancel</Button>
-            <Button onClick={() => { onSave(draft); onClose(); }} data-testid="fs-edit-save">Save</Button>
+    <div className="px-5 pb-4 pt-4" data-testid="fs-edit">
+      <div className="flex items-center justify-between">
+        <div className="text-[15px] font-semibold text-bp-card-foreground">Edit Financial Summary</div>
+        <button
+          type="button"
+          onClick={() => { flush(); onClose(); }}
+          className="rounded p-1 text-bp-muted hover:bg-bp-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label="Close"
+          data-testid="fs-edit-close"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {heading("Forecast")}
+      {row(
+        "Horizon",
+        "weeks of cash forecast",
+        <div className="inline-flex rounded-md bg-bp-subtle p-0.5" role="radiogroup" aria-label="Forecast horizon">
+          {FS_HORIZONS.map((w) => {
+            const on = draft.weeks === w;
+            return (
+              <button
+                key={w}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => change({ ...draft, weeks: w as FsHorizon })}
+                className={cn(
+                  "h-7 w-8 rounded text-[13px] tabular-nums outline-none transition-colors",
+                  "focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                  on ? "bg-primary font-medium text-primary-foreground shadow-sm" : "text-bp-muted hover:text-bp-card-foreground",
+                )}
+                data-testid={`fs-edit-weeks-${w}`}
+              >
+                {w}
+              </button>
+            );
+          })}
+        </div>,
+      )}
+      {row(
+        "Safety buffer",
+        "dashed line and the low-week warning",
+        <div className="relative w-[120px] shrink-0">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-bp-muted">$</span>
+          <Input
+            value={bufferText}
+            onChange={(e) => setBuffer(e.target.value)}
+            inputMode="decimal"
+            className="h-9 pl-6 text-right tabular-nums"
+            data-testid="fs-edit-buffer"
+          />
+        </div>,
+      )}
+
+      {heading("Include in the forecast")}
+      {row(
+        "Claims scheduled, not yet invoiced",
+        extrasHint("from claim schedule due dates"),
+        <Switch
+          checked={draft.claims && canCashflow}
+          disabled={!canCashflow || !draft.sections.forecast}
+          onCheckedChange={(v) => change({ ...draft, claims: v })}
+          data-testid="fs-edit-claims"
+        />,
+      )}
+      {row(
+        "Recurring overheads",
+        extrasHint("recurring expenses from Cashflow (fed by Overheads)"),
+        <Switch
+          checked={draft.overheads && canCashflow}
+          disabled={!canCashflow || !draft.sections.forecast}
+          onCheckedChange={(v) => change({ ...draft, overheads: v })}
+          data-testid="fs-edit-overheads"
+        />,
+      )}
+
+      {heading("Sections")}
+      {FS_SECTIONS.map((k) => {
+        const last = draft.sections[k] && onCount === 1;
+        return (
+          <div key={k}>
+            {row(
+              FS_SECTION_LABELS[k],
+              last ? "at least one section stays on" : SECTION_HINTS[k],
+              <Switch
+                checked={draft.sections[k]}
+                disabled={last}
+                onCheckedChange={(v) => change({ ...draft, sections: { ...draft.sections, [k]: v } })}
+                data-testid={`fs-edit-section-${k}`}
+              />,
+            )}
           </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+        );
+      })}
+
+      <div className="pt-3">
+        <button
+          type="button"
+          className="text-[13px] text-bp-muted hover:text-bp-card-foreground hover:underline focus:outline-none focus-visible:underline"
+          onClick={() => {
+            change({ ...DEFAULT_FS_SETTINGS, sections: { ...ALL_FS_SECTIONS_ON } });
+            setBufferText(String(DEFAULT_FS_SETTINGS.bufferCents / 100));
+          }}
+          data-testid="fs-edit-reset"
+        >
+          Reset to default
+        </button>
+      </div>
+    </div>
   );
 }
 
-function saveSettings(widget: Widget, onUpdate: (w: Widget) => void, patch: { fs?: FinancialSummarySettings; folded?: boolean }) {
+/** Popover under the ⋮ menu (desktop) or bottom sheet (phone). */
+function EditSurface({
+  open,
+  onClose,
+  settings,
+  onChange,
+  phone,
+}: {
+  open: boolean;
+  onClose: () => void;
+  settings: FinancialSummarySettings;
+  onChange: (next: FinancialSummarySettings) => void;
+  phone: boolean;
+}) {
+  if (phone) {
+    return (
+      <Drawer open={open} onOpenChange={(o) => !o && onClose()}>
+        <DrawerContent className="max-h-[88vh]" data-testid="fs-edit-sheet">
+          <DrawerTitle className="sr-only">Edit Financial Summary</DrawerTitle>
+          <DrawerDescription className="sr-only">Changes apply straight away</DrawerDescription>
+          <div className="overflow-y-auto">
+            {open && <EditPanel settings={settings} onChange={onChange} onClose={onClose} />}
+          </div>
+        </DrawerContent>
+      </Drawer>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={(o) => !o && onClose()}>
+      {/* Sits under the header's ⋮ button, top-right of the widget. */}
+      <PopoverAnchor asChild>
+        <span className="pointer-events-none absolute right-3 top-0 h-px w-px" aria-hidden />
+      </PopoverAnchor>
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={4}
+        collisionPadding={12}
+        className="max-h-[min(640px,var(--radix-popover-content-available-height))] w-[400px] overflow-y-auto p-0"
+        // The ⋮ menu hands focus back to its button as it closes; that
+        // mustn't count as "clicked away".
+        onFocusOutside={(e) => e.preventDefault()}
+        // Opened from a mouse menu: don't jump focus (and the page) to the
+        // close button. Tab still moves into the popover.
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+        }}
+        data-testid="fs-edit-popover"
+      >
+        <EditPanel settings={settings} onChange={onChange} onClose={onClose} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function saveSettings(widget: Widget, onUpdate: (w: Widget) => void, patch: { fs?: Omit<FinancialSummarySettings, "sections">; folded?: boolean }) {
   onUpdate({ ...widget, config: { ...(widget.config || {}), ...patch } });
+}
+
+/** Horizon / buffer / extras go in the widget config; sections go per user. */
+function useSaveFsSettings(widget: Widget, onUpdate: ((w: Widget) => void) | undefined, viewId?: string) {
+  const { sections, save: saveSections } = useFsSections(widget, viewId);
+  const current = readFsConfig(widget, sections).settings;
+  return (next: FinancialSummarySettings) => {
+    const { sections: nextSections, ...rest } = next;
+    const { sections: _s, ...curRest } = current;
+    if (onUpdate && JSON.stringify(rest) !== JSON.stringify(curRest)) saveSettings(widget, onUpdate, { fs: rest });
+    if (JSON.stringify(nextSections) !== JSON.stringify(sections)) saveSections(nextSections);
+  };
 }
 
 // ── Menu (⋮) and folded row — drawn by BusinessOverview ──────────────────────
@@ -830,12 +1132,14 @@ export function BusinessFinancialsMenuItems({
   widget,
   onUpdate,
   onOpenEdit,
+  dashboardViewId,
 }: {
   widget: Widget;
   onUpdate: (w: Widget) => void;
   onOpenEdit: () => void;
+  dashboardViewId?: string;
 }) {
-  const { q, refresh } = useFinancialSummary(widget);
+  const { q, refresh } = useFinancialSummary(widget, dashboardViewId);
   const [, navigate] = useLocation();
   const fetchedAt = q.data?.status === "ok" ? q.data.fetchedAt : null;
   return (
@@ -861,17 +1165,19 @@ export function BusinessFinancialsMenuItems({
   );
 }
 
-/** "› Financial Summary · Cash $182k · owed $96k · lowest week $38k" */
+/** "› Financial Summary · Cash $182k · owed $96k · lowest week $38k" — only the sections that are on. */
 export function FinancialSummaryFoldedRow({
   widget,
   onUpdate,
   onRemove,
+  dashboardViewId,
 }: {
   widget: Widget;
   onUpdate: (w: Widget) => void;
   onRemove?: () => void;
+  dashboardViewId?: string;
 }) {
-  const { canSee, q } = useFinancialSummary(widget);
+  const { canSee, q, settings } = useFinancialSummary(widget, dashboardViewId);
   if (!canSee) return null;
   const d = q.data;
   const unfold = () => saveSettings(widget, onUpdate, { folded: false });
@@ -880,18 +1186,34 @@ export function FinancialSummaryFoldedRow({
   else if (d?.status === "error" || q.isError) summary = <span className="text-bp-muted">Couldn't read Xero</span>;
   else if (d?.status === "ok") {
     const f = d.figures;
+    const on = (k: FsSection) => settings.sections[k] && f.sections[k];
     const low = f.forecast.lowest.closeCents;
     const below = low < f.bufferCents;
-    summary = (
-      <>
-        <span className="text-bp-muted">Cash</span> <span className="tabular-nums">{moneyK(f.cash.totalCents)}</span>
-        <span className="text-bp-muted"> · owed</span> <span className="tabular-nums">{moneyK(f.comingIn.owedCents)}</span>
-        <span className="text-bp-muted"> · </span>
-        <span className={cn(below && "text-status-danger")}>
+    const parts: ReactNode[] = [];
+    if (on("cash"))
+      parts.push(<span key="cash"><span className="text-bp-muted">Cash</span> <span className="tabular-nums">{moneyK(f.cash.totalCents)}</span></span>);
+    if (on("comingIn"))
+      parts.push(<span key="in"><span className="text-bp-muted">owed</span> <span className="tabular-nums">{moneyK(f.comingIn.owedCents)}</span></span>);
+    if (on("goingOut"))
+      parts.push(<span key="out"><span className="text-bp-muted">bills this week</span> <span className="tabular-nums">{moneyK(f.goingOut.thisWeekCents)}</span></span>);
+    if (on("forecast"))
+      parts.push(
+        <span key="low" className={cn(below && "text-status-danger")}>
           {below && <AlertTriangle className="mr-1 inline h-3.5 w-3.5 -translate-y-px" />}
           lowest week <span className="tabular-nums">{moneyK(low)}</span>
+        </span>,
+      );
+    if (on("pnl") && f.pnl)
+      parts.push(<span key="pnl"><span className="text-bp-muted">net this month</span> <span className="tabular-nums">{moneyK(f.pnl.netProfitCents)}</span></span>);
+    summary = parts.length ? (
+      parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && <span className="text-bp-muted"> · </span>}
+          {p}
         </span>
-      </>
+      ))
+    ) : (
+      <span className="text-bp-muted">Loading…</span>
     );
   }
   return (
@@ -934,17 +1256,19 @@ export function FinancialSummaryFoldedRow({
 
 // ── The widget ──────────────────────────────────────────────────────────────
 
-export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguring, onCloseConfig }: WidgetProps) {
-  const { canSee, settings, q, refresh, refreshing } = useFinancialSummary(widget);
+export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguring, onCloseConfig, dashboardViewId }: WidgetProps) {
+  const { canSee, settings, q, refresh, refreshing } = useFinancialSummary(widget, dashboardViewId);
   const isMobile = useIsMobile();
-  const [ref, density] = useDensity();
+  const [ref, width] = useWidth();
+  const saveFs = useSaveFsSettings(widget, onUpdate, dashboardViewId);
 
   const edit = (
-    <EditDialog
+    <EditSurface
       open={!!isConfiguring}
       onClose={() => onCloseConfig?.()}
       settings={settings}
-      onSave={(fs) => onUpdate && saveSettings(widget, onUpdate, { fs })}
+      onChange={saveFs}
+      phone={isMobile}
     />
   );
 
@@ -952,67 +1276,33 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
   // refuses the figures too); BusinessOverview doesn't place the widget.
   if (!canSee || (q.error as any)?.message === "forbidden") return null;
 
+  const layout = (s: Shown) =>
+    isMobile ? <PhoneLayout sections={settings.sections} s={s} /> : <DesktopLayout sections={settings.sections} s={s} width={width} />;
+
   let body: ReactNode;
   const d = q.data;
-  if (q.isLoading) body = <LoadingState />;
+  if (!d && (q.isLoading || q.isPending)) body = layout({ f: null, fetchedAt: "", stale: false });
   else if (q.isError || !d) body = <ErrorState message="Couldn't load the summary" onRetry={() => void q.refetch()} retrying={q.isFetching} />;
   else if (d.status === "not_connected") body = <NotConnected />;
   else if (d.status === "error") body = <ErrorState message={d.error} onRetry={() => void refresh()} retrying={refreshing} />;
   else {
-    const f = d.figures;
     const old = Date.now() - new Date(d.fetchedAt).getTime() > STALE_AFTER_MS;
     const stale = d.stale || old;
-    const banner = stale ? <StaleBanner fetchedAt={d.fetchedAt} error={d.error} onRefresh={() => void refresh()} refreshing={refreshing} /> : null;
-    const dim = d.stale ? "opacity-60" : "";
-    if (isMobile) {
-      body = (
-        <div className="space-y-3">
-          {banner}
-          <div className={dim}><PhoneLayout f={f} fetchedAt={d.fetchedAt} stale={stale} /></div>
-        </div>
-      );
-    } else if (density === "compact") {
-      body = (
-        <div className="space-y-3">
-          {banner}
-          <div className={cn("space-y-4", dim)}>
-            <CashBlock f={f} fetchedAt={d.fetchedAt} stale={stale} />
-            <NextTwoWeeks f={f} />
-          </div>
-        </div>
-      );
-    } else if (density === "normal") {
-      body = (
-        <div className="space-y-3">
-          {banner}
-          <div className={cn("grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,0.85fr)] gap-7", dim)}>
-            <CashBlock f={f} fetchedAt={d.fetchedAt} stale={stale} />
-            <ForecastBlock f={f} chartHeight={120} fullLegend={false} />
-            <div className="flex flex-col gap-5">
-              <ComingIn f={f} full={false} />
-              <GoingOut f={f} full={false} />
-            </div>
-          </div>
-        </div>
-      );
-    } else {
-      body = (
-        <div className="space-y-4">
-          {banner}
-          <div className={cn("grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0,0.95fr)_minmax(0,0.95fr)] gap-10", dim)}>
-            <CashBlock f={f} fetchedAt={d.fetchedAt} stale={stale} />
-            <ForecastBlock f={f} />
-            <ComingIn f={f} full />
-            <GoingOut f={f} full />
-          </div>
-          {settings.pnl && <div className={dim}><Footer f={f} /></div>}
-        </div>
-      );
-    }
+    body = (
+      <div className="space-y-4">
+        {stale && <StaleBanner fetchedAt={d.fetchedAt} error={d.error} onRefresh={() => void refresh()} refreshing={refreshing} />}
+        <div className={cn(d.stale && "opacity-60")}>{layout({ f: d.figures, fetchedAt: d.fetchedAt, stale })}</div>
+      </div>
+    );
   }
 
   return (
-    <div ref={ref} className="px-5 pb-5 pt-1" data-testid="financial-summary" data-density={isMobile ? "phone" : density}>
+    <div
+      ref={ref}
+      className="relative px-5 pb-5 pt-1"
+      data-testid="financial-summary"
+      data-layout={isMobile ? "phone" : width > 0 && width < COMPACT_BELOW ? "compact" : "columns"}
+    >
       {body}
       {edit}
     </div>

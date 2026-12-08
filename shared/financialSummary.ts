@@ -15,6 +15,58 @@ import { basPeriodFor, type BasFrequency } from "./cashflow/gst";
 export const FS_HORIZONS = [4, 6, 8, 12] as const;
 export type FsHorizon = (typeof FS_HORIZONS)[number];
 
+/** The widget's five parts, in the order they sit left to right. */
+export const FS_SECTIONS = ["cash", "forecast", "comingIn", "goingOut", "pnl"] as const;
+export type FsSection = (typeof FS_SECTIONS)[number];
+export type FsSections = Record<FsSection, boolean>;
+export const FS_SECTION_LABELS: Record<FsSection, string> = {
+  cash: "Cash in bank",
+  forecast: "Forecast",
+  comingIn: "Coming in",
+  goingOut: "Going out",
+  pnl: "P&L footer",
+};
+export const ALL_FS_SECTIONS_ON: FsSections = { cash: true, forecast: true, comingIn: true, goingOut: true, pnl: true };
+
+/**
+ * Which sections are on. Saved per user per dashboard (user view
+ * preferences), not in the shared widget config. Anything odd means on, and
+ * at least one section always stays on.
+ */
+export function readFsSections(raw: unknown): FsSections {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const out = { ...ALL_FS_SECTIONS_ON };
+  for (const k of FS_SECTIONS) if (r[k] === false) out[k] = false;
+  return FS_SECTIONS.some((k) => out[k]) ? out : { ...ALL_FS_SECTIONS_ON };
+}
+
+/** "cash,forecast" ⇄ sections, for the API query string. */
+export function sectionsToParam(s: FsSections): string {
+  return FS_SECTIONS.filter((k) => s[k]).join(",");
+}
+export function sectionsFromParam(param: unknown): FsSections {
+  if (typeof param !== "string" || !param) return { ...ALL_FS_SECTIONS_ON };
+  const on = new Set(param.split(","));
+  const out = Object.fromEntries(FS_SECTIONS.map((k) => [k, on.has(k)])) as FsSections;
+  return FS_SECTIONS.some((k) => out[k]) ? out : { ...ALL_FS_SECTIONS_ON };
+}
+
+/** The Xero reads a set of sections needs; nothing else is fetched. */
+export type FsXeroPart = "banks" | "banksMonday" | "receivables" | "bills" | "gst" | "pnl";
+export function xeroPartsFor(s: FsSections): Set<FsXeroPart> {
+  const parts = new Set<FsXeroPart>();
+  // The forecast starts from today's cash and moves with invoices and bills.
+  if (s.cash || s.forecast) parts.add("banks");
+  if (s.cash) parts.add("banksMonday");
+  if (s.comingIn || s.forecast) parts.add("receivables");
+  if (s.goingOut || s.forecast) parts.add("bills");
+  if (s.pnl) {
+    parts.add("pnl");
+    parts.add("gst");
+  }
+  return parts;
+}
+
 export interface FinancialSummarySettings {
   weeks: FsHorizon;
   bufferCents: number;
@@ -22,8 +74,8 @@ export interface FinancialSummarySettings {
   claims: boolean;
   /** Add recurring business expenses (Cashflow → Expenses, fed by Overheads). */
   overheads: boolean;
-  /** Show the P&L / GST footer. */
-  pnl: boolean;
+  /** Which parts show (and get fetched). */
+  sections: FsSections;
 }
 
 export const DEFAULT_FS_SETTINGS: FinancialSummarySettings = {
@@ -31,11 +83,14 @@ export const DEFAULT_FS_SETTINGS: FinancialSummarySettings = {
   bufferCents: 5_000_000,
   claims: false,
   overheads: false,
-  pnl: true,
+  sections: ALL_FS_SECTIONS_ON,
 };
 
-/** Reads saved config defensively; anything odd falls back to the default. */
-export function readFsSettings(raw: unknown): FinancialSummarySettings {
+/**
+ * Reads saved config defensively; anything odd falls back to the default.
+ * `sections` isn't in the widget config (it's per user); pass it separately.
+ */
+export function readFsSettings(raw: unknown, sections?: unknown): FinancialSummarySettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const weeks = FS_HORIZONS.includes(Number(r.weeks) as FsHorizon) ? (Number(r.weeks) as FsHorizon) : DEFAULT_FS_SETTINGS.weeks;
   const buffer = Number(r.bufferCents);
@@ -44,7 +99,7 @@ export function readFsSettings(raw: unknown): FinancialSummarySettings {
     bufferCents: Number.isFinite(buffer) && buffer >= 0 ? Math.round(buffer) : DEFAULT_FS_SETTINGS.bufferCents,
     claims: typeof r.claims === "boolean" ? r.claims : DEFAULT_FS_SETTINGS.claims,
     overheads: typeof r.overheads === "boolean" ? r.overheads : DEFAULT_FS_SETTINGS.overheads,
-    pnl: typeof r.pnl === "boolean" ? r.pnl : DEFAULT_FS_SETTINGS.pnl,
+    sections: readFsSections(sections),
   };
 }
 
@@ -122,6 +177,8 @@ export interface FsBill {
 }
 
 export interface FinancialSummaryFigures {
+  /** The sections these figures were read for; others hold empty values. */
+  sections: FsSections;
   today: DateKey;
   cash: {
     totalCents: number;
@@ -345,6 +402,7 @@ export function buildFinancialSummary(
   }
 
   return {
+    sections: settings.sections,
     today,
     cash: {
       totalCents,

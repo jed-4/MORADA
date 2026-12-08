@@ -237,6 +237,7 @@ function SortableWidget({
   onConfigure,
   themeStyle,
   readOnly,
+  viewId,
 }: {
   widget: Widget;
   onUpdate: (widget: Widget) => void;
@@ -246,6 +247,8 @@ function SortableWidget({
   themeStyle?: { className: string; style?: React.CSSProperties };
   /** The viewer can't save this view's layout, so hide arrange controls. */
   readOnly: boolean;
+  /** Saved dashboard view this widget sits on (null = the built-in default). */
+  viewId: string | null;
 }) {
   const [isResizing, setIsResizing] = useState(false);
   const hasFinancialAccess = useFinancialPermission();
@@ -319,6 +322,7 @@ function SortableWidget({
       <div ref={setNodeRef} style={style} className="md:col-span-8">
         <FinancialSummaryFoldedRow
           widget={widget}
+          dashboardViewId={viewId ?? undefined}
           onUpdate={onUpdate}
           onRemove={readOnly ? undefined : () => onRemove(widget.id)}
         />
@@ -396,6 +400,7 @@ function SortableWidget({
           ) : widget.type === "businessFinancials" ? (
             <BusinessFinancialsMenuItems
               widget={widget}
+              dashboardViewId={viewId ?? undefined}
               onUpdate={onUpdate}
               onOpenEdit={() => onConfigure(widget.id)}
             />
@@ -410,6 +415,7 @@ function SortableWidget({
           onRemove={onRemove}
           isConfiguring={isConfiguring}
           onCloseConfig={() => onConfigure(null)}
+          dashboardViewId={viewId ?? undefined}
         />
       </DashboardWidgetContainer>
     </div>
@@ -948,6 +954,7 @@ export default function BusinessOverview() {
                     onConfigure={setConfiguringWidget}
                     themeStyle={getWidgetStyle()}
                     readOnly={!layoutEditable}
+                    viewId={activeViewId}
                   />
                 ))}
                 {widgets.length === 0 && (

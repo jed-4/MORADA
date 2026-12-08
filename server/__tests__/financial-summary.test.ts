@@ -11,6 +11,11 @@ import {
   lastMondayOf,
   mondayOf,
   readFsSettings,
+  readFsSections,
+  sectionsFromParam,
+  sectionsToParam,
+  xeroPartsFor,
+  ALL_FS_SECTIONS_ON,
   type FinancialSummaryRaw,
   type OpenDoc,
 } from "@shared/financialSummary";
@@ -73,6 +78,29 @@ check("odd saved values fall back to the defaults", () => {
   assert.strictEqual(readFsSettings({ weeks: 5 }).weeks, 6);
   assert.strictEqual(readFsSettings({ weeks: "12" }).weeks, 12);
   assert.strictEqual(readFsSettings({ bufferCents: -1 }).bufferCents, 5_000_000);
+});
+
+console.log("sections");
+check("all on by default; odd values mean on; at least one stays on", () => {
+  assert.deepStrictEqual(readFsSections(undefined), ALL_FS_SECTIONS_ON);
+  assert.deepStrictEqual(readFsSections({ cash: "no" }), ALL_FS_SECTIONS_ON);
+  assert.strictEqual(readFsSections({ pnl: false }).pnl, false);
+  const allOff = { cash: false, forecast: false, comingIn: false, goingOut: false, pnl: false };
+  assert.deepStrictEqual(readFsSections(allOff), ALL_FS_SECTIONS_ON);
+  assert.deepStrictEqual(sectionsFromParam(""), ALL_FS_SECTIONS_ON);
+});
+check("the query param round-trips", () => {
+  const s = { ...ALL_FS_SECTIONS_ON, comingIn: false, pnl: false };
+  assert.strictEqual(sectionsToParam(s), "cash,forecast,goingOut");
+  assert.deepStrictEqual(sectionsFromParam(sectionsToParam(s)), s);
+});
+check("only the Xero reads the sections need", () => {
+  const off = { cash: false, forecast: false, comingIn: false, goingOut: false, pnl: false };
+  const parts = (on: Partial<typeof off>) => Array.from(xeroPartsFor({ ...off, ...on })).sort();
+  assert.deepStrictEqual(parts({ pnl: true }), ["gst", "pnl"]);
+  assert.deepStrictEqual(parts({ cash: true }), ["banks", "banksMonday"]);
+  assert.deepStrictEqual(parts({ comingIn: true, goingOut: true }), ["bills", "receivables"]);
+  assert.deepStrictEqual(parts({ forecast: true }), ["banks", "bills", "receivables"]);
 });
 
 console.log("forecast");

@@ -17503,15 +17503,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const user = req.user as any;
         const companyId = user?.companyId;
         if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-        const { readFsSettings } = await import("@shared/financialSummary");
+        const { readFsSettings, sectionsFromParam } = await import("@shared/financialSummary");
         const { getFinancialSummary } = await import("./services/financialSummary");
-        const settings = readFsSettings({
-          weeks: req.query.weeks,
-          bufferCents: req.query.buffer,
-          claims: req.query.claims === "1",
-          overheads: req.query.overheads === "1",
-          pnl: req.query.pnl !== "0",
-        });
+        // ?sections=cash,forecast — only those sections' Xero reads are made.
+        const settings = readFsSettings(
+          {
+            weeks: req.query.weeks,
+            bufferCents: req.query.buffer,
+            claims: req.query.claims === "1",
+            overheads: req.query.overheads === "1",
+          },
+          sectionsFromParam(req.query.sections),
+        );
         // Claims and recurring expenses come from Business → Cashflow, so
         // they need that page's permission as well.
         if (settings.claims || settings.overheads) {
