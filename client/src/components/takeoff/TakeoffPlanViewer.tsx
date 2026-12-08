@@ -174,6 +174,20 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   useEffect(() => {
     try { localStorage.setItem("takeoff-opening-height-mm", String(openingHeightMm)); } catch { /* private mode */ }
   }, [openingHeightMm]);
+  /**
+   * How strongly the plan PDF shows, 15–100%. Fading the drawing makes the
+   * take-off marks stand out; the marks themselves never fade. Remembered per
+   * browser, like the opening height above.
+   */
+  const [planOpacity, setPlanOpacity] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("takeoff-plan-opacity"));
+      return saved >= 15 && saved <= 100 ? saved : 100;
+    } catch { return 100; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("takeoff-plan-opacity", String(planOpacity)); } catch { /* private mode */ }
+  }, [planOpacity]);
   const [scaleModalOpen, setScaleModalOpen] = useState(false);
   const [calibrationPxLength, setCalibrationPxLength] = useState(0);
   const [loadTemplateOpen, setLoadTemplateOpen] = useState(false);
@@ -1022,7 +1036,10 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         )}
       </div>
 
-      <div className="h-11 flex items-center gap-1 px-3 border-b border-border bg-background">
+      {/* Wraps rather than overflowing: with the brush settings open the
+          tools no longer fit one row on a laptop, and the zoom buttons used
+          to spill over the measurement panel. */}
+      <div className="min-h-11 py-1 flex flex-wrap items-center gap-1 px-3 border-b border-border bg-background">
         <ToolBtn active={drawMode === "select" && !markupMode} onClick={() => setMeasureMode("select")} label="Select" testId="tool-select">
           <MousePointer2 className="h-4 w-4" />
         </ToolBtn>
@@ -1084,7 +1101,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={1}
                 value={brushSize}
                 onChange={(e) => setBrushSize(parseInt(e.target.value, 10))}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush size"
                 data-testid="input-brush-size"
               />
@@ -1099,7 +1116,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={5}
                 value={Math.round(brushOpacity * 100)}
                 onChange={(e) => setBrushOpacity(parseInt(e.target.value, 10) / 100)}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush opacity"
                 data-testid="input-brush-opacity"
               />
@@ -1156,6 +1173,33 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
           </PopoverContent>
         </Popover>
         <div className="flex-1" />
+        <div
+          className="flex items-center gap-1.5 text-xs mr-1"
+          data-testid="plan-fade-control"
+          title="Fade the plan so the take-off marks stand out"
+        >
+          <button
+            type="button"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => setPlanOpacity(100)}
+            title="Show the plan at full strength"
+            data-testid="button-plan-fade-reset"
+          >
+            Plan
+          </button>
+          <input
+            type="range"
+            min={15}
+            max={100}
+            step={5}
+            value={planOpacity}
+            onChange={(e) => setPlanOpacity(parseInt(e.target.value, 10))}
+            className="w-20 accent-[hsl(var(--primary))]"
+            aria-label="Plan visibility"
+            data-testid="input-plan-opacity"
+          />
+          <span className="tabular-nums w-9 text-right">{planOpacity}%</span>
+        </div>
         <Button size="icon" variant="ghost" onClick={() => zoomAround(zoom - 0.25)} data-testid="button-zoom-out" title="Zoom out — or hold ⌘ and scroll">
           <ZoomOut className="h-4 w-4" />
         </Button>
@@ -1315,6 +1359,9 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 </div>
               }
             >
+              {/* Only the PDF fades — the drawing and mark-up canvases are
+                  siblings outside this wrapper, so they stay at full strength. */}
+              <div style={{ opacity: planOpacity / 100 }} data-testid="plan-page-fade">
               <Page
                 pageNumber={currentPage}
                 width={finalRenderWidth}
@@ -1354,6 +1401,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                   setPageDims({ width: page.width, height: page.height })
                 }
               />
+              </div>
             </Document>
             {pageDims && (
               <>
