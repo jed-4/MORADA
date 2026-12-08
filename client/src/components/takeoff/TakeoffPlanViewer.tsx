@@ -1101,7 +1101,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={1}
                 value={brushSize}
                 onChange={(e) => setBrushSize(parseInt(e.target.value, 10))}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush size"
                 data-testid="input-brush-size"
               />
@@ -1116,7 +1116,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={5}
                 value={Math.round(brushOpacity * 100)}
                 onChange={(e) => setBrushOpacity(parseInt(e.target.value, 10) / 100)}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush opacity"
                 data-testid="input-brush-opacity"
               />
@@ -1194,7 +1194,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
             step={5}
             value={planOpacity}
             onChange={(e) => setPlanOpacity(parseInt(e.target.value, 10))}
-            className="w-20"
+            className="w-20 accent-[hsl(var(--primary))]"
             aria-label="Plan visibility"
             data-testid="input-plan-opacity"
           />
