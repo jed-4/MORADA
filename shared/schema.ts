@@ -1075,6 +1075,14 @@ export const projects = pgTable("projects", {
   contractedTotalIncGstCents: integer("contracted_total_inc_gst_cents"),
   contractedAt: timestamp("contracted_at"),
   contractedEstimateId: varchar("contracted_estimate_id"), // Audit: which revision was signed
+  // ── Construction stage + lead fields (migration 0156) ───────────────────
+  // constructionStage = KEY of an option in the company's
+  // "project.construction_stage" Field Settings list. NULL = no stage set.
+  constructionStage: text("construction_stage"),
+  leadSource: text("lead_source"),
+  leadLastContactAt: timestamp("lead_last_contact_at"),
+  leadOutcome: text("lead_outcome"), // 'won' | 'lost' | null (open)
+  leadLostReason: text("lead_lost_reason"),
   percentComplete: integer("percent_complete").notNull().default(0), // Construction completion % (0-100); used by OH predictor for remaining revenue
   
   // Google Drive integration
@@ -1121,6 +1129,9 @@ export const insertProjectSchema = createInsertSchema(projects).omit({
   color: z.string().default("#A890D4"),
   icon: z.string().default("Building2"),
   projectSubStatus: z.string().min(1, "Status is required"), // Required - must select a status
+  // 0156 — lead fields. Dates come over JSON as ISO strings.
+  leadOutcome: z.enum(["won", "lost"]).nullable().optional(),
+  leadLastContactAt: z.coerce.date().nullable().optional(),
 });
 
 export type InsertProject = z.infer<typeof insertProjectSchema>;
