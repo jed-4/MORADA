@@ -207,12 +207,15 @@ export const KPI_KEY_ORDER: KPIKey[] = [
 // KPI). Avg Project Margin retired the same day until forecast budgeting
 // and a WIP view exist: invoices vs costs dated in a period swung wildly.
 // Saved widgets drop them because only keys defined here are kept.
+//
+// Outstanding and Cash Position left the defaults 12-08: the Financial
+// Summary widget owns cash and what's owed, so a new dashboard never shows
+// two different cash numbers. Both stay selectable in Edit KPIs.
 export const DEFAULT_SELECTED_KPIS: KPIKey[] = [
   "in_construction",
   "pre_construction",
   "pipeline_value",
   "revenue_buildpro",
-  "outstanding_buildpro",
   "variations_approved",
 ];
 

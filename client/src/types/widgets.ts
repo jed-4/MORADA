@@ -64,6 +64,8 @@ export interface WidgetProps {
   isConfiguring?: boolean;
   onCloseConfig?: () => void;
   userId?: string;
+  /** The saved dashboard view the widget sits on, for per-user settings. */
+  dashboardViewId?: string;
   /** Called by the widget to push React nodes into the WidgetCard header row */
   onSetHeaderActions?: (actions: ReactNode) => void;
   /**

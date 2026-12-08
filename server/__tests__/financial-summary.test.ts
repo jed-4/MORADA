@@ -1,0 +1,228 @@
+/**
+ * Financial Summary widget maths (shared/financialSummary.ts) and the Xero
+ * → plain-shape readers (server/services/financialSummary.ts).
+ *
+ * Run: npx tsx server/__tests__/financial-summary.test.ts
+ */
+import assert from "node:assert";
+import {
+  buildFinancialSummary,
+  DEFAULT_FS_SETTINGS,
+  lastMondayOf,
+  mondayOf,
+  readFsSettings,
+  readFsSections,
+  sectionsFromParam,
+  sectionsToParam,
+  xeroPartsFor,
+  ALL_FS_SECTIONS_ON,
+  type FinancialSummaryRaw,
+  type OpenDoc,
+} from "@shared/financialSummary";
+import { toGstDoc, toOpenDoc, xeroDateKey } from "../services/financialSummaryReaders";
+
+let passed = 0;
+function check(name: string, fn: () => void) {
+  try {
+    fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    console.error(`  ✗ ${name}`);
+    throw err;
+  }
+}
+
+const TODAY = "2026-12-08"; // a Tuesday
+const doc = (contact: string, dueDate: string, dollars: number): OpenDoc => ({
+  id: `${contact}-${dueDate}`,
+  contact,
+  reference: null,
+  date: dueDate,
+  dueDate,
+  amountDueCents: dollars * 100,
+});
+const raw = (over: Partial<FinancialSummaryRaw> = {}): FinancialSummaryRaw => ({
+  bankAccounts: [
+    { id: "a", name: "Everyday", balanceCents: 10_000_000 },
+    { id: "b", name: "Tax", balanceCents: 2_000_000 },
+  ],
+  lastMondayCents: 11_000_000,
+  receivables: [],
+  bills: [],
+  pnl: null,
+  gstSales: [],
+  gstPurchases: [],
+  ...over,
+});
+
+console.log("dates");
+check("weeks start on Monday", () => {
+  assert.strictEqual(mondayOf("2026-12-08"), "2026-12-07");
+  assert.strictEqual(mondayOf("2026-12-07"), "2026-12-07");
+  assert.strictEqual(mondayOf("2026-12-13"), "2026-12-07"); // Sunday
+});
+check("'last Monday' on a Monday is the week before", () => {
+  assert.strictEqual(lastMondayOf("2026-12-08"), "2026-12-07");
+  assert.strictEqual(lastMondayOf("2026-12-07"), "2026-11-30");
+});
+check("Xero date formats", () => {
+  assert.strictEqual(xeroDateKey("/Date(1765152000000+0000)/"), "2025-12-08");
+  assert.strictEqual(xeroDateKey("2026-12-10T00:00:00"), "2026-12-10");
+  assert.strictEqual(xeroDateKey(null), null);
+});
+
+console.log("settings");
+check("odd saved values fall back to the defaults", () => {
+  assert.deepStrictEqual(readFsSettings(undefined), DEFAULT_FS_SETTINGS);
+  assert.strictEqual(readFsSettings({ weeks: 5 }).weeks, 6);
+  assert.strictEqual(readFsSettings({ weeks: "12" }).weeks, 12);
+  assert.strictEqual(readFsSettings({ bufferCents: -1 }).bufferCents, 5_000_000);
+});
+
+console.log("sections");
+check("all on by default; odd values mean on; at least one stays on", () => {
+  assert.deepStrictEqual(readFsSections(undefined), ALL_FS_SECTIONS_ON);
+  assert.deepStrictEqual(readFsSections({ cash: "no" }), ALL_FS_SECTIONS_ON);
+  assert.strictEqual(readFsSections({ pnl: false }).pnl, false);
+  const allOff = { cash: false, forecast: false, comingIn: false, goingOut: false, pnl: false };
+  assert.deepStrictEqual(readFsSections(allOff), ALL_FS_SECTIONS_ON);
+  assert.deepStrictEqual(sectionsFromParam(""), ALL_FS_SECTIONS_ON);
+});
+check("the query param round-trips", () => {
+  const s = { ...ALL_FS_SECTIONS_ON, comingIn: false, pnl: false };
+  assert.strictEqual(sectionsToParam(s), "cash,forecast,goingOut");
+  assert.deepStrictEqual(sectionsFromParam(sectionsToParam(s)), s);
+});
+check("only the Xero reads the sections need", () => {
+  const off = { cash: false, forecast: false, comingIn: false, goingOut: false, pnl: false };
+  const parts = (on: Partial<typeof off>) => Array.from(xeroPartsFor({ ...off, ...on })).sort();
+  assert.deepStrictEqual(parts({ pnl: true }), ["gst", "pnl"]);
+  assert.deepStrictEqual(parts({ cash: true }), ["banks", "banksMonday"]);
+  assert.deepStrictEqual(parts({ comingIn: true, goingOut: true }), ["bills", "receivables"]);
+  assert.deepStrictEqual(parts({ forecast: true }), ["banks", "bills", "receivables"]);
+});
+
+console.log("forecast");
+check("cash total, overdue lands in week 1, past the horizon is left out", () => {
+  const f = buildFinancialSummary(
+    raw({
+      receivables: [doc("Harlow", "2026-11-01", 1000), doc("Pryor", "2026-12-16", 500), doc("Late", "2027-03-01", 9999)],
+      bills: [doc("Timber", "2026-12-10", 300), doc("Concrete", "2026-12-21", 20_000)],
+    }),
+    { today: TODAY, settings: DEFAULT_FS_SETTINGS },
+  );
+  assert.strictEqual(f.cash.totalCents, 12_000_000);
+  const w = f.forecast.weeks;
+  assert.strictEqual(w.length, 6);
+  assert.strictEqual(w[0].start, "2026-12-07");
+  assert.deepStrictEqual([w[0].inCents, w[0].outCents], [100_000, 30_000]);
+  assert.strictEqual(w[1].inCents, 50_000);
+  assert.strictEqual(w[2].outCents, 2_000_000);
+  assert.strictEqual(w[0].closeCents, 12_070_000);
+  assert.strictEqual(w[2].closeCents, 12_070_000 + 50_000 - 2_000_000);
+  assert.deepStrictEqual(f.forecast.lowest, { index: 2, closeCents: 10_120_000 });
+  assert.strictEqual(f.forecast.counts.receivables, 2);
+});
+check("claims and overheads only when switched on", () => {
+  const claims = [{ date: "2026-12-14", amountCents: 1_000_000, label: "Stage 3" }];
+  const overheads = [{ date: "2026-12-09", amountCents: -200_000, label: "Rent" }];
+  const off = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS, claims, overheads });
+  assert.strictEqual(off.forecast.weeks[1].inCents, 0);
+  const on = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: { ...DEFAULT_FS_SETTINGS, claims: true, overheads: true },
+    claims,
+    overheads,
+  });
+  assert.strictEqual(on.forecast.weeks[1].inCents, 1_000_000);
+  assert.strictEqual(on.forecast.weeks[0].outCents, 200_000);
+  assert.deepStrictEqual([on.forecast.claimsCents, on.forecast.overheadsCents], [1_000_000, 200_000]);
+});
+
+console.log("coming in / going out");
+check("aging buckets by days past due; top debtors grouped by contact", () => {
+  const f = buildFinancialSummary(
+    raw({
+      receivables: [
+        doc("Harlow", "2026-12-10", 400), // current, due this week
+        doc("Harlow", "2026-11-20", 100), // 18 days
+        doc("Pryor", "2026-10-20", 300), // 49 days
+        doc("Nguyen", "2026-09-01", 50), // 98 days
+        doc("Small", "2026-12-30", 10),
+      ],
+    }),
+    { today: TODAY, settings: DEFAULT_FS_SETTINGS },
+  );
+  const c = f.comingIn;
+  assert.strictEqual(c.owedCents, 86_000);
+  assert.strictEqual(c.dueThisWeekCents, 40_000);
+  assert.deepStrictEqual(c.aging, { currentCents: 41_000, d1to30Cents: 10_000, d31to60Cents: 30_000, d60plusCents: 5_000 });
+  assert.deepStrictEqual(
+    c.top.map((p) => [p.name, p.amountCents, p.daysOverdue]),
+    [["Harlow", 50_000, 18], ["Pryor", 30_000, 49], ["Nguyen", 5_000, 98]],
+  );
+});
+check("bills: this week includes overdue; next week is Mon–Sun after", () => {
+  const f = buildFinancialSummary(
+    raw({
+      bills: [
+        doc("Old", "2026-11-30", 100),
+        doc("Timber", "2026-12-10", 912),
+        doc("Roof", "2026-12-13", 495),
+        doc("Next", "2026-12-14", 200),
+        doc("Later", "2026-12-21", 999),
+      ],
+    }),
+    { today: TODAY, settings: DEFAULT_FS_SETTINGS },
+  );
+  const g = f.goingOut;
+  assert.deepStrictEqual([g.thisWeekCents, g.thisWeekCount], [150_700, 3]);
+  assert.deepStrictEqual([g.nextWeekCents, g.nextWeekCount], [20_000, 1]);
+  assert.deepStrictEqual(g.top.map((b) => b.name), ["Timber", "Roof", "Old"]);
+  assert.strictEqual(g.top[2].overdue, true);
+});
+
+console.log("GST");
+const sale = toGstDoc({
+  DateString: "2026-10-15T00:00:00",
+  Total: 1100,
+  TotalTax: 100,
+  Payments: [{ Date: "/Date(1764806400000+0000)/", Amount: 550 }], // 4 Dec 2025 — outside
+})!;
+check("readers: open docs need an amount due; GST docs keep payments", () => {
+  assert.strictEqual(toOpenDoc({ AmountDue: 0, DateString: "2026-12-01T00:00:00" }), null);
+  const d = toOpenDoc({ AmountDue: 12.5, DateString: "2026-12-01T00:00:00", Contact: { Name: " Kiama " } })!;
+  assert.deepStrictEqual([d.contact, d.dueDate, d.amountDueCents], ["Kiama", "2026-12-01", 1250]);
+  assert.strictEqual(sale.payments.length, 1);
+});
+check("cash basis: GST share of payments made in the BAS period", () => {
+  const f = buildFinancialSummary(
+    raw({
+      gstSales: [
+        { date: "2026-09-20", totalCents: 110_000, taxCents: 10_000, payments: [{ date: "2026-10-05", amountCents: 55_000 }] },
+        { date: "2026-11-01", totalCents: 220_000, taxCents: 20_000, payments: [] },
+      ],
+      gstPurchases: [
+        { date: "2026-10-10", totalCents: 33_000, taxCents: 3_000, payments: [{ date: "2026-10-12", amountCents: 33_000 }] },
+      ],
+    }),
+    { today: TODAY, settings: DEFAULT_FS_SETTINGS, gst: { frequency: "quarterly", viaAgent: false, basis: "cash" } },
+  );
+  assert.deepStrictEqual([f.gst!.start, f.gst!.end], ["2026-10-01", "2026-12-31"]);
+  assert.deepStrictEqual([f.gst!.collectedCents, f.gst!.paidCents, f.gst!.setAsideCents], [5_000, 3_000, 2_000]);
+});
+check("accrual basis: GST on documents dated in the period", () => {
+  const f = buildFinancialSummary(
+    raw({
+      gstSales: [
+        { date: "2026-09-20", totalCents: 110_000, taxCents: 10_000, payments: [] },
+        { date: "2026-11-01", totalCents: 220_000, taxCents: 20_000, payments: [] },
+      ],
+    }),
+    { today: TODAY, settings: DEFAULT_FS_SETTINGS, gst: { frequency: "quarterly", viaAgent: false, basis: "accrual" } },
+  );
+  assert.strictEqual(f.gst!.setAsideCents, 20_000);
+});
+
+console.log(`financial-summary: ${passed} passed`);

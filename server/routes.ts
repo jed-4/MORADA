@@ -17476,22 +17476,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(503).json({ error: "xero_unavailable" });
       }
 
-      // Sum monthly buckets (keyed YYYY-MM) within the requested window
-      const fromYM = fromIso.slice(0, 7);
-      const toYM = toIso.slice(0, 7);
-      const inRange = (ym: string) => ym >= fromYM && ym <= toYM;
-      const sumByMonths = (obj: Record<string, number> | undefined): number =>
-        Object.entries(obj || {}).reduce((s, [ym, v]) => (inRange(ym) ? s + (Number(v) || 0) : s), 0);
-
-      const revenue = sumByMonths(report.incomeTotals);
-      const cogs = sumByMonths(report.directCostTotals);
-      const overheads = Object.values(report.byAccount || {}).reduce(
-        (s: number, acc: any) => s + sumByMonths(acc?.amounts),
-        0,
+      // Sum monthly buckets (keyed YYYY-MM) within the requested window —
+      // the same sum the Financial Summary's P&L footer uses.
+      const { summarisePnl } = await import("./services/financialSummaryReaders");
+      const { revenue, cogs, overheads, grossProfit, netProfit } = summarisePnl(
+        report,
+        fromIso.slice(0, 7),
+        toIso.slice(0, 7),
       );
-      const grossProfit = revenue - cogs;
       const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : null;
-      const netProfit = grossProfit - overheads;
       const netMargin = revenue > 0 ? (netProfit / revenue) * 100 : null;
 
       const payload = {
@@ -17516,6 +17509,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to compute P&L" });
     }
   });
+
+  // Financial Summary widget (Business → Overview): cash, the weekly cash
+  // forecast, who owes us, bills due, this month's P&L and GST to set aside —
+  // all in one read. READ-ONLY to Xero, cached 15 min per company
+  // (server/services/financialSummary.ts). Behind the financial permission,
+  // so no figure reaches a browser without it.
+  app.get(
+    "/api/business/financial-summary/xero",
+    requireAuth,
+    requirePermission("dashboard.financial", "view"),
+    async (req, res) => {
+      try {
+        const user = req.user as any;
+        const companyId = user?.companyId;
+        if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+        const { readFsSettings, sectionsFromParam } = await import("@shared/financialSummary");
+        const { getFinancialSummary } = await import("./services/financialSummary");
+        // ?sections=cash,forecast — only those sections' Xero reads are made.
+        const settings = readFsSettings(
+          {
+            weeks: req.query.weeks,
+            bufferCents: req.query.buffer,
+            claims: req.query.claims === "1",
+            overheads: req.query.overheads === "1",
+          },
+          sectionsFromParam(req.query.sections),
+        );
+        // Claims and recurring expenses come from Business → Cashflow, so
+        // they need that page's permission as well.
+        if (settings.claims || settings.overheads) {
+          const canCashflow = await storage.checkUserPermission(user.id, "business.cashflow", "view").catch(() => false);
+          if (!canCashflow) {
+            settings.claims = false;
+            settings.overheads = false;
+          }
+        }
+        res.json(await getFinancialSummary(companyId, settings, { refresh: req.query.refresh === "1" }));
+      } catch (err) {
+        console.error("[/api/business/financial-summary/xero] error:", err);
+        res.status(500).json({ status: "error", error: "Failed to build the financial summary" });
+      }
+    },
+  );
 
   app.get("/api/business/project-profitability", requireAuth, requireBudgetAccess("full"), async (req, res) => {
     try {
