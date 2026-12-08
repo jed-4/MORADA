@@ -81,7 +81,9 @@ export function kpiPeriodRange(
   now: Date = new Date(),
   fyStartMonth: number = DEFAULT_FY_START_MONTH,
 ): { start: Date; end: Date } {
-  const end = new Date(now);
+  // End of today, the same as the Financial Summary's ranges, so a figure
+  // dated later today is in both.
+  const end = endOfDay(now);
   if (period === "month") return { start: new Date(now.getFullYear(), now.getMonth(), 1), end };
   if (period === "quarter") return { start: new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1), end };
   return { start: financialYearStart(now, fyStartMonth), end };
@@ -99,23 +101,42 @@ export function financialYearMonths(now: Date = new Date(), fyStartMonth: number
   return out;
 }
 
+/** 23:59:59.999 on `d`'s day. */
+function endOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+}
+
 /**
- * The whole period before the current KPI period — last month, last quarter
- * or last financial year — for the KPI widget's "Last month" comparison.
- * Note the current period runs only to today, so early in a month "This
- * month" is naturally smaller than a full "Last month".
+ * `d` one year earlier, same day and month. 29 Feb becomes 28 Feb, since
+ * last year had no 29th.
  */
-export function previousKpiPeriodRange(
+export function sameDayLastYear(d: Date): Date {
+  const year = d.getFullYear() - 1;
+  const lastDay = new Date(year, d.getMonth() + 1, 0).getDate();
+  return new Date(year, d.getMonth(), Math.min(d.getDate(), lastDay), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+}
+
+/**
+ * The KPI widget's last-year comparison, like for like (Jed, 2026-12-08).
+ * The current period runs only to today, so comparing it with a whole
+ * previous period made every year look worse until 30 June.
+ *
+ *   year    : 1 Jul – 8 Dec 2025 vs 1 Jul – 8 Dec 2026 (financial year to date)
+ *   quarter : 1 Oct – 8 Dec 2025 vs 1 Oct – 8 Dec 2026 (same quarter, last year)
+ *   month   : 1 – 8 Dec 2025 vs 1 – 8 Dec 2026 (same month, last year)
+ *
+ * `start`–`end` is that window. `fullStart`–`fullEnd` is the whole of last
+ * year's matching period (the full FY, quarter or month), for the tooltip.
+ */
+export function sameTimeLastYearRange(
   period: "month" | "quarter" | "year",
   now: Date = new Date(),
   fyStartMonth: number = DEFAULT_FY_START_MONTH,
-): { start: Date; end: Date } {
+): { start: Date; end: Date; fullStart: Date; fullEnd: Date } {
   const { start: curStart } = kpiPeriodRange(period, now, fyStartMonth);
-  const start =
-    period === "month"
-      ? new Date(curStart.getFullYear(), curStart.getMonth() - 1, 1)
-      : period === "quarter"
-      ? new Date(curStart.getFullYear(), curStart.getMonth() - 3, 1)
-      : new Date(curStart.getFullYear() - 1, curStart.getMonth(), 1);
-  return { start, end: new Date(curStart.getTime() - 1) };
+  const start = new Date(curStart.getFullYear() - 1, curStart.getMonth(), 1);
+  const end = endOfDay(sameDayLastYear(now));
+  const months = period === "month" ? 1 : period === "quarter" ? 3 : 12;
+  const fullEnd = new Date(start.getFullYear(), start.getMonth() + months, 1, 0, 0, 0, -1);
+  return { start, end, fullStart: start, fullEnd };
 }

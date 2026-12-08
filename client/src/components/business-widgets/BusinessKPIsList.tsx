@@ -1,17 +1,21 @@
 /**
  * Business KPIs — List view (Figma GNyHL1xZ3M92lmyg7iipPt, frames 22:353,
  * 26:353, 25:965, 25:764). One row per selected KPI, grouped, with this
- * period, last period, a change chip and an optional target bar.
+ * period, the same time last year, a change chip and an optional target bar.
  *
  * Reads the same /api/kpis/* endpoints as the tiles, so the figures match.
- * Every endpoint is asked with ?period= so the comparison follows M/Q/FY;
- * endpoints that only know "now" ignore it and send no previousValue, and
- * the row shows "—" for last period rather than inventing one.
+ * Every endpoint is asked with ?period= so the comparison follows M/Q/FY.
+ * The comparison is like for like (shared/businessPeriod.ts
+ * sameTimeLastYearRange): this FY to date vs last FY to the same date, this
+ * month vs the same month last year cut off at the same day. Endpoints that
+ * only know "now" send no previousValue, and the row shows "—" rather than
+ * inventing one.
  */
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { ArrowRight, Lock } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -23,6 +27,7 @@ import {
   type KPIPeriod,
   type KPIDefinition,
 } from "./kpiDefinitions";
+import { formatDateSpan, fullPeriodWord, lastYearColumnLabel } from "./kpiPeriod";
 import { KPI_GROUPS, groupOf, kpiDefFor, type KpiTargets, type PipelineStages } from "./kpiSettings";
 
 export interface KpiListCashConfig {
@@ -65,21 +70,44 @@ const KPI_HREF: Partial<Record<KPIKey, string>> = {
   variations_approved: "/variations",
 };
 
-const PERIOD_WORDS: Record<KPIPeriod, { now: string; last: string; short: string }> = {
-  month: { now: "This month", last: "Last month", short: "Month" },
-  quarter: { now: "This quarter", last: "Last quarter", short: "Quarter" },
-  year: { now: "This FY", last: "Last FY", short: "FY" },
+const PERIOD_WORDS: Record<KPIPeriod, { now: string; short: string }> = {
+  month: { now: "This month", short: "Month" },
+  quarter: { now: "This quarter", short: "Quarter" },
+  year: { now: "This FY", short: "FY" },
 };
+
+/**
+ * The last-year figure's tooltip: "1 Jul – 8 Dec 2025 · Full year $1.25M".
+ * Null when the endpoint sent no dates (an older server).
+ */
+export function lastYearTooltip(
+  period: KPIPeriod,
+  def: KPIDefinition,
+  d: Pick<KpiResponse, "previousFrom" | "previousTo">,
+  full: number | null,
+): string | null {
+  const span = d.previousFrom && d.previousTo ? formatDateSpan(d.previousFrom, d.previousTo) : null;
+  if (!span) return null;
+  return full != null && Number.isFinite(full)
+    ? `${span} · ${fullPeriodWord(period)} ${formatKPIValue(full, def.format)}`
+    : span;
+}
 
 // ---- Data ----------------------------------------------------------------
 
-interface KpiResponse {
+export interface KpiResponse {
   value?: number | null;
   valueEx?: number | null;
   valueInc?: number | null;
   previousValue?: number | null;
   previousValueEx?: number | null;
   previousValueInc?: number | null;
+  /** Last year's whole matching period (FY, quarter or month). */
+  previousFullValueEx?: number | null;
+  previousFullValueInc?: number | null;
+  /** The like-for-like window, local YYYY-MM-DD. */
+  previousFrom?: string;
+  previousTo?: string;
   totalStatement?: number | null;
   totalXero?: number | null;
   /** Cash: the chosen bank accounts. */
@@ -103,6 +131,8 @@ type RowState =
       kind: "ok";
       current: number;
       previous: number | null;
+      /** "1 Jul – 8 Dec 2025 · Full year $1.25M" */
+      previousTip: string | null;
       total: number | null;
       /** Cash: each bank account's balance (the chosen balance type). */
       accounts: { id: string; name: string; balance: number }[];
@@ -170,6 +200,9 @@ function useKpiRow(
     kind: "ok",
     current,
     previous: previous != null && Number.isFinite(previous) ? previous : null,
+    previousTip: isCash
+      ? null
+      : lastYearTooltip(period, def, d, pickBasis(basis, d.previousFullValueEx, d.previousFullValueInc, null)),
     total: total != null && Number.isFinite(total) ? total : null,
     accounts: isCash
       ? (d.accounts ?? []).map((a) => ({
@@ -187,7 +220,7 @@ type Density = "wide" | "normal" | "compact";
 
 // Fixed right-hand columns, so values and chips line up down the list; the
 // name takes what's left and truncates on one line.
-const W = { count: "40px", value: "84px", last: "76px", change: "76px", target: "128px", arrow: "16px" };
+const W = { count: "40px", value: "84px", last: "84px", change: "76px", target: "128px", arrow: "16px" };
 
 /**
  * Breakpoints on the LIST's own width (a ResizeObserver on the widget body),
@@ -487,9 +520,25 @@ function Row({
             {withTotal ? formatKPIValue(ok.total, "currency") : formatKPIValue(ok.current, def.format)}
           </span>
           {density === "wide" && (
-            <span className="truncate text-right text-[13px] tabular-nums text-bp-muted" data-testid={`kpi-list-prev-${def.key}`}>
-              {ok.previous != null ? formatKPIValue(ok.previous, def.format) : "—"}
-            </span>
+            ok.previous != null && ok.previousTip ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    className="cursor-help truncate text-right text-[13px] tabular-nums text-bp-muted"
+                    data-testid={`kpi-list-prev-${def.key}`}
+                  >
+                    {formatKPIValue(ok.previous, def.format)}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="text-xs" data-testid={`kpi-list-prev-tip-${def.key}`}>
+                  {ok.previousTip}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <span className="truncate text-right text-[13px] tabular-nums text-bp-muted" data-testid={`kpi-list-prev-${def.key}`}>
+                {ok.previous != null ? formatKPIValue(ok.previous, def.format) : "—"}
+              </span>
+            )
           )}
           {!showChange ? null : compact ? (
             <span
@@ -616,7 +665,7 @@ export function BusinessKPIsList({
           <span>KPI</span>
           {hasCount && <span className="text-right">Jobs</span>}
           <span className="text-right">{words.now}</span>
-          {density === "wide" && <span className="text-right">{words.last}</span>}
+          {density === "wide" && <span className="whitespace-nowrap text-right">{lastYearColumnLabel(period)}</span>}
           {showChange && <span className="text-right">Change</span>}
           {showTarget && <span className="text-right">% of target</span>}
         </div>

@@ -242,7 +242,7 @@ function KpiInfo({ kpiKey, label }: { kpiKey: KPIKey; label: string }) {
         <p>{def.source}</p>
         <p className="text-muted-foreground">
           {def.periodFilter
-            ? "Follows the period: month or quarter to date, or financial year to date. The change compares with the whole previous period."
+            ? "Follows the period: month or quarter to date, or financial year to date. The comparison is the same time last year: last FY to today's date, or the same month or quarter last year up to the same day."
             : "Always as of today; the period doesn't change it."}
         </p>
       </TooltipContent>

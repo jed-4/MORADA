@@ -22,7 +22,7 @@ import {
   type KPIDefinition,
 } from "./kpiDefinitions";
 import { getPeriodLabel } from "./kpiPeriod";
-import { BusinessKPIsList, ChangeChip, TargetCell, changeFor, targetSlot } from "./BusinessKPIsList";
+import { BusinessKPIsList, ChangeChip, TargetCell, changeFor, lastYearTooltip, targetSlot } from "./BusinessKPIsList";
 import { kpiDefFor, readKpiSettings, writeKpiSettings, type KpiSettings } from "./kpiSettings";
 import { EditKpisDialog } from "./EditKpisDialog";
 
@@ -189,6 +189,10 @@ interface KPIResponse {
   previousValue?: number | null;
   previousValueEx?: number | null;
   previousValueInc?: number | null;
+  previousFullValueEx?: number | null;
+  previousFullValueInc?: number | null;
+  previousFrom?: string;
+  previousTo?: string;
   trend?: Array<{ month: string; variance?: number; value?: number }>;
   totalStatement?: number | null;
   totalXero?: number | null;
@@ -264,7 +268,7 @@ function KPICell({
   hasFinancialAccess: boolean;
   xeroConnected: boolean;
   cashConfig: CashConfig;
-  /** Change chip against last period (Edit KPIs → Show: Change). */
+  /** Change chip against the same time last year (Edit KPIs → Show: Change). */
   showChange: boolean;
   /** Job count: also show the jobs' $ total beside it. */
   showValue?: boolean;
@@ -380,6 +384,16 @@ function KPICell({
     showChange && ready && previousVal != null && Number.isFinite(previousVal)
       ? changeFor(def, currentVal!, previousVal)
       : null;
+  // Hover the chip: what it's compared with, like for like.
+  const changeTip =
+    change && data
+      ? [
+          `vs ${formatKPIValue(previousVal!, def.format)}`,
+          lastYearTooltip(period, def, data, pickBasis(basis, data.previousFullValueEx, data.previousFullValueInc, null)),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
   const showTargetBar = ready && !!target && target > 0;
 
   const showSparkline =
@@ -436,7 +450,18 @@ function KPICell({
             </span>
           )}
         </div>
-        {change && <ChangeChip change={change} />}
+        {change && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="cursor-help" data-testid={`kpi-change-${def.key}`}>
+                <ChangeChip change={change} />
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="text-xs" data-testid={`kpi-change-tip-${def.key}`}>
+              {changeTip}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
       {showTargetBar && <TargetCell def={def} current={currentVal!} target={target} />}
       {showSparkline && <KPISparkline data={trendPoints} positiveIsGood={positiveIsGood} />}

@@ -29,6 +29,7 @@ import {
   financialYearStart,
   fyStartMonthFrom,
   kpiPeriodRange,
+  sameTimeLastYearRange,
   parseBusinessPeriod,
 } from "@shared/businessPeriod";
 import {
@@ -234,7 +235,31 @@ check("the KPI tiles' 'year' is financial year to date", () => {
   const now = new Date(2026, 11, 3, 10, 0);
   const { start, end } = kpiPeriodRange("year", now);
   assert.strictEqual(ymd(start), "2026-07-01");
-  assert.strictEqual(end.getTime(), now.getTime());
+  // End of today, the same as the Financial Summary's ranges.
+  assert.strictEqual(end.getTime(), new Date(2026, 11, 3, 23, 59, 59, 999).getTime());
+});
+
+check("last year is like for like: same window, cut off at today's date", () => {
+  const now = new Date(2026, 11, 8, 10, 0);
+  const y = sameTimeLastYearRange("year", now);
+  assert.strictEqual(ymd(y.start), "2025-07-01");
+  assert.strictEqual(ymd(y.end), "2025-12-08");
+  assert.strictEqual(y.end.getHours(), 23);
+  assert.strictEqual(ymd(y.fullEnd), "2026-06-30");
+  const q = sameTimeLastYearRange("quarter", now);
+  assert.deepStrictEqual([ymd(q.start), ymd(q.end), ymd(q.fullEnd)], ["2025-10-01", "2025-12-08", "2025-12-31"]);
+  const m = sameTimeLastYearRange("month", now);
+  assert.deepStrictEqual([ymd(m.start), ymd(m.end), ymd(m.fullEnd)], ["2025-12-01", "2025-12-08", "2025-12-31"]);
+});
+
+check("29 Feb compares with 28 Feb last year", () => {
+  const r = sameTimeLastYearRange("month", new Date(2028, 1, 29, 9));
+  assert.deepStrictEqual([ymd(r.start), ymd(r.end), ymd(r.fullEnd)], ["2027-02-01", "2027-02-28", "2027-02-28"]);
+});
+
+check("a financial year starting in January", () => {
+  const r = sameTimeLastYearRange("year", new Date(2026, 11, 8), 1);
+  assert.deepStrictEqual([ymd(r.start), ymd(r.end), ymd(r.fullEnd)], ["2025-01-01", "2025-12-08", "2025-12-31"]);
 });
 
 check("month and quarter windows", () => {
