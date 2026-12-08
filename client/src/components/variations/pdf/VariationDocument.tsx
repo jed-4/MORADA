@@ -214,15 +214,6 @@ export function VariationDocument({
   // Rows that are real money but not line items. They live inside the table,
   // or the rows above stop reconciling with the Total below it.
   const trailingRows = [
-    docModel.globalMarkupIncCents !== 0
-      ? {
-          label: docModel.globalMarkupPercent
-            ? `Margin (${docModel.globalMarkupPercent}%)`
-            : "Margin",
-          value: formatAUD(docModel.globalMarkupIncCents / 100),
-          emphasis: true,
-        }
-      : null,
     docModel.notItemisedIncCents !== 0
       ? {
           label: "Additional works (not itemised)",
@@ -522,6 +513,16 @@ export function VariationDocument({
             <PdfTotalsCard
               brandColor={brandColor}
               rows={[
+                // Margin is ex GST, a part of the Subtotal — shown with the
+                // totals rather than as a line among the items.
+                ...(docModel.globalMarkupExCents !== 0
+                  ? [{
+                      label: docModel.globalMarkupPercent
+                        ? `Margin (${docModel.globalMarkupPercent}%)`
+                        : "Margin",
+                      value: formatAUD(docModel.globalMarkupExCents / 100),
+                    }]
+                  : []),
                 { label: "Subtotal (ex. GST)", value: formatAUD(docModel.subtotalCents / 100) },
                 { label: "GST (10%)", value: formatAUD(docModel.gstCents / 100) },
               ]}

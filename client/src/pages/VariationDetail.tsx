@@ -340,6 +340,7 @@ export default function VariationDetail() {
     documentStyle?: string;
     variationColumnTemplates?: unknown;
     logoUrl?: string;
+    defaultVariationMarkupPercent?: number | null;
   }>({
     queryKey: ["/api/company-settings"],
   });
@@ -576,6 +577,20 @@ export default function VariationDetail() {
       }
     }
   }, [variation, isEditMode, form, companySettings]);
+
+  // A NEW variation starts with the company's default Global Markup (Settings),
+  // once, when settings arrive. The server seeds the same default if the field
+  // is left blank, so a blank here still saves at the default.
+  const seededMarkupRef = useRef(false);
+  useEffect(() => {
+    if (isEditMode || seededMarkupRef.current || !companySettings) return;
+    const def = companySettings.defaultVariationMarkupPercent;
+    // Settings can arrive first from a stale cache (no default yet) and again
+    // fresh, so only count as seeded once a real default has been applied.
+    if (typeof def !== "number" || !(def >= 0)) return;
+    seededMarkupRef.current = true;
+    setGlobalMarkup((cur) => (cur === "" ? String(def) : cur));
+  }, [isEditMode, companySettings]);
 
   // Which columns the client sees: set once per variation, and once more when
   // company settings arrive (they hold the default). NOT on every settings
