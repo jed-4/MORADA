@@ -48,6 +48,7 @@ export const screenIds = {
   }) as IdOf,
   ProjectTasks: project,
   ReceiptCapture: projectForm,
+  SitePO: project,
   LabourHours: project,
   LabourCodeDetail: by('projectId', 'costCodeId'),
   DefectsList: project,

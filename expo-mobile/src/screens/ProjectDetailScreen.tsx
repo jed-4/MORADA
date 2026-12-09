@@ -4,7 +4,7 @@ import { CornerSafe } from '../components/ui/CornerSafe';
 import * as ImagePicker from 'expo-image-picker';
 import {
   BookOpen, Calendar, Camera, ChevronLeft, ClipboardList, Clock, FileText, Hammer, Layers, ListChecks, MapPin, Package,
-  CloudOff, Palette, Receipt, SquareCheck, SquarePen, Circle, Ellipsis, Users, Info, type LucideIcon,
+  CloudOff, Palette, Receipt, ShoppingCart, SquareCheck, SquarePen, Circle, Ellipsis, Users, Info, type LucideIcon,
 } from 'lucide-react-native';
 import { ApiError, apiFetch, apiRequest } from '../services/api';
 import { formatShortCents } from '../lib/format';
@@ -219,6 +219,8 @@ function ProjectDetail({ navigation, route, embedded }: Props) {
   const canViewDeliveries = usePermission('projects.deliveries');
   const canAddDiary = usePermission('projects.site_diary', 'add');
   const canAddDefect = usePermission('projects.defects', 'add');
+  // Site POs: any team member on the project (server: poAccessPolicy). Not trades.
+  const canRaiseSitePO = user?.userCategory === 'team';
 
   // The one-row nav bar replaces the stack header (design: "‹ Projects ••• ").
   useLayoutEffect(() => {
@@ -381,18 +383,20 @@ function ProjectDetail({ navigation, route, embedded }: Props) {
     ...(canViewDefects ? [{ key: 'defects', icon: Hammer, label: 'Defects', onPress: () => go('DefectsList') }] : []),
     ...(canViewDeliveries ? [{ key: 'deliveries', icon: Package, label: 'Deliveries', onPress: () => go('DeliveriesList') }] : []),
     { key: 'receiptCapture', icon: Receipt, label: 'Receipt', onPress: () => go('ReceiptCapture') },
+    ...(canRaiseSitePO ? [{ key: 'sitePO', icon: ShoppingCart, label: 'Site PO', onPress: () => go('SitePO') }] : []),
     // Only offered to users who can view the labour budget.
     ...(canViewLabourHours ? [{ key: 'labourHours', icon: Clock, label: 'Labour hours', onPress: () => go('LabourHours') }] : []),
   ] as { key: string; icon: typeof Calendar; label: string; count?: number; onPress: () => void }[];
 
   // ── FAB capture sheet: Photo / Diary / Defect / Receipt ──────────────────
-  const runCapture = (action: 'photo' | 'diary' | 'defect' | 'receipt') => {
+  const runCapture = (action: 'photo' | 'diary' | 'defect' | 'receipt' | 'sitePO') => {
     haptic.light();
     captureSheetRef.current?.dismiss();
     setTimeout(async () => {
       if (action === 'diary') return go('SiteDiary');
       if (action === 'defect') return go('DefectCapture');
       if (action === 'receipt') return go('ReceiptCapture');
+      if (action === 'sitePO') return go('SitePO');
       // Photo to diary: camera first, then the diary opens a new entry with it.
       try {
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
@@ -887,6 +891,7 @@ function ProjectDetail({ navigation, route, embedded }: Props) {
           {canAddDiary ? <CaptureChip variant="sheet" icon={SquarePen} label="Diary" onPress={() => runCapture('diary')} /> : null}
           {canAddDefect ? <CaptureChip variant="sheet" icon={Hammer} label="Defect" onPress={() => runCapture('defect')} /> : null}
           <CaptureChip variant="sheet" icon={Receipt} label="Receipt" onPress={() => runCapture('receipt')} />
+          {canRaiseSitePO ? <CaptureChip variant="sheet" icon={ShoppingCart} label="Site PO" onPress={() => runCapture('sitePO')} /> : null}
         </View>
       </Sheet>
 

@@ -60,6 +60,7 @@ import NotificationsScreen from '../screens/NotificationsScreen';
 import MessagesScreen from '../screens/MessagesScreen';
 import MessageThreadScreen from '../screens/MessageThreadScreen';
 import ReceiptCaptureScreen from '../screens/ReceiptCaptureScreen';
+import SitePOScreen from '../screens/SitePOScreen';
 import LabourHoursScreen from '../screens/LabourHoursScreen';
 import LabourCodeDetailScreen from '../screens/LabourCodeDetailScreen';
 import DefectsListScreen from '../screens/DefectsListScreen';
@@ -265,6 +266,12 @@ function ProjectsStack() {
         getId={screenIds.ReceiptCapture}
         component={ReceiptCaptureScreen}
         options={projectPageOptions('Capture Receipt')}
+      />
+      <Stack.Screen
+        name="SitePO"
+        getId={screenIds.SitePO}
+        component={SitePOScreen}
+        options={projectPageOptions('New Site PO')}
       />
       <Stack.Screen
         name="LabourHours"

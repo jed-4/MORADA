@@ -25,7 +25,7 @@ export const TAB_ROOTS: Record<string, string> = {
   Messages: 'MessagesList',
 };
 
-const TRANSIENT = new Set(['DefectCapture', 'ReceiptCapture', 'DeliveryCheckIn']);
+const TRANSIENT = new Set(['DefectCapture', 'ReceiptCapture', 'SitePO', 'DeliveryCheckIn']);
 
 type AnyRoute = { name: string; key?: string; params?: any; state?: AnyState };
 type AnyState = { index?: number; routes: AnyRoute[] } & Record<string, any>;
