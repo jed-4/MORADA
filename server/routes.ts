@@ -17533,6 +17533,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             bufferCents: req.query.buffer,
             claims: req.query.claims === "1",
             overheads: req.query.overheads === "1",
+            // ?accounts=id,id — the Xero bank accounts this widget counts.
+            accountIds: typeof req.query.accounts === "string" ? req.query.accounts : undefined,
+            bufferAccountId: req.query.bufferAccount,
           },
           sectionsFromParam(req.query.sections),
         );

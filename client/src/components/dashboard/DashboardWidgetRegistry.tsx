@@ -562,11 +562,13 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   businessFinancials: {
     type: "businessFinancials",
     name: "Financial Summary",
-    description: "Revenue, expenses, and profit overview",
+    description: "Cash in bank, forecast, money in and out, and P&L from Xero. Add it more than once to show different parts.",
     icon: DollarSign,
     component: BusinessFinancialsWidget,
     defaultSize: "md",
     configurable: true,
+    // Each copy picks its own sections (cash, forecast, P&L…).
+    multiInstance: true,
     accent: "financial",
     financialGated: true,
     requiredPermission: { key: "dashboard.financial", action: "view" },
