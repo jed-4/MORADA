@@ -365,7 +365,7 @@ function Router() {
       <Route path="/rfi-templates/:templateId" component={RfiTemplateDetail} />
       <Route path="/checklist-templates/:id" component={ChecklistTemplateDetail} />
       <Route path="/checklist-templates" component={ChecklistTemplates} />
-      {/* One task template editor: Operations → Operational Tasks. The old
+      {/* One task template editor: Operations → Task templates. The old
           page edited the same templates without the SOP / assignee fields. */}
       <Route path="/task-templates">{() => <Redirect to="/systems?tab=tasks" />}</Route>
       <Route path="/takeoff-templates" component={TakeoffTemplates} />

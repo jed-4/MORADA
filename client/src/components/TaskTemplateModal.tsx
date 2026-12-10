@@ -142,12 +142,12 @@ export function draftFromTemplate(t: TaskTemplate): TemplateDraft {
   };
 }
 
-function blankDraft(repeat: boolean, statusId: string | null, projectId: string | null): TemplateDraft {
+function blankDraft(repeat: boolean, statusId: string | null, projectId: string | null, useIn?: "business" | "project"): TemplateDraft {
   return {
     title: "",
     goal: "",
     description: "",
-    scope: projectId ? "project" : repeat ? "business" : "project",
+    scope: projectId ? "project" : useIn ?? (repeat ? "business" : "project"),
     projectId,
     assigneeType: "role",
     defaultRoleId: null,
@@ -292,11 +292,13 @@ interface TaskTemplateModalProps {
   onOpenChange: (open: boolean) => void;
   /** For a new template: start with Repeat on (from the Operational view). */
   defaultRepeat?: boolean;
+  /** For a new template: where it's for. Defaults to any project (or the business when repeating). */
+  defaultUseIn?: "business" | "project";
   /** Opened from a task once it's been made, so the caller can show it. */
   onTaskCreated?: (task: any) => void;
 }
 
-export default function TaskTemplateModal({ templateId: initialId, open, onOpenChange, defaultRepeat = false, onTaskCreated }: TaskTemplateModalProps) {
+export default function TaskTemplateModal({ templateId: initialId, open, onOpenChange, defaultRepeat = false, defaultUseIn, onTaskCreated }: TaskTemplateModalProps) {
   const { toast } = useToast();
   const { user } = useAuth();
   const [, navigate] = useLocation();
@@ -346,7 +348,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     if (initialId && !saved) return; // wait for the list
     loadedFor.current = key;
     setTemplateId(initialId ?? null);
-    const d = initialId && saved ? draftFromTemplate(saved) : blankDraft(defaultRepeat, defaultTemplateStatusId, null);
+    const d = initialId && saved ? draftFromTemplate(saved) : blankDraft(defaultRepeat, defaultTemplateStatusId, null, defaultUseIn);
     setDraft(d);
     setChecklist(d.checklist.map((i) => ({ id: crypto.randomUUID(), text: i.text, completed: false })));
     // Days that run at different times keep their own times; otherwise one time covers them.
@@ -360,7 +362,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     setChecklistInput("");
     setShowMore(false);
     setDescriptionVersion((v) => v + 1);
-  }, [open, initialId, saved, defaultRepeat, defaultTemplateStatusId]);
+  }, [open, initialId, saved, defaultRepeat, defaultUseIn, defaultTemplateStatusId]);
 
   // ---- saving -------------------------------------------------------------
   const pending = useRef<Partial<TemplateDraft>>({});

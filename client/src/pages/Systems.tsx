@@ -21,7 +21,7 @@ import { usePermission } from "@/hooks/use-permission";
 
 const ALL_TABS = [
   { id: "library", label: "Library", Icon: BookOpen },
-  { id: "tasks", label: "Operational Tasks", Icon: ListTodo },
+  { id: "tasks", label: "Task templates", Icon: ListTodo },
   { id: "workflows", label: "Workflows", Icon: Workflow },
   { id: "reminders", label: "Reminders", Icon: Bell },
   { id: "diary", label: "Default Diary", Icon: CalendarDays },
