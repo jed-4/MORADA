@@ -6,7 +6,6 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Switch,
   Alert,
   Image,
   KeyboardAvoidingView,
@@ -34,17 +33,8 @@ import { usePreventRemove } from '@react-navigation/native';
 import { useHeaderHeight } from '@react-navigation/elements';
 import { confirmDiscard, useDirtyGuard } from '../lib/useDirtyGuard';
 import { leaveToList } from '../navigation/back';
-
-interface CostCode {
-  id: string;
-  title: string;
-  code?: string;
-}
-
-interface Contact {
-  id: string;
-  name: string;
-}
+import { FieldHint, FieldLabel, TextField, ToggleRow } from '../components/kit';
+import { CostCodeField, SupplierField, usePickLists } from '../components/form/PickFields';
 
 // Each page goes up as its own JPEG; the bill gets page 1 inline and the rest
 // as extra attachments (see sendReceipt in offlineQueue).
@@ -87,11 +77,12 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
   const descriptionRef = useRef<TextInputInstance>(null);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
-  const [supplierName, setSupplierName] = useState('');
+  const { suppliers, costCodes, loadFailed, reload: reloadLists } = usePickLists(projectId);
+  const [supplierId, setSupplierId] = useState('');
+  // Typed when the shop isn't in the list yet.
+  const [typedSupplier, setTypedSupplier] = useState<string | null>(null);
   const [costCodeId, setCostCodeId] = useState('');
   const [paidByMe, setPaidByMe] = useState(false);
-  const [costCodes, setCostCodes] = useState<CostCode[]>([]);
-  const [costCodePickerOpen, setCostCodePickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Sent, or queued to send: nothing left to lose.
   const [finished, setFinished] = useState(false);
@@ -101,7 +92,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
   // Back, the Projects button and the edge swipe ask before dropping a receipt.
   // (Pages shared in are added after the first render, so they count.)
   const dirty = useDirtyGuard({
-    pages: photos.items.map(p => p.uri), amount, description, supplierName, costCodeId, paidByMe,
+    pages: photos.items.map(p => p.uri), amount, description, supplierId, typedSupplier, costCodeId, paidByMe,
   });
   // Leaves on the next render, once the guard below is off (it reads state at
   // render, not a ref).
@@ -118,9 +109,6 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
 
   useEffect(() => {
     navigation.setOptions({ title: 'Capture Receipt' });
-    apiFetch<CostCode[]>(`/api/projects/${projectId}/cost-codes`)
-      .then(data => setCostCodes(data || []))
-      .catch(() => {});
     // Shared in from another app: those are the pages. Otherwise launch the
     // camera immediately on open.
     if (sharedUris?.length) photos.add(sharedUris);
@@ -197,7 +185,8 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
     }
   }, [addOrReplacePhoto]);
 
-  const selectedCostCode = costCodes.find(c => c.id === costCodeId);
+  const supplier = suppliers.find(s => s.id === supplierId);
+  const supplierName = supplier?.name ?? (typedSupplier?.trim() || '');
 
   // One id for every try at this receipt; a changed amount is a new one.
   const requestRef = useRef<{ key: string; id: string } | null>(null);
@@ -234,10 +223,11 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
       tax,
       notes: description.trim(),
       costCodeId,
-      supplierName: supplierName.trim() || undefined,
+      supplierId: supplier ? supplier.id : undefined,
+      supplierName: supplierName || undefined,
       paidByEmployee: paidByMe,
     };
-    const label = `Receipt · $${(totalCents / 100).toFixed(2)}${supplierName.trim() ? ` · ${supplierName.trim()}` : ''}`;
+    const label = `Receipt · $${(totalCents / 100).toFixed(2)}${supplierName ? ` · ${supplierName}` : ''}`;
 
     setSubmitting(true);
     try {
@@ -446,6 +436,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
       marginBottom: 12,
       gap: 14,
     },
+    form: { gap: 16 },
     field: { gap: 6 },
     label: { fontSize: 13, fontWeight: '600', color: colors.text },
     required: { color: colors.danger },
@@ -604,125 +595,65 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
           </View>
         </View>
 
-        {/* Form fields */}
-        <View style={styles.card}>
+        {/* Same fields and order as a Site PO. */}
+        <View style={styles.form}>
+          <SupplierField
+            suppliers={suppliers}
+            supplierId={supplierId}
+            typedName={typedSupplier}
+            onPick={setSupplierId}
+            onType={setTypedSupplier}
+          />
+          <CostCodeField costCodes={costCodes} costCodeId={costCodeId} onPick={setCostCodeId} />
+          {loadFailed ? (
+            <TouchableOpacity onPress={reloadLists} accessibilityRole="button">
+              <FieldHint tone="danger">Couldn't load suppliers or cost codes. Tap to try again.</FieldHint>
+            </TouchableOpacity>
+          ) : null}
 
-          {/* Amount */}
           <View style={styles.field}>
-            <Text style={styles.label}>Amount (inc. GST) <Text style={styles.required}>*</Text></Text>
-            <View style={styles.amountWrapper}>
-              <Text style={styles.currencyPrefix}>$</Text>
-              <TextInput
-                style={styles.amountInput}
-                value={amount}
-                onChangeText={setAmount}
-                placeholder="0.00"
-                placeholderTextColor={colors.muted}
-                keyboardType="decimal-pad"
-                returnKeyType="next"
-                autoCorrect={false}
-                onSubmitEditing={() => descriptionRef.current?.focus()}
-              />
-            </View>
+            <FieldLabel>Amount (inc. GST) *</FieldLabel>
+            <TextField
+              value={amount}
+              onChangeText={setAmount}
+              placeholder="0.00"
+              keyboardType="decimal-pad"
+              returnKeyType="next"
+              autoCorrect={false}
+              onSubmitEditing={() => descriptionRef.current?.focus()}
+              accessibilityLabel="Amount including GST, in dollars"
+            />
           </View>
 
-          {/* Description */}
           <View style={styles.field}>
-            <Text style={styles.label}>Description <Text style={styles.required}>*</Text></Text>
-            <TextInput
+            <FieldLabel>Description *</FieldLabel>
+            <TextField
               ref={descriptionRef}
-              style={styles.textInput}
               value={description}
               onChangeText={setDescription}
-              placeholder={"What did you buy and what is it for?\ne.g. 'Sand and cement for slab patch — Level 1 bathroom'"}
-              placeholderTextColor={colors.muted}
-              multiline
-              numberOfLines={3}
-              returnKeyType="default"
+              placeholder="e.g. Sand and cement for slab patch, level 1 bathroom"
+              multilineBox
               autoCapitalize="sentences"
-              autoCorrect
             />
           </View>
 
-          {/* Cost Code */}
           <View style={styles.field}>
-            <Text style={styles.label}>Cost Code <Text style={styles.required}>*</Text></Text>
-            <TouchableOpacity
-              style={styles.pickerBtn}
-              onPress={() => setCostCodePickerOpen(v => !v)}
-              activeOpacity={0.7}
-            >
-              {selectedCostCode ? (
-                <Text style={styles.pickerBtnText}>
-                  {selectedCostCode.code ? `${selectedCostCode.code} — ` : ''}{selectedCostCode.title}
-                </Text>
-              ) : (
-                <Text style={styles.pickerBtnPlaceholder}>Select a cost code…</Text>
-              )}
-              <Ionicons name={costCodePickerOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.muted} />
-            </TouchableOpacity>
-            {costCodePickerOpen && (
-              <ScrollView style={styles.pickerList} nestedScrollEnabled>
-                {costCodes.map(cc => (
-                  <TouchableOpacity
-                    key={cc.id}
-                    style={styles.pickerItem}
-                    onPress={() => { setCostCodeId(cc.id); setCostCodePickerOpen(false); }}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={styles.pickerItemText}>
-                      {cc.code ? `${cc.code} — ` : ''}{cc.title}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-
-          {/* Supplier */}
-          <View style={styles.field}>
-            <Text style={styles.label}>Supplier <Text style={{ color: colors.muted, fontWeight: '400' }}>(optional)</Text></Text>
-            <TextInput
-              style={styles.inlineInput}
-              value={supplierName}
-              onChangeText={setSupplierName}
-              placeholder="e.g. Bunnings Kiama"
-              placeholderTextColor={colors.muted}
-              returnKeyType="done"
-              autoCapitalize="words"
-              textContentType="organizationName"
+            <ToggleRow
+              label="Paid by me — need reimbursement"
+              helper="I paid for this out of my own pocket"
+              value={paidByMe}
+              onValueChange={setPaidByMe}
             />
+            {paidByMe ? (
+              <FieldHint tone="warning">This receipt goes to your manager for reimbursement approval.</FieldHint>
+            ) : null}
           </View>
-
-          {/* Paid by me toggle */}
-          <View style={styles.field}>
-            <View style={styles.toggleRow}>
-              <View style={styles.toggleInfo}>
-                <Text style={styles.toggleLabel}>Paid by me — need reimbursement</Text>
-                <Text style={styles.toggleDesc}>I paid for this out of my own pocket</Text>
-              </View>
-              <Switch
-                value={paidByMe}
-                onValueChange={setPaidByMe}
-                trackColor={{ false: colors.border, true: colors.amber }}
-                thumbColor="#fff"
-              />
-            </View>
-            {paidByMe && (
-              <View style={styles.amberBanner}>
-                <Text style={styles.amberBannerText}>
-                  This receipt will be sent to your manager for reimbursement approval.
-                </Text>
-              </View>
-            )}
-          </View>
-
         </View>
 
       </ScrollView>
       {/* Submit in thumb reach, riding above the keyboard. */}
       <BottomActionBar
-        label="Submit Receipt"
+        label="Submit receipt"
         busyLabel={photos.isUploading ? 'Uploading photos…' : 'Submitting…'}
         onPress={handleSubmit}
         busy={submitting}
