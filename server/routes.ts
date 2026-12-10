@@ -45875,6 +45875,84 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Use a template: make one real, open task from it, in a project or in the
+  // business. This is "New task ▾ → template" on a task list and "Use
+  // template" in the Library. It used to be done in the browser, which always
+  // made a business task, dropped the checklist and ignored a role assignee.
+  //
+  // One task, not one per person: a role held by one person assigns them; a
+  // role held by several leaves it unassigned for the user to pick, because
+  // copying a one-off job to everyone with the role duplicates the work.
+  app.post("/api/systems/task-templates/:id/apply", requireAuth, requireTeamMember, requirePermission("operations.tasks", "view"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user.companyId as string;
+      const template = await storage.getTaskTemplate(req.params.id, companyId);
+      if (!template) return res.status(404).json({ error: "Task template not found" });
+
+      // Where the task goes: the caller's choice, else the project a template
+      // is pinned to, else the business.
+      const asked = typeof req.body?.projectId === "string" && req.body.projectId ? req.body.projectId : null;
+      const projectId: string | null = asked ?? (template.scope === "project" ? template.projectId ?? null : null);
+      if (projectId) {
+        const project = await storage.getProject(projectId);
+        if (!project || project.companyId !== companyId) return res.status(400).json({ error: "Project not found" });
+      }
+
+      const people = (await storage.getUsersByCompany(companyId)).filter((u: any) => u.isActive !== false);
+      const named = template.assigneeType === "user"
+        ? (template.assigneeUserIds?.length ? template.assigneeUserIds : (template.assigneeUserId ? [template.assigneeUserId] : []))
+        : [];
+      let assigned = template.assigneeType === "user"
+        ? people.filter((u: any) => named.includes(u.id))
+        : (template.defaultRoleId ? people.filter((u: any) => u.roleId === template.defaultRoleId) : []);
+      if (template.assigneeType !== "user" && assigned.length > 1) assigned = [];
+      const nameOf = (u: any) => [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || "";
+
+      // dueOffsetDays: 0 or empty means no due date; N means N days after it's added.
+      let dueDate: Date | undefined;
+      if (template.dueOffsetDays && template.dueOffsetDays > 0) {
+        dueDate = new Date();
+        dueDate.setHours(0, 0, 0, 0);
+        dueDate.setDate(dueDate.getDate() + template.dueOffsetDays);
+      }
+      const checklist = Array.isArray(template.checklist) ? (template.checklist as any[]) : [];
+      const actorName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email;
+
+      const task = await storage.createTask({
+        title: template.title,
+        content: template.description || template.goal || "",
+        author: user.email,
+        ownerId: user.id,
+        ownerName: user.email,
+        type: "task",
+        status: template.defaultTaskStatus || "todo",
+        category: template.category ?? "",
+        assigneeId: assigned[0]?.id ?? undefined,
+        assigneeName: assigned[0] ? nameOf(assigned[0]) : undefined,
+        assigneeIds: assigned.map((u: any) => u.id),
+        assigneeNames: assigned.map(nameOf),
+        dueDate,
+        tags: [],
+        labels: [],
+        templateId: template.id,
+        companyId,
+        projectId: projectId ?? undefined,
+        scope: projectId ? "project" : "business",
+        taskContextType: projectId ? "project" : "business",
+        taskContextId: projectId ?? companyId,
+        checklist: checklist.map((item) => ({ id: randomUUID(), text: item?.text ?? "", completed: false })),
+      } as any);
+
+      emitTaskCreated(companyId, task, user.id);
+      await notifyTaskAssignment({ task, previousTask: null, actorUserId: user.id, companyId, actorName });
+      res.status(201).json(task);
+    } catch (error) {
+      console.error("[POST /api/systems/task-templates/:id/apply]", error);
+      res.status(500).json({ error: "Failed to add the task" });
+    }
+  });
+
   // Every id a task template points at must belong to the caller's company.
   // projectId matters most: generated tasks inherit it as their context, so a
   // foreign project id attached this company's tasks to someone else's job.

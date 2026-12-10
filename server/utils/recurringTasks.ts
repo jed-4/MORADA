@@ -10,6 +10,10 @@ export interface RecurringTaskTemplate {
   id: string;
   title: string;
   content?: string;
+  // task_templates has no content column: what a generated To-Do says comes
+  // from the template's description. Reading only `content` gave every
+  // repeating task an empty body.
+  description?: string | null;
   priority?: string;
   defaultRoleId?: string; // Role to assign (will be resolved to users)
   defaultAssigneeId?: string; // DEPRECATED: use defaultRoleId instead
@@ -125,7 +129,7 @@ export function generateRecurringTaskInstances(
       const instance: GeneratedTaskInstance = {
         templateId: template.id,
         title: template.title,
-        content: template.content,
+        content: template.content ?? template.description ?? undefined,
         priority: template.priority,
         assigneeId: effectiveAssigneeId,
         tagIds: template.tagIds,
@@ -281,7 +285,7 @@ export function generateNextRecurringInstance(
   const instance: GeneratedTaskInstance = {
     templateId: template.id,
     title: template.title,
-    content: template.content,
+    content: template.content ?? template.description ?? undefined,
     priority: template.priority,
     assigneeId: effectiveAssigneeId,
     tagIds: template.tagIds,
@@ -350,7 +354,7 @@ export function getTemplateSyncFields(
 
   const syncFields: TemplateSyncFields = {
     title: template.title,
-    content: template.content,
+    content: template.content ?? template.description ?? undefined,
     priority: template.priority,
     assigneeId: effectiveAssigneeId,
   };

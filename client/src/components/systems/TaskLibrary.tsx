@@ -48,6 +48,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -68,6 +72,7 @@ import { UserSelect } from "@/components/UserSelect";
 import type { TaskTemplate, TaskTemplateStatus, UserRole, Doc } from "@shared/schema";
 import { usePermission } from "@/hooks/use-permission";
 import { useLocation } from "wouter";
+import TaskTemplateModal from "@/components/TaskTemplateModal";
 
 const DAYS_OF_WEEK = [
   { value: 0, label: "Sun", fullLabel: "Sunday" },
@@ -88,65 +93,6 @@ interface TaskLibraryProps {
   searchQuery?: string;
 }
 
-// Sortable checklist item component
-function SortableChecklistItem({ 
-  id, 
-  item, 
-  index, 
-  onUpdate, 
-  onRemove 
-}: { 
-  id: string;
-  item: { text: string; completed: boolean }; 
-  index: number;
-  onUpdate: (index: number, text: string) => void;
-  onRemove: (index: number) => void;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  return (
-    <div ref={setNodeRef} style={style} {...attributes} className="flex gap-1 items-center">
-      <div
-        {...listeners}
-        className="cursor-grab active:cursor-grabbing p-0.5"
-        data-testid={`drag-handle-checklist-${index}`}
-      >
-        <GripVertical className="h-3 w-3 text-muted-foreground" />
-      </div>
-      <Input
-        value={item.text}
-        onChange={(e) => onUpdate(index, e.target.value)}
-        placeholder="Checklist item"
-        className="h-6 text-table flex-1"
-        data-testid={`input-checklist-${index}`}
-      />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="h-6 w-6"
-        onClick={() => onRemove(index)}
-        data-testid={`button-remove-checklist-${index}`}
-      >
-        <X className="h-3 w-3" />
-      </Button>
-    </div>
-  );
-}
-
 export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ searchQuery }, ref) => {
   const [showDialog, setShowDialog] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<TaskTemplate | null>(null);
@@ -161,22 +107,18 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   const templateStatusById = new Map(templateStatusesAll.map((st) => [st.id, st]));
   const defaultTemplateStatusId = templateStatuses.find((st) => st.isDefault)?.id || "";
   
-  // Sensors for drag and drop
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-  );
 
   /**
-   * Two kinds of template live here:
-   *  - "tasks": stored one-off templates, usually tied to an SOP. They sit
-   *    here until a workflow (or "create task from template") puts them on a
-   *    job — e.g. when a project reaches a new stage.
-   *  - "operational": the ones that repeat (daily / weekly / monthly) and
-   *    generate to-dos by themselves.
-   * Opens on Tasks.
+   * Every task template lives here. One switch on the template (Repeat)
+   * splits them:
+   *  - "tasks": Repeat off. Added to a job by hand (Use template, or New task
+   *    on a task list) or by a workflow, e.g. when a project reaches a stage.
+   *  - "operational": Repeat on. They make their own to-dos and show in the
+   *    Default Diary. This view is just the templates with Repeat on.
+   * Opens on All, or on Operational with ?view=operational.
    */
-  const [kind, setKind] = useState<"tasks" | "operational">("tasks");
+  const [kind, setKind] = useState<"all" | "tasks" | "operational">(() =>
+    new URLSearchParams(window.location.search).get("view") === "operational" ? "operational" : "all");
 
   // Filter state
   const [filterCategory, setFilterCategory] = useState<string>("all");
@@ -187,60 +129,6 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   // Sorting state
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
-
-  // Form state
-  const [templateForm, setTemplateForm] = useState({
-    title: "",
-    goal: "",
-    description: "",
-    defaultRoleId: "",
-    assigneeType: "role" as "role" | "user",
-    assigneeUserIds: [] as string[],
-    frequency: "once",
-    category: "",
-    estimatedDuration: 0,
-    // The template's status is one of the company's own task-template statuses
-    // (Field Settings → Template Statuses). This used to be a fixed Published/Draft/Archived field
-    // the table doesn't have — nothing saved, and the filter hid everything.
-    statusId: "" as string,
-    isActive: true,
-    dueTime: "",
-    dueDayOfWeek: [] as number[],
-    dueDayOfMonth: 1,
-    checklist: [] as Array<{ text: string; completed: boolean }>,
-    externalLinks: [] as string[],
-    sopDocId: "" as string,
-    isRecurringTemplate: false,
-    recurringDays: [] as number[],
-    recurringSchedule: [] as Array<{ dayOfWeek: number; startTime: string; duration: number }>,
-    includeSaturday: false, // For daily frequency: include Saturday
-    includeSunday: false, // For daily frequency: include Sunday
-    defaultTaskStatus: "todo", // Default status for tasks created from this template
-    scope: "business" as "business" | "project",
-    projectId: "" as string,
-  });
-
-  // Library docs for the SOP picker. Only fetched for roles that can read the
-  // Library; others see the linked SOP's name from the template list.
-  const canViewLibrary = usePermission("operations.library", "view");
-  const canAddLibrary = usePermission("operations.library", "add");
-  const [, navigate] = useLocation();
-  const { data: libraryDocs = [] } = useQuery<Doc[]>({
-    queryKey: ["/api/docs"],
-    enabled: canViewLibrary,
-  });
-  const sopOptions = libraryDocs
-    .filter((d) => d.status !== "archived" || d.id === templateForm.sopDocId)
-    .sort((a, b) => (a.docType === "sop" ? 0 : 1) - (b.docType === "sop" ? 0 : 1) || (a.title || "").localeCompare(b.title || "", undefined, { numeric: true }));
-  const createSopMutation = useMutation({
-    mutationFn: async (title: string) => apiRequest("/api/docs", "POST", { title, docType: "sop" }),
-    onSuccess: (doc: Doc) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/docs"] });
-      setTemplateForm((prev) => ({ ...prev, sopDocId: doc.id }));
-      toast({ title: "SOP created", description: "Save the task, then write the SOP in the Library." });
-    },
-    onError: (e: any) => toast({ title: "Couldn't create the SOP", description: e?.message, variant: "destructive" }),
-  });
 
   // Fetch task templates
   const { data: templates = [], isLoading: templatesLoading } = useQuery<TaskTemplate[]>({
@@ -260,38 +148,6 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   // Fetch projects for scope selection
   const { data: projects = [] } = useQuery<any[]>({
     queryKey: ["/api/projects"],
-  });
-
-  // Create template mutation
-  const createTemplateMutation = useMutation({
-    mutationFn: (data: any) => apiRequest("/api/systems/task-templates", "POST", data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/systems/task-templates"] });
-      setShowDialog(false);
-      resetForm();
-      toast({ title: "Operational task created successfully" });
-    },
-    onError: () => {
-      toast({ title: "Failed to create operational task", variant: "destructive" });
-    },
-  });
-
-  // Update template mutation
-  const updateTemplateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) => 
-      apiRequest(`/api/systems/task-templates/${id}`, "PATCH", data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/systems/task-templates"] });
-      setShowDialog(false);
-      setEditingTemplate(null);
-      resetForm();
-      toast({ title: "Operational task updated successfully" });
-    },
-    onError: (error: any) => {
-      console.error("Update error:", error);
-      const errorMessage = error?.message || error?.details || "Failed to update operational task";
-      toast({ title: errorMessage, variant: "destructive" });
-    },
   });
 
   // Delete template mutation
@@ -368,227 +224,34 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     },
   });
 
-  // Create task from template state
-  const [isCreateTaskDialogOpen, setIsCreateTaskDialogOpen] = useState(false);
-  const [selectedTemplateForTask, setSelectedTemplateForTask] = useState<TaskTemplate | null>(null);
-  const [createTaskFormData, setCreateTaskFormData] = useState({
-    title: "",
-    content: "",
-    assigneeId: undefined as string | undefined,
-    dueDate: undefined as Date | undefined,
-    status: "todo",
-  });
-
-  // Create task from template mutation
-  const createTaskMutation = useMutation({
-    mutationFn: async (data: any) => await apiRequest("/api/tasks", "POST", data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      toast({ title: "Task created from template" });
-      setIsCreateTaskDialogOpen(false);
-      setSelectedTemplateForTask(null);
-      setCreateTaskFormData({
-        title: "",
-        content: "",
-        assigneeId: undefined,
-        dueDate: undefined,
-        status: "todo",
-      });
-    },
-    onError: () => {
-      toast({ title: "Failed to create task", variant: "destructive" });
-    },
-  });
-
-  const handleOpenCreateTaskDialog = (template: TaskTemplate) => {
-    setSelectedTemplateForTask(template);
-    setCreateTaskFormData({
-      title: template.title,
-      content: template.description || template.goal || "",
-      assigneeId: template.assigneeUserId || undefined,
-      dueDate: undefined,
-      status: "todo",
-    });
-    setIsCreateTaskDialogOpen(true);
-  };
-
-  const handleCreateTaskFromTemplate = () => {
-    if (!createTaskFormData.title.trim()) {
-      toast({ title: "Task title is required", variant: "destructive" });
-      return;
-    }
-
-    const assignee = users.find((u: any) => u.id === createTaskFormData.assigneeId);
-    const taskData = {
-      type: "task",
-      title: createTaskFormData.title,
-      content: createTaskFormData.content || "",
-      assigneeId: createTaskFormData.assigneeId || undefined,
-      assigneeName: assignee ? `${assignee.firstName} ${assignee.lastName}` : undefined,
-      dueDate: createTaskFormData.dueDate || undefined,
-      status: createTaskFormData.status,
-      templateId: selectedTemplateForTask?.id,
-      projectId: null, // Business task
-    };
-
-    createTaskMutation.mutate(taskData);
-  };
-
-  const resetForm = () => {
-    setTemplateForm({
-      title: "",
-      goal: "",
-      description: "",
-      defaultRoleId: "",
-      assigneeType: "role",
-      assigneeUserIds: [],
-      frequency: "once",
-      category: "",
-      estimatedDuration: 0,
-      statusId: defaultTemplateStatusId,
-      isActive: true,
-      dueTime: "",
-      dueDayOfWeek: [],
-      dueDayOfMonth: 1,
-      checklist: [],
-      externalLinks: [],
-      sopDocId: "",
-      isRecurringTemplate: false,
-      recurringDays: [],
-      recurringSchedule: [],
-      defaultTaskStatus: "todo",
-      scope: "business",
-      projectId: "",
-    });
-  };
-
+  // The template window — the task window with a template banner.
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalTemplateId, setModalTemplateId] = useState<string | null>(null);
   const openNewTemplateDialog = () => {
-    setEditingTemplate(null);
-    resetForm();
-    // New from the Operational tab starts as a repeating weekly task; from
-    // the Tasks tab, a stored one-off.
-    if (kind === "operational") {
-      setTemplateForm((prev) => ({ ...prev, isRecurringTemplate: true, frequency: "weekly" }));
-    }
-    setShowDialog(true);
+    setModalTemplateId(null);
+    setModalOpen(true);
   };
-
   const openEditTemplateDialog = (template: TaskTemplate) => {
-    setEditingTemplate(template);
-    setTemplateForm({
-      title: template.title,
-      goal: template.goal || "",
-      description: template.description || "",
-      defaultRoleId: template.defaultRoleId || "",
-      assigneeType: (template.assigneeType as "role" | "user") || "role",
-      assigneeUserIds: (template as any).assigneeUserIds?.length
-        ? (template as any).assigneeUserIds
-        : (template.assigneeUserId ? [template.assigneeUserId] : []),
-      frequency: template.frequency || "once",
-      category: template.category || "",
-      estimatedDuration: template.estimatedDuration || 0,
-      statusId: (template as any).statusId || "",
-      isActive: template.isActive,
-      dueTime: template.dueTime || "",
-      dueDayOfWeek: template.dueDayOfWeek ? (Array.isArray(template.dueDayOfWeek) ? template.dueDayOfWeek : JSON.parse(template.dueDayOfWeek as string)) : [],
-      dueDayOfMonth: template.dueDayOfMonth || 1,
-      checklist: template.checklist ? (Array.isArray(template.checklist) ? template.checklist : JSON.parse(template.checklist as string)) : [],
-      externalLinks: template.externalLinks ? (Array.isArray(template.externalLinks) ? template.externalLinks : JSON.parse(template.externalLinks as string)) : [],
-      sopDocId: template.sopDocId || "",
-      isRecurringTemplate: template.isRecurringTemplate || false,
-      recurringDays: template.recurringDays ? (Array.isArray(template.recurringDays) ? template.recurringDays : JSON.parse(template.recurringDays as string)) : [],
-      recurringSchedule: template.recurringSchedule ? (Array.isArray(template.recurringSchedule) ? template.recurringSchedule : JSON.parse(template.recurringSchedule as string)) : [],
-      includeSaturday: template.includeSaturday || false,
-      includeSunday: template.includeSunday || false,
-      defaultTaskStatus: template.defaultTaskStatus || "todo",
-      scope: (template.scope as "business" | "project") || "business",
-      projectId: template.projectId || "",
-    });
-    setShowDialog(true);
+    setModalTemplateId(template.id);
+    setModalOpen(true);
   };
+  const businessLabel = (user as any)?.companyNickname || "Business";
+  const applyMutation = useMutation({
+    mutationFn: ({ id, projectId }: { id: string; projectId: string | null }) =>
+      apiRequest(`/api/systems/task-templates/${id}/apply`, "POST", { projectId }),
+    onSuccess: (task: any, { projectId }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+      const where = projectId ? projects.find((p: any) => p.id === projectId)?.name ?? "the project" : businessLabel;
+      toast({ title: "Task added", description: `"${task.title}" is now a task in ${where}.` });
+    },
+    onError: (e: any) => toast({ title: "Couldn't add the task", description: e?.message, variant: "destructive" }),
+  });
 
   // Expose dialog opening functions to parent via ref
   useImperativeHandle(ref, () => ({
     openNewTemplateDialog,
     generateRecurringTasks: () => generateRecurringMutation.mutate(),
   }));
-
-  const handleSaveTemplate = () => {
-    // Validate required fields
-    if (!templateForm.title.trim()) {
-      toast({ title: "Title is required", variant: "destructive" });
-      return;
-    }
-    
-    // Validate project is selected when scope is "project"
-    if (templateForm.scope === "project" && !templateForm.projectId) {
-      toast({ title: "Please select a project for project-scoped templates", variant: "destructive" });
-      return;
-    }
-    
-    // Build recurringSchedule from dueDayOfWeek and individual day schedules
-    // Use estimatedDuration for all schedules
-    let recurringScheduleData: Array<{ dayOfWeek: number; startTime: string; duration: number }> = [];
-    const duration = templateForm.estimatedDuration || 60;
-    
-    if (templateForm.isRecurringTemplate && templateForm.frequency === "weekly") {
-      recurringScheduleData = templateForm.dueDayOfWeek
-        .map(dayValue => {
-          const schedule = getDaySchedule(dayValue);
-          if (schedule && schedule.startTime && schedule.startTime.trim() !== "") {
-            return {
-              dayOfWeek: dayValue,
-              startTime: schedule.startTime,
-              duration: duration
-            };
-          }
-          return null;
-        })
-        .filter((s): s is { dayOfWeek: number; startTime: string; duration: number } => s !== null);
-    }
-
-    // Clean up the data before sending
-    const cleanedData = {
-      ...templateForm,
-      // Remove empty external links
-      externalLinks: templateForm.externalLinks.filter(link => link.trim() !== ""),
-      sopDocId: templateForm.sopDocId || null,
-      statusId: templateForm.statusId || undefined,
-      // Include recurring fields if enabled
-      isRecurringTemplate: templateForm.isRecurringTemplate,
-      recurringSchedule: recurringScheduleData,
-      // IMPORTANT: Set recurringDays from dueDayOfWeek when isRecurringTemplate is enabled
-      // The backend uses recurringDays to determine which days to generate tasks
-      recurringDays: templateForm.isRecurringTemplate && templateForm.frequency === "weekly" 
-        ? templateForm.dueDayOfWeek 
-        : templateForm.isRecurringTemplate && templateForm.frequency === "daily"
-          ? [1, 2, 3, 4, 5, ...(templateForm.includeSaturday ? [6] : []), ...(templateForm.includeSunday ? [0] : [])] // Daily = weekdays + optional Sat/Sun
-          : [],
-      includeSaturday: templateForm.includeSaturday,
-      includeSunday: templateForm.includeSunday,
-      defaultRoleId: templateForm.isRecurringTemplate ? (templateForm.defaultRoleId || null) : null,
-      // Include assignee fields
-      assigneeType: templateForm.assigneeType,
-      assigneeUserIds: templateForm.assigneeType === 'user' ? templateForm.assigneeUserIds : [],
-      // Legacy single field kept in step so an older client, and the list's
-      // cached name, still read correctly for the one-user case.
-      assigneeUserId: templateForm.assigneeType === 'user' && templateForm.assigneeUserIds.length === 1
-        ? templateForm.assigneeUserIds[0]
-        : null,
-      // Scope fields - include companyId for business scope, projectId for project scope
-      scope: templateForm.scope,
-      projectId: templateForm.scope === 'project' ? (templateForm.projectId || null) : null,
-      companyId: templateForm.scope === 'business' ? (user?.companyId || null) : null,
-    };
-
-    console.log("Saving template with data:", cleanedData);
-
-    if (editingTemplate) {
-      updateTemplateMutation.mutate({ id: editingTemplate.id, data: cleanedData });
-    } else {
-      createTemplateMutation.mutate(cleanedData);
-    }
-  };
 
   const getRoleName = (roleId: string | null) => {
     if (!roleId) return "-";
@@ -613,120 +276,6 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     }
     
     return label;
-  };
-
-  const toggleDayOfWeek = (day: number) => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      dueDayOfWeek: prev.dueDayOfWeek.includes(day)
-        ? prev.dueDayOfWeek.filter((d) => d !== day)
-        : [...prev.dueDayOfWeek, day].sort()
-    }));
-  };
-
-  // Recurring schedule helper functions
-  const toggleDay = (day: number) => {
-    setTemplateForm(prev => {
-      const isSelected = prev.recurringDays.includes(day);
-      const newRecurringDays = isSelected
-        ? prev.recurringDays.filter(d => d !== day)
-        : [...prev.recurringDays, day].sort((a, b) => a - b);
-      
-      const newRecurringSchedule = isSelected
-        ? prev.recurringSchedule.filter(s => s.dayOfWeek !== day)
-        : prev.recurringSchedule;
-
-      return {
-        ...prev,
-        recurringDays: newRecurringDays,
-        recurringSchedule: newRecurringSchedule,
-      };
-    });
-  };
-
-  const updateDaySchedule = (dayOfWeek: number, startTime: string, duration: number) => {
-    setTemplateForm(prev => {
-      const existingIndex = prev.recurringSchedule.findIndex(s => s.dayOfWeek === dayOfWeek);
-      const newRecurringSchedule = [...prev.recurringSchedule];
-      
-      if (existingIndex >= 0) {
-        newRecurringSchedule[existingIndex] = { dayOfWeek, startTime, duration };
-      } else {
-        newRecurringSchedule.push({ dayOfWeek, startTime, duration });
-      }
-
-      return {
-        ...prev,
-        recurringSchedule: newRecurringSchedule,
-      };
-    });
-  };
-
-  const getDaySchedule = (dayOfWeek: number): { dayOfWeek: number; startTime: string; duration: number } | undefined => {
-    return templateForm.recurringSchedule.find(s => s.dayOfWeek === dayOfWeek);
-  };
-
-  // Checklist management
-  const addChecklistItem = () => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      checklist: [...prev.checklist, { text: "", completed: false }]
-    }));
-  };
-
-  const updateChecklistItem = (index: number, text: string) => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      checklist: prev.checklist.map((item, i) => 
-        i === index ? { ...item, text } : item
-      )
-    }));
-  };
-
-  const removeChecklistItem = (index: number) => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      checklist: prev.checklist.filter((_, i) => i !== index)
-    }));
-  };
-
-  // Handle checklist item drag and drop reorder
-  const handleChecklistDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (over && active.id !== over.id) {
-      setTemplateForm((prev) => {
-        const oldIndex = prev.checklist.findIndex((_, i) => `checklist-${i}` === active.id);
-        const newIndex = prev.checklist.findIndex((_, i) => `checklist-${i}` === over.id);
-        return {
-          ...prev,
-          checklist: arrayMove(prev.checklist, oldIndex, newIndex)
-        };
-      });
-    }
-  };
-
-  // External links management
-  const addExternalLink = () => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      externalLinks: [...prev.externalLinks, ""]
-    }));
-  };
-
-  const updateExternalLink = (index: number, value: string) => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      externalLinks: prev.externalLinks.map((link, i) => 
-        i === index ? value : link
-      )
-    }));
-  };
-
-  const removeExternalLink = (index: number) => {
-    setTemplateForm((prev) => ({
-      ...prev,
-      externalLinks: prev.externalLinks.filter((_, i) => i !== index)
-    }));
   };
 
   // Sorting logic
@@ -757,7 +306,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     const matchesCategory = filterCategory === "all" || template.category === filterCategory;
     const matchesRole = filterRole === "all" || template.defaultRoleId === filterRole;
     // The tab decides recurring vs one-off.
-    const matchesFrequency = kind === "operational" ? !!template.isRecurringTemplate : !template.isRecurringTemplate;
+    const matchesFrequency = kind === "all" || (kind === "operational" ? !!template.isRecurringTemplate : !template.isRecurringTemplate);
     const matchesStatus = filterStatus === "all" || ((template as any).statusId || "") === filterStatus;
     const matchesActive = filterActive === "all" || 
       (filterActive === "active" && template.isActive) ||
@@ -769,6 +318,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   const activeFilterCount = [filterCategory, filterRole, filterStatus, filterActive].filter((f) => f !== "all").length;
   const hasActiveFilters = activeFilterCount > 0;
   const kindCounts = {
+    all: templates.length,
     tasks: templates.filter((t) => !t.isRecurringTemplate).length,
     operational: templates.filter((t) => t.isRecurringTemplate).length,
   };
@@ -839,8 +389,9 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       <div className="flex items-center gap-2 px-3 h-10 border-b border-border bg-background flex-shrink-0">
         <div className="flex items-center gap-1" role="tablist" data-testid="tabs-task-kind">
           {([
-            { id: "tasks", label: "Tasks", hint: "Stored tasks, usually tied to an SOP — workflows add them to jobs" },
-            { id: "operational", label: "Operational", hint: "Repeating tasks that create to-dos by themselves" },
+            { id: "all", label: "All", hint: "Every task template" },
+            { id: "tasks", label: "Templates", hint: "Tasks you add to a job: Use template, New task on a task list, or a workflow" },
+            { id: "operational", label: "Operational", hint: "Templates with Repeat on: they make their own to-dos and show in the Default Diary" },
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -950,9 +501,9 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         {kindCounts[kind] === 0 ? (
           <Card className="p-8">
             <div className="text-center text-muted-foreground" data-testid="text-no-templates">
-              {kind === "tasks"
-                ? "No stored tasks yet. Add tasks your workflows can put on a job — e.g. when a project reaches a new stage."
-                : "No operational tasks yet. Add a repeating task (daily, weekly or monthly) to get started."}
+              {kind === "operational"
+                ? "No operational tasks yet. Make a template and turn on Repeat to have it make to-dos by itself."
+                : "No task templates yet. Make one for a job you do again and again, like preparing contract documents."}
             </div>
           </Card>
         ) : filteredTemplates.length === 0 ? (
@@ -1156,13 +707,24 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem 
-                          onClick={() => handleOpenCreateTaskDialog(template)} 
-                          data-testid="menu-create-task"
-                        >
-                          <PlayCircle className="h-4 w-4 mr-2" />
-                          Create Task
-                        </DropdownMenuItem>
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger data-testid="menu-use-template">
+                            <PlayCircle className="h-4 w-4 mr-2" />
+                            {template.isRecurringTemplate ? "Make a to-do now" : "Use template"}
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="w-60 max-h-80 overflow-y-auto">
+                            <DropdownMenuItem onClick={() => applyMutation.mutate({ id: template.id, projectId: null })}>
+                              {businessLabel}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            {projects.filter((p: any) => !p.isArchived).map((p: any) => (
+                              <DropdownMenuItem key={p.id} onClick={() => applyMutation.mutate({ id: template.id, projectId: p.id })}>
+                                <span className="w-2 h-2 rounded-full mr-2 flex-shrink-0" style={{ backgroundColor: p.color || "#6b7280" }} />
+                                <span className="truncate">{p.name}</span>
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
                         <DropdownMenuItem onClick={() => openEditTemplateDialog(template)} data-testid="menu-edit-template">
                           <Edit className="h-4 w-4 mr-2" />
                           Edit
@@ -1214,671 +776,12 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         )}
       </div>
 
-      {/* Template Dialog */}
-      <Dialog open={showDialog} onOpenChange={(open) => {
-        setShowDialog(open);
-        if (!open) {
-          setEditingTemplate(null);
-          resetForm();
-        }
-      }}>
-        <DialogContent className="sm:max-w-[520px] max-h-[90vh] overflow-y-auto" data-testid="dialog-template">
-          <DialogHeader className="pb-2">
-            <DialogTitle className="text-sm">{editingTemplate ? "Edit Operational Task" : "New Operational Task"}</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-2 max-h-[calc(90vh-120px)] overflow-y-auto pr-1">
-            {/* Title */}
-            <div>
-              <Label className="text-data text-muted-foreground">
-                Title <span className="text-destructive">*</span>
-              </Label>
-              <Input
-                value={templateForm.title}
-                onChange={(e) => setTemplateForm({ ...templateForm, title: e.target.value })}
-                placeholder="Operational task title"
-                className="h-7 text-table"
-                data-testid="input-template-title"
-                required
-              />
-            </div>
-
-            {/* Goal */}
-            <div>
-              <Label className="text-data text-muted-foreground">Goal</Label>
-              <Input
-                value={templateForm.goal}
-                onChange={(e) => setTemplateForm({ ...templateForm, goal: e.target.value })}
-                placeholder="Brief, to-the-point goal"
-                className="h-7 text-table"
-                data-testid="input-template-goal"
-              />
-            </div>
-
-            {/* Description */}
-            <div>
-              <Label className="text-data text-muted-foreground">Description</Label>
-              <Textarea
-                value={templateForm.description}
-                onChange={(e) => setTemplateForm({ ...templateForm, description: e.target.value })}
-                placeholder="Detailed description"
-                className="min-h-[60px] text-table"
-                data-testid="input-template-description"
-              />
-            </div>
-
-            {/* Scope Selection */}
-            <div className="space-y-1.5">
-              <Label className="text-data text-muted-foreground">Scope</Label>
-              <div className="flex gap-1.5">
-                <Button
-                  type="button"
-                  variant={templateForm.scope === "business" ? "default" : "outline"}
-                  className="flex-1 h-7 text-table"
-                  onClick={() => setTemplateForm({ ...templateForm, scope: "business", projectId: "" })}
-                  data-testid="button-scope-business"
-                >
-                  Business
-                </Button>
-                <Button
-                  type="button"
-                  variant={templateForm.scope === "project" ? "default" : "outline"}
-                  className="flex-1 h-7 text-table"
-                  onClick={() => setTemplateForm({ ...templateForm, scope: "project" })}
-                  data-testid="button-scope-project"
-                >
-                  Project
-                </Button>
-              </div>
-              {templateForm.scope === "project" && (
-                <Select
-                  value={templateForm.projectId}
-                  onValueChange={(value) => setTemplateForm({ ...templateForm, projectId: value })}
-                >
-                  <SelectTrigger data-testid="select-template-project">
-                    <SelectValue placeholder="Select a project" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((project: any) => (
-                      <SelectItem key={project.id} value={project.id} className="text-table">
-                        {project.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
-
-            {/* Status, Category, Duration - 3 column grid */}
-            <div className="grid grid-cols-3 gap-1.5">
-              <div>
-                <Label className="text-data text-muted-foreground">Status</Label>
-                <Select
-                  value={templateForm.statusId || undefined}
-                  onValueChange={(value) => setTemplateForm({ ...templateForm, statusId: value })}
-                >
-                  <SelectTrigger data-testid="select-template-status">
-                    <SelectValue placeholder={templateStatuses.length ? "Select" : "Set up in Field Settings"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {templateStatuses.map((st) => (
-                      <SelectItem key={st.id} value={st.id} className="text-table">
-                        <span className="inline-block w-2 h-2 rounded-full mr-1.5" style={{ backgroundColor: st.color }} />
-                        {st.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label className="text-data text-muted-foreground">Category</Label>
-                <Select
-                  value={templateForm.category}
-                  onValueChange={(value) => setTemplateForm({ ...templateForm, category: value })}
-                >
-                  <SelectTrigger data-testid="select-template-category">
-                    <SelectValue placeholder="Select" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categoryOptions.map((option) => (
-                      <SelectItem key={option.key} value={option.key} className="text-table">
-                        {option.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label className="text-data text-muted-foreground">Duration (min)</Label>
-                <Input
-                  type="number"
-                  value={templateForm.estimatedDuration ?? ""}
-                  onChange={(e) => setTemplateForm({ ...templateForm, estimatedDuration: e.target.value === "" ? "" as any : parseInt(e.target.value) })}
-                  onBlur={(e) => setTemplateForm({ ...templateForm, estimatedDuration: parseInt(e.target.value) || 0 })}
-                  onFocus={(e) => e.target.select()}
-                  placeholder="60"
-                  className="h-7 text-table"
-                  data-testid="input-template-duration"
-                />
-              </div>
-            </div>
-
-            {/* Active Toggle & Recurring in a row */}
-            <div className="flex items-center justify-between px-2 py-1.5 bg-muted/30 rounded">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="recurring-template"
-                  checked={templateForm.isRecurringTemplate}
-                  onCheckedChange={(checked) => 
-                    setTemplateForm({ ...templateForm, isRecurringTemplate: checked as boolean })
-                  }
-                  data-testid="checkbox-recurring-template"
-                />
-                <Label htmlFor="recurring-template" className="text-table cursor-pointer">
-                  Recurring Template
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Label className="text-table text-muted-foreground">Active</Label>
-                <Switch
-                  checked={templateForm.isActive}
-                  onCheckedChange={(checked) => setTemplateForm({ ...templateForm, isActive: checked })}
-                  data-testid="switch-template-active"
-                />
-              </div>
-            </div>
-
-            {templateForm.isRecurringTemplate && (
-              <div className="space-y-2 p-2 bg-muted/20 rounded border">
-                {/* Assignee Selection */}
-                <div className="space-y-1.5">
-                  <Label className="text-data text-muted-foreground">Assign To</Label>
-                  <div className="flex gap-1.5">
-                    <Button
-                      type="button"
-                      variant={templateForm.assigneeType === "role" ? "default" : "outline"}
-                      className="flex-1 h-6 text-table"
-                      onClick={() => setTemplateForm({ ...templateForm, assigneeType: "role" })}
-                      data-testid="button-assign-role"
-                    >
-                      Role
-                    </Button>
-                    <Button
-                      type="button"
-                      variant={templateForm.assigneeType === "user" ? "default" : "outline"}
-                      className="flex-1 h-6 text-table"
-                      onClick={() => setTemplateForm({ ...templateForm, assigneeType: "user" })}
-                      data-testid="button-assign-user"
-                    >
-                      User
-                    </Button>
-                  </div>
-                  
-                  {templateForm.assigneeType === "role" ? (
-                    <Select
-                      value={templateForm.defaultRoleId}
-                      onValueChange={(value) => setTemplateForm({ ...templateForm, defaultRoleId: value })}
-                    >
-                      <SelectTrigger data-testid="select-recurring-role">
-                        <SelectValue placeholder="Select a role" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {roles.map((role) => (
-                          <SelectItem key={role.id} value={role.id} className="text-table">
-                            {role.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <div
-                      className="max-h-40 overflow-y-auto rounded-md border border-border divide-y divide-border"
-                      data-testid="select-assignee-user"
-                    >
-                      {users.length === 0 ? (
-                        <p className="text-data text-muted-foreground px-2 py-2">No users to assign.</p>
-                      ) : (
-                        users.map((u: any) => {
-                          const checked = templateForm.assigneeUserIds.includes(u.id);
-                          return (
-                            <label
-                              key={u.id}
-                              className="flex items-center gap-2 px-2 py-1.5 cursor-pointer hover-elevate"
-                              data-testid={`assignee-option-${u.id}`}
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(next) =>
-                                  setTemplateForm({
-                                    ...templateForm,
-                                    assigneeUserIds: next
-                                      ? [...templateForm.assigneeUserIds, u.id]
-                                      : templateForm.assigneeUserIds.filter((id) => id !== u.id),
-                                  })
-                                }
-                              />
-                              <span className="text-table truncate">
-                                {[u.firstName, u.lastName].filter(Boolean).join(" ") || u.email}
-                              </span>
-                            </label>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Default Task Status */}
-                <div>
-                  <Label className="text-data text-muted-foreground">Default Task Status</Label>
-                  <Select
-                    value={templateForm.defaultTaskStatus}
-                    onValueChange={(value) => setTemplateForm({ ...templateForm, defaultTaskStatus: value })}
-                  >
-                    <SelectTrigger data-testid="select-default-task-status">
-                      <SelectValue placeholder="Select status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {taskStatusOptions.map((option) => (
-                        <SelectItem key={option.key} value={option.key} className="text-table">
-                          {option.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-label text-muted-foreground mt-0.5">
-                    Tasks will be created with this status
-                  </p>
-                </div>
-
-                {/* Frequency */}
-                <div>
-                  <Label className="text-data text-muted-foreground">Frequency</Label>
-                  <Select
-                    value={templateForm.frequency}
-                    onValueChange={(value) => setTemplateForm({ ...templateForm, frequency: value })}
-                  >
-                    <SelectTrigger data-testid="select-template-frequency">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="daily" className="text-table">Daily</SelectItem>
-                      <SelectItem value="weekly" className="text-table">Weekly</SelectItem>
-                      <SelectItem value="monthly" className="text-table">Monthly</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-            
-                {/* Daily - Time and Exclude Weekends */}
-                {templateForm.frequency === "daily" && (
-                  <div className="flex items-end gap-4">
-                    <div>
-                      <Label className="text-data text-muted-foreground">Time</Label>
-                      <Input
-                        type="time"
-                        step="900"
-                        value={templateForm.dueTime}
-                        onChange={(e) => setTemplateForm({ ...templateForm, dueTime: e.target.value })}
-                        className="h-7 text-table w-28"
-                        data-testid="input-template-time"
-                      />
-                    </div>
-                    <div className="flex items-center gap-4 pb-1">
-                      <div className="flex items-center gap-1.5">
-                        <Checkbox
-                          id="include-saturday-template"
-                          checked={templateForm.includeSaturday}
-                          onCheckedChange={(checked) => setTemplateForm({ ...templateForm, includeSaturday: !!checked })}
-                          data-testid="checkbox-include-saturday-template"
-                        />
-                        <Label htmlFor="include-saturday-template" className="text-data text-muted-foreground cursor-pointer">
-                          Inc. Saturday
-                        </Label>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Checkbox
-                          id="include-sunday-template"
-                          checked={templateForm.includeSunday}
-                          onCheckedChange={(checked) => setTemplateForm({ ...templateForm, includeSunday: !!checked })}
-                          data-testid="checkbox-include-sunday-template"
-                        />
-                        <Label htmlFor="include-sunday-template" className="text-data text-muted-foreground cursor-pointer">
-                          Inc. Sunday
-                        </Label>
-                      </div>
-                    </div>
-                  </div>
-                )}
-            
-                {/* Weekly - Days */}
-                {templateForm.frequency === "weekly" && (
-                  <>
-                    <div>
-                      <Label className="text-data text-muted-foreground">Days of Week</Label>
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {DAYS_OF_WEEK.map((day) => (
-                          <Badge
-                            key={day.value}
-                            variant={templateForm.dueDayOfWeek.includes(day.value) ? "default" : "outline"}
-                            className="cursor-pointer hover-elevate active-elevate-2 text-data px-1.5 py-0 h-5"
-                            onClick={() => toggleDayOfWeek(day.value)}
-                            data-testid={`button-day-${day.label.toLowerCase()}`}
-                          >
-                            {day.label}
-                          </Badge>
-                        ))}
-                      </div>
-                    </div>
-
-                    {templateForm.dueDayOfWeek.length > 0 && (
-                      <div className="space-y-1">
-                        <Label className="text-data text-muted-foreground">Start Times</Label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {templateForm.dueDayOfWeek.map((dayValue) => {
-                            const day = DAYS_OF_WEEK.find(d => d.value === dayValue);
-                            const schedule = getDaySchedule(dayValue);
-                            
-                            return (
-                              <div key={dayValue} className="flex items-center gap-1.5 px-2 py-1 bg-background rounded border">
-                                <span className="text-data font-medium w-12">{day?.label}</span>
-                                <Select
-                                  value={schedule?.startTime || ""}
-                                  onValueChange={(value) => updateDaySchedule(dayValue, value, templateForm.estimatedDuration || 60)}
-                                >
-                                  <SelectTrigger className="h-6 text-data w-16" data-testid={`select-recurring-time-${day?.label.toLowerCase()}`}>
-                                    <SelectValue placeholder="--:--" />
-                                  </SelectTrigger>
-                                  <SelectContent className="max-h-[200px]">
-                                    {Array.from({ length: 96 }, (_, i) => {
-                                      const hours = Math.floor(i / 4);
-                                      const minutes = (i % 4) * 15;
-                                      const time = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
-                                      return (
-                                        <SelectItem key={time} value={time} className="text-data">
-                                          {time}
-                                        </SelectItem>
-                                      );
-                                    })}
-                                  </SelectContent>
-                                </Select>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-            
-                {/* Monthly - Day */}
-                {templateForm.frequency === "monthly" && (
-                  <div className="space-y-1">
-                    <div className="flex items-end gap-4">
-                      <div>
-                        <Label className="text-data text-muted-foreground">Day of Month</Label>
-                        <Input
-                          type="number"
-                          min="1"
-                          max="31"
-                          value={templateForm.dueDayOfMonth}
-                          onChange={(e) => setTemplateForm({ ...templateForm, dueDayOfMonth: Math.min(31, Math.max(1, parseInt(e.target.value) || 1)) })}
-                          placeholder="1-31"
-                          className="h-7 text-table w-20"
-                          data-testid="input-template-day-of-month"
-                        />
-                      </div>
-                      <div>
-                        <Label className="text-data text-muted-foreground">Time</Label>
-                        <Input
-                          type="time"
-                          step="900"
-                          value={templateForm.dueTime}
-                          onChange={(e) => setTemplateForm({ ...templateForm, dueTime: e.target.value })}
-                          className="h-7 text-table w-28"
-                          data-testid="input-template-monthly-time"
-                        />
-                      </div>
-                    </div>
-                    <p className="text-data text-muted-foreground">
-                      Past the end of a short month it falls on the last day — 31 means "last day of the month".
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-            
-            {/* Checklist */}
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
-                <Label className="text-data text-muted-foreground">Checklist</Label>
-                <Button type="button" variant="ghost" size="sm" className="h-5 px-1.5 text-data gap-0.5" onClick={addChecklistItem} data-testid="button-add-checklist">
-                  <Plus className="h-2.5 w-2.5" />
-                  Add
-                </Button>
-              </div>
-              {templateForm.checklist.length > 0 ? (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleChecklistDragEnd}
-                >
-                  <SortableContext 
-                    items={templateForm.checklist.map((_, index) => `checklist-${index}`)} 
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <div className="space-y-1">
-                      {templateForm.checklist.map((item, index) => (
-                        <SortableChecklistItem
-                          key={`checklist-${index}`}
-                          id={`checklist-${index}`}
-                          item={item}
-                          index={index}
-                          onUpdate={updateChecklistItem}
-                          onRemove={removeChecklistItem}
-                        />
-                      ))}
-                    </div>
-                  </SortableContext>
-                </DndContext>
-              ) : (
-                <div className="text-data text-muted-foreground px-2 py-1 bg-muted/30 rounded">No items</div>
-              )}
-            </div>
-
-            {/* SOP — the Library doc that explains how to do this task */}
-            {canViewLibrary && (
-              <div>
-                <Label className="text-data text-muted-foreground mb-0.5 block">SOP</Label>
-                <div className="flex gap-1">
-                  <Select
-                    value={templateForm.sopDocId || "none"}
-                    // Radix emits "" while hydrating to a value outside the
-                    // options; ignore it rather than unlinking the SOP.
-                    onValueChange={(v) => v && setTemplateForm((prev) => ({ ...prev, sopDocId: v === "none" ? "" : v }))}
-                  >
-                    <SelectTrigger className="h-6 text-table flex-1" data-testid="select-template-sop">
-                      <SelectValue placeholder="No SOP" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">No SOP</SelectItem>
-                      {sopOptions.map((d) => (
-                        <SelectItem key={d.id} value={d.id}>
-                          {d.title || "Untitled"}{d.docType !== "sop" ? ` (${d.docType})` : ""}{d.status !== "approved" ? ` — ${d.status.replace("_", " ")}` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {/* Open leaves this dialog, so only once the link is saved. */}
-                  {templateForm.sopDocId ? (templateForm.sopDocId === editingTemplate?.sopDocId && (
-                    <Button
-                      type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-data gap-0.5"
-                      onClick={() => { setShowDialog(false); navigate(`/systems?tab=library&doc=${templateForm.sopDocId}`); }}
-                      data-testid="button-open-sop"
-                    >
-                      <BookOpen className="h-2.5 w-2.5" />Open
-                    </Button>
-                  )) : canAddLibrary && (
-                    <Button
-                      type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-data gap-0.5"
-                      disabled={createSopMutation.isPending}
-                      onClick={() => createSopMutation.mutate(templateForm.title.trim() || "Untitled SOP")}
-                      data-testid="button-new-sop"
-                    >
-                      <Plus className="h-2.5 w-2.5" />New SOP
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* External Links */}
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
-                <Label className="text-data text-muted-foreground">External Links</Label>
-                <Button type="button" variant="ghost" size="sm" className="h-5 px-1.5 text-data gap-0.5" onClick={addExternalLink} data-testid="button-add-link">
-                  <Plus className="h-2.5 w-2.5" />
-                  Add
-                </Button>
-              </div>
-              {templateForm.externalLinks.length > 0 ? (
-                <div className="space-y-1">
-                  {templateForm.externalLinks.map((link, index) => (
-                    <div key={index} className="flex gap-1">
-                      <Input
-                        value={link}
-                        onChange={(e) => updateExternalLink(index, e.target.value)}
-                        placeholder="https://example.com"
-                        type="url"
-                        className="h-6 text-table"
-                        data-testid={`input-link-${index}`}
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6"
-                        onClick={() => removeExternalLink(index)}
-                        data-testid={`button-remove-link-${index}`}
-                      >
-                        <X className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-data text-muted-foreground px-2 py-1 bg-muted/30 rounded">No links</div>
-              )}
-            </div>
-          </div>
-          <DialogFooter className="pt-2">
-            <Button variant="outline" size="sm" className="h-7 text-table" onClick={() => setShowDialog(false)} data-testid="button-cancel-template">
-              Cancel
-            </Button>
-            <Button size="sm" className="h-7 text-table" onClick={handleSaveTemplate} data-testid="button-save-template">
-              {editingTemplate ? "Update" : "Create"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Create Task from Template Dialog */}
-      <Dialog open={isCreateTaskDialogOpen} onOpenChange={setIsCreateTaskDialogOpen}>
-        <DialogContent className="sm:max-w-[420px]" data-testid="dialog-create-task">
-          <DialogHeader className="pb-2">
-            <DialogTitle className="text-sm">Create Task from Template</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-3">
-            <div>
-              <Label className="text-data text-muted-foreground">Title *</Label>
-              <Input
-                value={createTaskFormData.title}
-                onChange={(e) => setCreateTaskFormData(prev => ({ ...prev, title: e.target.value }))}
-                placeholder="Task title"
-                className="h-7 text-table"
-                data-testid="input-create-task-title"
-              />
-            </div>
-            <div>
-              <Label className="text-data text-muted-foreground">Description</Label>
-              <Textarea
-                value={createTaskFormData.content}
-                onChange={(e) => setCreateTaskFormData(prev => ({ ...prev, content: e.target.value }))}
-                placeholder="Task description..."
-                rows={3}
-                className="text-table"
-                data-testid="input-create-task-content"
-              />
-            </div>
-            <div>
-              <Label className="text-data text-muted-foreground">Assignee</Label>
-              <Select
-                value={createTaskFormData.assigneeId || "none"}
-                onValueChange={(v) => setCreateTaskFormData(prev => ({ ...prev, assigneeId: v === "none" ? undefined : v }))}
-              >
-                <SelectTrigger data-testid="select-create-task-assignee">
-                  <SelectValue placeholder="Select assignee" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Unassigned</SelectItem>
-                  {users.map((user: any) => (
-                    <SelectItem key={user.id} value={user.id}>
-                      {user.firstName} {user.lastName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label className="text-data text-muted-foreground">Due Date</Label>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    className="w-full justify-start text-left font-normal h-7 text-table"
-                    data-testid="button-create-task-due-date"
-                  >
-                    <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-                    {createTaskFormData.dueDate
-                      ? format(createTaskFormData.dueDate, "PPP")
-                      : "Pick a date"}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
-                  <Calendar
-                    mode="single"
-                    selected={createTaskFormData.dueDate}
-                    onSelect={(date) => setCreateTaskFormData(prev => ({ ...prev, dueDate: date }))}
-                    initialFocus
-                  />
-                </PopoverContent>
-              </Popover>
-            </div>
-            <div>
-              <Label className="text-data text-muted-foreground">Status</Label>
-              <Select
-                value={createTaskFormData.status}
-                onValueChange={(v) => setCreateTaskFormData(prev => ({ ...prev, status: v }))}
-              >
-                <SelectTrigger data-testid="select-create-task-status">
-                  <SelectValue placeholder="Select status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="todo">To Do</SelectItem>
-                  <SelectItem value="in-progress">In Progress</SelectItem>
-                  <SelectItem value="done">Done</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter className="pt-2">
-            <Button variant="outline" size="sm" className="h-7 text-table" onClick={() => setIsCreateTaskDialogOpen(false)} data-testid="button-cancel-create-task">
-              Cancel
-            </Button>
-            <Button size="sm" className="h-7 text-table" onClick={handleCreateTaskFromTemplate} disabled={createTaskMutation.isPending} data-testid="button-submit-create-task">
-              {createTaskMutation.isPending ? "Creating..." : "Create Task"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <TaskTemplateModal
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        templateId={modalTemplateId}
+        defaultRepeat={kind === "operational"}
+      />
     </div>
   );
 });
