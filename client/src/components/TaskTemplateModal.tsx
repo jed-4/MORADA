@@ -311,6 +311,8 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
   const { data: templates = [] } = useQuery<TaskTemplate[]>({ queryKey: TEMPLATES_KEY, enabled: open });
   const saved = templates.find((t) => t.id === templateId);
+  // The template the window was opened on (its own id is only set once loaded).
+  const opened = initialId ? templates.find((t) => t.id === initialId) : undefined;
 
   const { data: roles = [] } = useQuery<UserRole[]>({ queryKey: ["/api/roles/assignable"], enabled: open });
   const { data: people = [] } = useQuery<any[]>({ queryKey: ["/api/users/assignable"], enabled: open });
@@ -345,10 +347,10 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     }
     const key = initialId ?? "new";
     if (loadedFor.current === key) return;
-    if (initialId && !saved) return; // wait for the list
+    if (initialId && !opened) return; // wait for the list
     loadedFor.current = key;
     setTemplateId(initialId ?? null);
-    const d = initialId && saved ? draftFromTemplate(saved) : blankDraft(defaultRepeat, defaultTemplateStatusId, null, defaultUseIn);
+    const d = initialId && opened ? draftFromTemplate(opened) : blankDraft(defaultRepeat, defaultTemplateStatusId, null, defaultUseIn);
     setDraft(d);
     setChecklist(d.checklist.map((i) => ({ id: crypto.randomUUID(), text: i.text, completed: false })));
     // Days that run at different times keep their own times; otherwise one time covers them.
@@ -362,7 +364,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     setChecklistInput("");
     setShowMore(false);
     setDescriptionVersion((v) => v + 1);
-  }, [open, initialId, saved, defaultRepeat, defaultUseIn, defaultTemplateStatusId]);
+  }, [open, initialId, opened, defaultRepeat, defaultUseIn, defaultTemplateStatusId]);
 
   // ---- saving -------------------------------------------------------------
   const pending = useRef<Partial<TemplateDraft>>({});
@@ -429,8 +431,8 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     onSuccess: (created: TaskTemplate) => {
       queryClient.invalidateQueries({ queryKey: TEMPLATES_KEY });
       if (created.isRecurringTemplate) queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      // Carry on in the same window, now saving as you go.
-      loadedFor.current = created.id;
+      // Carry on in the same window, now saving as you go. (The window stays
+      // "loaded" for this opening, so it isn't reset to a blank template.)
       setTemplateId(created.id);
       toast({ title: created.isRecurringTemplate ? "Operational task created" : "Task template created" });
     },
@@ -554,8 +556,9 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
           <DialogTitle className="sr-only">{repeat ? "Operational task template" : "Task template"}</DialogTitle>
           <DialogDescription className="sr-only">Edit a task template: what every task made from it starts with.</DialogDescription>
 
-          {/* Header — the task window's, with a template's actions */}
-          <div className="flex items-center justify-between px-6 py-3 border-b bg-muted/30">
+          {/* Header — the task window's, with a template's actions. Right
+              padding keeps them clear of the dialog's close button. */}
+          <div className="flex items-center justify-between pl-6 pr-12 py-3 border-b bg-muted/30">
             <div className="flex items-center gap-2">
               {repeat ? <Repeat className="h-4 w-4 text-muted-foreground" /> : <LayoutTemplate className="h-4 w-4 text-muted-foreground" />}
               <span className="text-sm font-medium text-muted-foreground">
@@ -593,7 +596,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
           {/* The template banner, as Notion marks a template page */}
           <div
-            className="flex items-center gap-2 px-6 py-2 border-b border-amber-200 bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-200 text-sm"
+            className="flex items-center gap-2 px-6 py-2.5 border-b border-[#EFDFA9] bg-[#FBF3DB] text-[#6F5317] dark:bg-[#3B3320] dark:border-[#5A4B26] dark:text-[#EBD28E] text-sm"
             data-testid="template-banner"
           >
             <LayoutTemplate className="h-4 w-4 flex-shrink-0" />
