@@ -460,6 +460,8 @@ function BoardSkeleton({ cols = 8 }: { cols?: number }) {
 // ── List (fallback) ─────────────────────────────────────────────────────────
 
 const LIST_HEIGHT = 276;
+/** List columns, left to right after the job name. */
+const LIST_ORDER: ApField[] = ["client", "overdue", "stageChip", "progress", "value"];
 
 function ListView({
   data,
@@ -486,11 +488,13 @@ function ListView({
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: stageColor(j, data.stages) }} />
           <span className="min-w-0 flex-1 truncate text-bp-card-foreground">{j.name}</span>
-          {/* Every cell after the name has a FIXED width, so each field
-              lines up in a straight column from row to row. */}
-          {fields.map((k) =>
+          {/* Fixed left-to-right order (Jed, 12-10): … · stage chip
+              (right-aligned) · completion bar · value on the far right.
+              Every cell has a FIXED width so each sits in a straight column
+              from row to row. Ticks in Edit still say which ones show. */}
+          {LIST_ORDER.filter((k) => fields.includes(k)).map((k) =>
             k === "stageChip" ? (
-              <span key={k} className="flex w-[128px] shrink-0 justify-start">
+              <span key={k} className="flex w-[128px] shrink-0 justify-end">
                 <StageChip job={j} stages={data.stages} />
               </span>
             ) : k === "value" ? (
