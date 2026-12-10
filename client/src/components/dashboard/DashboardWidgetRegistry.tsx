@@ -88,12 +88,12 @@ import BusinessActiveProjectsWidget from "@/components/business-widgets/Business
 import BusinessLeadsWidget from "@/components/business-widgets/BusinessLeadsWidget";
 import BusinessFinancialsWidget from "@/components/business-widgets/BusinessFinancialsWidget";
 import BusinessQuickActionsWidget from "@/components/business-widgets/BusinessQuickActionsWidget";
-import BusinessTimesheetsWidget from "@/components/business-widgets/BusinessTimesheetsWidget";
-import BusinessAlertsWidget from "@/components/business-widgets/BusinessAlertsWidget";
+import BusinessTimesheetsWidget, { TimesheetsFoldedRow, TimesheetsMenuItems } from "@/components/business-widgets/BusinessTimesheetsWidget";
+import BusinessAlertsWidget, { AlertsFoldedRow, AlertsMenuItems } from "@/components/business-widgets/BusinessAlertsWidget";
 import BusinessRevenueWidget from "@/components/business-widgets/BusinessRevenueWidget";
 import BusinessProfitabilityWidget from "@/components/business-widgets/BusinessProfitabilityWidget";
 import BusinessUtilizationWidget from "@/components/business-widgets/BusinessUtilizationWidget";
-import BusinessVariationsPendingWidget from "@/components/business-widgets/BusinessVariationsPendingWidget";
+import BusinessVariationsPendingWidget, { VariationsPendingFoldedRow, VariationsPendingMenuItems } from "@/components/business-widgets/BusinessVariationsPendingWidget";
 import BusinessPnLWidget from "@/components/business-widgets/BusinessPnLWidget";
 import BusinessJobMapWidget from "@/components/business-widgets/BusinessJobMapWidget";
 
@@ -527,6 +527,8 @@ const personalLegacyWidgetMap: Record<string, string> = {
 export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   businessKPIs: {
     type: "businessKPIs",
+    category: "overview",
+    sizeTag: "Wide",
     name: "Business KPIs",
     description: "Configurable KPI strip with period selector",
     icon: BarChart3,
@@ -539,6 +541,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessActivity: {
     type: "businessActivity",
+    category: "overview",
+    sizeTag: "Normal",
     name: "Recent Activity",
     description: "Timeline of recent activity across all projects",
     icon: Activity,
@@ -553,6 +557,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   // saved dashboards pick the board up without re-adding it.
   businessProjects: {
     type: "businessProjects",
+    category: "projects",
+    sizeTag: "Wide",
     name: "Active Projects",
     description: "Every Pre-con and Construction job on a mini board by construction stage",
     icon: Building2,
@@ -564,6 +570,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessLeads: {
     type: "businessLeads",
+    category: "projects",
+    sizeTag: "Normal",
     name: "Leads",
     description: "New leads, quotes out, pipeline, win rate and who needs a follow-up",
     icon: Target,
@@ -575,6 +583,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessFinancials: {
     type: "businessFinancials",
+    category: "money",
+    sizeTag: "Wide",
     name: "Financial Summary",
     description: "Cash in bank, forecast, money in and out, and P&L from Xero. Add it more than once to show different parts.",
     icon: DollarSign,
@@ -591,6 +601,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessQuickActions: {
     type: "businessQuickActions",
+    category: "overview",
+    sizeTag: "Compact",
     name: "Quick Actions",
     description: "Shortcuts for new project, variation, RFI, contact and more",
     icon: Briefcase,
@@ -603,28 +615,40 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessTimesheets: {
     type: "businessTimesheets",
+    category: "team",
+    sizeTag: "Normal",
     name: "Timesheets Summary",
-    description: "Recent timesheet entries and approval status",
+    description: "This week's hours, what's awaiting approval, and one-click approve",
     icon: Clock,
     component: BusinessTimesheetsWidget,
     defaultSize: "md",
     configurable: true,
+    ownEdit: true,
+    FoldedRow: TimesheetsFoldedRow,
+    MenuItems: TimesheetsMenuItems,
     accent: "teal",
     defaultColumns: 4,
   },
   businessAlerts: {
     type: "businessAlerts",
+    category: "overview",
+    sizeTag: "Normal",
     name: "Alerts & Reminders",
-    description: "Important alerts, overdue items, and reminders",
+    description: "Rego, insurances, licences, overdue claims, bills to approve, unsigned variations and your reminders",
     icon: AlertCircle,
     component: BusinessAlertsWidget,
     defaultSize: "md",
     configurable: true,
+    ownEdit: true,
+    FoldedRow: AlertsFoldedRow,
+    MenuItems: AlertsMenuItems,
     accent: "danger",
     defaultColumns: 4,
   },
   businessRevenue: {
     type: "businessRevenue",
+    category: "money",
+    sizeTag: "Normal",
     name: "Revenue Trends",
     description: "Monthly revenue trends and analysis",
     icon: LineChart,
@@ -639,6 +663,9 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessProfitability: {
     type: "businessProfitability",
+    category: "money",
+    sizeTag: "Wide",
+    comingSoon: true,
     name: "Project Profitability",
     description: "Margin per job, lowest first: invoiced vs bills + labour (the Budget page's Spent)",
     icon: PieChart,
@@ -653,6 +680,8 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessUtilization: {
     type: "businessUtilization",
+    category: "team",
+    sizeTag: "Compact",
     name: "Team Utilization",
     description: "Weekly team capacity and utilization rates",
     icon: Gauge,
@@ -664,6 +693,9 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessPnL: {
     type: "businessPnL",
+    category: "money",
+    sizeTag: "Normal",
+    retired: true,
     name: "Profit & Loss",
     description: "Live P&L from Xero with GST toggle and period selector",
     icon: LineChart,
@@ -678,6 +710,9 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessCashFlow: {
     type: "businessCashFlow",
+    category: "money",
+    sizeTag: "Normal",
+    retired: true,
     name: "Cash Flow",
     description: "Company-wide money in vs money out trend over the last 6 months",
     icon: Wallet,
@@ -692,6 +727,9 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessCashflowForecast: {
     type: "businessCashflowForecast",
+    category: "money",
+    sizeTag: "Normal",
+    retired: true,
     name: "Cashflow Forecast",
     description: "Bank balance for the next 12 months against your safety buffer (Business → Cashflow)",
     icon: Wallet,
@@ -706,6 +744,9 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessFleetDue: {
     type: "businessFleetDue",
+    category: "overview",
+    sizeTag: "Normal",
+    retired: true,
     name: "Vehicles & Assets Due",
     description: "Rego, insurance and services overdue or due in the next 30 days (Business → Assets)",
     icon: Truck,
@@ -719,20 +760,27 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
   },
   businessVariationsPending: {
     type: "businessVariationsPending",
+    category: "money",
+    sizeTag: "Normal",
     name: "Variations Pending",
-    description: "Pending variations across all projects with amount + days waiting",
+    description: "Variations being priced or waiting on client sign-off. Values only for financial roles.",
     icon: GitBranch,
     component: BusinessVariationsPendingWidget,
     defaultSize: "md",
-    configurable: false,
+    configurable: true,
+    ownEdit: true,
+    FoldedRow: VariationsPendingFoldedRow,
+    MenuItems: VariationsPendingMenuItems,
     accent: "amber",
-    financialGated: true,
-    requiredPermission: { key: "dashboard.financial", action: "view" },
+    // No permission gate: the server strips every $ field for non-financial roles.
     defaultColumns: 4,
     defaultRowSpan: 2,
   },
   businessJobMap: {
     type: "businessJobMap",
+    category: "projects",
+    sizeTag: "Wide",
+    comingSoon: true,
     name: "Job Map",
     description: "Every live job on a Google map, coloured by project, with a lookup for jobs missing a location",
     icon: MapIcon,

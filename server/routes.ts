@@ -17772,6 +17772,328 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── Alerts & Reminders widget ───────────────────────────────────────────
+  // One list from every dated source (shared/dashboardAlerts.ts decides what
+  // shows). Each source is behind its own permission; $ only with the
+  // financial permission. Claim stages and overdue invoices come from the
+  // Cashflow loader, so they're the same figures as Business → Cashflow
+  // (cached 5 min per company — it's a heavy read).
+  const alertCashflowCache = new Map<string, { at: number; items: any[] }>();
+  const ALERT_CASHFLOW_TTL_MS = 5 * 60 * 1000;
+  const ALERT_KEY_RE = /^[a-z_]+:[A-Za-z0-9_-]{1,80}$/;
+
+  app.get("/api/business/alerts", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { buildAlerts, ALERT_MAX_LOOKAHEAD } = await import("@shared/dashboardAlerts");
+      type AlertItem = import("@shared/dashboardAlerts").AlertItem;
+      const { complianceDue, serviceDue, todayKey, addDaysKey, daysBetween, COMPLIANCE_KIND_LABELS, METER_UNIT } = await import("@shared/assets");
+      const { buildVariationsPending, VARIATION_SENT_AMBER_DAYS } = await import("@shared/dashboardVariations");
+      const { toDateKey } = await import("@shared/cashflow/dates");
+
+      const now = new Date();
+      const today = todayKey("Australia/Sydney", now);
+      const horizon = addDaysKey(today, ALERT_MAX_LOOKAHEAD);
+      const [canMoney, canAssets, canBills] = await Promise.all([
+        userHasPermission(user, "dashboard.financial", "view"),
+        userHasPermission(user, "business.assets", "view"),
+        userHasPermission(user, "financial.bills", "view"),
+      ]);
+      const items: AlertItem[] = [];
+
+      const projectRows = await db
+        .select({ id: schema.projects.id, name: schema.projects.name })
+        .from(schema.projects)
+        .where(eq(schema.projects.companyId, companyId));
+      const projectName = new Map(projectRows.map((p) => [p.id, p.name as string]));
+      const projectIds = projectRows.map((p) => p.id);
+
+      const sources: Promise<void>[] = [];
+
+      // Vehicles & Assets: compliance expiries + services.
+      if (canAssets) {
+        sources.push((async () => {
+          const [assetRows, compRows, svcRows] = await Promise.all([
+            db.select({
+              id: schema.assets.id, name: schema.assets.name, meterType: schema.assets.meterType,
+              currentMeter: schema.assets.currentMeter, purchaseDate: schema.assets.purchaseDate,
+            }).from(schema.assets).where(and(eq(schema.assets.companyId, companyId), inArray(schema.assets.status, ["active", "off_road"]))),
+            db.select().from(schema.assetComplianceItems).where(eq(schema.assetComplianceItems.companyId, companyId)),
+            db.select().from(schema.assetServiceSchedules).where(eq(schema.assetServiceSchedules.companyId, companyId)),
+          ]);
+          const assetById = new Map(assetRows.map((a) => [a.id, a]));
+          // A renewal is usually a new row: only the latest expiry per asset + kind + label counts.
+          const latest = new Map<string, (typeof compRows)[number]>();
+          for (const c of compRows) {
+            if (!assetById.has(c.assetId)) continue;
+            const k = `${c.assetId}|${c.kind}|${c.label ?? ""}`;
+            const prev = latest.get(k);
+            if (!prev || c.expiryDate > prev.expiryDate) latest.set(k, c);
+          }
+          for (const c of Array.from(latest.values())) {
+            if (complianceDue(c, today).daysLeft > ALERT_MAX_LOOKAHEAD) continue;
+            const kind = (COMPLIANCE_KIND_LABELS as Record<string, string>)[c.kind] ?? "Compliance";
+            items.push({
+              key: `asset_compliance:${c.id}`, category: "assets", source: "asset_compliance",
+              title: c.label && c.label !== kind ? `${kind} — ${c.label}` : kind,
+              context: assetById.get(c.assetId)!.name, due: c.expiryDate, verb: "expires",
+              amountCents: c.amountCents, href: `/business/assets/${c.assetId}`,
+            });
+          }
+          for (const s of svcRows) {
+            const a = assetById.get(s.assetId);
+            if (!a) continue;
+            const d = serviceDue(s, a, today);
+            if (d.unknown || d.state === "ok") continue;
+            const base = { key: `asset_service:${s.id}`, category: "assets" as const, source: "asset_service", title: `Service — ${s.label}`, context: a.name, href: `/business/assets/${a.id}` };
+            if (d.drivenBy === "date" && d.dueDate) {
+              items.push({ ...base, due: d.dueDate, verb: "due" });
+            } else if (d.meterLeft != null) {
+              const unit = (METER_UNIT as Record<string, string>)[a.meterType] ?? "";
+              items.push({
+                ...base, due: null, verb: "due", urgent: d.state === "overdue",
+                labelText: d.meterLeft < 0 ? `${(-d.meterLeft).toLocaleString("en-AU")} ${unit} over` : `${d.meterLeft.toLocaleString("en-AU")} ${unit} to go`,
+              });
+            }
+          }
+        })());
+      }
+
+      // Compliance & Licences: the company's own licence + insurances, and contractors' certificates.
+      sources.push((async () => {
+        const [cs] = await db.select().from(schema.companySettings).where(eq(schema.companySettings.companyId, companyId)).limit(1);
+        const COMPANY: [keyof typeof cs, string][] = [
+          ["builderLicenseExpiry", "Builder licence"],
+          ["publicLiabilityExpiry", "Public liability insurance"],
+          ["contractWorksExpiry", "Contract works insurance"],
+          ["workersCompExpiry", "Workers comp insurance"],
+          ["profIndemnityExpiry", "Professional indemnity insurance"],
+          ["hwiExpiryDate", "Home warranty insurance"],
+        ];
+        if (cs) {
+          for (const [field, label] of COMPANY) {
+            const due = toDateKey(cs[field] as any);
+            if (!due || due > horizon) continue;
+            items.push({
+              key: `company_compliance:${String(field)}`, category: "compliance", source: "company_compliance",
+              title: label, context: cs.companyName || "Your company", due, verb: "expires", href: "/business/metrics",
+            });
+          }
+        }
+        const INS: Record<string, string> = {
+          public_liability: "Public liability", workers_comp: "Workers comp", professional_indemnity: "Professional indemnity",
+          contractors_all_risk: "Contractors all risk", other: "Insurance",
+        };
+        const insRows = await db
+          .select({
+            id: schema.contactInsurances.id, contactId: schema.contactInsurances.contactId,
+            insuranceType: schema.contactInsurances.insuranceType, expiryDate: schema.contactInsurances.expiryDate,
+            contactName: schema.contacts.name, contactCompany: schema.contacts.company,
+          })
+          .from(schema.contactInsurances)
+          .innerJoin(schema.contacts, eq(schema.contactInsurances.contactId, schema.contacts.id))
+          .where(and(eq(schema.contacts.companyId, companyId), sql`${schema.contactInsurances.expiryDate} is not null`));
+        const latestIns = new Map<string, (typeof insRows)[number]>();
+        for (const r of insRows) {
+          const k = `${r.contactId}|${r.insuranceType}`;
+          const prev = latestIns.get(k);
+          if (!prev || new Date(r.expiryDate!).getTime() > new Date(prev.expiryDate!).getTime()) latestIns.set(k, r);
+        }
+        for (const r of Array.from(latestIns.values())) {
+          const due = toDateKey(r.expiryDate);
+          if (!due || due > horizon) continue;
+          items.push({
+            key: `contact_insurance:${r.id}`, category: "compliance", source: "contact_insurance",
+            title: `${INS[r.insuranceType] ?? "Insurance"} certificate`, context: r.contactCompany || r.contactName || "Contact",
+            due, verb: "expires", href: "/contacts",
+          });
+        }
+      })());
+
+      // Claims: overdue client invoices + claim stages coming due (Cashflow's own figures).
+      sources.push((async () => {
+        const hit = alertCashflowCache.get(companyId);
+        if (hit && Date.now() - hit.at < ALERT_CASHFLOW_TTL_MS) {
+          items.push(...hit.items);
+          return;
+        }
+        const out: AlertItem[] = [];
+        try {
+          const { loadCashflow } = await import("./services/cashflowService");
+          const load = await loadCashflow(companyId, { today: today as any });
+          for (const inv of load.input.invoices) {
+            if (!inv.dueDate || inv.dueDate >= today) continue;
+            out.push({
+              key: `client_invoice:${inv.id}`, category: "money", source: "client_invoice",
+              title: `${inv.label} unpaid`, context: inv.projectName, due: inv.dueDate, verb: "due",
+              amountCents: inv.balanceCents, href: `/projects/${inv.projectId}/client-invoices/${inv.id}`,
+            });
+          }
+          for (const job of load.input.jobs) {
+            for (const st of job.claimStages ?? []) {
+              if (!st.date || st.date > horizon || st.amountCents <= 0) continue;
+              out.push({
+                key: `claim_stage:${st.id}`, category: "money", source: "claim_stage",
+                title: `Claim: ${st.name}`, context: job.name, due: st.date, verb: "due",
+                amountCents: st.amountCents, href: `/projects/${job.projectId}/client-invoices`,
+              });
+            }
+          }
+        } catch (e) {
+          console.error("[/api/business/alerts] cashflow sources failed:", e);
+        }
+        alertCashflowCache.set(companyId, { at: Date.now(), items: out });
+        items.push(...out);
+      })());
+
+      // Bills waiting on review / approval.
+      if (canBills) {
+        sources.push((async () => {
+          const b = schema.bills;
+          const owned = projectIds.length > 0
+            ? or(inArray(b.projectId, projectIds), and(isNull(b.projectId), eq(b.companyId, companyId)))
+            : and(isNull(b.projectId), eq(b.companyId, companyId));
+          const rows = await db
+            .select({ id: b.id, billNumber: b.billNumber, status: b.status, total: b.total, dueDate: b.dueDate, billDate: b.billDate, createdAt: b.createdAt, projectId: b.projectId, supplierId: b.supplierId })
+            .from(b)
+            .where(and(inArray(b.status, ["needs_review", "awaiting_approval"]), owned));
+          const supplierIds = Array.from(new Set(rows.map((r) => r.supplierId).filter(Boolean))) as string[];
+          const suppliers = supplierIds.length
+            ? await db.select({ id: schema.contacts.id, name: schema.contacts.name, company: schema.contacts.company }).from(schema.contacts)
+                .where(and(inArray(schema.contacts.id, supplierIds), eq(schema.contacts.companyId, companyId)))
+            : [];
+          const supplierName = new Map(suppliers.map((s) => [s.id, (s.company || s.name) as string]));
+          for (const r of rows) {
+            const dueKey = toDateKey(r.dueDate);
+            const since = toDateKey(r.createdAt ?? r.billDate) ?? today;
+            const waited = Math.max(0, daysBetween(since, today));
+            items.push({
+              key: `bill:${r.id}`, category: "money", source: "bill",
+              title: `${(r.supplierId && supplierName.get(r.supplierId)) || "Bill"} · ${r.billNumber}`,
+              context: `${r.status === "needs_review" ? "Needs review" : "Awaiting approval"} · ${(r.projectId && projectName.get(r.projectId)) || "Business"}`,
+              // Urgent once it's past its due date or has sat a week.
+              due: null, verb: "waiting", waitingDays: waited,
+              urgent: (!!dueKey && dueKey <= today) || waited >= 7,
+              amountCents: r.total, href: `/bills/${r.id}`,
+            });
+          }
+        })());
+      }
+
+      // Variations sent and unsigned for 10+ days.
+      if (projectIds.length) {
+        sources.push((async () => {
+          const v = schema.variations;
+          const [vRows, sendRows] = await Promise.all([
+            db.select({
+              id: v.id, variationNumber: v.variationNumber, name: v.name, projectId: v.projectId, status: v.status,
+              subtotal: v.subtotal, totalAmount: v.totalAmount, portalSentAt: v.portalSentAt, createdAt: v.createdAt,
+            }).from(v).where(and(inArray(v.status, [...PENDING_VARIATION_STATUSES]), inArray(v.projectId, projectIds))),
+            db.select({ variationId: schema.variationSends.variationId, lastSentAt: sql<string>`max(${schema.variationSends.sentAt})` })
+              .from(schema.variationSends).where(eq(schema.variationSends.companyId, companyId)).groupBy(schema.variationSends.variationId),
+          ]);
+          const built = buildVariationsPending(vRows as any[], {
+            projectNames: projectName, lastSentAt: new Map((sendRows as any[]).map((r) => [r.variationId, r.lastSentAt])),
+            now, canMoney: true, includeDraft: false,
+          });
+          for (const x of built.variations) {
+            if (x.status !== "sent" || x.days < VARIATION_SENT_AMBER_DAYS) continue;
+            items.push({
+              key: `variation:${x.id}`, category: "variations", source: "variation",
+              title: `${x.ref} · ${x.title}`, context: `${x.projectName} · not signed`, due: null, verb: "waiting",
+              waitingDays: x.days, urgent: true, amountCents: Math.round((x.amountInc ?? 0) * 100),
+              href: `/projects/${x.projectId}/variations/${x.id}`,
+            });
+          }
+        })());
+      }
+
+      // Tasks (overdue + high-priority due soon) and this person's reminders.
+      sources.push((async () => {
+        const summary = await openTaskSummaryFor(user);
+        const tasks = [...summary.overdue, ...summary.dueSoonHigh];
+        // The nightly asset / insurance reminder tasks are the same thing as
+        // the asset and insurance alerts above — show those once.
+        const ids = tasks.map((t: any) => t.id);
+        const refRows = ids.length
+          ? await db.select({ id: schema.notes.id, referenceType: schema.notes.referenceType }).from(schema.notes).where(inArray(schema.notes.id, ids))
+          : [];
+        const autoRef = new Set(
+          refRows.filter((r: any) => /^(asset_|insurance_expiry|contact_insurance_expiry)/.test(r.referenceType ?? "")).map((r: any) => r.id),
+        );
+        for (const t of tasks as any[]) {
+          if (autoRef.has(t.id)) continue;
+          const due = toDateKey(t.dueDate);
+          if (!due) continue;
+          const pid = summary.projectOf(t);
+          items.push({
+            key: `task:${t.id}`, category: "tasks", source: "task", title: t.title || "Task",
+            context: (pid && projectName.get(pid)) || "Business", due, verb: "due", href: "/tasks",
+          });
+        }
+        const reminders = await storage.getReminders(user.id, companyId);
+        for (const r of reminders) {
+          if (r.status !== "active" && r.status !== "snoozed") continue;
+          const when = r.status === "snoozed" && r.snoozedUntil ? r.snoozedUntil : r.dueAt;
+          const due = toDateKey(when as any);
+          if (!due || due > horizon) continue;
+          items.push({
+            key: `reminder:${r.id}`, category: "tasks", source: "reminder", title: r.title || "Reminder",
+            context: "Your reminder", due, verb: "due", href: "/tasks",
+          });
+        }
+      })());
+
+      const results = await Promise.allSettled(sources);
+      for (const r of results) if (r.status === "rejected") console.error("[/api/business/alerts] source failed:", r.reason);
+
+      const states = await db
+        .select({
+          alertKey: schema.dashboardAlertStates.alertKey, fingerprint: schema.dashboardAlertStates.fingerprint,
+          snoozedUntil: schema.dashboardAlertStates.snoozedUntil, dismissedAt: schema.dashboardAlertStates.dismissedAt,
+        })
+        .from(schema.dashboardAlertStates)
+        .where(and(eq(schema.dashboardAlertStates.userId, user.id), eq(schema.dashboardAlertStates.companyId, companyId)));
+
+      res.json(buildAlerts(items, { today, now, canMoney, states }));
+    } catch (err) {
+      console.error("[/api/business/alerts] error:", err);
+      res.status(500).json({ error: "Failed to load alerts" });
+    }
+  });
+
+  // Snooze 7d / Dismiss / Undo on one alert, for this person only.
+  app.post("/api/business/alerts/state", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { alertKey, action, fingerprint } = req.body ?? {};
+      if (typeof alertKey !== "string" || !ALERT_KEY_RE.test(alertKey)) return res.status(400).json({ error: "Invalid alert" });
+      if (!["snooze", "dismiss", "restore"].includes(action)) return res.status(400).json({ error: "Invalid action" });
+      const t = schema.dashboardAlertStates;
+      const mine = and(eq(t.userId, user.id), eq(t.alertKey, alertKey));
+      if (action === "restore") {
+        await db.delete(t).where(mine);
+        return res.json({ ok: true });
+      }
+      const now = new Date();
+      const values = action === "snooze"
+        ? { snoozedUntil: new Date(now.getTime() + 7 * 86_400_000), dismissedAt: null, fingerprint: null }
+        : { dismissedAt: now, snoozedUntil: null, fingerprint: typeof fingerprint === "string" ? fingerprint.slice(0, 40) : "" };
+      await db
+        .insert(t)
+        .values({ companyId, userId: user.id, alertKey, ...values })
+        .onConflictDoUpdate({ target: [t.userId, t.alertKey], set: { ...values, companyId, updatedAt: now } });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[/api/business/alerts/state] error:", err);
+      res.status(500).json({ error: "Failed to save" });
+    }
+  });
+
   app.get("/api/business/activity", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -18013,14 +18335,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Lists dollar amounts, so behind the financial permission.
-  app.get("/api/business/variations-pending", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+  // Variations Pending widget. Anyone signed in to the company gets counts and
+  // statuses; dollar fields are added ONLY with the financial permission
+  // (shared/dashboardVariations.ts) — a non-financial user's response has no
+  // $ key at all. ?draft=1 adds not-yet-started drafts.
+  app.get("/api/business/variations-pending", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      const includeDraft = req.query.draft === "1";
 
-      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl, variationSends: variationSendsTbl } = await import("@shared/schema");
+      const { projects: projectsTbl, variations: variationsTbl, variationSends: variationSendsTbl } = await import("@shared/schema");
+      const { buildVariationsPending } = await import("@shared/dashboardVariations");
       // Scoped to this company's projects and users in SQL — previously both
       // tables were read in full and filtered in JS, so the query grew with
       // every other tenant's data.
@@ -18029,24 +18357,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(projectsTbl)
         .where(eq(projectsTbl.companyId, companyId));
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
-      if (projectsMap.size === 0) {
-        return res.json({ variations: [], totalValue: 0, totalValueEx: 0, totalValueInc: 0, count: 0 });
-      }
-
-      const [variationRows, userRows, sendRows] = await Promise.all([
+      const statuses: string[] = includeDraft ? [...PENDING_VARIATION_STATUSES, "draft"] : [...PENDING_VARIATION_STATUSES];
+      const [variationRows, sendRows] = projectsMap.size === 0 ? [[], []] : await Promise.all([
         db
-          .select()
+          .select({
+            id: variationsTbl.id,
+            variationNumber: variationsTbl.variationNumber,
+            name: variationsTbl.name,
+            projectId: variationsTbl.projectId,
+            status: variationsTbl.status,
+            subtotal: variationsTbl.subtotal,
+            totalAmount: variationsTbl.totalAmount,
+            portalSentAt: variationsTbl.portalSentAt,
+            createdAt: variationsTbl.createdAt,
+          })
           .from(variationsTbl)
           .where(
             and(
-              inArray(variationsTbl.status, [...PENDING_VARIATION_STATUSES]),
+              inArray(variationsTbl.status, statuses),
               inArray(variationsTbl.projectId, Array.from(projectsMap.keys())),
             ),
           ),
-        db
-          .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
-          .from(usersTbl)
-          .where(eq(usersTbl.companyId, companyId)),
         // Latest send per variation: the client has been sitting on it since then.
         db
           .select({ variationId: variationSendsTbl.variationId, lastSentAt: sql<string>`max(${variationSendsTbl.sentAt})` })
@@ -18055,51 +18386,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .groupBy(variationSendsTbl.variationId),
       ]);
 
-      const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
-      const lastSentBy = new Map(sendRows.map((r: any) => [r.variationId, r.lastSentAt]));
-      const now = Date.now();
-      // Waiting since it was last sent (send log, else the portal send date);
-      // a variation never sent counts from when it was created.
-      const waitingSince = (v: any): Date => new Date(lastSentBy.get(v.id) ?? v.portalSentAt ?? v.createdAt);
-
-      const pending = [...variationRows].sort(
-        (a: any, b: any) => waitingSince(a).getTime() - waitingSince(b).getTime(),
+      res.json(
+        buildVariationsPending(variationRows as any[], {
+          projectNames: projectsMap,
+          lastSentAt: new Map((sendRows as any[]).map((r) => [r.variationId, r.lastSentAt])),
+          now: new Date(),
+          canMoney,
+          includeDraft,
+        }),
       );
-
-      const variations = pending.map((v: any) => {
-        // Who raised it. Was read from approvedBy — always null on a pending
-        // variation, so this rendered "—" for every row.
-        const u = (v as any).createdById ? usersMap.get((v as any).createdById) : null;
-        const submittedBy = u
-          ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() || (u as any).email
-          : "—";
-        return {
-          id: v.id,
-          ref: v.variationNumber,
-          title: v.name,
-          projectId: v.projectId,
-          projectName: projectsMap.get(v.projectId) || "Unknown project",
-          // Dollars. `amount` stays inc GST for any older client; the pair
-          // feeds the dashboard's Ex/Inc GST switch.
-          amount: (Number(v.totalAmount) || 0) / 100,
-          amountEx: (Number(v.subtotal) || 0) / 100,
-          amountInc: (Number(v.totalAmount) || 0) / 100,
-          sent: Boolean(lastSentBy.get(v.id) ?? v.portalSentAt),
-          daysWaiting: Math.max(0, Math.floor((now - waitingSince(v).getTime()) / (1000 * 60 * 60 * 24))),
-          submittedBy,
-        };
-      });
-
-      const sum = (key: "amount" | "amountEx" | "amountInc") =>
-        Math.round(variations.reduce((s, v) => s + v[key], 0) * 100) / 100;
-
-      res.json({
-        variations,
-        totalValue: sum("amount"),
-        totalValueEx: sum("amountEx"),
-        totalValueInc: sum("amountInc"),
-        count: variations.length,
-      });
     } catch (err) {
       console.error("[/api/business/variations-pending] error:", err);
       res.status(500).json({ error: "Failed to load variations" });
