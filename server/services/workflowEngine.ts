@@ -16,7 +16,7 @@
 //
 // To-Dos a workflow makes carry referenceType "workflow_run" (+ the run id),
 // and keep templateId so they show the template's SOP. Recurring generation
-// ignores them (storage.generateRecurringTasks / createNextRecurringTask), so a
+// ignores them (storage.generateRecurringTasks), so a
 // one-off from a weekly template never stands in for, or spawns, a weekly one.
 
 import { randomUUID } from "crypto";

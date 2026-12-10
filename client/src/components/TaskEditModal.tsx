@@ -1975,188 +1975,46 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                     </Select>
                   </div>
 
-                  {/* Recurring */}
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <Checkbox
-                        checked={form.watch("isRecurring")}
-                        onCheckedChange={(checked) => setFields(checked
-                          // "Weekly" is what the picker shows, so it has to be what's saved:
-                          // a repeat with no type never repeated.
-                          ? { isRecurring: true, recurringType: form.getValues("recurringType") ?? "weekly" }
-                          : { isRecurring: false })}
-                        data-testid="checkbox-repeats"
-                      />
-                      <label className="text-xs font-medium flex items-center gap-1.5">
-                        <RotateCcw className="h-3 w-3" />
-                        Repeats
-                      </label>
-                    </div>
-                    
+                  {/* Repeats live on task templates now. A task that still
+                      carries the old per-task setting keeps repeating (the
+                      server still honours it) and can be stopped here. */}
+                  <div className="space-y-2" data-testid="task-repeats-note">
+                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                      <RotateCcw className="h-3 w-3" />
+                      Repeats
+                    </label>
                     {form.watch("isRecurring") && (
-                      <div className="space-y-3 pl-6">
-                        <Select
-                          value={form.watch("recurringType") || "weekly"}
-                          onValueChange={(value) => value && setFields({ recurringType: value as any })}
+                      <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+                        <span>
+                          Repeats {form.watch("recurringType") || "weekly"} (older setting)
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7"
+                          onClick={() => setFields({ isRecurring: false })}
+                          data-testid="button-stop-repeating"
                         >
-                          <SelectTrigger >
-                            <SelectValue placeholder="Weekly" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="daily">Daily</SelectItem>
-                            <SelectItem value="weekly">Weekly</SelectItem>
-                            <SelectItem value="monthly">Monthly</SelectItem>
-                          </SelectContent>
-                        </Select>
-
-                        {/* Daily - Time and Include Weekends */}
-                        {form.watch("recurringType") === "daily" && (
-                          <div className="space-y-2">
-                            <div className="flex items-end gap-3">
-                              <div className="space-y-1">
-                                <label className="text-data font-medium text-muted-foreground">Time</label>
-                                <Controller
-                                  name="startTime"
-                                  control={form.control}
-                                  render={({ field }) => (
-                                    <TimeSelect
-                                      value={field.value}
-                                      onChange={handleStartTimeChange}
-                                      placeholder="Time"
-                                      className="h-8 text-xs w-28"
-                                      showIcon={false}
-                                      data-testid="input-daily-time"
-                                    />
-                                  )}
-                                />
-                              </div>
-                              <div className="flex items-center gap-3 pb-1">
-                                <div className="flex items-center gap-1.5">
-                                  <Checkbox
-                                    checked={form.watch("includeSaturday")}
-                                    onCheckedChange={(checked) => setFields({ includeSaturday: !!checked })}
-                                    data-testid="checkbox-include-saturday"
-                                  />
-                                  <label className="text-data text-muted-foreground">Inc. Sat</label>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <Checkbox
-                                    checked={form.watch("includeSunday")}
-                                    onCheckedChange={(checked) => setFields({ includeSunday: !!checked })}
-                                    data-testid="checkbox-include-sunday"
-                                  />
-                                  <label className="text-data text-muted-foreground">Inc. Sun</label>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Weekly - Days and Time per day */}
-                        {form.watch("recurringType") === "weekly" && (
-                          <div className="space-y-2">
-                            <div>
-                              <label className="text-data font-medium text-muted-foreground">Days</label>
-                              <div className="flex gap-1 mt-1">
-                                {weekDays.map((day) => (
-                                  <button
-                                    key={day.value}
-                                    type="button"
-                                    onClick={() => toggleDay(day.value)}
-                                    className={`h-6 w-6 rounded-full text-data font-medium transition-colors ${
-                                      selectedDays?.includes(day.value)
-                                        ? "bg-primary text-primary-foreground"
-                                        : "bg-muted hover:bg-muted/80"
-                                    }`}
-                                    data-testid={`button-day-${day.value}`}
-                                  >
-                                    {day.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {selectedDays && selectedDays.length > 0 && (
-                              <div className="space-y-1">
-                                <label className="text-data font-medium text-muted-foreground">Start Times</label>
-                                <div className="grid grid-cols-2 gap-1.5">
-                                  {selectedDays.sort((a, b) => a - b).map((dayValue) => {
-                                    const dayLabel = weekDays.find(d => d.value === dayValue)?.label || "";
-                                    const schedule = form.watch("recurringSchedule")?.find((s: any) => s.dayOfWeek === dayValue);
-                                    
-                                    return (
-                                      <div key={dayValue} className="flex items-center gap-1.5 px-2 py-1 bg-muted/30 rounded border">
-                                        <span className="text-data font-medium w-6">{dayLabel}</span>
-                                        <TimeSelect
-                                          value={schedule?.startTime || ""}
-                                          onChange={(value) => {
-                                            const currentSchedule = form.watch("recurringSchedule") || [];
-                                            const existing = currentSchedule.findIndex((s: any) => s.dayOfWeek === dayValue);
-                                            let newSchedule;
-                                            if (existing >= 0) {
-                                              newSchedule = [...currentSchedule];
-                                              newSchedule[existing] = { ...newSchedule[existing], startTime: value };
-                                            } else {
-                                              newSchedule = [...currentSchedule, { dayOfWeek: dayValue, startTime: value, duration: 60 }];
-                                            }
-                                            form.setValue("recurringSchedule", newSchedule, { shouldDirty: true, shouldTouch: true });
-                                          }}
-                                          placeholder="Time"
-                                          className="h-7 text-data flex-1"
-                                          showIcon={false}
-                                          data-testid={`input-time-${dayLabel.toLowerCase()}`}
-                                        />
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Monthly - Day of month and Time */}
-                        {form.watch("recurringType") === "monthly" && (
-                          <div className="flex items-end gap-3">
-                            <div className="space-y-1">
-                              <label className="text-data font-medium text-muted-foreground">Day of Month</label>
-                              <Select
-                                value={String(form.watch("dueDayOfMonth") || 1)}
-                                onValueChange={(value) => form.setValue("dueDayOfMonth", parseInt(value), { shouldDirty: true, shouldTouch: true })}
-                              >
-                                <SelectTrigger className="w-20" data-testid="select-day-of-month">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent className="max-h-[200px]">
-                                  {Array.from({ length: 31 }, (_, i) => (
-                                    <SelectItem key={i + 1} value={String(i + 1)} className="text-xs">
-                                      {i + 1}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="space-y-1">
-                              <label className="text-data font-medium text-muted-foreground">Time</label>
-                              <Controller
-                                name="startTime"
-                                control={form.control}
-                                render={({ field }) => (
-                                  <TimeSelect
-                                    value={field.value}
-                                    onChange={handleStartTimeChange}
-                                    placeholder="Time"
-                                    className="h-8 text-xs w-28"
-                                    showIcon={false}
-                                    data-testid="input-monthly-time"
-                                  />
-                                )}
-                              />
-                            </div>
-                          </div>
-                        )}
+                          Stop repeating
+                        </Button>
                       </div>
                     )}
+                    <p className="text-xs text-muted-foreground">
+                      To repeat a task, make it a{" "}
+                      <button
+                        type="button"
+                        className="underline hover:text-foreground"
+                        onClick={() => {
+                          handleOpenChange(false);
+                          setTimeout(() => navigate("/task-templates"), 0);
+                        }}
+                        data-testid="link-task-templates"
+                      >
+                        task template
+                      </button>{" "}
+                      with Repeat on.
+                    </p>
                   </div>
                 </CollapsibleContent>
               </Collapsible>
