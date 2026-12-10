@@ -1,4 +1,5 @@
-import { useMemo, useEffect, useState } from "react";
+import { useMemo, useEffect, useRef, useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
@@ -46,6 +47,23 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
   const [calendarMode, setCalendarMode] = useState<string>("week");
   const [currentDate, setCurrentDate] = useState(new Date());
   const [filters, setFilters] = useState<CalendarFilters>({});
+
+  // Links inside the calendar (Booked against, Agreed in, Go to Schedule, ...)
+  // change the page but cannot see this window, so it stayed open over the
+  // page they went to. Close it whenever the page changes while it is open.
+  const [location] = useLocation();
+  const openedAt = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) {
+      openedAt.current = null;
+      return;
+    }
+    if (openedAt.current === null) {
+      openedAt.current = location;
+    } else if (openedAt.current !== location) {
+      onOpenChange(false);
+    }
+  }, [open, location, onOpenChange]);
 
   const { data: projects = [] } = useQuery<Project[]>({
     queryKey: ["/api/projects"],
