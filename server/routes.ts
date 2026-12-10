@@ -1686,6 +1686,66 @@ async function resolveReceiptSupplierId(companyId: string, typedName: unknown): 
 }
 
 /**
+ * Keep a "Paid by me" receipt's reimbursement in step with the bill itself.
+ *
+ * Paying the bill (in Xero, or Record Payment here) is paying the worker
+ * back, so when the bill becomes paid we stamp the reimbursement as paid and
+ * tell the person who submitted it. If a payment is voided or removed and the
+ * bill is no longer paid, it goes back to owed. Idempotent: safe to call after
+ * every payment change, from any path.
+ *
+ * Claims settled the old way (Reimbursements tab "Mark paid") carry a
+ * reimbursementMethod and are never reopened here.
+ */
+async function settleReimbursement(billId: string): Promise<void> {
+  try {
+    const bill: any = await storage.getBillById(billId);
+    if (!bill?.paidByEmployee) return;
+
+    if (bill.status === "paid" && bill.reimbursementStatus !== "paid") {
+      const payments = (await storage.getBillPayments(billId)).filter((p) => !p.isVoided);
+      const last = payments.sort(
+        (x, y) => new Date(y.paymentDate).getTime() - new Date(x.paymentDate).getTime(),
+      )[0];
+      await storage.updateBill(billId, {
+        reimbursementStatus: "paid",
+        reimbursedAt: last?.paymentDate ? new Date(last.paymentDate) : new Date(),
+        reimbursedByUserId: last?.recordedBy ?? null,
+      } as any);
+
+      if (bill.createdById && bill.companyId) {
+        try {
+          const notification = await storage.createNotification({
+            userId: bill.createdById,
+            companyId: bill.companyId,
+            type: "reimbursement_paid",
+            title: "Reimbursement Paid",
+            message: `Your reimbursement of $${((bill.total || 0) / 100).toFixed(2)} has been paid.`,
+            link: bill.projectId ? `/projects/${bill.projectId}/bills/${bill.id}` : `/bills/${bill.id}`,
+            entityType: "bill",
+            entityId: bill.id,
+            isRead: false,
+            createdByUserId: last?.recordedBy ?? null,
+          } as any);
+          emitNotification(bill.createdById, notification);
+        } catch (notifErr) {
+          console.error("[settleReimbursement] notification failed:", notifErr);
+        }
+      }
+    } else if (bill.status !== "paid" && bill.reimbursementStatus === "paid" && !bill.reimbursementMethod) {
+      await storage.updateBill(billId, {
+        reimbursementStatus: "pending",
+        reimbursedAt: null,
+        reimbursedByUserId: null,
+      } as any);
+    }
+  } catch (err) {
+    // Never fail a payment or a Xero sync over the reimbursement stamp.
+    console.error("[settleReimbursement] failed for bill", billId, err);
+  }
+}
+
+/**
  * Mirror the payments Xero holds against an invoice into `bill_payments`.
  *
  * `syncBillFromXeroInternal` has always written the `paidAmount` scalar without
@@ -1794,6 +1854,8 @@ async function applySafeXeroPaymentState(
       xeroLastSyncStatus: "success",
       xeroLastSyncError: null,
     } as any);
+
+    await settleReimbursement(bill.id);
 
     // Payment state moved, so any linked PO's status may have moved with it.
     if (bill.matchedSitePOId) {
@@ -1939,6 +2001,7 @@ async function syncBillFromXeroInternal(
     if (!billIsCredit) {
       await mirrorXeroBillPayments(bill.id, invoice);
     }
+    await settleReimbursement(bill.id);
 
     // If this bill is linked to a PO, payment-state may have shifted →
     // recompute the PO's status from all of its linked bills.
@@ -25082,151 +25145,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // ── Reimbursement action routes ────────────────────────────────────────────
-
-  // Approve a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/approve", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-      if (!(bill as any).paidByEmployee) return res.status(400).json({ error: "Bill is not a reimbursement claim" });
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "approved",
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_approved",
-            title: "Reimbursement Approved",
-            message: `Your receipt for ${totalLabel} has been approved. Payment is on its way.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/approve] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/approve] error:", error);
-      res.status(500).json({ error: "Failed to approve reimbursement" });
-    }
-  });
-
-  // Mark a reimbursement as paid
-  app.patch("/api/bills/:id/reimbursement/mark-paid", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { method, notes } = req.body;
-      const allowedMethods = ["bank_transfer", "added_to_wages", "cash"];
-      if (!method || !allowedMethods.includes(method)) {
-        return res.status(400).json({ error: "method must be one of: bank_transfer, added_to_wages, cash" });
-      }
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "paid",
-        reimbursementMethod: method,
-        reimbursementNotes: notes || null,
-        reimbursedAt: new Date(),
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const methodLabel = method === "bank_transfer" ? "bank transfer" : method === "added_to_wages" ? "wages" : "cash";
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_paid",
-            title: "Reimbursement Paid",
-            message: `Your reimbursement of ${totalLabel} has been paid via ${methodLabel}.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/mark-paid] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/mark-paid] error:", error);
-      res.status(500).json({ error: "Failed to mark reimbursement as paid" });
-    }
-  });
-
-  // Reject / return a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/reject", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { reason } = req.body;
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "rejected",
-        paidByEmployee: false,
-        reimbursementNotes: reason || null,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_rejected",
-            title: "Reimbursement Needs Attention",
-            message: reason ? `Your receipt was returned: ${reason}` : "Your reimbursement request was returned. Please check with your manager.",
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/reject] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/reject] error:", error);
-      res.status(500).json({ error: "Failed to reject reimbursement" });
-    }
-  });
+  // Reimbursements have no routes of their own: a "Paid by me" receipt is
+  // approved and paid like any other bill, and settleReimbursement() follows
+  // the bill's payments (see shared/reimbursement.ts).
 
   // Atomic remove of an attachment by objectPath
   app.delete("/api/bills/:id/attachments", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
@@ -25830,6 +25751,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const payment = await storage.createBillPayment(validationResult.data);
+      await settleReimbursement(req.params.id);
       // Payments are never sent to Xero from here — see the PATCH route.
       res.status(201).json(payment);
     } catch (error) {
@@ -25848,6 +25770,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const result = await storage.voidBillPayment(req.params.id);
       if (!result) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.json(result);
     } catch (error) {
       console.error("Error voiding bill payment:", error);
@@ -25863,6 +25786,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const deleted = await storage.deleteBillPayment(req.params.id);
       if (!deleted) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.status(204).send();
     } catch (error) {
       console.error("Error deleting bill payment:", error);
