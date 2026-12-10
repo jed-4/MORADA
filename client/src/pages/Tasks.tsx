@@ -69,6 +69,7 @@ import TaskBoard from "@/components/TaskBoard";
 import TaskList from "@/components/TaskList";
 import TaskListCompact from "@/components/TaskListCompact";
 import TaskEditModal from "@/components/TaskEditModal";
+import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import { format } from "date-fns";
@@ -1719,15 +1720,11 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
                   </Popover>
                 )}
 
-                {/* Add Task primary */}
-                <button
-                  className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-                  onClick={() => setShowCreateTaskDialog(true)}
-                  data-testid="button-add-task"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Task</span>
-                </button>
+                <AddTaskButton
+                  projectId={effectiveProjectId}
+                  onAddTask={() => setShowCreateTaskDialog(true)}
+                  onTaskCreated={(task) => setEditingTask(task)}
+                />
 
                 {/* Options - placeholder */}
                 <DropdownMenu>

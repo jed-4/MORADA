@@ -62,6 +62,7 @@ import {
 import TaskBoard from "@/components/TaskBoard";
 import TaskListCompact from "@/components/TaskListCompact";
 import TaskEditModal from "@/components/TaskEditModal";
+import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { EnhancedCalendar, CalendarEvent } from "@/components/EnhancedCalendar";
 import { type TaskView, type Task, type FieldCategoryWithOptions, type Project } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
@@ -863,14 +864,10 @@ export default function BusinessTasks() {
           <h2 className="text-sm font-semibold" data-testid="text-page-title">
             Business Tasks
           </h2>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setShowCreateTaskDialog(true)}
-            data-testid="button-add-task"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Add Task</span>
-          </button>
+          <AddTaskButton
+            onAddTask={() => setShowCreateTaskDialog(true)}
+            onTaskCreated={(task) => setEditingTask(task)}
+          />
         </div>
 
         {/* Row 2 - View Tabs + Search & Filters */}

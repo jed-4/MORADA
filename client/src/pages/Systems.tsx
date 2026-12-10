@@ -21,7 +21,7 @@ import { usePermission } from "@/hooks/use-permission";
 
 const ALL_TABS = [
   { id: "library", label: "Library", Icon: BookOpen },
-  { id: "tasks", label: "Operational Tasks", Icon: ListTodo },
+  { id: "tasks", label: "Operational tasks", Icon: ListTodo },
   { id: "workflows", label: "Workflows", Icon: Workflow },
   { id: "reminders", label: "Reminders", Icon: Bell },
   { id: "diary", label: "Default Diary", Icon: CalendarDays },
@@ -124,7 +124,7 @@ export default function Systems() {
         )}
         {activeTab === "tasks" && (
           <div className="h-full">
-            <TaskLibrary ref={taskLibraryRef} searchQuery={searchQuery} />
+            <TaskLibrary ref={taskLibraryRef} searchQuery={searchQuery} operationalOnly />
           </div>
         )}
         {activeTab === "workflows" && (
