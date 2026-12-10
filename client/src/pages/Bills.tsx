@@ -78,7 +78,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type Bill, type Project, type Supplier } from "@shared/schema";
 import { useAuth } from "@/hooks/use-auth";
-import { ReimbursementsQueue } from "@/components/bills/ReimbursementsQueue";
+import { ReimbursementsQueue, useReimbursementBills } from "@/components/bills/ReimbursementsQueue";
+import { ReimburseChip } from "@/components/bills/ReimburseChip";
+import { usePermission } from "@/hooks/use-permission";
+import { reimbursementOwed } from "@shared/reimbursement";
 import {
   XeroReviewDialog,
   XERO_REVIEW_QUERY_KEY,
@@ -718,8 +721,11 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
 
   const { user } = useAuth();
-  const roleName = ((user as any)?.roleName || "").toLowerCase();
-  const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
+  // Reimbursements are paid like any bill, so whoever can edit bills runs them.
+  const canEditBills = usePermission("financial.bills", "edit");
+
+  const { data: reimbursementBills = [] } = useReimbursementBills(projectIdFromUrl || undefined, canEditBills);
+  const anyReimbursementOwed = reimbursementBills.some(reimbursementOwed);
 
   const bulkDeleteMutation = useMutation({
     mutationFn: async (billIds: string[]) => {
@@ -1189,6 +1195,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
           <div className="flex items-center gap-1">
             <Building2 className="w-3 h-3 text-muted-foreground flex-shrink-0" />
             <span className="truncate">{getSupplierName(row.original.supplierId ?? "", row.original)}</span>
+            <ReimburseChip bill={row.original as any} className="flex-shrink-0" />
           </div>
         ),
         size: 160,
@@ -1506,18 +1513,26 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
               <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
             </span>
           )}
-          {/* Reimbursements tab (admin only) */}
-          {isAdminLike && (
+          {/* Reimbursements tab: red while anyone is still owed */}
+          {canEditBills && (
             <button
               onClick={() => setBillsView(billsView === "reimbursements" ? "bills" : "reimbursements")}
               className={cn(
                 "relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0",
-                billsView === "reimbursements" ? "hidden" : "text-muted-foreground hover:text-foreground"
+                billsView === "reimbursements"
+                  ? "hidden"
+                  : anyReimbursementOwed
+                    ? "text-destructive hover:text-destructive font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
               )}
+              title={anyReimbursementOwed ? "Someone is owed for a receipt they paid" : undefined}
               data-testid="tab-reimbursements"
             >
               <Banknote className="h-3 w-3" />
               Reimbursements
+              {anyReimbursementOwed && (
+                <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label="Someone is owed" />
+              )}
             </button>
           )}
         </div>
@@ -1543,7 +1558,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
         )}
 
         {/* New Bill button */}
-        {(isAdminLike || billsView === "bills") && (
+        {(canEditBills || billsView === "bills") && (
           <button
             className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 flex-shrink-0"
             onClick={() => setLocation(projectIdFromUrl ? `/projects/${projectIdFromUrl}/bills/new` : "/bills/new")}

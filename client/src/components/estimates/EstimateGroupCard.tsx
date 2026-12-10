@@ -61,6 +61,8 @@ type GroupTotals = {
   clientAmountExTax: number;
   clientTax: number;
   clientAmountIncTax: number;
+  /** Hidden margin: net moved onto (+) / off (−) this group, inc GST. Null when off. */
+  redistributedIncTax?: number | null;
 };
 
 interface EstimateGroupCardProps {
@@ -227,12 +229,14 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   const NUMERIC_COLUMNS = new Set([
     'quantity', 'unitCostExTax', 'unitCostIncTax', 'builderCost', 'builderCostIncTax',
     'markup', 'markupDollarAmount', 'clientPriceExTax', 'clientTax', 'clientPriceIncTax',
+    'redistributedMargin',
   ]);
   // Kept in step with estimateGridRow, so a column reads the same on the group
   // row as on the lines under it. Unit Cost Inc Tax is editable, so not here.
   const DERIVED_COLUMNS = new Set([
     'builderCost', 'builderCostIncTax',
     'clientTax', 'markupDollarAmount', 'clientPriceExTax', 'clientPriceIncTax',
+    'redistributedMargin',
   ]);
   const columnCellClass = (columnId: string) =>
     `${cellBase}` +
@@ -533,6 +537,11 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
               cellContent = formatCurrency(effectiveGroupTotals.clientTax);
             } else if (column.id === 'clientPriceIncTax') {
               cellContent = formatCurrency(effectiveGroupTotals.clientAmountIncTax);
+            } else if (column.id === 'redistributedMargin') {
+              const r = effectiveGroupTotals.redistributedIncTax;
+              cellContent = r == null || Math.abs(r) < 0.005
+                ? (r == null ? '' : '—')
+                : `${r > 0 ? '+' : '−'}${formatCurrency(Math.abs(r))}`;
             }
           }
 

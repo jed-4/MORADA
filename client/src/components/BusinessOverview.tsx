@@ -76,6 +76,11 @@ import {
   FinancialSummaryFoldedRow,
 } from "./business-widgets/BusinessFinancialsWidget";
 import {
+  ActiveProjectsFoldedRow,
+  ActiveProjectsMenuItems,
+} from "./business-widgets/BusinessActiveProjectsWidget";
+import { LeadsFoldedRow, LeadsMenuItems } from "./business-widgets/BusinessLeadsWidget";
+import {
   BusinessPnLHeaderExtra,
   BusinessPnLMenuItems,
 } from "./business-widgets/BusinessPnLWidget";
@@ -109,10 +114,12 @@ const DEFAULT_WIDGETS: Widget[] = [
   { id: "2", type: "businessQuickActions", title: "Quick Actions", size: "sm", dimensions: { columns: 2 } },
   { id: "3", type: "businessActivity", title: "Recent Activity", size: "md", dimensions: { columns: 3 } },
   { id: "4", type: "businessAlerts", title: "Alerts & Reminders", size: "md", dimensions: { columns: 3 } },
-  { id: "5", type: "businessProjects", title: "Active Projects", size: "lg", dimensions: { columns: 4 } },
-  { id: "7", type: "businessTimesheets", title: "Timesheets", size: "md", dimensions: { columns: 4 } },
-  // Full width under the projects board (Figma 36:590).
+  // Figma 36:590: KPI row → Active Projects board full width → Financial
+  // Summary; Leads folded underneath.
+  { id: "5", type: "businessProjects", title: "Active Projects", size: "xl", dimensions: { columns: 8 } },
   { id: "6", type: "businessFinancials", title: "Financial Summary", size: "xl", dimensions: { columns: 8 } },
+  { id: "8", type: "businessLeads", title: "Leads", size: "xl", dimensions: { columns: 8 }, config: { folded: true } },
+  { id: "7", type: "businessTimesheets", title: "Timesheets", size: "md", dimensions: { columns: 4 } },
 ];
 
 function BusinessKpisPeriodTabs({
@@ -317,6 +324,17 @@ function SortableWidget({
     opacity: isDragging ? 0.5 : 1,
   };
 
+  const isActiveProjects = widget.type === "businessProjects";
+  const isLeads = widget.type === "businessLeads";
+  if ((isActiveProjects || isLeads) && widget.config?.folded === true) {
+    const Folded = isActiveProjects ? ActiveProjectsFoldedRow : LeadsFoldedRow;
+    return (
+      <div ref={setNodeRef} style={style} className="md:col-span-8">
+        <Folded widget={widget} onUpdate={onUpdate} onRemove={readOnly ? undefined : () => onRemove(widget.id)} />
+      </div>
+    );
+  }
+
   if (isFinancialSummary && widget.config?.folded === true) {
     return (
       <div ref={setNodeRef} style={style} className="md:col-span-8">
@@ -343,7 +361,7 @@ function SortableWidget({
         onRemove={readOnly ? undefined : () => onRemove(widget.id)}
         onConfigure={
           // These two open their own Edit dialog from the ⋮ menu.
-          readOnly || widget.type === "businessKPIs" || isFinancialSummary
+          readOnly || widget.type === "businessKPIs" || isFinancialSummary || isActiveProjects || isLeads
             ? undefined
             : definition.configurable
             ? () => onConfigure(widget.id)
@@ -360,7 +378,9 @@ function SortableWidget({
           // The KPI List view sizes to its rows (no empty space under the
           // last one); a saved height still applies to Tiles.
           height:
-            (widget.type === "businessKPIs" && widget.config?.view === "list") || isFinancialSummary
+            // Active Projects is a fixed-height strip and Leads sizes to its
+            // rows: neither takes a saved height.
+            (widget.type === "businessKPIs" && widget.config?.view === "list") || isFinancialSummary || isActiveProjects || isLeads
               ? undefined
               : widget.dimensions?.height ??
                 (definition.defaultRowSpan ? definition.defaultRowSpan * 120 : undefined),
@@ -406,6 +426,10 @@ function SortableWidget({
             />
           ) : widget.type === "businessPnL" ? (
             <BusinessPnLMenuItems widget={widget} onUpdate={onUpdate} />
+          ) : isActiveProjects ? (
+            <ActiveProjectsMenuItems widget={widget} onUpdate={onUpdate} onOpenEdit={() => onConfigure(widget.id)} />
+          ) : isLeads ? (
+            <LeadsMenuItems widget={widget} onUpdate={onUpdate} />
           ) : undefined
         }
       >

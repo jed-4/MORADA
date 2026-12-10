@@ -1075,6 +1075,14 @@ export const projects = pgTable("projects", {
   contractedTotalIncGstCents: integer("contracted_total_inc_gst_cents"),
   contractedAt: timestamp("contracted_at"),
   contractedEstimateId: varchar("contracted_estimate_id"), // Audit: which revision was signed
+  // ── Construction stage + lead fields (migration 0156) ───────────────────
+  // constructionStage = KEY of an option in the company's
+  // "project.construction_stage" Field Settings list. NULL = no stage set.
+  constructionStage: text("construction_stage"),
+  leadSource: text("lead_source"),
+  leadLastContactAt: timestamp("lead_last_contact_at"),
+  leadOutcome: text("lead_outcome"), // 'won' | 'lost' | null (open)
+  leadLostReason: text("lead_lost_reason"),
   percentComplete: integer("percent_complete").notNull().default(0), // Construction completion % (0-100); used by OH predictor for remaining revenue
   
   // Google Drive integration
@@ -1121,6 +1129,9 @@ export const insertProjectSchema = createInsertSchema(projects).omit({
   color: z.string().default("#A890D4"),
   icon: z.string().default("Building2"),
   projectSubStatus: z.string().min(1, "Status is required"), // Required - must select a status
+  // 0156 — lead fields. Dates come over JSON as ISO strings.
+  leadOutcome: z.enum(["won", "lost"]).nullable().optional(),
+  leadLastContactAt: z.coerce.date().nullable().optional(),
 });
 
 export type InsertProject = z.infer<typeof insertProjectSchema>;
@@ -1189,6 +1200,12 @@ export const estimates = pgTable("estimates", {
   isLocked: boolean("is_locked").notNull().default(false),
   projectMarkupPercent: doublePrecision("project_markup_percent").default(0), // Percentage (10 = 10%, 7.5 = 7.5%)
   taxRate: integer("tax_rate").default(10), // GST percentage (10 = 10%). Integer is fine — Australian GST is fixed at 10%.
+  // Hidden margin on allowances (0154, shared/hiddenMargin.ts). On: margin-hiding
+  // lines show the client cost + GST and their margin is spread over the other
+  // groups. Changes the CLIENT split only — never the total.
+  hideAllowanceMargin: boolean("hide_allowance_margin").notNull().default(false),
+  // Round each group that takes redistributed margin to a whole dollar.
+  roundRedistributedGroups: boolean("round_redistributed_groups").notNull().default(false),
   notes: text("notes"),
   ownerId: varchar("owner_id").references(() => users.id),
   ownerName: text("owner_name"),
@@ -1283,6 +1300,8 @@ export const estimateItems = pgTable("estimate_items", {
   requestForQuote: boolean("request_for_quote").notNull().default(false),
   isSelection: boolean("is_selection").notNull().default(false), // Can link to Selections section
   proposalVisible: boolean("proposal_visible").notNull().default(true), // Show/hide in proposal (renamed from visibleInProposal)
+  // Hidden margin (0154): null = default (hide on PC/PS lines), true/false = override.
+  hideMargin: boolean("hide_margin"),
   shownAs: text("shown_as"), // Proposal display mode: 'empty' | 'price' | 'included' | 'excluded' (null = price) — NOT a display name
   trackLabourHours: boolean("track_labour_hours").notNull().default(false), // Include in labour hours budget tracking
   order: integer("order").notNull().default(0), // For sorting within groups
@@ -1342,6 +1361,9 @@ export const estimateGroups = pgTable("estimate_groups", {
   // descendants too; that tree walk lives in shared/proposalTotals.ts so the
   // printed document and the total at the bottom resolve it identically.
   proposalVisible: boolean("proposal_visible").notNull().default(true),
+  // Hidden margin (0154): false = this group takes none of the margin moved off
+  // allowances ("selected groups" = untick the ones that shouldn't).
+  receivesMargin: boolean("receives_margin").notNull().default(true),
   status: text("status").notNull().default("not_started"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),

@@ -5,14 +5,11 @@ import { recomputePOStatusFromBills } from "./poStatusFromBills";
 import { storage } from "../storage";
 import { poUnbilled } from "@shared/cashflow/jobCosts";
 
-/**
- * PO number patterns BuildPro generates today. Covers any PO type:
- *   PO-2025-001    main / supplier PO
- *   SP-2025-001    site PO
- *   SO-2025-001    subcontractor / sub-order
- *   LP-2025-001    labour PO
- */
-export const PO_NUMBER_RE = /\b(?:SP|SPO|PO|SO|LP)-\d{4}-\d{3,5}\b/gi;
+import { extractPONumbers, poNumberKey } from "@shared/poNumber";
+export { extractPONumbers, poNumberKey };
+
+/** Same key worked out in SQL, so a PO can be found by the key of its number. */
+const poNumberKeySql = sql`regexp_replace(regexp_replace(upper(${schema.purchaseOrders.poNumber}), '[^A-Z0-9]', '', 'g'), '^(SPO|SP|PO|SO|LP)([0-9]{4})0*([0-9]+)$', '\\1\\2\\3')`;
 
 export type SuggestSignals = {
   poNumberExact: boolean;     // PO# extracted from text/filename matches PO.poNumber exactly
@@ -49,6 +46,9 @@ function collectSearchText(bill: BillLike, extraText?: string): string {
   const ocr: any = bill.ocrData || {};
   if (typeof ocr.rawText === "string") parts.push(ocr.rawText);
   if (typeof ocr.invoiceNumber === "string") parts.push(ocr.invoiceNumber);
+  // The order / PO reference the bill reader pulls off the invoice (works for
+  // photos and scans too, which have no rawText).
+  if (typeof ocr.purchaseOrderNumber === "string") parts.push(ocr.purchaseOrderNumber);
   const atts: any[] = Array.isArray(bill.attachmentUrls) ? bill.attachmentUrls : [];
   for (const a of atts) {
     if (typeof a === "string") parts.push(a);
@@ -57,11 +57,6 @@ function collectSearchText(bill: BillLike, extraText?: string): string {
   return parts.join(" \n ");
 }
 
-export function extractPONumbers(text: string): string[] {
-  if (!text) return [];
-  const matches = text.match(PO_NUMBER_RE) || [];
-  return Array.from(new Set(matches.map(m => m.toUpperCase())));
-}
 
 /**
  * Rank candidate POs for a bill using:
@@ -119,7 +114,7 @@ export async function suggestPOsForBill(
       .from(schema.purchaseOrders)
       .where(and(
         eq(schema.purchaseOrders.companyId, companyId),
-        inArray(schema.purchaseOrders.poNumber, detectedNumbers),
+        inArray(poNumberKeySql, detectedNumbers),
       ));
   }
 
@@ -170,7 +165,8 @@ export async function suggestPOsForBill(
     if (po.status === "cancelled") continue;
 
     const supplierMatch = !!(bill.supplierId && po.supplierId && bill.supplierId === po.supplierId);
-    const poNumberExact = detectedNumbers.includes(String(po.poNumber).toUpperCase());
+    const poKey = poNumberKey(po.poNumber);
+    const poNumberExact = !!poKey && detectedNumbers.includes(poKey);
 
     let amountWithin2 = false;
     let amountWithin10 = false;

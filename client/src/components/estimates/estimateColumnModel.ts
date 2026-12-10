@@ -29,6 +29,10 @@ export const ESTIMATE_DEFAULT_COLUMNS: ColumnConfig[] = [
   { id: "clientPriceExTax", label: "Amount", visible: true, widthPx: 90 },
   { id: "clientTax", label: "Tax", visible: false, widthPx: 70 },
   { id: "clientPriceIncTax", label: "Amount Inc", visible: true, widthPx: 95 },
+  // Hidden margin on allowances (shared/hiddenMargin.ts): what the client-facing
+  // split moved onto (+) or off (−) this line, inc GST, margin included. Off by
+  // default — it only means something on an estimate with the switch on.
+  { id: "redistributedMargin", label: "Redistributed", visible: false, widthPx: 105 },
   { id: "notes", label: "Notes", visible: true, widthPx: 60 },
 ];
 
@@ -36,7 +40,7 @@ export const ESTIMATE_DEFAULT_COLUMNS: ColumnConfig[] = [
  * A template has no per-line workflow (Status) and no per-line notes thread
  * (Notes); every other column is the estimate's, in the estimate's order.
  */
-const ESTIMATE_ONLY_COLUMNS = new Set(["status", "notes"]);
+const ESTIMATE_ONLY_COLUMNS = new Set(["status", "notes", "redistributedMargin"]);
 export const TEMPLATE_DEFAULT_COLUMNS: ColumnConfig[] = ESTIMATE_DEFAULT_COLUMNS.filter(
   (c) => !ESTIMATE_ONLY_COLUMNS.has(c.id),
 );
