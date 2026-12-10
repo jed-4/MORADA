@@ -37,7 +37,7 @@ import { leaveToList } from '../navigation/back';
 
 interface CostCode {
   id: string;
-  name: string;
+  title: string;
   code?: string;
 }
 
@@ -654,7 +654,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
             >
               {selectedCostCode ? (
                 <Text style={styles.pickerBtnText}>
-                  {selectedCostCode.code ? `${selectedCostCode.code} — ` : ''}{selectedCostCode.name}
+                  {selectedCostCode.code ? `${selectedCostCode.code} — ` : ''}{selectedCostCode.title}
                 </Text>
               ) : (
                 <Text style={styles.pickerBtnPlaceholder}>Select a cost code…</Text>
@@ -671,7 +671,7 @@ export default function ReceiptCaptureScreen({ route, navigation }: any) {
                     activeOpacity={0.7}
                   >
                     <Text style={styles.pickerItemText}>
-                      {cc.code ? `${cc.code} — ` : ''}{cc.name}
+                      {cc.code ? `${cc.code} — ` : ''}{cc.title}
                     </Text>
                   </TouchableOpacity>
                 ))}
