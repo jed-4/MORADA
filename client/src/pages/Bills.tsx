@@ -1522,7 +1522,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
                 billsView === "reimbursements"
                   ? "hidden"
                   : anyReimbursementOwed
-                    ? "text-status-danger hover:text-status-danger"
+                    ? "text-destructive hover:text-destructive font-semibold"
                     : "text-muted-foreground hover:text-foreground"
               )}
               title={anyReimbursementOwed ? "Someone is owed for a receipt they paid" : undefined}
@@ -1530,6 +1530,9 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
             >
               <Banknote className="h-3 w-3" />
               Reimbursements
+              {anyReimbursementOwed && (
+                <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label="Someone is owed" />
+              )}
             </button>
           )}
         </div>

@@ -2,20 +2,22 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatCurrency } from "@/lib/formatters";
+import { cn } from "@/lib/utils";
 import { reimbursementOwed, type ReimbursableBillLike } from "@shared/reimbursement";
 
 type ChipBill = ReimbursableBillLike & { createdById?: string | null; total?: number | null };
 
-/** "First Last" for a user id, from the team list (cached app-wide). */
+/**
+ * "First Last" for a user id. /api/users/assignable is the company's staff,
+ * readable by anyone signed in (/api/teams is crews, not people).
+ */
 export function useTeamMemberName() {
-  const { data: teamMembers = [] } = useQuery<any[]>({ queryKey: ["/api/teams"] });
+  const { data: people = [] } = useQuery<any[]>({ queryKey: ["/api/users/assignable"] });
   return (userId: string | null | undefined): string | null => {
     if (!userId) return null;
-    const m = (Array.isArray(teamMembers) ? teamMembers : []).find(
-      (t: any) => t.id === userId || t.userId === userId,
-    );
-    if (!m) return null;
-    return m.firstName ? `${m.firstName} ${m.lastName || ""}`.trim() : m.email || null;
+    const p = (Array.isArray(people) ? people : []).find((u: any) => u.id === userId);
+    if (!p) return null;
+    return [p.firstName, p.lastName].filter(Boolean).join(" ") || p.displayName || null;
   };
 }
 
@@ -31,7 +33,13 @@ export function ReimburseChip({ bill, className }: { bill: ChipBill; className?:
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Badge variant="status-danger" className={className} data-testid="chip-reimburse">
+        {/* Solid red on purpose: the status "danger" wash reads as pale pink
+            in dark mode, and this has to stand out in a long list. */}
+        <Badge
+          variant="status-danger"
+          className={cn("bg-destructive text-white", className)}
+          data-testid="chip-reimburse"
+        >
           Reimburse
         </Badge>
       </TooltipTrigger>
