@@ -1,4 +1,6 @@
 import { SuggestOptionDialog, type SuggestedOption } from "@/components/selections/SuggestOptionDialog";
+import { ReasonDialog } from "@/components/selections/ReasonDialog";
+import { useOtherOptions } from "@/components/selections/useOtherOptions";
 import { CroppedImage } from "@/components/CroppedImage";
 import { useState } from "react";
 import { useParams } from "wouter";
@@ -49,9 +51,13 @@ interface PortalData {
     description?: string | null;
     allowance?: number | null; // cents; null when price hidden
     clientCanSeePrice?: boolean;
-    clientCanChange?: boolean;
     clientCanAddOption?: boolean;
     locked?: boolean;
+    status?: string;
+    clientSignedOptionId?: string | null;
+    teamSignedOptionId?: string | null;
+    changeRequestedAt?: string | null;
+    changeDeclinedReason?: string | null;
     options: PortalOption[];
   };
   clientSelection: { id: string; optionId: string } | null;
@@ -98,6 +104,26 @@ export default function SelectionPortal() {
     },
   });
 
+  const [changeOpen, setChangeOpen] = useState(false);
+  const changeMutation = useMutation({
+    mutationFn: async (reason: string) => {
+      const res = await fetch(`/api/portal/selections/${token}/request-change`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason, clientName: clientName.trim() || "Client" }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "We couldn't send your request");
+      }
+      return res.json();
+    },
+    onSettled: () => {
+      setChangeOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/portal/selections", token] });
+    },
+  });
+
   const [suggestOpen, setSuggestOpen] = useState(false);
   const suggestMutation = useMutation({
     mutationFn: async (value: SuggestedOption) => {
@@ -135,6 +161,11 @@ export default function SelectionPortal() {
     },
   });
 
+  const portalOptions = data?.selection.options ?? [];
+  const isPicked = (o: PortalOption) => !!o.approvedAt || o.id === data?.selection.clientSignedOptionId;
+  const others = useOtherOptions(portalOptions, isPicked, portalOptions.some((o) => !!o.approvedAt));
+  const hasDecision = portalOptions.some(isPicked);
+
   if (isLoading) {
     return <PortalLoading message="Loading selection…" />;
   }
@@ -148,12 +179,13 @@ export default function SelectionPortal() {
     );
   }
 
-  const { selection, clientSelection, comments } = data;
+  const { selection, comments } = data;
   const isLocked = !!selection.locked;
-  const selectedOptionId = clientSelection?.optionId;
+  const selectedOptionId = selection.clientSignedOptionId;
   const allowance = selection.allowance; // cents
   const clientCanSeePrice = !!selection.clientCanSeePrice;
-  const changeBlocked = !!selectedOptionId && selection.clientCanChange === false;
+  const isFinal = ["approved", "completed", "ordered", "received"].includes(selection.status ?? "");
+  const canAskForChange = (isFinal || !!selectedOptionId) && !["ordered", "received"].includes(selection.status ?? "");
 
   return (
     <PortalLayout title="Selection Request" maxWidth="max-w-2xl">
@@ -170,10 +202,8 @@ export default function SelectionPortal() {
                 )}
               </div>
               {isLocked ? (
-                <Badge variant="outline" className="text-xs shrink-0">Locked</Badge>
-              ) : selectedOptionId ? (
                 <Badge variant="outline" className="text-xs shrink-0 text-status-success border-status-success/30 bg-status-success-bg">
-                  Choice submitted
+                  {isFinal ? "Confirmed" : "You approved — waiting on your builder"}
                 </Badge>
               ) : (
                 <Badge variant="outline" className="text-xs shrink-0">Awaiting your choice</Badge>
@@ -202,11 +232,60 @@ export default function SelectionPortal() {
           )}
         </div>
 
+        {canAskForChange && (
+          <div className="bg-card rounded-xl shadow-sm p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0 text-sm text-muted-foreground">
+              <p>
+                {selection.changeRequestedAt
+                  ? "You've asked for a change. Your builder will get back to you."
+                  : "Need something different? Ask your builder to change it."}
+              </p>
+              {selection.changeDeclinedReason && (
+                <p className="mt-1 whitespace-pre-wrap break-words text-foreground" data-testid="text-portal-change-declined">
+                  Your builder declined your last change request: {selection.changeDeclinedReason}
+                </p>
+              )}
+            </div>
+            {!selection.changeRequestedAt && (
+              <Button variant="outline" size="sm" onClick={() => setChangeOpen(true)} data-testid="button-portal-request-change">
+                Request a change
+              </Button>
+            )}
+          </div>
+        )}
+        {(changeMutation.isError || selectOptionMutation.isError) && (
+          <p className="text-sm text-destructive px-1">
+            {((changeMutation.error ?? selectOptionMutation.error) as Error)?.message}
+          </p>
+        )}
+        <ReasonDialog
+          open={changeOpen}
+          onOpenChange={setChangeOpen}
+          title="Request a change"
+          description="Your builder will check whether it can still be changed and let you know."
+          placeholder="What would you like to change?"
+          confirmLabel="Send request"
+          pending={changeMutation.isPending}
+          onConfirm={(reason) => changeMutation.mutate(reason)}
+        />
+
         {/* Options */}
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
-            <p className="text-xs text-muted-foreground uppercase tracking-wide">Choose an option</p>
-            {selection.options.length > 1 && (
+            <p className="text-xs text-muted-foreground uppercase tracking-wide">Options</p>
+            <div className="flex items-center gap-2">
+            {others.otherCount > 0 && (
+              <button
+                type="button"
+                onClick={others.toggle}
+                aria-expanded={others.show}
+                className="rounded-md px-2 py-1 text-xs text-muted-foreground hover-elevate"
+                data-testid="button-portal-toggle-other-options"
+              >
+                {others.label}
+              </button>
+            )}
+            {others.visible.length > 1 && (
               <div className="flex items-center rounded-lg border bg-card p-0.5">
                 <button
                   onClick={() => setViewMode("cards")}
@@ -224,6 +303,7 @@ export default function SelectionPortal() {
                 </button>
               </div>
             )}
+            </div>
           </div>
 
           {selection.clientCanAddOption && !isLocked && (
@@ -259,9 +339,9 @@ export default function SelectionPortal() {
             </div>
           )}
 
-          {viewMode === "cards" ? (
+          {viewMode === "cards" || others.visible.length < 2 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {selection.options.map((option) => {
+              {others.visible.map((option) => {
                 const isSelected = option.id === selectedOptionId;
                 const isApproved = !!option.approvedAt;
                 const price = option.clientPrice;
@@ -269,7 +349,7 @@ export default function SelectionPortal() {
                 const images = (option.attachments ?? []).filter(a =>
                   a.fileType === "image" || /\.(jpe?g|png|gif|webp|avif)$/i.test(a.fileName || ""));
                 const hero = images[0];
-                const disabled = isLocked || isApproved || changeBlocked || selectOptionMutation.isPending;
+                const disabled = isLocked || isApproved || selectOptionMutation.isPending;
 
                 return (
                   <div
@@ -277,6 +357,7 @@ export default function SelectionPortal() {
                     className={cn(
                       "bg-card rounded-xl overflow-hidden border-2 transition-colors flex flex-col",
                       isSelected ? "border-sage" : "border-transparent shadow-sm",
+                      hasDecision && !isPicked(option) && "opacity-55 saturate-50 hover:opacity-100 hover:saturate-100",
                     )}
                   >
                     {/* Hero image */}
@@ -303,7 +384,7 @@ export default function SelectionPortal() {
                           "absolute top-2 left-2 flex items-center gap-1 rounded-full text-[10px] font-semibold px-2 py-0.5",
                           isApproved ? "bg-sage text-white" : "bg-primary text-primary-foreground"
                         )}>
-                          <CheckCircle2 className="w-3 h-3" /> {isApproved ? "Approved" : "Your choice"}
+                          <CheckCircle2 className="w-3 h-3" /> {isApproved ? "Confirmed" : "You approved this"}
                         </span>
                       )}
                     </button>
@@ -311,6 +392,9 @@ export default function SelectionPortal() {
                     {/* Body */}
                     <div className="p-3.5 flex flex-col flex-1">
                       <div className="font-medium text-sm leading-snug">{option.name}</div>
+                      {!isFinal && selection.teamSignedOptionId === option.id && (
+                        <div className="mt-0.5 text-[11px] text-primary">Approved by your builder</div>
+                      )}
                       {option.clientSuggested && (
                         <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                           <Lightbulb className="w-3 h-3" />
@@ -346,7 +430,7 @@ export default function SelectionPortal() {
                         >
                           {selectOptionMutation.isPending && selectOptionMutation.variables === option.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : isSelected ? "Selected" : "Choose this"}
+                          ) : isSelected ? "Approved" : "Approve this"}
                         </Button>
                       </div>
                     </div>
@@ -357,15 +441,15 @@ export default function SelectionPortal() {
           ) : (
             /* Compare view — one column per option */
             <div className="bg-card rounded-xl shadow-sm overflow-x-auto">
-              <table className="w-full text-xs" style={{ minWidth: `${Math.max(selection.options.length * 180, 360)}px` }}>
+              <table className="w-full text-xs" style={{ minWidth: `${Math.max(others.visible.length * 180, 360)}px` }}>
                 <tbody>
                   <tr>
-                    {selection.options.map((o) => {
+                    {others.visible.map((o) => {
                       const images = (o.attachments ?? []).filter(a =>
                         a.fileType === "image" || /\.(jpe?g|png|gif|webp|avif)$/i.test(a.fileName || ""));
                       const hero = images[0];
                       return (
-                        <td key={o.id} className="p-2 align-top" style={{ width: `${100 / selection.options.length}%` }}>
+                        <td key={o.id} className="p-2 align-top" style={{ width: `${100 / others.visible.length}%` }}>
                           <button
                             type="button"
                             className="block w-full aspect-square bg-muted rounded-lg overflow-hidden"
@@ -384,7 +468,7 @@ export default function SelectionPortal() {
                     })}
                   </tr>
                   <tr>
-                    {selection.options.map((o) => (
+                    {others.visible.map((o) => (
                       <td key={o.id} className="px-3 pt-1 align-top">
                         <div className="font-medium text-sm leading-snug">{o.name}</div>
                         {(o.brand || o.sku) && (
@@ -393,9 +477,9 @@ export default function SelectionPortal() {
                       </td>
                     ))}
                   </tr>
-                  {clientCanSeePrice && selection.options.some(o => o.clientPrice != null) && (
+                  {clientCanSeePrice && others.visible.some(o => o.clientPrice != null) && (
                     <tr>
-                      {selection.options.map((o) => {
+                      {others.visible.map((o) => {
                         const over = !!allowance && o.clientPrice != null && o.clientPrice > allowance;
                         return (
                           <td key={o.id} className="px-3 pt-2 align-top">
@@ -411,7 +495,7 @@ export default function SelectionPortal() {
                     </tr>
                   )}
                   <tr>
-                    {selection.options.map((o) => (
+                    {others.visible.map((o) => (
                       <td key={o.id} className="px-3 pt-2 align-top text-muted-foreground">
                         {o.description || ""}
                       </td>
@@ -419,11 +503,11 @@ export default function SelectionPortal() {
                   </tr>
                   {(() => {
                     const specKeys = Array.from(new Set(
-                      selection.options.flatMap(o => Object.keys(o.specifications ?? {}))
+                      others.visible.flatMap(o => Object.keys(o.specifications ?? {}))
                     )).slice(0, 10);
                     return specKeys.map(key => (
                       <tr key={key} className="border-t border-border/60">
-                        {selection.options.map((o) => (
+                        {others.visible.map((o) => (
                           <td key={o.id} className="px-3 py-1.5 align-top">
                             <span className="block text-[10px] uppercase tracking-wide text-muted-foreground/70">{key}</span>
                             {String((o.specifications ?? {})[key] ?? "—")}
@@ -433,9 +517,9 @@ export default function SelectionPortal() {
                     ));
                   })()}
                   <tr>
-                    {selection.options.map((o) => {
+                    {others.visible.map((o) => {
                       const isSelected = o.id === selectedOptionId;
-                      const disabled = isLocked || !!o.approvedAt || changeBlocked || selectOptionMutation.isPending;
+                      const disabled = isLocked || !!o.approvedAt || selectOptionMutation.isPending;
                       return (
                         <td key={o.id} className="px-3 py-3 align-top">
                           <Button
@@ -445,7 +529,7 @@ export default function SelectionPortal() {
                             disabled={disabled || isSelected}
                             onClick={() => selectOptionMutation.mutate(o.id)}
                           >
-                            {isSelected ? "Selected" : "Choose this"}
+                            {isSelected ? "Approved" : "Approve this"}
                           </Button>
                         </td>
                       );

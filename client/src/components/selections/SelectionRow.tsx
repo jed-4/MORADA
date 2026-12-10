@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GripVertical, MoreVertical, Eye, Edit3, Copy, Trash2, ExternalLink, PanelRight } from "lucide-react";
 import type { SelectionWithOptions } from "@shared/schema";
@@ -23,6 +24,7 @@ import {
   isRestricted,
   OptionThumbStack,
   BudgetCell,
+  ProcurementPill,
   RestrictedPill,
   SelectionStatusPill,
 } from "./selectionHelpers";
@@ -42,6 +44,7 @@ export interface SelectionRowProps {
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
   isChecked: boolean;
+  onCheck: (id: string, checked: boolean) => void;
   projectId: string;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
   isDraggable?: boolean;
@@ -56,6 +59,7 @@ export function SelectionRow({
   onDelete,
   onDuplicate,
   isChecked,
+  onCheck,
   projectId,
   dragHandleProps,
   isDraggable = false,
@@ -86,6 +90,18 @@ export function SelectionRow({
         {...(isDraggable ? dragHandleProps : {})}
       >
         <GripVertical className="w-3.5 h-3.5 text-muted-foreground" />
+      </div>
+
+      <div className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+        {!restricted && (
+          <Checkbox
+            checked={isChecked}
+            onCheckedChange={(v) => onCheck(selection.id, v === true)}
+            className={isChecked ? "" : "opacity-40 group-hover:opacity-100"}
+            aria-label={`Select ${selection.name}`}
+            data-testid={`checkbox-selection-${selection.id}`}
+          />
+        )}
       </div>
 
       {/* Image-led thumbnail */}
@@ -140,9 +156,9 @@ export function SelectionRow({
         <div className="text-[11px] text-muted-foreground truncate">{selection.room || ""}</div>
       )}
 
-      {/* Status pill (+ PO link when ordered) */}
-      <div className="min-w-0 flex items-center gap-1.5">
-        {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={derived} />}
+      {/* Approval, then where the order is up to (+ PO link) */}
+      <div className="min-w-0 flex items-center gap-x-1.5 gap-y-0.5 flex-wrap">
+        {restricted ? <RestrictedPill /> : <><SelectionStatusPill derived={derived} /><ProcurementPill selection={selection} /></>}
         {purchaseOrderId && (
           <a
             href={`/projects/${projectId}/purchase-orders/${purchaseOrderId}`}

@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
-import { apiRequest, apiFetch, ApiError, loadSession, saveSession, clearSession, getSessionId, setUnauthorizedHandler } from '../services/api';
+import { apiRequest, apiFetch, loadSession, saveSession, clearSession, getSessionId, setUnauthorizedHandler } from '../services/api';
 import { registerForPushNotifications, unregisterPushNotifications } from '../services/pushNotifications';
 import { startSyncService, stopSyncService } from '../services/syncService';
 import { connectSocket, disconnectSocket } from '../services/socket';
@@ -14,6 +14,7 @@ import { forgetLocalOwner, setActiveUserId, switchLocalOwner } from '../services
 import { adoptUntaggedActions, removeActionsOf, syncQueue } from '../services/offlineQueue';
 import { writeActiveTimesheet } from '../services/activeTimesheet';
 import { clearUnsentMessages } from '../lib/unsentMessages';
+import { isSignedOutError } from '../lib/authCheck';
 
 /** Opening the app: how long to wait for the server when the user is stored. */
 const LAUNCH_WAIT_MS = 3000;
@@ -24,8 +25,11 @@ const LOGOUT_DRAIN_MS = 6000;
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-/** The server says this session is over (anything else is a bad connection). */
-const isSessionOver = (err: unknown) => err instanceof ApiError && (err.status === 401 || err.status === 403);
+/**
+ * The server says this session is over. Only a 401 (#545): a 403, a 5xx or a
+ * dropped connection says nothing about the session.
+ */
+const isSessionOver = isSignedOutError;
 
 interface User {
   id: string;

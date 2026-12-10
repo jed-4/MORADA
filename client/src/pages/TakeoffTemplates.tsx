@@ -1,3 +1,4 @@
+import { takeoffTypeLabel } from "@shared/takeoffTypes";
 import { useMemo } from "react";
 import { Calculator } from "lucide-react";
 import { type ColumnDef } from "@tanstack/react-table";
@@ -58,7 +59,7 @@ const columns: ColumnDef<TakeoffTemplate, unknown>[] = [
       );
       return (
         <span className="text-muted-foreground truncate">
-          {types.length > 0 ? types.join(", ") : "—"}
+          {types.length > 0 ? types.map(takeoffTypeLabel).join(", ") : "—"}
         </span>
       );
     },

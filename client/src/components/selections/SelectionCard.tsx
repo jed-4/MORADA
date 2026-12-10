@@ -23,6 +23,7 @@ import {
   isRestricted,
   BudgetCell,
   RestrictedPill,
+  ProcurementPill,
   SelectionStatusPill,
 } from "./selectionHelpers";
 
@@ -101,7 +102,10 @@ export function SelectionCard({
           {restricted ? (
             <RestrictedPill className="backdrop-blur-sm" />
           ) : (
-            <SelectionStatusPill derived={derived} className="backdrop-blur-sm" />
+            <div className="flex gap-1">
+              <SelectionStatusPill derived={derived} className="backdrop-blur-sm" />
+              <ProcurementPill selection={selection} className="backdrop-blur-sm" />
+            </div>
           )}
         </div>
         {optionCount > 0 && !chosen && (

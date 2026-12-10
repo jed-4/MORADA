@@ -37,6 +37,8 @@ import {
   LayoutTemplate,
   MoreVertical,
   Copy,
+  CopyPlus,
+  FolderInput,
   Columns3,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -46,6 +48,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -67,6 +72,7 @@ import type { LabourEstimate, LabourEstimateCategory, LabourEstimateTask, Projec
 import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
 import { useResizableColumns, ColResizeHandle } from "@/components/useResizableColumns";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 
 const STATUS_CONFIG: Record<string, { label: string; icon: typeof Circle; color: string }> = {
   not_required: { label: "Not Required", icon: MinusCircle, color: "text-muted-foreground" },
@@ -81,6 +87,14 @@ const STATUS_CYCLE: Record<string, string> = {
 };
 
 type CategoryWithHours = LabourEstimateCategory & { totalHours: number };
+
+/** GET JSON, throwing on a non-2xx so the query errors instead of handing the
+ *  sheet an error object as if it were rows. */
+async function fetchJson<T>(url: string): Promise<T> {
+  const r = await fetch(url, { credentials: "include" });
+  if (!r.ok) throw new Error(`${r.status}: ${r.statusText}`);
+  return r.json();
+}
 
 // ─── Sortable category sidebar row ───────────────────────────────────────────
 
@@ -205,9 +219,13 @@ function SortableTaskRow({
   setEditingCell,
   onDelete,
   onCopyToTemplate,
+  onDuplicate,
+  moveTargets,
+  onMove,
   isTemplate,
   cols,
   gridTemplate,
+  selection,
 }: {
   task: TaskLike;
   editingCell: { taskId: string; field: string } | null;
@@ -220,15 +238,35 @@ function SortableTaskRow({
   setEditingCell: (v: null) => void;
   onDelete: () => void;
   onCopyToTemplate?: () => void;
+  /** Copy this task directly below itself. */
+  onDuplicate?: () => void;
+  /** Other categories this task can move to (same estimate). */
+  moveTargets?: { id: string; name: string }[];
+  onMove?: (categoryId: string) => void;
   isTemplate?: boolean;
   cols: { key: string }[];
   gridTemplate: string;
+  /** Bulk-select box (project mode). Absent = no select column. */
+  selection?: { checked: boolean; anySelected: boolean; onClick: (e: React.MouseEvent) => void };
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
   const dndStyle = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 };
 
-  const handleKeyDown = (field: 'description' | 'numMen' | 'hoursPerMan') => (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (field: 'description' | 'numMen' | 'hoursPerMan') => (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.key === 'Escape') { setEditingCell(null); return; }
+    // Description is multi-line: Shift+Enter (or Alt/Cmd+Enter, Google
+    // Sheets' keys) adds a line; plain Enter saves and moves down.
+    if (e.key === 'Enter' && field === 'description' && (e.shiftKey || e.altKey || e.metaKey || e.ctrlKey)) {
+      if (!e.shiftKey) {
+        e.preventDefault();
+        const el = e.currentTarget;
+        const at = el.selectionStart ?? editValue.length;
+        const end = el.selectionEnd ?? at;
+        setEditValue(editValue.slice(0, at) + '\n' + editValue.slice(end));
+        requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1));
+      }
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       suppressBlurRef.current = true;
@@ -260,18 +298,26 @@ function SortableTaskRow({
         return (
     <div className="pr-2 py-0.5">
       {editingCell?.taskId === task.id && editingCell.field === 'description' ? (
-        <Input
+        // Grows with its text so a multi-line description is all visible
+        // while you edit it. Cursor goes to the end, not select-all — select-
+        // all meant the first click to place the cursor wiped the selection.
+        <textarea
           autoFocus
+          rows={1}
           value={editValue}
           onChange={e => setEditValue(e.target.value)}
-          onFocus={e => e.target.select()}
+          onFocus={e => { const n = e.target.value.length; e.target.setSelectionRange(n, n); }}
           onBlur={handleBlur('description')}
           onKeyDown={handleKeyDown('description')}
-          className="h-6 text-sm focus-visible:ring-0 border-primary"
+          ref={el => { if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; } }}
+          onInput={e => { const el = e.currentTarget; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; }}
+          className="block w-full resize-none overflow-hidden rounded-md border border-primary bg-background px-2 py-0.5 text-sm leading-5 outline-none"
+          data-testid={`textarea-labour-description-${task.id}`}
         />
       ) : (
         <span
-          className="text-sm cursor-pointer hover:text-foreground truncate block"
+          className="text-sm cursor-pointer hover:text-foreground whitespace-pre-line line-clamp-2 block"
+          title={task.description || undefined}
           onClick={() => startEdit(task.id, 'description', task.description)}
         >
           {task.description || <span className="text-muted-foreground italic text-xs">Click to edit…</span>}
@@ -341,11 +387,23 @@ function SortableTaskRow({
   return (
     <div
       ref={setNodeRef}
-      style={{ ...dndStyle, gridTemplateColumns: `20px ${gridTemplate}` } as React.CSSProperties}
+      style={{ ...dndStyle, gridTemplateColumns: `${selection ? "22px " : ""}20px ${gridTemplate}` } as React.CSSProperties}
       className={`grid items-center border-b border-border/10 group/row min-h-[34px] ${
-        task.subHeading ? "bg-muted/30 font-medium" : ""
+        selection?.checked ? "bg-primary/[0.07]" : task.subHeading ? "bg-muted/30 font-medium" : ""
       }`}
     >
+      {selection && (
+        <div className="flex items-center justify-end h-full">
+          <Checkbox
+            checked={selection.checked}
+            onClick={selection.onClick}
+            className={`transition-opacity ${selection.anySelected ? "" : "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"}`}
+            aria-label={`Select ${task.description || "task"}`}
+            title="Select (Shift+click for a range)"
+            data-testid={`labour-select-${task.id}`}
+          />
+        </div>
+      )}
       <div
         {...attributes}
         {...listeners}
@@ -363,7 +421,29 @@ function SortableTaskRow({
               <MoreVertical className="w-3 h-3" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuContent align="end" className="w-52">
+            {onDuplicate && (
+              <DropdownMenuItem onClick={onDuplicate} data-testid={`menu-duplicate-task-${task.id}`}>
+                <CopyPlus className="w-3.5 h-3.5 mr-2" />
+                Duplicate
+              </DropdownMenuItem>
+            )}
+            {onMove && moveTargets && moveTargets.length > 0 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-testid={`menu-move-task-${task.id}`}>
+                  <FolderInput className="w-3.5 h-3.5 mr-2" />
+                  Move to category
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-72 overflow-y-auto w-56">
+                  {moveTargets.map(t => (
+                    <DropdownMenuItem key={t.id} onClick={() => onMove(t.id)} className="truncate">
+                      {t.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+            {(onDuplicate || onMove) && <DropdownMenuSeparator />}
             {!isTemplate && onCopyToTemplate && (
               <DropdownMenuItem onClick={onCopyToTemplate}>
                 <Copy className="w-3.5 h-3.5 mr-2" />
@@ -494,6 +574,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
   // Filtered before the hook sees them, the way the template grid does it, so a
   // hidden column takes no track in the grid and its cells are never rendered.
+  const labourHeaderScrollRef = useRef<HTMLDivElement>(null);
   const taskCols = useResizableColumns(
     "labour-tasks",
     useMemo(
@@ -506,24 +587,24 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-  const { data: estimate, isLoading: estimateLoading } = useQuery<LabourEstimate>({
+  const { data: estimate, isLoading: estimateLoading, isError: estimateError, refetch: refetchEstimate } = useQuery<LabourEstimate>({
     queryKey: ["/api/projects", projectId, "labour-estimate"],
-    queryFn: () => fetch(`/api/projects/${projectId}/labour-estimate`, { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetchJson<LabourEstimate>(`/api/projects/${projectId}/labour-estimate`),
     enabled: !!projectId,
   });
 
-  const { data: categories = [] } = useQuery<CategoryWithHours[]>({
+  const { data: categories = [], isError: categoriesError, refetch: refetchCategories } = useQuery<CategoryWithHours[]>({
     queryKey: ["/api/labour-estimates", estimate?.id, "categories"],
-    queryFn: () => fetch(`/api/labour-estimates/${estimate!.id}/categories`, { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetchJson<CategoryWithHours[]>(`/api/labour-estimates/${estimate!.id}/categories`),
     enabled: !!estimate?.id,
   });
 
   const selectedCat = categories.find(c => c.id === selectedCatId) ?? categories[0] ?? null;
   const effectiveCatId = selectedCat?.id ?? null;
 
-  const { data: tasks = [] } = useQuery<LabourEstimateTask[]>({
+  const { data: tasks = [], isLoading: tasksLoading, isError: tasksError, refetch: refetchTasks } = useQuery<LabourEstimateTask[]>({
     queryKey: ["/api/labour-estimate-categories", effectiveCatId, "tasks"],
-    queryFn: () => fetch(`/api/labour-estimate-categories/${effectiveCatId}/tasks`, { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetchJson<LabourEstimateTask[]>(`/api/labour-estimate-categories/${effectiveCatId}/tasks`),
     enabled: !!effectiveCatId && mode === 'project',
   });
 
@@ -548,7 +629,10 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       );
       return { prev };
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/labour-estimates", estimate?.id, "categories"], ctx?.prev),
+    onError: (_e, _v, ctx) => {
+      queryClient.setQueryData(["/api/labour-estimates", estimate?.id, "categories"], ctx?.prev);
+      toast({ title: "Couldn't save that change", description: "It's been put back. Check your connection and try again.", variant: "destructive" });
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] }),
   });
 
@@ -572,14 +656,20 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       if (selectedCatId === catId) setSelectedCatId(null);
       return { prev };
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/labour-estimates", estimate?.id, "categories"], ctx?.prev),
+    onError: (_e, _v, ctx) => {
+      queryClient.setQueryData(["/api/labour-estimates", estimate?.id, "categories"], ctx?.prev);
+      toast({ title: "Couldn't save that change", description: "It's been put back. Check your connection and try again.", variant: "destructive" });
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] }),
   });
 
   const reorderCategoriesMutation = useMutation({
     mutationFn: (updates: { id: string; sortOrder: number }[]) =>
       apiRequest(`/api/labour-estimates/${estimate!.id}/categories/reorder`, "PATCH", { updates }),
-    onError: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] }),
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
+      toast({ title: "Couldn't save the new order", variant: "destructive" });
+    },
   });
 
   const updateTaskMutation = useMutation({
@@ -593,7 +683,10 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       );
       return { prev };
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/labour-estimate-categories", effectiveCatId, "tasks"], ctx?.prev),
+    onError: (_e, _v, ctx) => {
+      queryClient.setQueryData(["/api/labour-estimate-categories", effectiveCatId, "tasks"], ctx?.prev);
+      toast({ title: "Couldn't save that change", description: "It's been put back. Check your connection and try again.", variant: "destructive" });
+    },
     onSettled: () => {
       // Only refresh category totals, not tasks — avoids reordering
       queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
@@ -691,12 +784,118 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories", effectiveCatId, "tasks"] });
       queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
     },
+    onError: () => toast({ title: "Couldn't delete that task", variant: "destructive" }),
+  });
+
+  // Row menu: Duplicate (copy lands directly below) and Move to category.
+  const refreshTasks = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
+  };
+  const duplicateTaskMutation = useMutation({
+    mutationFn: (taskId: string) => apiRequest(`/api/labour-estimate-tasks/${taskId}/duplicate`, "POST", {}),
+    onSuccess: refreshTasks,
+    onError: () => toast({ title: "Couldn't duplicate that task", variant: "destructive" }),
+  });
+  const moveTaskMutation = useMutation({
+    mutationFn: ({ taskId, categoryId }: { taskId: string; categoryId: string }) =>
+      apiRequest(`/api/labour-estimate-tasks/${taskId}/move`, "POST", { categoryId }),
+    onSuccess: (_r, v) => {
+      refreshTasks();
+      const name = categories.find(c => c.id === v.categoryId)?.name;
+      toast({ title: name ? `Moved to ${name}` : "Task moved" });
+    },
+    onError: () => toast({ title: "Couldn't move that task", variant: "destructive" }),
+  });
+  const moveTargets = useMemo(
+    () => categories.filter(c => c.id !== effectiveCatId).map(c => ({ id: c.id, name: c.name })),
+    [categories, effectiveCatId],
+  );
+
+  // ── Bulk selection (project mode) ─────────────────────────────────────────
+  // Belongs to the open category: switching category clears it.
+  const selectable = mode === 'project';
+  const lead = selectable ? 42 : 20; // select box + grip, px
+  const [selectedTasks, setSelectedTasks] = useState<Set<string>>(() => new Set());
+  const lastTaskIdx = useRef<number | null>(null);
+  /** Result of the last bulk edit, shown in the bar until the selection changes. */
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
+  useEffect(() => { setBulkNote(null); }, [selectedTasks]);
+  useEffect(() => { setSelectedTasks(new Set()); lastTaskIdx.current = null; }, [effectiveCatId]);
+  const visibleTaskIds = useMemo(() => (selectable ? tasks.map(t => t.id) : []), [selectable, tasks]);
+  const selectedTaskList = useMemo(() => tasks.filter(t => selectedTasks.has(t.id)), [tasks, selectedTasks]);
+  const clearTaskSelection = useCallback(() => { setSelectedTasks(new Set()); lastTaskIdx.current = null; }, []);
+  const onTaskSelectClick = (e: React.MouseEvent, idx: number) => {
+    e.preventDefault(); // we own the checked state, not Radix
+    e.stopPropagation();
+    const id = visibleTaskIds[idx];
+    setSelectedTasks(prev => {
+      const next = new Set(prev);
+      const from = lastTaskIdx.current;
+      if (e.shiftKey && from !== null && from !== idx) {
+        const [a, b] = from < idx ? [from, idx] : [idx, from];
+        for (let i = a; i <= b; i++) next.add(visibleTaskIds[i]);
+      } else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    lastTaskIdx.current = idx;
+  };
+  const toggleSelectAllTasks = () => {
+    const state = selectAllState(selectedTasks, visibleTaskIds);
+    setSelectedTasks(state === true ? new Set() : new Set(visibleTaskIds));
+  };
+
+  type BulkTaskBody = {
+    action: "update" | "delete" | "move" | "duplicate";
+    ids: string[];
+    changes?: { numMen?: number; hoursPerMan?: number };
+    categoryId?: string;
+    /** Toast text only — not sent. */
+    label?: string;
+  };
+  const tasksKey = ["/api/labour-estimate-categories", effectiveCatId, "tasks"];
+  const bulkTaskMutation = useMutation({
+    mutationFn: ({ label: _l, ...body }: BulkTaskBody) =>
+      apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks/bulk-action`, "POST", body) as Promise<{ count: number }>,
+    onMutate: async (body) => {
+      if (body.action !== "update" || !body.changes) return {};
+      await queryClient.cancelQueries({ queryKey: tasksKey });
+      const prev = queryClient.getQueryData<LabourEstimateTask[]>(tasksKey);
+      const ids = new Set(body.ids);
+      queryClient.setQueryData<LabourEstimateTask[]>(tasksKey, old => old?.map(t => {
+        if (!ids.has(t.id)) return t;
+        const next = { ...t, ...body.changes };
+        return { ...next, totalHours: (next.numMen ?? 1) * (next.hoursPerMan ?? 0) };
+      }) ?? []);
+      return { prev };
+    },
+    onSuccess: (res, body) => {
+      const n = res?.count ?? body.ids.length;
+      const what = `${n} task${n === 1 ? "" : "s"}`;
+      if (body.action === "delete") toast({ title: `Deleted ${what}` });
+      else if (body.action === "duplicate") toast({ title: `Duplicated ${what}`, description: "The copies are at the bottom of this category." });
+      else if (body.action === "move") toast({ title: `Moved ${what} to ${body.label ?? "another category"}` });
+      else setBulkNote(body.label ?? `Updated ${what}`);
+      if (body.action !== "update") clearTaskSelection();
+    },
+    onError: (_e, _b, ctx: any) => {
+      if (ctx?.prev) queryClient.setQueryData(tasksKey, ctx.prev);
+      toast({ title: "Couldn't update the selected tasks", description: "Nothing was changed. Try again.", variant: "destructive" });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
+    },
   });
 
   const reorderTasksMutation = useMutation({
     mutationFn: (updates: { id: string; sortOrder: number }[]) =>
       apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks/reorder`, "PATCH", { updates }),
-    onError: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories", effectiveCatId, "tasks"] }),
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories", effectiveCatId, "tasks"] });
+      toast({ title: "Couldn't save the new order", variant: "destructive" });
+    },
   });
 
   /**
@@ -867,6 +1066,22 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
     // Optimistic row: the server has not given it an id yet, so there is
     // nothing to PATCH. The refetch a moment later brings the real row in.
     if (task.id.startsWith(PENDING_PREFIX)) return;
+    // Tabbing across a row used to save every cell it passed through, each
+    // one refetching the category totals. Unchanged → nothing to send.
+    if (field === 'description') {
+      if (editValue === (task.description ?? '')) return;
+    } else {
+      const trimmed = editValue.trim();
+      const parsed = trimmed === '' ? NaN : Number(trimmed);
+      // Men and hours can't be negative or words. Blank, "abc" or "-2" used
+      // to save as 0 or a negative total; now the old value stays.
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        toast({ title: field === 'numMen' ? "No. men must be 0 or more" : "Hrs / man must be 0 or more", description: "The previous value was kept." });
+        return;
+      }
+      const current = field === 'numMen' ? (task as LabourEstimateTask).numMen : task.hoursPerMan;
+      if (parsed === Number(current)) return;
+    }
     if (mode === 'template') {
       const data: Partial<TaskLike> = {};
       if (field === 'description') data.description = editValue;
@@ -884,7 +1099,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
         updateTaskMutation.mutate({ taskId: task.id, data: { description: editValue } });
       }
     }
-  }, [editingCell, editValue, mode, updateTaskMutation, updateTemplateMutation]);
+  }, [editingCell, editValue, mode, updateTaskMutation, updateTemplateMutation, toast]);
 
   const FIELD_ORDER = ['description', 'numMen', 'hoursPerMan'] as const;
   type EditField = typeof FIELD_ORDER[number];
@@ -988,6 +1203,23 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       </div>
     );
   }
+
+  if (estimateError || categoriesError) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-2 text-sm" data-testid="labour-load-error">
+        <span className="text-muted-foreground">Couldn't load the labour estimate.</span>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { refetchEstimate(); refetchCategories(); }}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
+  // Hours for the whole job: every category that's still needed. (The footer
+  // only ever showed the selected category.)
+  const jobTotalHours = categories
+    .filter(c => c.status !== 'not_required')
+    .reduce((sum, c) => sum + (Number(c.totalHours) || 0), 0);
 
   // Name of cat to confirm deletion
   const catToDeleteName = categories.find(c => c.id === confirmDeleteCatId)?.name;
@@ -1186,6 +1418,10 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
           {/* Status legend */}
           {mode === 'project' && (
             <div className="border-t border-border/50 px-3 py-2 space-y-1 flex-shrink-0">
+              <div className="flex items-baseline justify-between text-xs pb-1" data-testid="text-labour-job-total">
+                <span className="text-muted-foreground">Job total</span>
+                <span className="font-semibold tabular-nums">{jobTotalHours.toFixed(2)} hrs</span>
+              </div>
               {Object.entries(STATUS_CONFIG).map(([status, { label, icon: Icon, color }]) => {
                 const count = categories.filter(c => c.status === status).length;
                 return count > 0 ? (
@@ -1280,11 +1516,24 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
             </div>
           )}
 
-          {/* Column headers */}
+          {/* Column headers — outside the rows' scroller, so they follow its
+              sideways scroll (columns wider than the screen scroll, Sheets-style). */}
+          <div ref={labourHeaderScrollRef} className="overflow-hidden flex-shrink-0">
           <div
-            className="grid text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/40 border-b border-border/50 py-1.5 flex-shrink-0"
-            style={{ gridTemplateColumns: `20px ${taskCols.gridTemplate}` }}
+            className="grid text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/40 border-b border-border/50 py-1.5"
+            style={{ gridTemplateColumns: `${selectable ? "22px " : ""}20px ${taskCols.gridTemplate}`, minWidth: lead + taskCols.minWidth }}
           >
+            {selectable && (
+              <span className="flex items-center justify-end">
+                <Checkbox
+                  checked={selectAllState(selectedTasks, visibleTaskIds)}
+                  onClick={e => { e.preventDefault(); toggleSelectAllTasks(); }}
+                  aria-label="Select all tasks in this category"
+                  title="Select all"
+                  data-testid="labour-select-all"
+                />
+              </span>
+            )}
             <span />
             {taskCols.cols.map(c => (
               <span
@@ -1300,18 +1549,37 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
                 {c.key === 'totalHours' && mode === 'template' ? 'Default' : LABOUR_COLUMN_LABELS[c.key]}
                 <ColResizeHandle
                   onStart={e => taskCols.startResize(c.key, e.clientX, c.width)}
+                  onFit={w => taskCols.setWidth(c.key, w)}
                   testId={`labour-col-resize-${c.key}`}
                 />
               </span>
             ))}
             <span />
           </div>
+          </div>
 
           {/* Task rows */}
-          <div className="flex-1 overflow-y-auto" ref={taskListRef}>
+          <div
+            className="flex-1 overflow-auto"
+            ref={taskListRef}
+            onScroll={e => {
+              if (labourHeaderScrollRef.current) labourHeaderScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+            }}
+          >
             {!selectedCat ? (
               <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
                 Select a category to view {mode === 'template' ? 'template items' : 'tasks'}.
+              </div>
+            ) : mode === 'project' && tasksLoading ? (
+              // Not "No tasks yet" while they're still on the way — that read
+              // as "my tasks are gone" for the half-second a category loads.
+              <div className="flex items-center justify-center h-24 text-sm text-muted-foreground" data-testid="labour-tasks-loading">
+                Loading tasks…
+              </div>
+            ) : mode === 'project' && tasksError ? (
+              <div className="flex flex-col items-center justify-center gap-2 h-24 text-sm" data-testid="labour-tasks-error">
+                <span className="text-muted-foreground">Couldn't load these tasks.</span>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => refetchTasks()}>Try again</Button>
               </div>
             ) : activeTasks.length === 0 ? (
               <EmptyState
@@ -1321,15 +1589,21 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
                 className="h-full"
               />
             ) : (
+              <div style={{ minWidth: lead + taskCols.minWidth }}>
               <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
                 onDragEnd={mode === 'template' ? handleTemplateDragEnd : handleTaskDragEnd}
               >
                 <SortableContext items={activeTasks.map(t => t.id)} strategy={verticalListSortingStrategy}>
-                  {activeTasks.map(task => (
+                  {activeTasks.map((task, taskIdx) => (
                     <SortableTaskRow
                       key={task.id}
+                      selection={selectable ? {
+                        checked: selectedTasks.has(task.id),
+                        anySelected: selectedTasks.size > 0,
+                        onClick: e => onTaskSelectClick(e, taskIdx),
+                      } : undefined}
                       cols={taskCols.cols}
                       gridTemplate={taskCols.gridTemplate}
                       task={task}
@@ -1343,16 +1617,70 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
                       setEditingCell={setEditingCell}
                       onDelete={() => setConfirmDeleteTaskId(task.id)}
                       onCopyToTemplate={mode === 'project' ? () => copyTaskToTemplateMutation.mutate(task) : undefined}
+                      onDuplicate={mode === 'project' ? () => duplicateTaskMutation.mutate(task.id) : undefined}
+                      moveTargets={mode === 'project' ? moveTargets : undefined}
+                      onMove={mode === 'project' ? (catId) => moveTaskMutation.mutate({ taskId: task.id, categoryId: catId }) : undefined}
                       isTemplate={mode === 'template'}
                     />
                   ))}
                 </SortableContext>
               </DndContext>
+              </div>
             )}
           </div>
 
-          {/* Add row */}
-          {selectedCat && (
+          {/* Selection bar — stands in for the add row while tasks are ticked */}
+          {selectable && selectedTaskList.length > 0 ? (
+            <BulkSelectionBar
+              count={selectedTaskList.length}
+              noun="task"
+              onClear={clearTaskSelection}
+              busy={bulkTaskMutation.isPending}
+              note={bulkNote}
+              onDelete={() => bulkTaskMutation.mutate({ action: "delete", ids: selectedTaskList.map(t => t.id) })}
+            >
+              <BulkNumberSetter
+                label="No. men"
+                testId="bulk-num-men"
+                onApply={v => bulkTaskMutation.mutate({ action: "update", ids: selectedTaskList.map(t => t.id), changes: { numMen: v }, label: `No. men set to ${v}` })}
+              />
+              <BulkNumberSetter
+                label="Hrs / man"
+                testId="bulk-hours-per-man"
+                onApply={v => bulkTaskMutation.mutate({ action: "update", ids: selectedTaskList.map(t => t.id), changes: { hoursPerMan: v }, label: `Hrs per man set to ${v}` })}
+              />
+              {moveTargets.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1" data-testid="bulk-move">
+                      <FolderInput className="w-3 h-3" /> Move to
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-52 max-h-72 overflow-y-auto">
+                    {moveTargets.map(t => (
+                      <DropdownMenuItem
+                        key={t.id}
+                        className="text-xs"
+                        onSelect={() => bulkTaskMutation.mutate({ action: "move", ids: selectedTaskList.map(x => x.id), categoryId: t.id, label: t.name })}
+                      >
+                        {t.name}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs gap-1"
+                onClick={() => bulkTaskMutation.mutate({ action: "duplicate", ids: selectedTaskList.map(t => t.id) })}
+                disabled={bulkTaskMutation.isPending}
+                data-testid="bulk-duplicate"
+              >
+                <CopyPlus className="w-3 h-3" /> Duplicate
+              </Button>
+            </BulkSelectionBar>
+          ) : selectedCat && (
             <div className="flex items-center gap-2 px-4 py-2 border-t border-border/30 flex-shrink-0">
               <Input
                 data-labour-add-item="true"
@@ -1379,6 +1707,44 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Bulk bar button: "No. men ▾" opens a box to set one value on every selected task. */
+function BulkNumberSetter({ label, onApply, testId }: { label: string; onApply: (v: number) => void; testId: string }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const n = Number(value);
+  const valid = value.trim() !== "" && Number.isFinite(n) && n >= 0;
+  const apply = () => {
+    if (!valid) return;
+    onApply(n);
+    setOpen(false);
+    setValue("");
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="outline" className="h-7 text-xs" data-testid={testId}>{label}</Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-48 p-2">
+        <form className="flex items-center gap-1.5" onSubmit={e => { e.preventDefault(); apply(); }}>
+          <Input
+            autoFocus
+            inputMode="decimal"
+            value={value}
+            onChange={e => setValue(e.target.value)}
+            placeholder={label}
+            className="h-7 text-sm"
+            data-testid={`${testId}-input`}
+          />
+          <Button type="submit" size="sm" className="h-7 text-xs" disabled={!valid} data-testid={`${testId}-apply`}>Set</Button>
+        </form>
+        {value.trim() !== "" && !valid && (
+          <p className="text-[11px] text-destructive mt-1">Enter a number, 0 or more.</p>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

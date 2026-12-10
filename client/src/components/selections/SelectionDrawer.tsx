@@ -8,6 +8,7 @@ import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { usePermission } from "@/hooks/use-permission";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -32,6 +33,7 @@ import {
   formatMoneyCents,
   isRestricted,
   BudgetCell,
+  ProcurementPill,
   RestrictedNotice,
   RestrictedPill,
   SelectionStatusPill,
@@ -64,6 +66,7 @@ export function SelectionDrawer({
   const [linkCopied, setLinkCopied] = useState(false);
   const [othersOpen, setOthersOpen] = useState(false);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const canApprove = usePermission("projects.selections", "approve");
   const selId = selection?.id;
 
   const { data: comments = [] } = useQuery<any[]>({
@@ -110,7 +113,7 @@ export function SelectionDrawer({
   const derived = getDerivedStatus(selection);
   const restricted = isRestricted(selection);
   const chosen = getSelectedOption(selection);
-  const isLockedForChange = derived === "ordered" || derived === "received";
+  const isLockedForChange = ["draft", "approved"].includes(derived) || !!selection.changeRequestedAt;
   // Stable order — the API's option order can shift after updates
   const sortedOptions = [...(selection.options ?? [])].sort(
     (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name),
@@ -127,7 +130,7 @@ export function SelectionDrawer({
           {[o.brand, o.totalCost != null ? formatMoneyCents(o.totalCost) : null].filter(Boolean).join(" · ")}
         </div>
       </div>
-      {!isLockedForChange && (
+      {canApprove && !isLockedForChange && selection.teamSignedOptionId !== o.id && (
         <Button
           size="sm"
           variant="ghost"
@@ -135,7 +138,7 @@ export function SelectionDrawer({
           disabled={selectPending}
           onClick={() => onSelectOption(selection.id, o.id)}
         >
-          Select
+          Approve
         </Button>
       )}
     </div>
@@ -149,7 +152,7 @@ export function SelectionDrawer({
             <div className="min-w-0">
               <SheetTitle className="text-[15px] leading-snug truncate">{selection.name}</SheetTitle>
               <div className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-                {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={derived} />}
+                {restricted ? <RestrictedPill /> : <><SelectionStatusPill derived={derived} /><ProcurementPill selection={selection} /></>}
                 {[selection.category, selection.room].filter(Boolean).join(" · ")}
               </div>
             </div>
@@ -256,13 +259,24 @@ export function SelectionDrawer({
                     "text-[9.5px] font-semibold shrink-0",
                     chosen.approvedAt ? "text-[hsl(var(--sage))]" : "text-primary",
                   )}>
-                    {chosen.approvedAt ? "Approved" : "Client choice"}
+                    {chosen.approvedAt ? "Approved" : selection.clientSignedOptionId === chosen.id ? "Client approved" : "Team approved"}
                   </span>
                 </div>
                 <div className="mt-0.5 text-[10.5px] text-muted-foreground truncate">
                   {[chosen.brand, chosen.sku, chosen.totalCost != null ? formatMoneyCents(chosen.totalCost) : null]
                     .filter(Boolean).join(" · ")}
                 </div>
+                {canApprove && !isLockedForChange && selection.teamSignedOptionId !== chosen.id && (
+                  <Button
+                    size="sm"
+                    className="mt-2 w-full h-7 text-xs"
+                    disabled={selectPending}
+                    onClick={() => onSelectOption(selection.id, chosen.id)}
+                    data-testid="button-drawer-approve"
+                  >
+                    Approve this option
+                  </Button>
+                )}
               </div>
             </div>
           )}

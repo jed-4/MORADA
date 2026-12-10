@@ -3,7 +3,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
-import { NumericInput } from "@/components/ui/numeric-input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -22,6 +21,14 @@ import { CSS } from "@dnd-kit/utilities";
 import type { TakeoffMeasurement, TakeoffCategory, TakeoffPlan } from "@shared/schema";
 import TakeoffColorPicker from "./TakeoffColorPicker";
 import { SaveTemplateModal, LoadTemplateModal } from "./TakeoffTemplatesModal";
+import { unitForType } from "./useTakeoffGeometry";
+import { takeoffTypeLabel } from "@shared/takeoffTypes";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
+import { useHealWallTotals } from "./useHealWallTotals";
+
+/** The unit a row shows: its own if it fits what the item measures, else the honest one. */
+const shownUnit = (m: TakeoffMeasurement) =>
+  unitForType(m.measurementType, m.unit, (m as { heightMm?: number | null }).heightMm ?? null);
 
 interface Props {
   projectId: string;
@@ -37,11 +44,15 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
   const [loadOpen, setLoadOpen] = useState(false);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-  const measurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
+  // This estimate's take-off only (each estimate has its own).
+  const { estimateId, locked: scopeLocked } = useTakeoffScope();
+  const measurementsKey = scopedMeasurementsKey(projectId, estimateId);
 
   const { data: measurements = [], isLoading } = useQuery<TakeoffMeasurement[]>({
     queryKey: measurementsKey,
   });
+  // A wall saved without its height applied is put right on sight.
+  useHealWallTotals(projectId, measurements, scopeLocked);
   const { data: categories = [] } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
   });
@@ -98,7 +109,9 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
   const totalsForGroup = (rows: TakeoffMeasurement[]) => {
     const byUnit = new Map<string, number>();
     for (const r of rows) {
-      const u = r.unit || "";
+      // Grouped by what each row really measures: a mislabelled area used
+      // to be added into the "lm" total.
+      const u = shownUnit(r);
       byUnit.set(u, (byUnit.get(u) ?? 0) + (r.quantity ?? 0));
     }
     return Array.from(byUnit.entries()).filter(([, v]) => v > 0);
@@ -125,7 +138,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
         <div>
           <h2 className="text-xl font-semibold">Measurements</h2>
           <p className="text-sm text-muted-foreground">
-            All measurements across every plan in this project
+            This estimate's measurements, across every plan on the job
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -206,8 +219,6 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
                               setEditingId(null);
                             }}
                             onColor={(color) => updateMeasurement.mutate({ id: m.id, data: { color } as any })}
-                            onMultiplier={(v) => updateMeasurement.mutate({ id: m.id, data: { multiplier: v } as any })}
-                            onWaste={(v) => updateMeasurement.mutate({ id: m.id, data: { wastePercent: v } as any })}
                             onDelete={() => deleteMeasurement.mutate(m.id)}
                           />
                         ))}
@@ -240,7 +251,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
 
 function SortableTabRow({
   m, planName, editing, editName, setEditName, onStartEdit, onCommitName,
-  onColor, onMultiplier, onWaste, onDelete,
+  onColor, onDelete,
 }: {
   m: TakeoffMeasurement;
   planName: string;
@@ -250,8 +261,6 @@ function SortableTabRow({
   onStartEdit: () => void;
   onCommitName: () => void;
   onColor: (c: string) => void;
-  onMultiplier: (v: number) => void;
-  onWaste: (v: number) => void;
   onDelete: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -284,31 +293,9 @@ function SortableTabRow({
         )}
         <div className="text-xs text-muted-foreground truncate">{planName}</div>
       </div>
-      <Badge variant="outline" className="text-xs">{m.measurementType}</Badge>
-      <div className="flex items-center gap-1">
-        <span className="text-[10px] text-muted-foreground">×</span>
-        {/* A multiplier is fractional by nature (×1.5, ×0.75) — the one thing
-            `type="number"` + `|| 0` made impossible to type. */}
-        <NumericInput
-          value={m.multiplier ?? 1}
-          onCommit={(v) => onMultiplier(v ?? 0)}
-          emptyValue={0}
-          min={0}
-          className="flex h-7 w-16 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/35"
-        />
-      </div>
-      <div className="flex items-center gap-1">
-        <NumericInput
-          value={m.wastePercent ?? 0}
-          onCommit={(v) => onWaste(v ?? 0)}
-          emptyValue={0}
-          min={0}
-          className="flex h-7 w-16 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/35"
-        />
-        <span className="text-[10px] text-muted-foreground">% waste</span>
-      </div>
+      <Badge variant="outline" className="text-xs whitespace-nowrap">{takeoffTypeLabel(m.measurementType)}</Badge>
       <div className="text-sm tabular-nums w-28 text-right">
-        {Math.round((m.quantity ?? 0) * 100) / 100} {m.unit}
+        {Math.round((m.quantity ?? 0) * 100) / 100} {shownUnit(m)}
       </div>
       <Button size="icon" variant="ghost" onClick={onDelete} data-testid={`button-delete-${m.id}`}>
         <Trash2 className="h-4 w-4 text-muted-foreground" />

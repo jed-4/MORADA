@@ -30,6 +30,8 @@ export interface DocumentHeaderProps {
   status?: ReactNode;
   /** Quiet context to the right of the status — the project, the estimate. */
   context?: string | null;
+  /** A small flag right after the context, e.g. a bill's "Reimburse" chip. */
+  contextAfter?: ReactNode;
 
   /** Secondary buttons. */
   actions?: ReactNode;
@@ -52,6 +54,7 @@ export function DocumentHeader({
   title,
   status,
   context,
+  contextAfter,
   actions,
   primaryAction,
   strip,
@@ -77,7 +80,7 @@ export function DocumentHeader({
     >
       <div
         className={cn(
-          "h-11 px-3.5 flex items-center gap-2.5",
+          "min-h-11 px-3.5 flex items-center gap-2.5 max-md:flex-wrap max-md:py-2",
           (strip || headline) && "border-b border-border/60",
         )}
       >
@@ -102,6 +105,7 @@ export function DocumentHeader({
         {status}
 
         {context && <span className="doc-body-muted truncate min-w-0">{context}</span>}
+        {contextAfter}
 
         <span className="flex-1" />
 

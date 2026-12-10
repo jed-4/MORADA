@@ -5,13 +5,17 @@ import { STATE_LABEL, type SelectionState } from '../../lib/selections';
 export function selectionDot(state: SelectionState): { status: DotStatus; label: string } {
   switch (state) {
     case 'approved':
-    case 'received':
+    case 'installed':
       return { status: 'done', label: STATE_LABEL[state] };
     case 'ordered':
+    case 'pending_client':
       return { status: 'sent', label: STATE_LABEL[state] };
+    case 'on_site':
+      return { status: 'inProgress', label: STATE_LABEL[state] };
     case 'awaiting':
-      // A client's pick waiting on sign-off.
-      return { status: 'pending', label: 'Pending' };
+    case 'pending_builder':
+      // Waiting on sign-off.
+      return { status: 'pending', label: STATE_LABEL[state] };
     default:
       return { status: 'upcoming', label: STATE_LABEL[state] };
   }

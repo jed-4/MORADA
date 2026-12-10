@@ -24,6 +24,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import { optionClientPriceCents } from "@shared/selectionPricing";
+import { clientStatusOf, isFinalised, isOrderedOrLater, isVisibleToClient } from "@shared/selectionSignoff";
 
 // `./db` and `./middleware/auth` are imported lazily inside
 // computeSelectionViewer. Both open a database pool at module load, and the
@@ -175,12 +176,12 @@ async function computeSelectionViewer(req: any): Promise<SelectionViewer> {
 /**
  * True once a selection has been signed off. The gate is deliberately
  * `approvedAt` on an option, not "the client chose" — a pick the builder
- * hasn't approved is not yet something to order against. `ordered`/`received`
- * are included because those states can predate the approval writer.
+ * hasn't approved is not yet something to order against. Anything ordered
+ * or later is included because that can predate the approval writer.
  */
 function isApproved(selection: any): boolean {
   const status = String(selection?.status ?? "");
-  if (status === "ordered" || status === "received") return true;
+  if (isOrderedOrLater(selection ?? {})) return true;
   const options = Array.isArray(selection?.options) ? selection.options : [];
   if (options.some((o: any) => o?.approvedAt)) return true;
   // A selection fetched without its options (GET /api/selections) can only be
@@ -209,10 +210,17 @@ function stripOptionMoney(option: any): any {
  * the line (what they pay, inc GST) when they may see one, and is otherwise
  * absent. Never the cost, the markup or the per-unit charge.
  */
-function clientOptionView(option: any, showPrice: boolean): any {
+function clientOptionView(option: any, showPrice: boolean, parent?: any): any {
   const out: any = {};
   for (const field of CLIENT_OPTION_FIELDS) {
     if (option[field] !== undefined) out[field] = option[field];
+  }
+  // Stored, `isSelectedByClient` is whichever side signed. To the client it must
+  // mean their own sign-off, or the team's pick would read as theirs and the
+  // installed app would not let them approve it.
+  if (parent && !isFinalised(String(parent.status ?? ""))) {
+    out.isSelectedByClient = !!parent.clientSignedOptionId && parent.clientSignedOptionId === option.id;
+    out.builderApproved = !!parent.teamSignedOptionId && parent.teamSignedOptionId === option.id;
   }
   const price = showPrice ? optionClientPriceCents(option) : null;
   if (price !== null) out.totalCost = price;
@@ -229,15 +237,20 @@ const stripNotes = <T extends Record<string, any>>(row: T): T => {
   return copy;
 };
 
+const CLIENT_HIDDEN_PROCUREMENT = ["procurementStatus", "purchaseOrderId", "orderedAt", "receivedAt", "installedAt"] as const;
+
 function redactForClient(selection: any, rolePricing: boolean): any {
   const showPrice = rolePricing && selection?.clientCanSeePrice === true;
   const options = Array.isArray(selection?.options) ? clientVisibleOptions(selection.options) : null;
   const out: any = stripNotes(selection);
 
   delete out.portalToken;
+  // Ordering is the team's: the client learns only that it is too late to change.
+  out.status = clientStatusOf(selection);
+  for (const field of CLIENT_HIDDEN_PROCUREMENT) delete out[field];
   if (!showPrice) delete out.allowance;
   if (options) {
-    out.options = options.map((option: any) => clientOptionView(option, showPrice));
+    out.options = options.map((option: any) => clientOptionView(option, showPrice, selection));
   }
   return out;
 }
@@ -489,14 +502,19 @@ export function applySelectionVisibility<T extends Record<string, any>>(
     .filter(Boolean);
 }
 
-/** Single-selection form, for GET /api/selections/:id. */
+/**
+ * Single-selection form, for GET /api/selections/:id. Null means this viewer
+ * may not know it exists: a client never sees a draft.
+ */
 export function applySelectionVisibilityToOne<T extends Record<string, any>>(
   selection: T,
   viewer: SelectionViewer,
 ): any {
   if (!selection) return selection;
 
-  if (viewer.isClient) return redactForClient(selection, viewer.canSeePricing);
+  if (viewer.isClient) {
+    return isVisibleToClient(selection) ? redactForClient(selection, viewer.canSeePricing) : null;
+  }
   if (viewer.canSeePending && viewer.canSeePricing) return selection;
 
   let out: any = { ...selection };
@@ -547,8 +565,9 @@ export function applyOptionVisibility(
   if (!Array.isArray(options)) return options;
 
   if (viewer.isClient) {
+    if (!isVisibleToClient(parentSelection)) return [];
     const showPrice = viewer.canSeePricing && parentSelection?.clientCanSeePrice === true;
-    return clientVisibleOptions(options).map((option) => clientOptionView(option, showPrice));
+    return clientVisibleOptions(options).map((option) => clientOptionView(option, showPrice, parentSelection));
   }
 
   let out = options;

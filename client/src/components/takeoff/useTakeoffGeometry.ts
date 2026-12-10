@@ -1,4 +1,5 @@
 import type { TakeoffPlanPage } from "@shared/schema";
+import { isLineTakeoffType } from "@shared/takeoffTypes";
 
 export type Point = { x: number; y: number };
 
@@ -29,7 +30,23 @@ export type Shape = {
   points: Point[];
   /** m² / lm / count for this shape alone, at its own page's scale. */
   qty: number;
+  /**
+   * A deduction (the scissors tool): an opening cut out of the item — a window
+   * out of a wall, a void out of a slab. Its qty is kept positive and taken
+   * OFF the total.
+   */
+  deduct?: true;
+  /**
+   * Vertical wall deductions only: the opening's own height. A wall mark is a
+   * length times the WALL's height; a window in it is its width times its own.
+   */
+  heightMm?: number;
 };
+
+/** Item types the scissors work on: what's drawn as an outline or a run. */
+export function canDeduct(type: string): boolean {
+  return type === "area" || type === "linear" || type === "wall";
+}
 
 /**
  * Read any of the three geometry shapes that exist in the wild:
@@ -46,11 +63,16 @@ export function normalizeEntries(geometry: unknown, homePageId: string | null): 
   if (first && typeof first === "object" && Array.isArray(first.points)) {
     return (geometry as any[])
       .filter((e) => e && Array.isArray(e.points) && e.points.length > 0)
-      .map((e) => ({
-        pageId: e.pageId ?? homePageId,
-        points: e.points as Point[],
-        qty: Number(e.qty) || 0,
-      }));
+      .map((e) => {
+        const shape: Shape = {
+          pageId: e.pageId ?? homePageId,
+          points: e.points as Point[],
+          qty: Number(e.qty) || 0,
+        };
+        if (e.deduct === true) shape.deduct = true;
+        if (Number(e.heightMm) > 0) shape.heightMm = Number(e.heightMm);
+        return shape;
+      });
   }
   return normalizeShapes(geometry).map((points) => ({ pageId: homePageId, points, qty: 0 }));
 }
@@ -65,8 +87,8 @@ export function entriesForPage(entries: Shape[], pageId: string | null | undefin
  * The item's quantity across every page.
  *
  * Count is the number of markers. Everything else sums the per-shape
- * quantities, then applies a height if the item has one (a wall run measured
- * as a line: metres x height = m²).
+ * quantities. A vertical wall then multiplies by its height (metres x height =
+ * m²) and has no figure until it is given one.
  */
 export function totalQuantity(
   entries: Shape[],
@@ -74,9 +96,59 @@ export function totalQuantity(
   heightMm?: number | null,
 ): number {
   if (type === "count") return entries.reduce((n, e) => n + e.points.length, 0);
-  const base = entries.reduce((sum, e) => sum + (Number(e.qty) || 0), 0);
-  const scaled = type === "linear" && heightMm ? base * (heightMm / 1000) : base;
-  return Math.round(scaled * 100) / 100;
+  // Linear with a height is how a wall was stored before it had its own type.
+  const isWall = type === "wall" || (type === "linear" && !!heightMm);
+  const wallM = (heightMm ?? 0) / 1000;
+  let total = 0;
+  for (const e of entries) {
+    const qty = Number(e.qty) || 0;
+    if (!e.deduct) {
+      total += isWall ? qty * wallM : qty;
+    } else {
+      // An opening in a wall is its width × ITS height; one with no height of
+      // its own is taken as full height (a doorway or archway).
+      const openingM = e.heightMm ? e.heightMm / 1000 : wallM;
+      total -= isWall ? qty * openingM : qty;
+    }
+  }
+  // Cutting out more than was drawn leaves nothing, not a negative quantity.
+  return Math.max(0, Math.round(total * 100) / 100);
+}
+
+/**
+ * The right total for a vertical wall whose saved quantity is wrong, or null
+ * when it is right (or can't be judged). Walls only, and only when every mark
+ * carries its measured length — a legacy mark without one would total 0.
+ */
+export function wallTotalIfWrong(m: {
+  measurementType: string;
+  heightMm?: number | null;
+  geometry: unknown;
+  pageId: string | null;
+  quantity: number | null;
+}): number | null {
+  const heightMm = m.heightMm ?? null;
+  const isWall = m.measurementType === "wall" || (m.measurementType === "linear" && !!heightMm);
+  if (!isWall || !heightMm) return null;
+  const raw = Array.isArray(m.geometry) ? (m.geometry as unknown[]) : [];
+  if (raw.length === 0) return null;
+  const allMeasured = raw.every(
+    (e) => !!e && typeof e === "object" && !Array.isArray(e) && Number.isFinite(Number((e as { qty?: unknown }).qty)),
+  );
+  if (!allMeasured) return null;
+  const right = totalQuantity(normalizeEntries(m.geometry, m.pageId), m.measurementType, heightMm);
+  const saved = Number(m.quantity) || 0;
+  return Math.abs(right - saved) > 0.005 ? right : null;
+}
+
+/** What one mark adds (+) or takes off (−), in the item's own unit. */
+export function markContribution(entry: Shape, type: string, heightMm?: number | null): number {
+  if (type === "count") return entry.points.length;
+  const isWall = type === "wall" || (type === "linear" && !!heightMm);
+  const qty = Number(entry.qty) || 0;
+  const h = entry.deduct && entry.heightMm ? entry.heightMm : (heightMm ?? 0);
+  const amount = isWall ? qty * (h / 1000) : qty;
+  return Math.round((entry.deduct ? -amount : amount) * 100) / 100;
 }
 
 /** The unit a linear item reports: m² once it has a height, lm without one. */
@@ -181,7 +253,8 @@ export function computeQuantity(
     }
     return { quantity: Math.round(totalM2 * 100) / 100, unit: "m²" };
   }
-  if (type === "linear" || type === "dimension") {
+  // A wall's marks are lengths; its height is applied in totalQuantity.
+  if (isLineTakeoffType(type) || type === "dimension") {
     let totalM = 0;
     for (const s of shapes) {
       totalM += (polylineLength(toPx(s)) * mmPerPx) / 1000;
@@ -192,7 +265,7 @@ export function computeQuantity(
 }
 
 export function defaultUnitForType(type: string): string {
-  if (type === "area") return "m²";
+  if (type === "area" || type === "wall") return "m²";
   if (type === "linear") return "lm";
   if (type === "count") return "each";
   return "";
@@ -231,4 +304,75 @@ export function distanceToPolyline(p: Point, pts: Point[]): number {
     if (d < min) min = d;
   }
   return min;
+}
+
+/**
+ * The units an item of each type can honestly report.
+ *
+ * A measurement stores its type (what it draws and how it is measured) and its
+ * unit (what the row prints) separately, and nothing kept them in step. An
+ * edit made before #327 could save the unit of a NEW type while the type
+ * itself was dropped, and a take-off template saved from such an item carried
+ * the pair on to every project it was applied to. The result was an item
+ * labelled "lm" that drew and measured as an area: click along a joist run and
+ * the closed outline crossed itself, its halves cancelled, and the row read
+ * "0.04 lm".
+ *
+ * `manual` is free-form — its figure is typed, so any unit stands.
+ */
+const UNITS_BY_TYPE: Record<string, string[] | null> = {
+  area: ["m²", "ft²"],
+  linear: ["lm", "m", "ft"],
+  wall: ["m²"],
+  count: ["each", "pcs"],
+  manual: null,
+};
+
+/** Whether `unit` describes what an item of `type` actually measures. */
+export function unitFitsType(type: string, unit: string | null | undefined, heightMm?: number | null): boolean {
+  // A wall height turns a run into an area: m² and nothing else.
+  if (type === "linear" && heightMm) return unit === "m²";
+  const allowed = UNITS_BY_TYPE[type];
+  if (allowed === undefined) return true; // a type this file doesn't know: leave it be
+  if (allowed === null) return true;
+  return allowed.includes(unit ?? "");
+}
+
+/**
+ * The unit to store and show: the item's own when it fits its type, otherwise
+ * the type's default. Applied on every write and on display, so a mismatched
+ * row shows what it really measures instead of a label it doesn't.
+ */
+export function unitForType(type: string, unit: string | null | undefined, heightMm?: number | null): string {
+  if (unitFitsType(type, unit, heightMm)) return unit ?? "";
+  if (type === "linear") return unitForLinear(heightMm);
+  return defaultUnitForType(type);
+}
+
+function segmentsCross(a: Point, b: Point, c: Point, d: Point): boolean {
+  const orient = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+  return o1 * o2 < 0 && o3 * o4 < 0; // proper crossing only; touching at a corner is fine
+}
+
+/**
+ * Whether a closed outline crosses itself.
+ *
+ * The area of a crossed outline is not the area of what was meant: the
+ * shoelace sum counts its two lobes with opposite signs, so they cancel. It is
+ * almost always a line drawn on an Area item — points clicked ALONG something
+ * rather than AROUND it.
+ */
+export function polygonSelfIntersects(pts: Point[]): boolean {
+  const n = pts.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    for (let j = i + 1; j < n; j++) {
+      // Neighbouring edges share a corner; skip them (and the wrap-around pair).
+      if (j === i || (j + 1) % n === i || (i + 1) % n === j) continue;
+      if (segmentsCross(a, b, pts[j], pts[(j + 1) % n])) return true;
+    }
+  }
+  return false;
 }

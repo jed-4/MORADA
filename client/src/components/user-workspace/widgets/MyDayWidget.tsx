@@ -31,6 +31,7 @@ import {
 import { WidgetProps } from "@/types/widgets";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useTaskToggle } from "@/hooks/useTaskToggle";
+import { useTaskDone } from "@/hooks/useTaskDone";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
 import { WidgetEmpty } from "@/components/ui/WidgetEmpty";
 import { useLocation } from "wouter";
@@ -258,7 +259,7 @@ export default function MyDayWidget({ widget, onUpdate, isConfiguring, onCloseCo
   // Same endpoint and cache key as PersonalTasksWidget, so ticking a task in
   // either widget updates both. Session-scoped server-side.
   const { data: tasks = [], isLoading: tasksLoading, isError: tasksError, refetch: refetchTasks } = useQuery<Task[]>({
-    queryKey: ["/api/tasks/my"],
+    queryKey: ["/api/tasks", "my"],
     enabled: !!userId,
   });
 
@@ -305,18 +306,19 @@ export default function MyDayWidget({ widget, onUpdate, isConfiguring, onCloseCo
   // Strikes the row through on the click and holds it there briefly, instead
   // of waiting on the PATCH plus a refetch before anything moves.
   const { toggleTask, isLingering } = useTaskToggle();
+  const { isDone } = useTaskDone();
 
   const todaysTasks = useMemo(() => tasks.filter(t => {
-    if (t.status === 'done' && !isLingering(t.id)) return false;
+    if (isDone(t.status) && !isLingering(t.id)) return false;
     if (!t.dueDate) return false;
     return isToday(new Date(t.dueDate));
-  }), [tasks, isLingering]);
+  }), [tasks, isLingering, isDone]);
 
   const overdueTasks = useMemo(() => tasks.filter(t => {
-    if (t.status === 'done' && !isLingering(t.id)) return false;
+    if (isDone(t.status) && !isLingering(t.id)) return false;
     if (!t.dueDate) return false;
     return isBefore(new Date(t.dueDate), today);
-  }), [tasks, today, isLingering]);
+  }), [tasks, today, isLingering, isDone]);
 
   const deleteTaskMutation = useMutation({
     mutationFn: async (taskId: string) => {

@@ -1,3 +1,4 @@
+import { isLineTakeoffType } from "@shared/takeoffTypes";
 import { useEffect, useRef, useState } from "react";
 import type { TakeoffMeasurement } from "@shared/schema";
 import { normalizeEntries, type Point } from "./useTakeoffGeometry";
@@ -21,6 +22,8 @@ interface Props {
   /** The takeoff_plan_pages id of the page on screen. */
   pageId: string | null;
   highlightedId?: string | null;
+  /** Scissors on: the shape being traced is an opening to cut out. */
+  deducting?: boolean;
   /**
    * One mark, picked out from the list — so "24.13 m²" in the panel can be
    * pointed at on the plan. Indexes the measurement's shapes in stored order,
@@ -45,6 +48,12 @@ const MARK_HIGHLIGHT = "#2C2825";
 
 const svgPoints = (pts: Point[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
 
+/* Openings (scissors) read as cut OUT: knocked back to paper, edged in a
+   dashed red, whatever colour the item itself is. */
+const CUT_STROKE = "#C4553F";
+const CUT_FILL = "rgba(255, 255, 255, 0.78)";
+const CUT_DASH = "6 4";
+
 export default function TakeoffDrawingCanvas({
   width,
   height,
@@ -56,6 +65,7 @@ export default function TakeoffDrawingCanvas({
   measurements,
   pageId,
   highlightedId,
+  deducting = false,
   highlightedShape = null,
   onAreaComplete,
   onLinearComplete,
@@ -177,7 +187,9 @@ export default function TakeoffDrawingCanvas({
           // pointed at from the panel.
           const here = normalizeEntries(m.geometry, m.pageId)
             .map((e, index) => ({ e, index }))
-            .filter(({ e }) => e.pageId === pageId);
+            .filter(({ e }) => e.pageId === pageId)
+            // Openings last, so they sit on top of what they're cut out of.
+            .sort((a, b) => Number(!!a.e.deduct) - Number(!!b.e.deduct));
           const shapes = here.map(({ e }) => e.points);
           const isPicked = (idx: number) =>
             !!highlightedShape
@@ -222,35 +234,39 @@ export default function TakeoffDrawingCanvas({
                   const pts = shape.map((p) => ({ x: p.x * width, y: p.y * height }));
                   if (pts.length < 2) return null;
                   const picked = isPicked(idx);
+                  const cut = !!here[idx]?.e.deduct;
                   return (
                     <polygon
                       key={idx}
                       points={pts.map((p) => `${p.x},${p.y}`).join(" ")}
-                      fill={fill}
-                      stroke={picked ? MARK_HIGHLIGHT : m.color}
+                      fill={cut ? CUT_FILL : fill}
+                      stroke={picked ? MARK_HIGHLIGHT : cut ? CUT_STROKE : m.color}
                       strokeWidth={picked ? strokeWidth + 2 : strokeWidth}
-                      strokeDasharray={picked ? undefined : strokeDash}
+                      strokeDasharray={picked ? undefined : cut ? CUT_DASH : strokeDash}
+                      data-deduct={cut ? "true" : undefined}
                     />
                   );
                 })}
               </g>
             );
           }
-          if (m.measurementType === "linear") {
+          if (isLineTakeoffType(m.measurementType)) {
             return (
               <g key={m.id}>
                 {shapes.map((shape, idx) => {
                   const pts = shape.map((p) => ({ x: p.x * width, y: p.y * height }));
                   if (pts.length < 2) return null;
                   const picked = isPicked(idx);
+                  const cut = !!here[idx]?.e.deduct;
                   return (
                     <polyline
                       key={idx}
                       points={pts.map((p) => `${p.x},${p.y}`).join(" ")}
                       fill="none"
-                      stroke={picked ? MARK_HIGHLIGHT : m.color}
-                      strokeWidth={picked ? strokeWidth + 2 : strokeWidth}
-                      strokeDasharray={picked ? undefined : strokeDash}
+                      stroke={picked ? MARK_HIGHLIGHT : cut ? CUT_STROKE : m.color}
+                      strokeWidth={picked ? strokeWidth + 2 : cut ? strokeWidth + 2 : strokeWidth}
+                      strokeDasharray={picked ? undefined : cut ? CUT_DASH : strokeDash}
+                      data-deduct={cut ? "true" : undefined}
                     />
                   );
                 })}
@@ -270,19 +286,19 @@ export default function TakeoffDrawingCanvas({
           {drawMode === "area" && preview.length >= 3 ? (
             <polygon
               points={svgPoints(preview)}
-              fill={selectedFillPattern === "none" ? "transparent" : "url(#tk-pat-inprogress)"}
-              stroke={selectedColor}
+              fill={deducting ? CUT_FILL : selectedFillPattern === "none" ? "transparent" : "url(#tk-pat-inprogress)"}
+              stroke={deducting ? CUT_STROKE : selectedColor}
               strokeWidth={selectedLineSize}
-              strokeDasharray={lineDashArray(selectedLineType)}
+              strokeDasharray={deducting ? CUT_DASH : lineDashArray(selectedLineType)}
               opacity={0.85}
             />
           ) : (
             <polyline
               points={svgPoints(preview)}
               fill="none"
-              stroke={selectedColor}
-              strokeWidth={drawMode === "linear" ? selectedLineSize : 1.5}
-              strokeDasharray={drawMode === "linear" ? lineDashArray(selectedLineType) : undefined}
+              stroke={deducting ? CUT_STROKE : selectedColor}
+              strokeWidth={drawMode === "linear" ? selectedLineSize + (deducting ? 2 : 0) : 1.5}
+              strokeDasharray={deducting ? CUT_DASH : drawMode === "linear" ? lineDashArray(selectedLineType) : undefined}
             />
           )}
           {drawMode === "area" && preview.length >= 3 && cursor && (
@@ -298,7 +314,7 @@ export default function TakeoffDrawingCanvas({
             />
           )}
           {inProgressPoints.map((p, i) => (
-            <circle key={i} cx={p.x} cy={p.y} r={4} fill={selectedColor} />
+            <circle key={i} cx={p.x} cy={p.y} r={4} fill={deducting ? CUT_STROKE : selectedColor} />
           ))}
         </g>
       )}

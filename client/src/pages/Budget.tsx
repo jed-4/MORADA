@@ -29,8 +29,10 @@ import type { ProjectCostRow, ProjectCostTotals, ProjectCostSummaryOnly, BudgetT
 import { budgetTone as sharedBudgetTone } from "@shared/projectCost";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/EmptyState";
-import { usePermission, useBudgetAccess } from "@/hooks/use-permission";
+import { usePermission, useBudgetAccess, useLabourHoursCategoryScope } from "@/hooks/use-permission";
 import { useAuth } from "@/hooks/use-auth";
+import { TimesheetDialog } from "@/components/TimesheetDialog";
+import type { Timesheet } from "@shared/schema";
 
 type BudgetTone = SharedBudgetTone;
 
@@ -141,8 +143,11 @@ const PHASE_LABELS: Record<string, string> = {
 export default function BudgetPage() {
   const { projectId } = useParams();
   const pageTitle = usePageTitle({ pageName: "Budget" });
-  const { isLoading: authLoading } = useAuth();
+  const { isLoading: authLoading, user: authUser } = useAuth();
   const canViewLabour = usePermission("financial.budget_labour", "view");
+  // Set when this role sees only some cost categories' hours — the server
+  // already filtered them; the page just says so.
+  const labourCategoryScope = useLabourHoursCategoryScope();
   // A role with "Summary Only" and no "View" on the cost budget: the server
   // answers cost-summary with % used and status per category, and refuses
   // every dollar route. The page follows what the server sent
@@ -296,6 +301,53 @@ export default function BudgetPage() {
 
   // Drill-down: which cost code's Labour is being inspected (null = closed).
   const [labourDrill, setLabourDrill] = useState<{ costCodeId: string | null; title: string } | null>(null);
+  // Labour Hours drill-down: the timesheets behind a cost code's Pending or
+  // Approved hours.
+  const [hoursDrill, setHoursDrill] = useState<{ costCodeId: string; title: string; status: "submitted" | "approved" } | null>(null);
+  const { data: hoursDrillData, isLoading: hoursDrillLoading } = useQuery<{
+    totalHours: number;
+    entries: Array<{
+      timesheetId: string;
+      workerName: string;
+      isSubcontractor: boolean;
+      date: string | null;
+      hours: number;
+      status: string;
+      poStatus: string | null;
+      description: string | null;
+      isSplit: boolean;
+    }>;
+  }>({
+    queryKey: ["/api/projects", projectId, "labour-hours-entries", hoursDrill?.costCodeId, hoursDrill?.status],
+    queryFn: () =>
+      apiRequest(
+        `/api/projects/${projectId}/labour-hours-entries?costCodeId=${hoursDrill!.costCodeId}&status=${hoursDrill!.status}`,
+        "GET",
+      ),
+    enabled: !!projectId && !!hoursDrill,
+  });
+
+  // A timesheet opened from the labour drill-down. Fetched on demand — the
+  // drill-down only carries a summary of each one.
+  const [openTimesheetId, setOpenTimesheetId] = useState<string | null>(null);
+  const { data: openTimesheet } = useQuery<Timesheet>({
+    queryKey: ["/api/timesheets", openTimesheetId],
+    queryFn: () => apiRequest(`/api/timesheets/${openTimesheetId}`, "GET"),
+    enabled: !!openTimesheetId,
+  });
+  // GET /api/timesheets/:id strips the pay rate for non-admin roles; saving
+  // from a rate-less copy would wipe it, so those users get a read-only view.
+  const timesheetEditable = (() => {
+    const role = String((authUser as { roleName?: string } | null | undefined)?.roleName ?? "").toLowerCase();
+    return role.includes("admin") || role.includes("owner") || role.includes("general manager");
+  })();
+  const closeTimesheet = () => {
+    setOpenTimesheetId(null);
+    queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "cost-summary"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "labour-actuals"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "labour-hours-entries"] });
+    queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/labour-hours-budget`] });
+  };
   const { data: labourDrillData, isLoading: labourDrillLoading } = useQuery<{
     total: number;
     entries: Array<{
@@ -934,6 +986,39 @@ export default function BudgetPage() {
     );
   };
 
+  // Pending / Approved hours open the timesheets behind them (when there are any).
+  const renderHoursDrillCell = (
+    r: HoursRow,
+    value: number,
+    status: "submitted" | "approved",
+    colour: string,
+    testId: string,
+  ) => {
+    const costCodeId = r.kind === "category" ? null : r.item.costCodeId;
+    if (!costCodeId || value <= 0) {
+      return (
+        <span className={cn("text-xs tabular-nums", colour)} data-testid={testId}>
+          {formatHours(value)}
+        </span>
+      );
+    }
+    const title = r.kind === "category" ? "" : `${r.code ? `${r.code} - ` : ""}${r.item.costCodeTitle || ""}`;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setHoursDrill({ costCodeId, title, status });
+        }}
+        className={cn("text-xs tabular-nums underline-offset-2 hover:underline", colour)}
+        title={status === "submitted" ? "View pending timesheets" : "View approved timesheets"}
+        data-testid={testId}
+      >
+        {formatHours(value)}
+      </button>
+    );
+  };
+
   const labourHoursColumns = useMemo<ColumnDef<HoursRow, unknown>[]>(() => {
     const hoursOf = (r: HoursRow, field: "budgetedHours" | "pendingHours" | "approvedHours") =>
       r.kind === "category"
@@ -1032,14 +1117,7 @@ export default function BudgetPage() {
           const r = row.original;
           const value = hoursOf(r, "pendingHours");
           if (r.kind === "category") return renderHoursChip(value);
-          return (
-            <span
-              className="text-xs tabular-nums text-[hsl(var(--bp-amber))]"
-              data-testid={`text-pending-${r.id}`}
-            >
-              {formatHours(value)}
-            </span>
-          );
+          return renderHoursDrillCell(r, value, "submitted", "text-[hsl(var(--bp-amber))]", `text-pending-${r.id}`);
         },
         size: 100,
         meta: { defaultWidth: 100, align: "right", headerLabel: "Pending" },
@@ -1060,11 +1138,7 @@ export default function BudgetPage() {
           const r = row.original;
           const value = hoursOf(r, "approvedHours");
           if (r.kind === "category") return renderHoursChip(value);
-          return (
-            <span className="text-xs tabular-nums" data-testid={`text-approved-${r.id}`}>
-              {formatHours(value)}
-            </span>
-          );
+          return renderHoursDrillCell(r, value, "approved", "", `text-approved-${r.id}`);
         },
         size: 100,
         meta: { defaultWidth: 100, align: "right", headerLabel: "Approved" },
@@ -1257,6 +1331,12 @@ export default function BudgetPage() {
     contractKnown && revisedContractCents > 0 ? (cents / revisedContractCents) * 100 : null;
   const plannedMarginPct = pctOfContract(plannedMarginCents);
   const forecastMarginPct = pctOfContract(forecastMarginCents);
+  // Gross profit to date (Costs tab): the whole job's revised contract price
+  // ex GST less what has actually been spent — bills + labour. Nothing from
+  // the Forecast tab (committed POs, Complete ticks, budgets) feeds it, so the
+  // two tabs can't move each other.
+  const grossProfitToDateCents = revisedContractCents - costTotals.spentCents;
+  const grossProfitToDatePct = pctOfContract(grossProfitToDateCents);
   const money = (cents: number, known = true) => (known ? formatCurrency(cents) : "—");
   const pct = (value: number | null) => (value === null ? "—" : `${value.toFixed(1)}%`);
   // Cost to date: how much of the budget has been spent.
@@ -1446,6 +1526,40 @@ export default function BudgetPage() {
                   </div>
                 ))}
               </div>
+              {/* Gross profit to date — revised contract ex GST less bills +
+                  labour. Deliberately NOT the Forecast tab's margin: nothing
+                  set on the Forecast tab changes this figure. */}
+              <div
+                className="ml-auto flex items-center gap-4 pl-4 border-l border-border flex-shrink-0"
+                title="Revised contract price ex GST, less bills and labour spent to date"
+              >
+                <div className="flex flex-col leading-tight items-end">
+                  <span className="text-[9px] uppercase tracking-wide text-muted-foreground">
+                    Gross profit <span className="normal-case font-normal">ex GST</span>
+                  </span>
+                  <span
+                    className={cn(
+                      "text-sm font-semibold tabular-nums",
+                      contractKnown ? getVarianceColor(grossProfitToDateCents) : "text-muted-foreground",
+                    )}
+                    data-testid="header-costs-margin-amount"
+                  >
+                    {money(grossProfitToDateCents, contractKnown)}
+                  </span>
+                </div>
+                <div className="flex flex-col leading-none items-end">
+                  <span className="text-[9px] uppercase tracking-wide text-muted-foreground mb-1">GP</span>
+                  <span
+                    className={cn(
+                      "text-3xl font-bold tabular-nums leading-none",
+                      contractKnown ? getVarianceColor(grossProfitToDateCents) : "text-muted-foreground",
+                    )}
+                    data-testid="header-costs-margin-percent"
+                  >
+                    {pct(grossProfitToDatePct)}
+                  </span>
+                </div>
+              </div>
             </>
           )}
 
@@ -1522,18 +1636,21 @@ export default function BudgetPage() {
 
           <ChevronDown
             className={cn(
-              "h-4 w-4 text-muted-foreground transition-transform flex-shrink-0 ml-auto",
+              "h-4 w-4 text-muted-foreground transition-transform flex-shrink-0",
+              !(activeTab === "costs" && canViewActuals && !summaryOnly) && "ml-auto",
               headerExpanded && "rotate-180",
             )}
           />
         </button>
 
-        {/* EXPANDED DETAIL — Costs (cost to date): budget, spent, remaining. */}
+        {/* EXPANDED DETAIL — Costs (cost to date): budget, spent, remaining,
+            and the gross profit sum. */}
         {headerExpanded && activeTab === "costs" && canViewActuals && !summaryOnly && (
           <div
-            className="px-3 pb-2.5 pt-1.5 flex items-center gap-x-3 gap-y-1 flex-wrap text-[11px] bg-[hsl(var(--bp-subtle))] border-t border-border"
+            className="px-3 pb-2.5 pt-1.5 flex flex-col gap-2 text-[11px] bg-[hsl(var(--bp-subtle))] border-t border-border"
             data-testid="header-detail-costs"
           >
+          <div className="flex items-center gap-x-3 gap-y-1 flex-wrap">
             <span className="w-16 flex-shrink-0 text-[9px] uppercase tracking-wide text-muted-foreground font-semibold">
               Cost
               <span className="block normal-case font-normal">ex GST</span>
@@ -1564,6 +1681,35 @@ export default function BudgetPage() {
                 },
               ]}
             />
+          </div>
+          <div className="flex items-center gap-x-3 gap-y-1 flex-wrap" data-testid="band-gross-profit">
+            <span className="w-16 flex-shrink-0 text-[9px] uppercase tracking-wide text-muted-foreground font-semibold">
+              Profit
+              <span className="block normal-case font-normal">ex GST</span>
+            </span>
+            <HeaderSum
+              parts={[
+                {
+                  label: "Revised contract",
+                  value: money(revisedContractCents, contractKnown),
+                  note: contractKnown
+                    ? `Original ${formatCurrency(originalContractCents)} · Variations ${formatCurrency(contractVariationsCents)}`
+                    : undefined,
+                  testid: "stat-gp-contract",
+                },
+                { op: "−", label: "Spent", value: formatCurrency(costTotals.spentCents), testid: "stat-gp-spent" },
+                {
+                  op: "=",
+                  label: "Gross profit",
+                  value: `${money(grossProfitToDateCents, contractKnown)} (${pct(grossProfitToDatePct)})`,
+                  color: contractKnown ? getVarianceColor(grossProfitToDateCents) : "text-muted-foreground",
+                  strong: true,
+                  testid: "stat-gp",
+                },
+              ]}
+            />
+            {!contractKnown && <span className="text-muted-foreground italic">Contract price unavailable</span>}
+          </div>
           </div>
         )}
 
@@ -1989,7 +2135,14 @@ export default function BudgetPage() {
             <Card className="flex flex-col h-full">
               <CardHeader className="py-1.5 px-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <CardTitle className="text-sm">Hours by Cost Code</CardTitle>
+                  <div className="min-w-0">
+                    <CardTitle className="text-sm">Hours by Cost Code</CardTitle>
+                    {labourCategoryScope && (
+                      <p className="text-xs text-muted-foreground" data-testid="text-hours-category-scope">
+                        Showing your role's cost categories only
+                      </p>
+                    )}
+                  </div>
                   {labourHours.length > 0 && (
                     <div className="flex items-center gap-2">
                       <Button
@@ -2201,9 +2354,12 @@ export default function BudgetPage() {
           ) : (
             <div className="space-y-2 max-h-[60vh] overflow-y-auto">
               {labourDrillData.entries.map((e, idx) => (
-                <div
+                <button
+                  type="button"
                   key={`${e.timesheetId}-${idx}`}
-                  className="block p-2.5 border rounded-md"
+                  onClick={() => setOpenTimesheetId(e.timesheetId)}
+                  className="block w-full text-left p-2.5 border rounded-md hover-elevate"
+                  title="Open timesheet"
                   data-testid={`drill-labour-${e.timesheetId}-${idx}`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2223,7 +2379,7 @@ export default function BudgetPage() {
                       {formatCurrency(e.costCents)}
                     </span>
                   </div>
-                </div>
+                </button>
               ))}
               <div className="flex items-center justify-between gap-2 pt-2 border-t">
                 <span className="text-sm font-semibold">Total</span>
@@ -2235,6 +2391,75 @@ export default function BudgetPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!hoursDrill} onOpenChange={(o) => { if (!o) setHoursDrill(null); }}>
+        <DialogContent className="max-w-2xl" data-testid="dialog-hours-drill">
+          <DialogHeader>
+            <DialogTitle>
+              {hoursDrill?.status === "submitted" ? "Pending hours" : "Approved hours"} — {hoursDrill?.title}
+            </DialogTitle>
+            <DialogDescription>
+              {hoursDrill?.status === "submitted"
+                ? "Submitted timesheets waiting for approval on this cost code."
+                : "Approved timesheets counted against this cost code's hours."}
+            </DialogDescription>
+          </DialogHeader>
+          {hoursDrillLoading ? (
+            <div className="space-y-2 py-2">
+              {[1, 2, 3].map((i) => <Skeleton key={i} className="h-12 w-full" />)}
+            </div>
+          ) : !hoursDrillData || hoursDrillData.entries.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-4 text-center">No timesheets found.</p>
+          ) : (
+            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+              {hoursDrillData.entries.map((e, idx) => (
+                <button
+                  type="button"
+                  key={`${e.timesheetId}-${idx}`}
+                  onClick={() => setOpenTimesheetId(e.timesheetId)}
+                  className="block w-full text-left p-2.5 border rounded-md hover-elevate"
+                  title="Open timesheet"
+                  data-testid={`drill-hours-${e.timesheetId}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-sm font-medium">{e.workerName}</span>
+                        {e.isSubcontractor && <Badge variant="outline" className="text-data">Subbie</Badge>}
+                        {e.poStatus === "on_po" && <Badge variant="outline" className="text-data">On PO</Badge>}
+                        {e.poStatus === "awaiting_po" && <Badge variant="outline" className="text-data">Awaiting PO</Badge>}
+                        {e.poStatus === "paid" && <Badge variant="outline" className="text-data">Paid</Badge>}
+                        {e.isSplit && <Badge variant="outline" className="text-data">Split</Badge>}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                        {e.date ? new Date(e.date).toLocaleDateString("en-AU", { timeZone: "Australia/Sydney" }) : "—"}
+                        {e.description ? ` · ${e.description}` : ""}
+                      </p>
+                    </div>
+                    <span className="text-sm font-semibold tabular-nums flex-shrink-0">{formatHours(e.hours)}</span>
+                  </div>
+                </button>
+              ))}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t">
+                <span className="text-sm font-semibold">Total</span>
+                <span className="text-sm font-bold tabular-nums" data-testid="text-hours-drill-total">
+                  {formatHours(hoursDrillData.totalHours)}
+                </span>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {openTimesheetId && openTimesheet && (
+        <TimesheetDialog
+          open
+          onOpenChange={(o) => { if (!o) closeTimesheet(); }}
+          timesheet={openTimesheet}
+          defaultProjectId={projectId}
+          readonly={!timesheetEditable}
+        />
+      )}
 
       <Dialog open={!!variationDrill} onOpenChange={(o) => { if (!o) setVariationDrill(null); }}>
         <DialogContent className="max-w-2xl gap-0 p-0 overflow-hidden" data-testid="dialog-variation-drill">

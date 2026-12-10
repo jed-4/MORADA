@@ -21,6 +21,7 @@ import {
 import {
   Plus,
   Columns3,
+  SquareKanban,
   Search,
   Eye,
   EyeOff,
@@ -221,9 +222,10 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
   // Bulk selection state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // Every status is fetched and the tab filters on the page: asking the
+  // server for one status emptied the other tabs' counts and totals.
   const queryParams: Record<string, string> = {};
   if (projectIdFromUrl) queryParams.projectId = projectIdFromUrl;
-  if (selectedStatus !== "all") queryParams.status = selectedStatus;
 
   const { data: variations = [], isLoading: variationsLoading } = useQuery<Variation[]>({
     queryKey: ["/api/variations", queryParams],
@@ -356,21 +358,47 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     rejected: variations.filter((v) => v.status === "rejected").length,
   }), [variations]);
 
-  const statusTotals = useMemo(() => ({
-    action: variations.filter(v => v.status === "action").reduce((s, v) => s + v.totalAmount, 0),
-    pending: variations.filter(v => v.status === "pending").reduce((s, v) => s + v.totalAmount, 0),
-    approved: variations.filter(v => v.status === "approved").reduce((s, v) => s + v.totalAmount, 0),
-  }), [variations]);
+  // Inc-GST cents per status. "all" leaves rejected out — a rejected
+  // variation is money the job will never see.
+  const statusTotals = useMemo(() => {
+    const t: Record<string, number> = { all: 0, draft: 0, action: 0, pending: 0, approved: 0, rejected: 0 };
+    for (const v of variations) {
+      t[v.status] = (t[v.status] ?? 0) + (v.totalAmount || 0);
+      if (v.status !== "rejected") t.all += v.totalAmount || 0;
+    }
+    return t;
+  }, [variations]);
+
+  // Only an APPROVED variation is owed — a draft or pending one hasn't been
+  // agreed, so its "balance" is just its price, not money outstanding.
+  const owedOn = (v: Variation) => (v.status === "approved" ? Math.max(0, v.balanceAmount || 0) : 0);
+  const balanceLabel = (v: Variation) =>
+    owedOn(v) > 0 ? formatCurrency(owedOn(v)) : v.paidAmount > 0 ? "Paid" : "-";
+
+  // Money in vs still owed, from the client invoices that claim each
+  // variation (variations.paid_amount / balance_amount, kept in step by the
+  // invoice payment sync). Balance due counts APPROVED variations only — a
+  // draft or pending one isn't owed yet, and a rejected one never will be.
+  const paymentTotals = useMemo(() => {
+    let paid = 0;
+    let due = 0;
+    for (const v of variations) {
+      paid += v.paidAmount || 0;
+      due += owedOn(v);
+    }
+    return { paid, due };
+  }, [variations]);
 
   const filteredVariations = useMemo(() => {
     return variations.filter((v) => {
+      if (selectedStatus !== "all" && v.status !== selectedStatus) return false;
       const matchesSearch =
         v.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         v.variationNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         v.description?.toLowerCase().includes(searchTerm.toLowerCase());
       return matchesSearch;
     });
-  }, [variations, searchTerm]);
+  }, [variations, searchTerm, selectedStatus]);
 
   // ── DataTable column defs ───────────────────────────────────────────────
   type VariationRow = Variation & { isSeen?: boolean };
@@ -495,13 +523,17 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           <span
             className={cn(
               "text-xs font-medium tabular-nums",
-              row.original.balanceAmount > 0
+              owedOn(row.original) > 0
                 ? "text-destructive"
-                : "text-status-success",
+                : row.original.paidAmount > 0
+                  ? "text-status-success"
+                  : "text-muted-foreground",
             )}
             data-testid={`cell-balance-${row.original.id}`}
           >
-            {formatCurrency(row.original.balanceAmount)}
+            {/* Fully paid reads "Paid"; nothing owed and nothing paid (a $0
+                variation) is a dash rather than a green $0. */}
+            {balanceLabel(row.original)}
           </span>
         ),
         size: 100,
@@ -650,9 +682,14 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
                 <h3 className="font-medium text-sm" data-testid={`kanban-column-${statusOption.key}`}>
                   {statusOption.label}
                 </h3>
-                <Badge variant="secondary" data-testid={`kanban-count-${statusOption.key}`}>
-                  {columnVariations.length}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold tabular-nums" data-testid={`kanban-total-${statusOption.key}`}>
+                    {formatCurrency(columnVariations.reduce((s, v) => s + (v.totalAmount || 0), 0))}
+                  </span>
+                  <Badge variant="secondary" data-testid={`kanban-count-${statusOption.key}`}>
+                    {columnVariations.length}
+                  </Badge>
+                </div>
               </div>
               <SortableContext
                 id={statusOption.key}
@@ -742,7 +779,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
                 data-testid={`tab-status-${status.key}`}
               >
                 {status.label}
-                {status.key !== "all" && count > 0 && (
+                {count > 0 && (
                   <span className={cn(
                     "inline-flex items-center justify-center rounded-full text-data min-w-4 h-4 px-1",
                     isActive ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"
@@ -755,50 +792,47 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           })}
         </div>
 
-        {/* Row 3 — Lilac summary strip */}
-        <div className="bg-primary/10 flex items-center px-4 py-2 gap-5 text-xs">
-          <div className="flex items-center gap-1.5" data-testid="text-total-action">
-            <span className="text-muted-foreground">Action</span>
-            <span className="font-semibold tabular-nums">{formatCurrency(statusTotals.action)}</span>
+        {/* Row 3 — Lilac summary strip. The tabs above already carry each
+            status's count and total, so the strip holds only the money
+            position: total (rejected left out), paid, still owed. Inc GST. */}
+        <div className="bg-primary/10 flex items-center justify-end px-4 py-2 gap-x-5 gap-y-1 text-xs flex-wrap">
+          <div className="flex items-center gap-1.5" title="All variations except rejected" data-testid="text-total-all">
+            <span className="text-muted-foreground">Total</span>
+            <span className="font-semibold tabular-nums">{formatCurrency(statusTotals.all)}</span>
           </div>
           <div className="w-px h-3.5 bg-primary/40" />
-          <div className="flex items-center gap-1.5" data-testid="text-total-pending">
-            <span className="text-muted-foreground">Pending</span>
-            <span className="font-semibold tabular-nums">{formatCurrency(statusTotals.pending)}</span>
+          <div className="flex items-center gap-1.5" data-testid="text-total-paid">
+            <span className="text-muted-foreground">Paid</span>
+            <span className="font-semibold tabular-nums text-status-success">{formatCurrency(paymentTotals.paid)}</span>
           </div>
           <div className="w-px h-3.5 bg-primary/40" />
-          <div className="flex items-center gap-1.5" data-testid="text-total-approved">
-            <span className="text-muted-foreground">Approved</span>
-            <span className="font-semibold tabular-nums text-status-success">{formatCurrency(statusTotals.approved)}</span>
+          <div className="flex items-center gap-1.5" title="Approved variations not yet paid" data-testid="text-total-balance-due">
+            <span className="text-muted-foreground">Balance due</span>
+            <span className={cn("font-semibold tabular-nums", paymentTotals.due > 0 && "text-destructive")}>
+              {formatCurrency(paymentTotals.due)}
+            </span>
           </div>
+          <span className="text-muted-foreground/70">inc GST</span>
         </div>
 
       </div>{/* end header card */}
 
       {/* ── Content ── */}
-      <div className="flex-1 overflow-auto px-3 pb-3 pt-1.5 relative">
+      {/* Table view: the table fills what's left of the screen and scrolls on
+          its own, so the status totals bar under it pins to the bottom of the screen. The
+          Kanban board scrolls the page as before. */}
+      <div className={cn(
+        "flex-1 min-h-0 px-3 pb-3 pt-1.5 relative",
+        currentView === "table" ? "flex flex-col overflow-hidden" : "overflow-auto",
+      )}>
 
-        <div className="border border-border rounded-md bg-background overflow-hidden">
+        <div className={cn(
+          "border border-border rounded-md bg-background overflow-hidden",
+          currentView === "table" && "flex flex-col min-h-0",
+        )}>
 
           {/* Search / controls row — always visible for both views */}
-          <div className="h-9 flex items-center px-3 border-b border-border/50 gap-2 bg-background sticky top-0 z-20">
-            {/* Kanban toggle — leftmost */}
-            <button
-              onClick={() => setCurrentView(currentView === "kanban" ? "table" : "kanban")}
-              className={cn(
-                "h-6 w-auto px-2 text-xs border rounded-md flex items-center gap-1 flex-shrink-0",
-                currentView === "kanban"
-                  ? "bg-primary text-white border-primary/20"
-                  : "hover-elevate active-elevate-2"
-              )}
-              data-testid="button-kanban-view"
-            >
-              <Columns3 className="w-3 h-3" />
-              <span>Kanban</span>
-            </button>
-
-            <div className="w-px h-4 bg-border mx-0.5 flex-shrink-0" />
-
+          <div className="h-9 flex-shrink-0 flex items-center px-3 border-b border-border/50 gap-2 bg-background sticky top-0 z-20">
             {/* Search — left, thin border */}
             <div className="relative flex-shrink-0">
               <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
@@ -810,6 +844,22 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
                 data-testid="variations-search-input"
               />
             </div>
+
+            {/* Kanban toggle — icon only, beside the search */}
+            <button
+              onClick={() => setCurrentView(currentView === "kanban" ? "table" : "kanban")}
+              className={cn(
+                "h-6 w-6 flex items-center justify-center rounded-md border flex-shrink-0",
+                currentView === "kanban"
+                  ? "bg-primary text-white border-primary/20"
+                  : "border-border/40 text-muted-foreground hover-elevate active-elevate-2"
+              )}
+              title={currentView === "kanban" ? "Back to table" : "Kanban view"}
+              aria-label={currentView === "kanban" ? "Back to table" : "Kanban view"}
+              data-testid="button-kanban-view"
+            >
+              <SquareKanban className="w-3.5 h-3.5" />
+            </button>
 
             {/* Column picker — far right (only relevant in table view) */}
             {currentView === "table" && (
@@ -864,8 +914,38 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
               rowKey={(v) => v.id}
               onRowClick={(v) => handleRowClick(v.id)}
               rowClassName={(v) => selectedIds.has(v.id) ? "bg-primary/8 dark:bg-primary/10" : ""}
-              className="max-h-[calc(100vh-260px)]"
+              className="h-auto min-h-0"
             />
+          )}
+
+          {/* Status totals bar — under the table, so it sits right below the
+              last row, and stays on screen (pinned to the bottom) when the
+              rows run past it: the table above scrolls, this doesn't. Every
+              status, whatever tab is open. Inc GST. */}
+          {currentView === "table" && variations.length > 0 && (
+            <div
+              className="flex-shrink-0 flex items-center gap-x-5 gap-y-1 flex-wrap px-3 py-2 border-t border-border bg-muted text-xs"
+              data-testid="variations-status-totals"
+            >
+              {STATUS_OPTIONS.slice(1).map((status, i) => (
+                <div key={status.key} className="flex items-center gap-x-5">
+                  {i > 0 && <div className="w-px h-3.5 bg-border" />}
+                  <div className="flex items-center gap-1.5" data-testid={`status-total-${status.key}`}>
+                    <span className="text-muted-foreground">{status.label}</span>
+                    <span
+                      className={cn(
+                        "font-semibold tabular-nums",
+                        status.key === "approved" && "text-status-success",
+                        status.key === "rejected" && "text-muted-foreground",
+                      )}
+                    >
+                      {formatCurrency(statusTotals[status.key] ?? 0)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+              <span className="ml-auto text-muted-foreground/70">inc GST</span>
+            </div>
           )}
         </div>
 

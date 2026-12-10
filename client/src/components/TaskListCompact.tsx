@@ -8,6 +8,8 @@ import { getPriorityStyle, type PriorityStyle } from "@/lib/priorityConfig";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { saveTask, updateTaskLists } from "@/lib/taskSaver";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { type Task, type FieldCategoryWithOptions, type User, type Project } from "@shared/schema";
 import { GripVertical, Calendar as CalendarIcon, Flag, Pencil, User as UserIcon, ArrowUp, ArrowDown, ArrowUpDown, Trash2, MoreVertical, Plus, CircleCheck, Copy, Building2, FolderOpen, X, CheckSquare } from "lucide-react";
@@ -674,8 +676,7 @@ export default function TaskListCompact({
 
   const statusCategory = fieldCategories.find((cat) => cat.key === "task.status");
   const priorityCategory = fieldCategories.find((cat) => cat.key === "task.priority");
-  const completedOption = statusCategory?.options.find((opt) => opt.isCompleted);
-  const defaultOption = statusCategory?.options.find((opt) => opt.isDefault);
+  const { isDone, setDone } = useTaskDone();
 
   // Helper function to sort tasks based on sortConfig
   const sortTasks = useCallback((tasksToSort: Task[]): Task[] => {
@@ -737,23 +738,17 @@ export default function TaskListCompact({
     // instant. Copy actions don't change the current list, so skip those.
     onMutate: async (variables) => {
       if (variables.action !== "delete" && variables.action !== "changeStatus") {
-        return { previousData: undefined };
+        return { undo: undefined };
       }
-      await queryClient.cancelQueries({ queryKey: ["/api/tasks"], exact: false });
-      const previousData = queryClient
-        .getQueriesData<Task[]>({ queryKey: ["/api/tasks"] })
-        .map(([key, data]) => ({ key, data }));
       const idSet = new Set(variables.ids);
-      queryClient.setQueriesData<Task[]>({ queryKey: ["/api/tasks"] }, (old) => {
-        if (!old) return old;
-        if (variables.action === "delete") {
-          return old.filter((task) => !idSet.has(task.id));
-        }
-        return old.map((task) =>
-          idSet.has(task.id) && variables.status ? { ...task, status: variables.status } : task
-        );
-      });
-      return { previousData };
+      const undo = await updateTaskLists((tasks) =>
+        variables.action === "delete"
+          ? tasks.filter((task) => !idSet.has(task.id))
+          : tasks.map((task) =>
+              idSet.has(task.id) && variables.status ? { ...task, status: variables.status } : task
+            )
+      );
+      return { undo };
     },
     onSuccess: (result: { success: number; errors: string[] }, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
@@ -772,11 +767,7 @@ export default function TaskListCompact({
     },
     onError: (_error, _variables, context: any) => {
       // Roll back the optimistic removal/restatus on failure.
-      if (context?.previousData) {
-        context.previousData.forEach(({ key, data }: { key: any; data: any }) => {
-          queryClient.setQueryData(key, data);
-        });
-      }
+      context?.undo?.();
       toast({
         title: "Bulk action failed",
         variant: "destructive",
@@ -893,60 +884,15 @@ export default function TaskListCompact({
     }
   };
 
-  // Update task mutation
-  const updateTaskMutation = useMutation({
-    mutationFn: async ({ taskId, updates }: { taskId: string; updates: Partial<Task> }) => {
-      return apiRequest(`/api/tasks/${taskId}`, "PATCH", updates);
-    },
-    // Optimistically apply the change so completing/editing a task in the list
-    // updates instantly instead of waiting for the server round-trip.
-    onMutate: async ({ taskId, updates }) => {
-      await queryClient.cancelQueries({ queryKey: ["/api/tasks"], exact: false });
-      const previousData = queryClient
-        .getQueriesData<Task[]>({ queryKey: ["/api/tasks"] })
-        .map(([key, data]) => ({ key, data }));
-      queryClient.setQueriesData<Task[]>({ queryKey: ["/api/tasks"] }, (old) =>
-        old ? old.map((task) => (task.id === taskId ? { ...task, ...updates } : task)) : old
-      );
-      return { previousData };
-    },
-    onError: (error, _variables, context: any) => {
-      // Roll back the optimistic change on failure.
-      if (context?.previousData) {
-        context.previousData.forEach(({ key, data }: { key: any; data: any }) => {
-          queryClient.setQueryData(key, data);
-        });
-      }
-      toast({
-        title: "Failed to update task",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-    onSettled: () => {
-      // Reconcile with the server (covers all task queries, incl. assignee-scoped).
-      queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey[0] === "/api/tasks",
-      });
-    },
-  });
+  const updateTask = (taskId: string, updates: Partial<Task>) =>
+    saveTask(taskId, updates as any).catch((error: any) => {
+      toast({ title: "Failed to update task", description: error?.message, variant: "destructive" });
+    });
 
-  const handleToggleComplete = (task: Task, checked: boolean) => {
-    if (!completedOption) {
-      toast({
-        title: "No completed status configured",
-        description: "Please configure a completed status in field settings",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    const newStatus = checked ? completedOption.key : defaultOption?.key || "todo";
-    updateTaskMutation.mutate({ taskId: task.id, updates: { status: newStatus } });
-  };
+  const handleToggleComplete = (task: Task, checked: boolean) => void setDone(task.id, checked);
 
   const handleUpdate = (taskId: string, field: string, value: any) => {
-    updateTaskMutation.mutate({ taskId, updates: { [field]: value } });
+    void updateTask(taskId, { [field]: value } as Partial<Task>);
   };
 
   // Inline task creation handlers
@@ -1003,8 +949,7 @@ export default function TaskListCompact({
   };
 
   const isTaskCompleted = (task: Task): boolean => {
-    if (!completedOption) return false;
-    return task.status === completedOption.key;
+    return isDone(task.status);
   };
 
   // Keyboard navigation

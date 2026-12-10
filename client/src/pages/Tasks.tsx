@@ -73,13 +73,16 @@ import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import { format } from "date-fns";
 import FilterPanel, { type FilterState } from "@/components/FilterPanel";
-import { EnhancedCalendar, CalendarEvent } from "@/components/EnhancedCalendar";
+import { EnhancedCalendar, CalendarEvent, type EnhancedCalendarView } from "@/components/EnhancedCalendar";
 import { type TaskView, type Task, type FieldCategoryWithOptions, type Project } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
 import { useProject } from "@/contexts/ProjectContext";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { saveTask } from "@/lib/taskSaver";
+import { TaskTitleCell } from "@/components/tasks/TaskTitleCell";
 import { useKeyboardShortcuts, CASVA_SHORTCUTS } from "@/hooks/useKeyboardShortcuts";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 
@@ -507,25 +510,17 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
 
   // Calendar state
   const [calendarDate, setCalendarDate] = useState(new Date());
-  const [calendarMode, setCalendarMode] = useState<"day" | "week" | "month">("month");
+  const [calendarMode, setCalendarMode] = useState<EnhancedCalendarView>("month");
 
-  // Calendar mutations
-  const updateTaskMutation = useMutation({
-    mutationFn: async ({ taskId, updates }: { taskId: string; updates: Partial<Task> }) => {
-      return apiRequest(`/api/tasks/${taskId}`, {
-        method: "PATCH",
-        body: JSON.stringify(updates),
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks", effectiveProjectId] });
-    },
-  });
+  const { isDone, setDone } = useTaskDone();
+  const updateTask = (taskId: string, updates: Partial<Task>) => {
+    saveTask(taskId, updates as any).catch((error: any) => {
+      toast({ title: "Couldn't update the task", description: error?.message, variant: "destructive" });
+    });
+  };
 
   // Calendar event handlers
-  const handleTaskComplete = (taskId: string, completed: boolean) => {
-    updateTaskMutation.mutate({ taskId, updates: { completed } });
-  };
+  const handleTaskComplete = (taskId: string, completed: boolean) => void setDone(taskId, completed);
 
   // Both of these are wired straight to EnhancedCalendar's callbacks, so they must
   // match its signatures. They previously declared `(taskId, dueDate: string)`:
@@ -535,15 +530,15 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
   const handleTaskReschedule = (taskId: string, newDate: Date, eventType: CalendarEvent["type"], newTime?: string) => {
     if (eventType !== "task") return;
     const updates: Partial<Task> = {
-      dueDate: new Date(newDate).toISOString().split('T')[0],
+      dueDate: format(newDate, "yyyy-MM-dd"),
     } as Partial<Task>;
     if (newTime) (updates as any).startTime = newTime;
-    updateTaskMutation.mutate({ taskId, updates });
+    updateTask(taskId, updates);
   };
 
   const handleTaskResize = (taskId: string, startTime: string, endTime: string, eventType: CalendarEvent["type"]) => {
     if (eventType !== "task") return;
-    updateTaskMutation.mutate({ taskId, updates: { startTime, endTime } as Partial<Task> });
+    updateTask(taskId, { startTime, endTime } as Partial<Task>);
   };
 
   // Create task mutation (for inline task creation)
@@ -971,9 +966,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
         header: "Title",
         accessorFn: (t) => t.title || "",
         cell: ({ row }) => (
-          <span className="text-xs font-medium truncate" data-testid={`cell-title-${row.original.id}`}>
-            {row.original.title}
-          </span>
+          <TaskTitleCell task={row.original} isDone={isDone} setDone={setDone} />
         ),
         size: 320,
         meta: { defaultWidth: 320, headerLabel: "Title" },
@@ -1054,7 +1047,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
       },
     ];
     return cols;
-  }, [statusOptions, priorityOptions]);
+  }, [statusOptions, priorityOptions, isDone, setDone]);
 
   const taskPickerColumns = useMemo(
     () => [
@@ -1095,7 +1088,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
         projectId: task.projectId,
         status: task.status,
         priority: task.priority,
-        isCompleted: task.completed,
+        isCompleted: isDone(task.status),
         color: (task as any).color,
         resource: task,
       };
@@ -1836,9 +1829,10 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
           <div className="h-full p-2">
             <EnhancedCalendar
               events={tasksToCalendarEvents(effectivelyFilteredTasks)}
-              date={calendarDate}
-              onDateChange={setCalendarDate}
-              mode={calendarMode}
+              currentDate={calendarDate}
+              onCurrentDateChange={setCalendarDate}
+              view={calendarMode}
+              onViewChange={setCalendarMode}
               onEventClick={(event) => {
                 const task = allTasks.find((t) => t.id === event.id);
                 if (task) setEditingTask(task);

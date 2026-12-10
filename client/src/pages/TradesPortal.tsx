@@ -1,19 +1,19 @@
-import { useMemo, useState } from "react";
-import { useParams } from "wouter";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useLocation, useParams, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, FileText, Image as ImageIcon, Package, Search } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, FileText, FolderOpen, Image as ImageIcon, Package, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { PortalLayout } from "@/components/portal/PortalLayout";
 import { PortalLoading, PortalError } from "@/components/portal/PortalStateBoundary";
 import { CroppedImage } from "@/components/CroppedImage";
 import { ImageLightbox } from "@/components/ImageLightbox";
 
 /**
- * The site view of a project's selections: the page behind the QR code that
- * goes up on site. Public and read-only — anyone with the link can browse, so
- * the server sends no prices, no internal notes and no client-hidden options.
+ * The site page: what the QR code on the sign opens. One standalone page with
+ * two tabs, Plans & files and Selections, under the builder's own branding.
+ * Public and read-only — anyone with the link can browse, so the server sends
+ * no prices, no internal notes and no client-hidden options.
  */
 
 interface SiteAttachment {
@@ -57,6 +57,7 @@ interface SiteSelection {
 interface SiteViewData {
   project: { id: string; name: string; address?: string | null };
   companyName?: string | null;
+  hasLogo?: boolean;
   selections: SiteSelection[];
 }
 
@@ -248,7 +249,7 @@ function SelectionDialog({ sel, onClose }: { sel: SiteSelection | null; onClose:
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-w-2xl" data-testid="site-selection-dialog">
-        <DialogHeader>
+        <DialogHeader className="text-left">
           <DialogTitle className="flex items-center gap-2 flex-wrap pr-6">
             {sel.name}
             <DecisionPill sel={sel} />
@@ -348,8 +349,51 @@ function SiteFiles({ files }: { files: SiteFile[] }) {
   );
 }
 
+function SiteEmpty({ icon: Icon, text, children }: { icon: typeof Package; text: string; children?: ReactNode }) {
+  return (
+    <div className="text-center py-16">
+      <Icon className="w-10 h-10 text-muted-foreground mx-auto mb-3 opacity-50" />
+      <p className="text-sm text-muted-foreground">{text}</p>
+      {children}
+    </div>
+  );
+}
+
+/** The builder's logo (or name, when there isn't one), then the job. */
+function SiteHeader({ token, name, address, companyName, hasLogo }: {
+  token: string;
+  name: string;
+  address?: string | null;
+  companyName?: string | null;
+  hasLogo: boolean;
+}) {
+  const [logoFailed, setLogoFailed] = useState(false);
+  return (
+    <header className="bg-card">
+      <div className="mx-auto w-full max-w-4xl px-4 pt-5 pb-3">
+        {hasLogo && !logoFailed ? (
+          // White plate: logos are drawn for paper and can vanish in dark mode.
+          <img
+            src={`/api/portal/project/${token}/logo`}
+            alt={companyName || "Builder"}
+            onError={() => setLogoFailed(true)}
+            className="h-12 max-w-[220px] object-contain object-left rounded dark:bg-white dark:p-1"
+            data-testid="img-site-logo"
+          />
+        ) : companyName ? (
+          <p className="text-sm font-semibold text-muted-foreground" data-testid="text-site-company">{companyName}</p>
+        ) : null}
+        <h1 className="mt-3 text-xl font-semibold leading-tight break-words" data-testid="portal-title">{name}</h1>
+        {address && <p className="mt-0.5 text-sm text-muted-foreground break-words" data-testid="portal-subtitle">{address}</p>}
+      </div>
+    </header>
+  );
+}
+
 export default function TradesPortal() {
   const { token } = useParams<{ token: string }>();
+  const [path, navigate] = useLocation();
+  const query = useSearch();
   const [search, setSearch] = useState("");
   const [groupBy, setGroupBy] = useState<GroupBy>("room");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -369,17 +413,16 @@ export default function TradesPortal() {
   });
 
   // Files switched "on site" by the builder (server/siteBoard.ts). A failure
-  // here only hides the Plans tab — the selections still load.
-  const { data: files = [] } = useQuery<SiteFile[]>({
+  // here stays inside its own tab — the selections still load.
+  const { data: files = [], isLoading: filesLoading, isError: filesFailed, refetch: retryFiles } = useQuery<SiteFile[]>({
     queryKey: ["/api/portal/project", token, "files"],
     queryFn: async () => {
       const res = await fetch(`/api/portal/project/${token}/files`);
-      if (!res.ok) return [];
+      if (!res.ok) throw new Error("Failed to load files");
       return res.json();
     },
     enabled: !!token,
   });
-  const [tabChoice, setTabChoice] = useState<SiteTab | null>(null);
 
   const selections = data?.selections ?? [];
 
@@ -399,7 +442,16 @@ export default function TradesPortal() {
     return Array.from(out.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [selections, search, groupBy]);
 
-  if (isLoading) return <PortalLoading message="Loading selections…" />;
+  const projectName = data?.project.name;
+  useEffect(() => {
+    if (!projectName) return;
+    const before = document.title;
+    document.title = `${projectName} · Site info`;
+    return () => { document.title = before; };
+  }, [projectName]);
+
+  // Both, so the opening tab is picked once and doesn't jump.
+  if (isLoading || filesLoading) return <PortalLoading />;
 
   if (error || !data) {
     return (
@@ -414,96 +466,122 @@ export default function TradesPortal() {
   const confirmed = selections.filter((s) => s.options.some((o) => o.approvedAt)).length;
   const openSel = selections.find((s) => s.id === openId) ?? null;
 
-  // A tab shows only when it has something in it; with neither, Selections
-  // keeps its own empty state. Plans lead: they're what's checked on site.
-  const tabs: SiteTab[] = [
-    ...(files.length > 0 ? (["plans"] as const) : []),
-    ...(selections.length > 0 || files.length === 0 ? (["selections"] as const) : []),
+  // The tab lives in the link, so a refresh or a shared link keeps it. With
+  // none, open on plans (what's checked most on site) unless there are none.
+  const asked = new URLSearchParams(query).get("tab");
+  const tab: SiteTab = asked === "plans" || asked === "selections"
+    ? asked
+    : files.length === 0 && !filesFailed && selections.length > 0 ? "selections" : "plans";
+  const setTab = (t: SiteTab) => {
+    const params = new URLSearchParams(query);
+    params.set("tab", t);
+    navigate(`${path}?${params.toString()}`, { replace: true });
+    window.scrollTo({ top: 0 });
+  };
+  const tabs: { key: SiteTab; label: string; count: number | null }[] = [
+    { key: "plans", label: "Plans & files", count: filesFailed ? null : files.length },
+    { key: "selections", label: "Selections", count: selections.length },
   ];
-  const tab: SiteTab = tabChoice && tabs.includes(tabChoice) ? tabChoice : tabs[0];
 
   return (
-    <PortalLayout
-      title={project.name}
-      subtitle={[companyName, project.address].filter(Boolean).join(" · ")}
-      headerRight={tab === "selections" ? (
-        <span className="text-xs text-muted-foreground tabular-nums shrink-0 hidden sm:inline">
-          {confirmed} of {selections.length} confirmed
-        </span>
-      ) : undefined}
-      maxWidth="max-w-4xl"
-      footerNote="Always the current version. Check here before ordering, building or installing."
-    >
-      <div className="sticky top-0 z-10 -mx-4 -mt-6 mb-4 border-b border-border bg-background/90 backdrop-blur">
-        {tabs.length > 1 && (
-          <div className="px-4 pt-2 flex items-center gap-1" role="tablist">
-            {tabs.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                onClick={() => setTabChoice(t)}
-                className={cn(
-                  "h-8 px-3 text-sm border-b-2 -mb-px",
-                  tab === t ? "border-primary text-foreground font-medium" : "border-transparent text-muted-foreground",
-                )}
-                data-testid={`tab-site-${t}`}
-              >
-                {t === "plans" ? `Plans & files (${files.length})` : `Selections (${selections.length})`}
-              </button>
-            ))}
-          </div>
-        )}
-        {tab === "selections" && <div className="px-4 py-2 flex items-center gap-2">
-          <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search item, room, brand, SKU…"
-              className="pl-8 h-8 text-sm"
-              data-testid="input-site-search"
-            />
-          </div>
-          <div className="flex items-center border rounded-md overflow-hidden h-8 text-xs shrink-0">
-            {(["room", "category"] as const).map((g, i) => (
-              <button
-                key={g}
-                type="button"
-                onClick={() => setGroupBy(g)}
-                className={cn(
-                  "px-2.5 h-full capitalize",
-                  i > 0 && "border-l",
-                  groupBy === g ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground",
-                )}
-                data-testid={`button-group-${g}`}
-              >
-                {g}
-              </button>
-            ))}
-          </div>
-        </div>}
-      </div>
+    <div className="min-h-screen bg-background flex flex-col" data-testid="site-page">
+      <SiteHeader token={token!} name={project.name} address={project.address} companyName={companyName} hasLogo={!!data.hasLogo} />
 
-      {tab === "plans" ? (
-        <SiteFiles files={files} />
-      ) : groups.length === 0 ? (
-        <div className="text-center py-12">
-          <Package className="w-10 h-10 text-muted-foreground mx-auto mb-3 opacity-50" />
-          <p className="text-sm text-muted-foreground">
-            {selections.length === 0 ? "No selections have been added to this project yet." : "Nothing matches that search."}
+      <nav className="sticky top-0 z-20 bg-card border-b border-border" aria-label="Site information">
+        <div className="mx-auto w-full max-w-4xl px-4 grid grid-cols-2 sm:flex sm:gap-6">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              aria-current={tab === t.key ? "page" : undefined}
+              onClick={() => setTab(t.key)}
+              className={cn(
+                "h-12 flex items-center justify-center gap-2 text-sm border-b-2 -mb-px",
+                tab === t.key ? "border-primary text-foreground font-semibold" : "border-transparent text-muted-foreground",
+              )}
+              data-testid={`tab-site-${t.key}`}
+            >
+              {t.label}
+              {t.count !== null && (
+                <span className={cn(
+                  "text-[11px] tabular-nums rounded-full px-1.5 min-w-5 text-center",
+                  tab === t.key ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
+                )}>
+                  {t.count}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-4">
+      {tab === "selections" && selections.length > 0 && (
+        <div className="mb-5 space-y-2">
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              {/* 16px text: anything smaller makes iPhones zoom in on tap. */}
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search"
+                aria-label="Search selections"
+                className="pl-9 h-11 text-base md:text-sm bg-card"
+                data-testid="input-site-search"
+              />
+            </div>
+            <div className="flex items-center border rounded-md overflow-hidden h-11 text-sm shrink-0 bg-card">
+              {(["room", "category"] as const).map((g, i) => (
+                <button
+                  key={g}
+                  type="button"
+                  aria-pressed={groupBy === g}
+                  onClick={() => setGroupBy(g)}
+                  className={cn(
+                    "px-3 h-full capitalize",
+                    i > 0 && "border-l",
+                    groupBy === g ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground",
+                  )}
+                  data-testid={`button-group-${g}`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground tabular-nums" data-testid="text-site-confirmed">
+            {confirmed} of {selections.length} confirmed
           </p>
         </div>
+      )}
+
+      {tab === "plans" ? (
+        filesFailed ? (
+          <SiteEmpty icon={FolderOpen} text="The plans didn't load.">
+            <button type="button" onClick={() => retryFiles()} className="mt-3 h-11 px-4 text-sm border rounded-md bg-card" data-testid="button-retry-files">
+              Try again
+            </button>
+          </SiteEmpty>
+        ) : files.length === 0 ? (
+          <SiteEmpty icon={FolderOpen} text="No plans have been added yet." />
+        ) : (
+          <SiteFiles files={files} />
+        )
+      ) : groups.length === 0 ? (
+        <SiteEmpty
+          icon={Package}
+          text={selections.length === 0 ? "No selections have been added yet." : "Nothing matches that search."}
+        />
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {groups.map(([name, sels]) => {
             const isCollapsed = !!collapsed[`${groupBy}:${name}`];
             return (
               <section key={name}>
                 <button
                   type="button"
-                  className="w-full flex items-center gap-1.5 mb-2 text-left"
+                  className="w-full min-h-[44px] flex items-center gap-1.5 text-left"
                   onClick={() => setCollapsed((c) => ({ ...c, [`${groupBy}:${name}`]: !isCollapsed }))}
                   aria-expanded={!isCollapsed}
                 >
@@ -524,7 +602,14 @@ export default function TradesPortal() {
         </div>
       )}
 
+      </main>
+
+      <footer className="px-4 py-6 text-center text-xs text-muted-foreground space-y-1">
+        <p>Always the current version. Check here before ordering, building or installing.</p>
+        <p className="text-[11px] opacity-80" data-testid="portal-footer">Powered by Morada</p>
+      </footer>
+
       <SelectionDialog sel={openSel} onClose={() => setOpenId(null)} />
-    </PortalLayout>
+    </div>
   );
 }

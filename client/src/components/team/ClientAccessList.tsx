@@ -147,7 +147,7 @@ export function ClientAccessList({ search }: { search: string }) {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         {row.contactId && (
-                          <DropdownMenuItem onClick={() => navigate(`/business/contacts?id=${row.contactId}`)}>
+                          <DropdownMenuItem onClick={() => navigate(`/contacts?id=${row.contactId}`)}>
                             Open contact
                           </DropdownMenuItem>
                         )}

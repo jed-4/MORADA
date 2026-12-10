@@ -18,6 +18,7 @@ import { pdf } from "@react-pdf/renderer";
 import { computeVariationTotals } from "@shared/variationTotals";
 import { formatCents, dollarsToCents, centsToDollars, exGstFromInc, toNumber } from "@shared/money";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { MoneySummary, type MoneyRow } from "@/components/detail/MoneySummary";
 import { AddLineRow } from "@/components/detail/AddLineRow";
@@ -48,6 +49,8 @@ import {
   ExternalLink,
   Copy,
   GitBranch,
+  Lock,
+  Pencil,
 } from "lucide-react";
 import { CostCodeSelect } from "@/components/CostCodeSelect";
 import { VariationDocument } from "@/components/variations/pdf/VariationDocument";
@@ -151,6 +154,10 @@ type AllowanceLine = {
   amount: number; // ex-GST dollars (legacy rows loaded with taxable=false hold inc-GST amounts)
   taxable: boolean;
   sortOrder: number;
+  /** The allowance this line was imported from (null = typed by hand / pre-0143). */
+  sourceEstimateItemId?: string | null;
+  /** Apply the variation's global markup to this adjustment. New lines: on. */
+  applyGlobalMarkup: boolean;
 };
 
 type VariationColumnConfig = {
@@ -286,19 +293,34 @@ export default function VariationDetail() {
 
   // Approved variations are immutable (server-enforced): the editor renders
   // read-only and the only available action is Reject.
-  const isLocked = isEditMode && variation?.status === "approved";
+  const isApproved = isEditMode && variation?.status === "approved";
 
-  const { data: existingCostLines = [] } = useQuery<VariationItem[]>({
+  // A SENT variation (pending) opens read-only too, like a sent PO or an
+  // issued invoice: the client is looking at the version they were sent, so a
+  // change should be a deliberate step, not something that happens because
+  // the page was open. Edit unlocks it; saving re-locks it and offers to send
+  // the updated version. (Server side, a client can't approve it while its
+  // total or days differ from what they were sent — variationSendDrift.)
+  const [editUnlocked, setEditUnlocked] = useState(false);
+  const [confirmEditOpen, setConfirmEditOpen] = useState(false);
+  const [resendPromptOpen, setResendPromptOpen] = useState(false);
+  const isPendingWithClient = isEditMode && variation?.status === "pending";
+  const sentLock = isPendingWithClient && !editUnlocked;
+
+  /** Read-only rendering: approved, or sent and not unlocked. */
+  const isLocked = isApproved || sentLock;
+
+  const { data: existingCostLines = [], isFetching: costLinesFetching } = useQuery<VariationItem[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/items`],
     enabled: isEditMode,
   });
 
-  const { data: existingVariationBills = [] } = useQuery<any[]>({
+  const { data: existingVariationBills = [], isFetching: variationBillsFetching } = useQuery<any[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/bills`],
     enabled: isEditMode,
   });
 
-  const { data: existingVariationTimesheets = [] } = useQuery<any[]>({
+  const { data: existingVariationTimesheets = [], isFetching: variationTimesheetsFetching } = useQuery<any[]>({
     queryKey: [`/api/variations/${effectiveVariationId}/timesheets`],
     enabled: isEditMode,
   });
@@ -318,6 +340,7 @@ export default function VariationDetail() {
     documentStyle?: string;
     variationColumnTemplates?: unknown;
     logoUrl?: string;
+    defaultVariationMarkupPercent?: number | null;
   }>({
     queryKey: ["/api/company-settings"],
   });
@@ -374,6 +397,28 @@ export default function VariationDetail() {
     saveTemplatesMutation.mutate([...docColumnTemplates, { id, name, columns: docColumns }]);
   };
 
+  /** The company's default layout. A variation whose own pdfColumns is unset
+   *  resolves to this (resolveVariationDocumentColumns), in the editor, the
+   *  PDF and the client portal alike. */
+  const companyDefaultColumns = useMemo(
+    () => resolveVariationDocumentColumns(null, (companySettings as any)?.variationPdfColumns),
+    [companySettings],
+  );
+  const setDefaultColumnsMutation = useMutation({
+    mutationFn: async (cols: VariationDocumentColumns) =>
+      apiRequest("/api/company-settings", "PATCH", { variationPdfColumns: cols }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/company-settings"] });
+      toast({
+        title: "Default layout saved",
+        description: "New variations, and any whose columns haven't been changed, now use this layout.",
+      });
+    },
+    onError: () => {
+      toast({ title: "Couldn't save the default layout", description: "Only admins can change it.", variant: "destructive" });
+    },
+  });
+
   const removeDocColumnTemplate = (id: string) => {
     saveTemplatesMutation.mutate(docColumnTemplates.filter((t) => t.id !== id));
   };
@@ -381,6 +426,14 @@ export default function VariationDetail() {
   const saveDocColumnsMutation = useMutation({
     mutationFn: async (cols: VariationDocumentColumns) =>
       apiRequest(`/api/variations/${effectiveVariationId}`, "PATCH", { pdfColumns: cols }),
+    // Keep the cached variation in step, so coming back to it shows what was
+    // saved. Written in place on purpose: setQueryData would hand the page a
+    // new `variation`, and the effect that loads it calls form.reset — wiping
+    // any unsaved edits every time a column is toggled.
+    onSuccess: (_res, cols) => {
+      const cached = queryClient.getQueryData<any>([`/api/variations/${effectiveVariationId}`]);
+      if (cached) cached.pdfColumns = cols;
+    },
     onError: () => {
       toast({
         title: "Couldn't save which columns the client sees",
@@ -424,11 +477,8 @@ export default function VariationDetail() {
 
   const currentProjectId = form.watch("projectId");
   const currentProject = projects.find((p) => p.id === currentProjectId);
-  // Fetch every variation on the project and filter locally: "approved" for
-  // contract purposes means approved OR released, and the server's
-  // ?status=approved filter matches the literal status only — so a released
-  // variation used to vanish from the Revised Contract shown here and on the
-  // variation PDF sent to the client.
+  // Fetch every variation on the project and filter locally with
+  // isApprovedVariationStatus — the one definition of "approved".
   const { data: projectVariationsForContract = [] } = useQuery<any[]>({
     queryKey: [`/api/variations?projectId=${currentProjectId}`],
     enabled: !!currentProjectId,
@@ -489,7 +539,8 @@ export default function VariationDetail() {
   });
 
   const { data: projectTimesheets = [] } = useQuery<any[]>({
-    queryKey: [`/api/projects/${watchedProjectId}/timesheets`],
+    // context: labour is priced into this variation, so it needs the totals.
+    queryKey: [`/api/projects/${watchedProjectId}/timesheets?context=variation`],
     enabled: !!watchedProjectId,
   });
 
@@ -513,12 +564,6 @@ export default function VariationDetail() {
         termsAndConditions: (variation as any).termsAndConditions || "",
         status: variation.status as "draft" | "action" | "pending" | "approved" | "rejected",
       });
-      setDocColumns(
-        resolveVariationDocumentColumns(
-          (variation as any).pdfColumns,
-          (companySettings as any)?.variationPdfColumns,
-        ),
-      );
       const storedGlobalMarkup = (variation as any).globalMarkupPercent;
       setGlobalMarkup(
         storedGlobalMarkup === null || storedGlobalMarkup === undefined
@@ -532,6 +577,39 @@ export default function VariationDetail() {
       }
     }
   }, [variation, isEditMode, form, companySettings]);
+
+  // A NEW variation starts with the company's default Global Markup (Settings),
+  // once, when settings arrive. The server seeds the same default if the field
+  // is left blank, so a blank here still saves at the default.
+  const seededMarkupRef = useRef(false);
+  useEffect(() => {
+    if (isEditMode || seededMarkupRef.current || !companySettings) return;
+    const def = companySettings.defaultVariationMarkupPercent;
+    // Settings can arrive first from a stale cache (no default yet) and again
+    // fresh, so only count as seeded once a real default has been applied.
+    if (typeof def !== "number" || !(def >= 0)) return;
+    seededMarkupRef.current = true;
+    setGlobalMarkup((cur) => (cur === "" ? String(def) : cur));
+  }, [isEditMode, companySettings]);
+
+  // Which columns the client sees: set once per variation, and once more when
+  // company settings arrive (they hold the default). NOT on every settings
+  // refetch — saving a column template or the default refetches settings, and
+  // re-resolving then from the cached variation (whose pdfColumns the
+  // background PATCH never wrote back) snapped the toggles back to stale ones.
+  const docColumnsInitKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!variation || !isEditMode) return;
+    const key = `${(variation as any).id}:${companySettings ? "settings" : "none"}`;
+    if (docColumnsInitKey.current === key) return;
+    docColumnsInitKey.current = key;
+    setDocColumns(
+      resolveVariationDocumentColumns(
+        (variation as any).pdfColumns,
+        (companySettings as any)?.variationPdfColumns,
+      ),
+    );
+  }, [variation, isEditMode, companySettings]);
 
   // Initialise selectedTemplateId when editing a variation that already has T&C content
   useEffect(() => {
@@ -582,6 +660,10 @@ export default function VariationDetail() {
           // flipping them on load would change their client total.
           taxable: item.taxable !== false,
           sortOrder: item.sortOrder,
+          sourceEstimateItemId: (item as any).sourceEstimateItemId ?? null,
+          // Pre-0143 lines were saved false; a missing value (column not there
+          // yet) also means "not marked up", matching how they were totalled.
+          applyGlobalMarkup: (item as any).applyGlobalMarkup === true,
         }))
       );
 
@@ -616,23 +698,37 @@ export default function VariationDetail() {
     selectedTimesheetIds: [...selectedTimesheetIds].sort(),
     globalMarkup,
   });
-  const baselineRef = useRef<string | null>(null);
-  // Rebaseline once the server data has landed, and again after every save.
+  // The baseline is what the page looked like once loading settled. It used to
+  // be taken in the same commit as the effects that copy the server data into
+  // local state — before their setState calls had rendered — so it held the
+  // EMPTY page, and every variation with a line, a bill or a markup read as
+  // "dirty" the moment it opened ("Leave without saving?" on a plain Back).
+  // Same fix as BillDetail: wait for the queries, then capture on a macrotask
+  // so the hydration renders have landed. Each snapshot change before then
+  // re-arms the timer. Saving leaves the page, so it is captured once.
+  // State, not a ref, so capturing it re-renders isDirty.
+  const [baseline, setBaseline] = useState<string | null>(null);
+  const localSnapshotRef = useRef(localSnapshot);
+  localSnapshotRef.current = localSnapshot;
+  const hydrationSettled =
+    isEditMode &&
+    !!variation &&
+    !variationLoading &&
+    !costLinesFetching &&
+    !variationBillsFetching &&
+    !variationTimesheetsFetching;
   useEffect(() => {
-    if (!isEditMode) { baselineRef.current = localSnapshot; return; }
-    if (!variationLoading && variation) baselineRef.current = localSnapshot;
-    // Deliberately keyed on the server record, not the snapshot: re-running on
-    // every keystroke would make the baseline chase the edits and nothing
-    // would ever read as dirty.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variation, variationLoading, isEditMode, existingCostLines, existingVariationBills, existingVariationTimesheets]);
+    if (!hydrationSettled || baseline !== null) return;
+    const timer = setTimeout(() => setBaseline(localSnapshotRef.current), 0);
+    return () => clearTimeout(timer);
+  }, [hydrationSettled, baseline, localSnapshot]);
 
   /** Open while asking whether to discard unsaved work on the way out. */
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
   const isDirty =
     !isLocked &&
-    (form.formState.isDirty || (baselineRef.current !== null && baselineRef.current !== localSnapshot));
+    (form.formState.isDirty || (isEditMode && baseline !== null && baseline !== localSnapshot));
 
   // Browser-level guard for a reload or a closed tab. The in-app guard lives
   // in handleCancel.
@@ -711,8 +807,30 @@ export default function VariationDetail() {
   const addAllowanceLine = (prefill?: { description?: string; amount?: number }) => {
     setAllowanceLines([
       ...allowanceLines,
-      { description: prefill?.description ?? "", amount: prefill?.amount ?? 0, taxable: true, sortOrder: allowanceLines.length },
+      { description: prefill?.description ?? "", amount: prefill?.amount ?? 0, taxable: true, sortOrder: allowanceLines.length, applyGlobalMarkup: true },
     ]);
+  };
+
+  // Lines from the Import Allowances picker: each remembers its allowance so
+  // the same one can't be imported twice (here or onto another variation).
+  const importAllowanceLines = (
+    lines: Array<{ description: string; amount: number; sourceEstimateItemId: string }>,
+  ) => {
+    const have = new Set(allowanceLines.map((l) => l.sourceEstimateItemId).filter(Boolean));
+    const fresh = lines.filter((l) => !have.has(l.sourceEstimateItemId));
+    if (fresh.length === 0) return;
+    setAllowanceLines([
+      ...allowanceLines,
+      ...fresh.map((l, i) => ({
+        description: l.description,
+        amount: l.amount,
+        taxable: true,
+        sortOrder: allowanceLines.length + i,
+        sourceEstimateItemId: l.sourceEstimateItemId,
+        applyGlobalMarkup: true,
+      })),
+    ]);
+    setAllowancesCollapsed(false);
   };
 
   const updateAllowanceLine = (index: number, field: keyof AllowanceLine, value: any) => {
@@ -1098,6 +1216,7 @@ export default function VariationDetail() {
           totalPrice: dollarsToCents(line.amount),
           taxable: line.taxable,
           itemType: "allowance",
+          applyGlobalMarkup: line.applyGlobalMarkup,
         })),
       ],
       bills: getSelectedBills(),
@@ -1269,6 +1388,8 @@ export default function VariationDetail() {
           taxable: item.taxable,
           sortOrder: i,
           itemType: "allowance",
+          sourceEstimateItemId: item.sourceEstimateItemId ?? null,
+          applyGlobalMarkup: item.applyGlobalMarkup,
         });
       }
 
@@ -1277,6 +1398,9 @@ export default function VariationDetail() {
     },
     onSuccess: (newVariation) => {
       queryClient.invalidateQueries({ queryKey: ["/api/variations"] });
+      // The allowances list carries where each allowance is used (and locks).
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${newVariation.projectId}/allowances`] });
+      queryClient.invalidateQueries({ queryKey: ["/api/projects", newVariation.projectId, "allowances"] });
       toast({ title: "Success", description: "Variation created successfully" });
       if (user?.id) {
         logActivity({
@@ -1363,6 +1487,8 @@ export default function VariationDetail() {
           taxable: item.taxable,
           sortOrder: i,
           itemType: "allowance",
+          sourceEstimateItemId: item.sourceEstimateItemId ?? null,
+          applyGlobalMarkup: item.applyGlobalMarkup,
         };
         if (item.id) {
           await apiRequest(`/api/variation-items/${item.id}`, "PATCH", itemData);
@@ -1376,6 +1502,8 @@ export default function VariationDetail() {
     },
     onSuccess: (updatedVariation) => {
       queryClient.invalidateQueries({ queryKey: ["/api/variations"] });
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${updatedVariation.projectId ?? watchedProjectId}/allowances`] });
+      queryClient.invalidateQueries({ queryKey: ["/api/projects", updatedVariation.projectId ?? watchedProjectId, "allowances"] });
       queryClient.invalidateQueries({ queryKey: [`/api/variations/${effectiveVariationId}`] });
       queryClient.invalidateQueries({ queryKey: [`/api/variations/${effectiveVariationId}/items`] });
       queryClient.invalidateQueries({ queryKey: [`/api/variations/${effectiveVariationId}/bills`] });
@@ -1392,6 +1520,15 @@ export default function VariationDetail() {
           entityName: updatedVariation.name,
           metadata: {},
         });
+      }
+      if (editUnlocked && updatedVariation.status === "pending") {
+        // Edited after sending: stay on it, lock it again, and ask about
+        // sending the new version rather than dropping you on the list with
+        // the client still holding the old one.
+        setEditUnlocked(false);
+        setBaseline(null);
+        setResendPromptOpen(true);
+        return;
       }
       goToVariationList();
     },
@@ -1786,7 +1923,11 @@ export default function VariationDetail() {
     <div className="flex h-full flex-col" data-testid="page-variation-detail">
 
       {/* ── Header ── */}
-      <div className="mx-3 mt-3 flex-shrink-0 space-y-2">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="variation-frame"
+        header={
+          <>
         <DocumentHeader
           onBack={handleCancel}
           title={isEditMode ? form.watch("variationNumber") : "New Variation"}
@@ -1839,7 +1980,7 @@ export default function VariationDetail() {
                 <span>Send for Approval</span>
               </button>
             )}
-            {isLocked && (
+            {isApproved && (
               <button
                 type="button"
                 onClick={() => setRejectDialogOpen(true)}
@@ -1879,6 +2020,17 @@ export default function VariationDetail() {
           }
           primaryAction={
             <div className="flex items-center gap-1.5 flex-shrink-0">
+              {sentLock && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmEditOpen(true)}
+                  className="h-7 w-auto px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2"
+                  data-testid="button-edit-variation"
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>Edit</span>
+                </button>
+              )}
               {/* Filled only when there is something to save. Previously it
                   looked identical either way, so there was no way to tell
                   whether you had unsaved work. */}
@@ -2017,7 +2169,23 @@ export default function VariationDetail() {
         {/* Approved-lock banner. Sits under the header card rather than inside
             it — the card is the document's identity and figures, and a banner
             wedged between them broke that read. */}
-        {isLocked && (
+        {sentLock && (
+          <div className="rounded-[10px] bg-muted/60 border border-border px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-sent-locked">
+            <Lock className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+            <span className="text-muted-foreground">
+              Sent to the client and waiting on their approval. Click Edit to change it.
+            </span>
+          </div>
+        )}
+        {isPendingWithClient && editUnlocked && (
+          <div className="rounded-[10px] bg-amber-light border border-amber/40 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-editing-sent">
+            <Pencil className="w-3.5 h-3.5 text-amber flex-shrink-0" />
+            <span className="text-muted-foreground">
+              Editing a variation the client already has. They keep seeing the version you sent until you send it again, and they can't approve it if the total or days change.
+            </span>
+          </div>
+        )}
+        {isApproved && (
           <div className="rounded-[10px] bg-sage/15 border border-sage/30 px-4 py-2 flex items-center gap-2 text-xs" data-testid="banner-locked">
             <Check className="w-3.5 h-3.5 text-sage flex-shrink-0" />
             <span className="text-muted-foreground">
@@ -2025,18 +2193,19 @@ export default function VariationDetail() {
             </span>
           </div>
         )}
-
-      </div>
-
-      <div className="flex-1 overflow-auto">
-        <div className="max-w-6xl mx-auto px-3 py-3">
+          </>
+        }
+      >
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)}>
             {/* fieldset[disabled] is what makes the approved lock airtight in
                 the UI: every native input/select/button inside is disabled. */}
-            <fieldset disabled={isLocked} className="space-y-3 min-w-0">
+            <div className="space-y-3 min-w-0">
 
-                {/* ── Client approval ── */}
+                {/* ── Client approval ── outside the locked fieldset: the
+                    activity links and reminder switches are most useful
+                    exactly while the variation is pending, which is when it is
+                    read-only. */}
                 {isEditMode && (variation as any)?.portalSentAt && (
                   <DocumentCard data-testid="section-signing-status">
                     <DocumentSection
@@ -2134,6 +2303,7 @@ export default function VariationDetail() {
                   </DocumentCard>
                 )}
 
+            <fieldset disabled={isLocked} className="space-y-3 min-w-0">
                 {/* ── General Info ── */}
                 <DocumentCard>
                   <DocumentSection
@@ -2669,6 +2839,12 @@ export default function VariationDetail() {
                               <TableRow className="h-6 bg-muted/30">
                                 <TableHead className="text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Description</TableHead>
                                 <TableHead className="w-36 text-right text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2">Adjustment ($ ex GST)</TableHead>
+                                <TableHead
+                                  className="w-20 text-center text-data uppercase tracking-wide text-muted-foreground/50 font-normal py-0 px-2"
+                                  title="Apply this variation's global markup to the adjustment: an overrun is charged with margin, a deduction is credited with margin. Untick to charge or credit it at cost."
+                                >
+                                  Markup
+                                </TableHead>
                                 <TableHead className="w-8 py-0" />
                               </TableRow>
                             </TableHeader>
@@ -2693,6 +2869,19 @@ export default function VariationDetail() {
                                       emptyValue={0}
                                       className={cn(CELL, "doc-cell text-right")}
                                       data-testid={`input-allowance-amount-${index}`}
+                                    />
+                                  </TableCell>
+                                  <TableCell className="px-2 py-1 text-center">
+                                    <Checkbox
+                                      checked={line.applyGlobalMarkup}
+                                      onCheckedChange={(v) => updateAllowanceLine(index, "applyGlobalMarkup", v === true)}
+                                      aria-label="Apply global markup to this adjustment"
+                                      title={
+                                        line.applyGlobalMarkup
+                                          ? "Global markup applies to this adjustment"
+                                          : "At cost: no global markup on this adjustment"
+                                      }
+                                      data-testid={`checkbox-allowance-markup-${index}`}
                                     />
                                   </TableCell>
                                   <TableCell className="px-2 py-1">
@@ -2971,10 +3160,10 @@ export default function VariationDetail() {
                 )}
 
             </fieldset>
+            </div>
               </form>
             </Form>
-        </div>
-      </div>
+      </DetailFrame>
 
       <ImportBillsDialog
         open={billsModalOpen}
@@ -2996,8 +3185,12 @@ export default function VariationDetail() {
       <ImportAllowancesDialog
         open={allowancesModalOpen}
         onOpenChange={setAllowancesModalOpen}
+        projectId={watchedProjectId}
         allowances={projectAllowances}
-        onSelect={addAllowanceLine}
+        variationId={effectiveVariationId ?? null}
+        onThisVariation={allowanceLines.map((l) => l.sourceEstimateItemId).filter((x): x is string => !!x)}
+        onThisVariationDescriptions={allowanceLines.map((l) => l.description)}
+        onConfirm={importAllowanceLines}
       />
 
       {/* ── Approve Dialog ── */}
@@ -3104,6 +3297,11 @@ export default function VariationDetail() {
                 onSaveTemplate={addDocColumnTemplate}
                 onDeleteTemplate={removeDocColumnTemplate}
                 savingTemplate={saveTemplatesMutation.isPending}
+                companyDefault={companyDefaultColumns}
+                onSetDefault={
+                  (user as any)?.isAdminLike ? () => setDefaultColumnsMutation.mutate(docColumns) : undefined
+                }
+                settingDefault={setDefaultColumnsMutation.isPending}
                 disabled={(variation as any).status === "approved"}
                 disabledReason="This variation is approved, so what the client sees is locked."
                 unavailable={
@@ -3149,6 +3347,32 @@ export default function VariationDetail() {
         />
       )}
 
+
+      <ConfirmDialog
+        open={confirmEditOpen}
+        onOpenChange={setConfirmEditOpen}
+        title="Edit a sent variation?"
+        description="The client has already been sent this variation. They keep seeing the version you sent until you send the updated one, and they can't approve it if you change the total or the days."
+        confirmLabel="Edit"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          setConfirmEditOpen(false);
+          setEditUnlocked(true);
+        }}
+      />
+
+      <ConfirmDialog
+        open={resendPromptOpen}
+        onOpenChange={setResendPromptOpen}
+        title="Send the updated variation?"
+        description="Your changes are saved. The client still has the version you sent before, and can't approve it if the total or days changed."
+        confirmLabel="Send to client"
+        cancelLabel="Later"
+        onConfirm={() => {
+          setResendPromptOpen(false);
+          handleOpenSendModal();
+        }}
+      />
 
       <ConfirmDialog
         open={showDiscardConfirm}

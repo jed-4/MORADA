@@ -10,7 +10,7 @@
  * Round trips are ~400ms to Neon, so lists are one query for rows (counts and
  * watcher flags as subqueries) plus one for stage counts, run in parallel.
  */
-import { and, asc, desc, eq, ilike, inArray, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db";
 import {
@@ -35,6 +35,11 @@ import {
   defaultDefectDueDate,
   defectNotifyRecipients,
   diffDefectFields,
+  DEFECT_RESPONSIBLE,
+  effectiveResponsible,
+  isClientVisibilityForced,
+  resolveClientVisible,
+  resolveResponsibleChange,
   formatDefectRef,
   isDefectOverdue,
   isDefectStage,
@@ -115,6 +120,11 @@ export function toDefectDto(
     locationId: d.locationId,
     assignedContactId: d.assignedContactId,
     assignedContactName: d.assignedContactName,
+    responsible: effectiveResponsible(d),
+    responsibleUserId: d.responsibleUserId,
+    responsibleUserName: d.responsibleUserName,
+    clientVisible: d.clientVisible || isClientVisibilityForced(d),
+    raisedByClient: d.raisedByClient,
     ownerUserId: d.ownerUserId,
     ownerName: d.ownerName,
     dueDate: d.dueDate,
@@ -159,6 +169,10 @@ export const defectListQuerySchema = z.object({
   stage: z.string().optional(),
   jobStage: z.string().optional(),
   ownerUserId: z.string().optional(),
+  /** team | trade | client | none */
+  responsible: z.string().optional(),
+  /** A trade company (assigned contact) id. */
+  contactId: z.string().optional(),
   trade: z.string().optional(),
   locationId: z.string().optional(),
   q: z.string().max(200).optional(),
@@ -229,6 +243,7 @@ export async function listDefects(params: {
     if (!userId) return { items: [], nextCursor: null, counts: emptyCounts() };
     base.push(or(
       eq(defects.ownerUserId, userId),
+      eq(defects.responsibleUserId, userId),
       eq(defects.createdBy, userId),
       sql`exists(select 1 from defect_watchers w where w.defect_id = ${defects.id} and w.user_id = ${userId})`,
     )!);
@@ -237,6 +252,14 @@ export async function listDefects(params: {
   if (query.ownerUserId) {
     base.push(query.ownerUserId === "none" ? isNull(defects.ownerUserId) : eq(defects.ownerUserId, query.ownerUserId));
   }
+  if (query.responsible) {
+    // Older rows carry only a trade contact (see effectiveResponsible).
+    const r = query.responsible;
+    if (r === "none") base.push(and(isNull(defects.responsible), isNull(defects.assignedContactId))!);
+    else if (r === "trade") base.push(or(eq(defects.responsible, "trade"), and(isNull(defects.responsible), isNotNull(defects.assignedContactId)))!);
+    else base.push(eq(defects.responsible, r));
+  }
+  if (query.contactId) base.push(eq(defects.assignedContactId, query.contactId));
   if (query.trade) base.push(eq(defects.trade, query.trade));
   if (query.locationId) {
     base.push(inArray(defects.locationId, await locationAndDescendants(companyId, query.locationId)));
@@ -347,6 +370,10 @@ export const defectFieldsSchema = z.object({
   priority: z.string().trim().min(1).max(64).optional(),
   trade: nullableText(120),
   assignedContactId: z.string().nullable().optional(),
+  responsible: z.enum(DEFECT_RESPONSIBLE).nullable().optional(),
+  responsibleUserId: z.string().nullable().optional(),
+  /** Show it in the client portal. Ignored (stays on) when forced. */
+  clientVisible: z.boolean().optional(),
   ownerUserId: z.string().nullable().optional(),
   jobStage: z.enum(DEFECT_JOB_STAGES).optional(),
   dueDate: z.coerce.date().nullable().optional(),
@@ -408,10 +435,19 @@ async function teamUser(companyId: string, userId: string) {
 async function resolveRefs(
   companyId: string,
   projectId: string,
-  data: { ownerUserId?: string | null; assignedContactId?: string | null; locationId?: string | null },
+  data: { ownerUserId?: string | null; assignedContactId?: string | null; responsibleUserId?: string | null; locationId?: string | null },
 ) {
   const out: Partial<Defect> = {};
   const jobs: Promise<void>[] = [];
+  if (data.responsibleUserId !== undefined) {
+    jobs.push((async () => {
+      if (!data.responsibleUserId) { out.responsibleUserId = null; out.responsibleUserName = null; return; }
+      const u = await teamUser(companyId, data.responsibleUserId);
+      if (!u) throw new DefectError(400, "The person fixing it must be a team member of this company");
+      out.responsibleUserId = u.id;
+      out.responsibleUserName = getUserDisplayName(u);
+    })());
+  }
   if (data.ownerUserId !== undefined) {
     jobs.push((async () => {
       if (!data.ownerUserId) { out.ownerUserId = null; out.ownerName = null; return; }
@@ -477,8 +513,14 @@ export async function createDefect(params: {
   projectId: string;
   actor: Actor;
   body: z.infer<typeof createDefectSchema>;
+  /**
+   * Reported by a client login from the portal: raisedByClient (so always
+   * visible to them), the client is never made a watcher (watchers get every
+   * comment and move), and the checker — or the project's owner — is told.
+   */
+  fromClient?: boolean;
 }): Promise<{ created: boolean; defect: Awaited<ReturnType<typeof getDefectDetail>> }> {
-  const { companyId, projectId, actor, body } = params;
+  const { companyId, projectId, actor, body, fromClient = false } = params;
 
   if (body.clientRequestId) {
     const [existing] = await db.select({ id: defects.id }).from(defects)
@@ -489,8 +531,12 @@ export async function createDefect(params: {
   const photos = [...(body.attachments ?? []), ...(body.photos ?? [])];
   assertOwnPhotos(photos, companyId);
 
+  const who = resolveResponsibleChange({}, body);
   const refs = await resolveRefs(companyId, projectId, {
-    ownerUserId: body.ownerUserId, assignedContactId: body.assignedContactId, locationId: body.locationId,
+    ownerUserId: body.ownerUserId,
+    assignedContactId: who.assignedContactId,
+    responsibleUserId: who.responsibleUserId,
+    locationId: body.locationId,
   });
   const now = new Date();
   const jobStage = body.jobStage ?? "construction";
@@ -509,6 +555,11 @@ export async function createDefect(params: {
     trade: body.trade ?? null,
     assignedContactId: refs.assignedContactId ?? null,
     assignedContactName: refs.assignedContactName ?? null,
+    responsible: who.responsible ?? null,
+    responsibleUserId: refs.responsibleUserId ?? null,
+    responsibleUserName: refs.responsibleUserName ?? null,
+    raisedByClient: fromClient,
+    clientVisible: resolveClientVisible(false, { raisedByClient: fromClient, responsible: who.responsible ?? null }, body.clientVisible),
     ownerUserId: refs.ownerUserId ?? null,
     ownerName: refs.ownerName ?? null,
     jobStage,
@@ -543,17 +594,19 @@ export async function createDefect(params: {
   if (!row) throw new DefectError(409, "Couldn't number the defect — please try again");
 
   await Promise.all([
-    addWatchers(row.id, [actor.id, row.ownerUserId]),
-    logEvent(companyId, row.id, "created", actor, { stage: "open", photos: photos.length }),
+    addWatchers(row.id, [fromClient ? null : actor.id, row.ownerUserId, row.responsibleUserId]),
+    logEvent(companyId, row.id, fromClient ? "client_reported" : "created", actor, { stage: "open", photos: photos.length }),
   ]);
 
-  if (row.ownerUserId && row.ownerUserId !== actor.id) {
-    void notifyDefectUsers({
-      userIds: [row.ownerUserId], companyId, projectId, defectId: row.id, actorUserId: actor.id,
-      title: `${formatDefectRef(row.number)} assigned to you`,
-      message: `${actor.name} made you responsible for "${row.title}"`,
-    });
+  if (fromClient) {
+    void notifyClientReport(companyId, projectId, row, actor);
+    return { created: true, defect: await getDefectDetail(row.id, companyId, null) };
   }
+
+  notifyNewPeople({
+    companyId, projectId, defectId: row.id, number: row.number, title: row.title, actor,
+    newOwner: row.ownerUserId, newFixer: row.responsibleUserId,
+  });
 
   return { created: true, defect: await getDefectDetail(row.id, companyId, actor.id) };
 }
@@ -568,9 +621,52 @@ export async function loadOwned(id: string, companyId: string): Promise<Defect> 
   return row.d;
 }
 
+/** A client reported an issue: tell the checker, or the project's owner if none. */
+async function notifyClientReport(companyId: string, projectId: string, row: Defect, actor: Actor) {
+  try {
+    let to = row.ownerUserId;
+    if (!to) {
+      const [p] = await db.select({ ownerId: projects.ownerId }).from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId))).limit(1);
+      to = p?.ownerId ?? null;
+    }
+    if (!to) return;
+    await notifyDefectUsers({
+      userIds: [to], companyId, projectId, defectId: row.id, actorUserId: actor.id,
+      title: `${formatDefectRef(row.number)} reported by the client`,
+      message: `${actor.name} reported "${row.title}"${row.location ? ` at ${row.location}` : ""}`,
+    });
+  } catch (err) {
+    console.error("[defects] client report notify failed:", err);
+  }
+}
+
+/** Tell a newly named checker / fixer, unless they did it themselves. */
+function notifyNewPeople(p: {
+  companyId: string; projectId: string; defectId: string; number: number | null; title: string; actor: Actor;
+  newOwner?: string | null; newFixer?: string | null;
+}) {
+  const ref = formatDefectRef(p.number);
+  if (p.newFixer && p.newFixer !== p.actor.id) {
+    void notifyDefectUsers({
+      userIds: [p.newFixer], companyId: p.companyId, projectId: p.projectId, defectId: p.defectId, actorUserId: p.actor.id,
+      title: `${ref} assigned to you`,
+      message: `${p.actor.name} asked you to fix "${p.title}"`,
+    });
+  }
+  if (p.newOwner && p.newOwner !== p.actor.id && p.newOwner !== p.newFixer) {
+    void notifyDefectUsers({
+      userIds: [p.newOwner], companyId: p.companyId, projectId: p.projectId, defectId: p.defectId, actorUserId: p.actor.id,
+      title: `${ref} to check`,
+      message: `${p.actor.name} asked you to check and close "${p.title}"`,
+    });
+  }
+}
+
 const TRACKED_FIELDS = [
   "title", "description", "location", "locationId", "type", "priority", "trade",
-  "assignedContactId", "assignedContactName", "ownerUserId", "ownerName", "jobStage",
+  "assignedContactId", "assignedContactName", "responsible", "responsibleUserId", "responsibleUserName",
+  "ownerUserId", "ownerName", "jobStage",
   "dueDate", "dateIdentified", "notes",
 ] as const;
 
@@ -593,10 +689,18 @@ export async function updateDefect(params: {
   const existingUrls = new Set(((before.attachments as Photo[] | null) ?? []).map((a) => a.url));
   if (body.attachments) assertOwnPhotos(body.attachments, companyId, existingUrls);
 
+  const who = resolveResponsibleChange(
+    { responsible: effectiveResponsible(before), assignedContactId: before.assignedContactId, responsibleUserId: before.responsibleUserId },
+    body,
+  );
   const refs = await resolveRefs(companyId, before.projectId, {
-    ownerUserId: body.ownerUserId, assignedContactId: body.assignedContactId, locationId: body.locationId,
+    ownerUserId: body.ownerUserId,
+    assignedContactId: who.assignedContactId,
+    responsibleUserId: who.responsibleUserId,
+    locationId: body.locationId,
   });
   const patch: Partial<Defect> = {
+    ...(who.responsible !== undefined ? { responsible: who.responsible } : {}),
     ...(body.title !== undefined ? { title: body.title || before.title } : {}),
     ...(body.description !== undefined ? { description: body.description } : {}),
     ...(body.location !== undefined ? { location: body.location } : {}),
@@ -610,6 +714,20 @@ export async function updateDefect(params: {
     ...(body.attachments !== undefined ? { attachments: body.attachments } : {}),
     ...refs,
   };
+  const nextVisible = resolveClientVisible(
+    before.clientVisible,
+    {
+      raisedByClient: before.raisedByClient,
+      responsible: who.responsible !== undefined ? who.responsible : effectiveResponsible(before),
+    },
+    body.clientVisible,
+  );
+  if (nextVisible !== before.clientVisible) patch.clientVisible = nextVisible;
+  if (body.clientVisible === false && nextVisible) {
+    throw new DefectError(400, before.raisedByClient
+      ? "The client reported this defect, so they can always see it"
+      : "The client is fixing this defect, so they can always see it");
+  }
   // A free-text location edit unlinks the picked location.
   if (body.location !== undefined && body.locationId === undefined && body.location !== before.location) {
     patch.locationId = null;
@@ -628,16 +746,24 @@ export async function updateDefect(params: {
   if (Object.keys(fields).length || photosChanged) {
     jobs.push(logEvent(companyId, id, "updated", actor, { fields, ...(photosChanged ? { photos: true } : {}) }));
   }
-  const newOwner = refs.ownerUserId;
-  if (newOwner && newOwner !== before.ownerUserId) {
-    jobs.push(addWatchers(id, [newOwner]));
-    if (newOwner !== actor.id) {
-      void notifyDefectUsers({
-        userIds: [newOwner], companyId, projectId: before.projectId, defectId: id, actorUserId: actor.id,
-        title: `${formatDefectRef(before.number)} assigned to you`,
-        message: `${actor.name} made you responsible for "${patch.title ?? before.title}"`,
-      });
-    }
+  if (patch.clientVisible !== undefined) {
+    jobs.push(logEvent(companyId, id, "client_visibility", actor, { visible: patch.clientVisible }));
+  }
+  const newOwner = refs.ownerUserId && refs.ownerUserId !== before.ownerUserId ? refs.ownerUserId : null;
+  const newFixer = refs.responsibleUserId && refs.responsibleUserId !== before.responsibleUserId ? refs.responsibleUserId : null;
+  if (newOwner || newFixer) {
+    jobs.push(addWatchers(id, [newOwner, newFixer]));
+    notifyNewPeople({
+      companyId, projectId: before.projectId, defectId: id, number: before.number, title: patch.title ?? before.title, actor,
+      newOwner, newFixer,
+    });
+  }
+  // Taken off a trade (another trade, our team or the client): turn their
+  // link off if they've nothing else live on this job.
+  if (before.assignedContactId && "assignedContactId" in refs && refs.assignedContactId !== before.assignedContactId) {
+    const { revokeTradeLinkIfDone } = await import("./defectTrades");
+    jobs.push(revokeTradeLinkIfDone(companyId, before.projectId, before.assignedContactId)
+      .catch((err) => console.error("[defects] old trade link tidy failed:", err)));
   }
   await Promise.all(jobs);
   return getDefectDetail(id, companyId, actor.id);
@@ -680,6 +806,10 @@ export async function transitionDefect(params: {
     photos.length ? logEvent(companyId, id, "photo", actor, { photos, count: photos.length }) : Promise.resolve(),
   ]);
 
+  void import("./defectClient")
+    .then(({ notifyClientOfStage }) => notifyClientOfStage({ companyId, defect: before, to, actorUserId: actor.id }))
+    .catch((err) => console.error("[defects] client stage notify failed:", err));
+
   const recipients = defectNotifyRecipients({
     actorUserId: actor.id, ownerUserId: before.ownerUserId, watcherIds: await watcherIds(id),
   });
@@ -691,6 +821,53 @@ export async function transitionDefect(params: {
     });
   }
   return getDefectDetail(id, companyId, actor.id);
+}
+
+// ── client visibility, many at once ─────────────────────────────────────────
+
+export const bulkClientVisibilitySchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(500),
+  visible: z.boolean(),
+});
+
+/**
+ * Show / hide several defects in the client portal. Defects the client
+ * reported or is fixing can't be hidden — they're counted as `locked` and left
+ * on. Ids from another project or company are ignored (`missing`).
+ */
+export async function setClientVisibilityBulk(params: {
+  companyId: string;
+  projectId: string;
+  actor: Actor;
+  body: z.infer<typeof bulkClientVisibilitySchema>;
+}): Promise<{ changed: number; unchanged: number; locked: number; missing: number }> {
+  const { companyId, projectId, actor, body } = params;
+  const ids = Array.from(new Set(body.ids));
+  const rows = await db.select({
+    id: defects.id,
+    clientVisible: defects.clientVisible,
+    raisedByClient: defects.raisedByClient,
+    responsible: defects.responsible,
+    assignedContactId: defects.assignedContactId,
+  }).from(defects)
+    .where(and(inArray(defects.id, ids), eq(defects.projectId, projectId), eq(defects.companyId, companyId)));
+
+  const toChange: string[] = [];
+  let locked = 0;
+  let unchanged = 0;
+  for (const r of rows) {
+    const next = resolveClientVisible(r.clientVisible, r, body.visible);
+    if (!body.visible && next) locked++;
+    else if (next === r.clientVisible) unchanged++;
+    else toChange.push(r.id);
+  }
+  if (toChange.length) {
+    await db.update(defects)
+      .set({ clientVisible: body.visible, updatedAt: new Date() })
+      .where(and(inArray(defects.id, toChange), eq(defects.companyId, companyId)));
+    await Promise.all(toChange.map((id) => logEvent(companyId, id, "client_visibility", actor, { visible: body.visible, bulk: true })));
+  }
+  return { changed: toChange.length, unchanged, locked, missing: ids.length - rows.length };
 }
 
 // ── comments / photos / watch ───────────────────────────────────────────────

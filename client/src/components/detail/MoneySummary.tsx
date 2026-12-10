@@ -140,7 +140,7 @@ export function MoneyStrip({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-end gap-9 px-3.5 py-2.5", className)}>
+    <div className={cn("flex items-end gap-9 px-3.5 py-2.5 max-md:flex-wrap max-md:gap-x-5 max-md:gap-y-2", className)}>
       {items.map((item) => (
         <div key={item.label} className="flex flex-col gap-0.5 min-w-0">
           <span className="doc-field-label truncate">{item.label}</span>

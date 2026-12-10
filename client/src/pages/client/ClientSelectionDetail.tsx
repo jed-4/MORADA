@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useClientPortal } from "@/hooks/use-client-portal";
 import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { firstImage } from "@/components/selections/selectionHelpers";
+import { ReasonDialog } from "@/components/selections/ReasonDialog";
 import { OptionsSection, type OptionView } from "@/components/selections/OptionViews";
 import { ClientError, ClientLoading, ClientPage, ClientScroll, ClientStatus } from "@/components/client/ClientPage";
 import { selectionStatus, type ClientSelection, type ClientSelectionOption } from "./ClientSelections";
@@ -28,8 +29,8 @@ import { ClientOptionDialog } from "./ClientOptionDialog";
  * What differs is only what a client can DO, which is exactly what
  * OptionsSection takes as props: no kebab, no Add Product, no Approve button.
  * Clicking a card opens the option — every photo, the specs, the documents,
- * the link — and choosing happens there. A pick is a pick, not an approval:
- * the builder confirms it (Jed, 2026-09-17).
+ * the link — and approving happens there. It takes the client AND the builder
+ * approving the same option; after that a change has to be asked for.
  *
  * Prices appear only when the server sent them, which needs both the role's
  * "See prices" tick and the selection's own price setting. Otherwise
@@ -101,12 +102,29 @@ export default function ClientSelectionDetail() {
       queryClient.invalidateQueries({ queryKey: [`/api/selections/${id}/options`] });
       queryClient.invalidateQueries({ queryKey: [`/api/selections/with-options?projectId=${projectId}`] });
       setOpenOptionId(null);
-      toast({ title: "Choice sent", description: "Your builder has been notified." });
+      toast({ title: "Approved", description: "Your builder has been notified." });
     },
     onError: (error: any) =>
       toast({
         title: "We couldn't save that",
         description: error?.message || "Please try again, or contact your builder.",
+        variant: "destructive",
+      }),
+  });
+
+  const [changeOpen, setChangeOpen] = useState(false);
+  const requestChange = useMutation({
+    mutationFn: (reason: string) => apiRequest(`/api/selections/${id}/request-change`, "POST", { reason }),
+    onSuccess: () => {
+      setChangeOpen(false);
+      queryClient.invalidateQueries({ queryKey: [`/api/selections/${id}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/selections/with-options?projectId=${projectId}`] });
+      toast({ title: "Request sent", description: "Your builder will get back to you." });
+    },
+    onError: (error: any) =>
+      toast({
+        title: "We couldn't send that",
+        description: String(error?.message || "").replace(/^\d+:\s*/, "") || "Please try again.",
         variant: "destructive",
       }),
   });
@@ -157,6 +175,8 @@ export default function ClientSelectionDetail() {
   const options = selection.options?.length ? selection.options : fetchedOptions;
   const { label, tone } = selectionStatus({ ...selection, options });
   const confirmed = options.find((o) => o.approvedAt);
+  const signed = !!selection.clientSignedOptionId;
+  const builderPick = options.find((o) => o.builderApproved);
   const chosen = confirmed ?? options.find((o) => o.isSelectedByClient);
   const chosenPrice = chosen?.totalCost ?? null;
   const showMoney = options.some((o) => o.totalCost != null);
@@ -237,13 +257,49 @@ export default function ClientSelectionDetail() {
         </div>
       </div>
 
-      {!confirmed && canChoose && options.length > 0 && (
+      {!confirmed && !signed && canChoose && options.length > 0 && (
         <p className="text-sm text-muted-foreground">
-          Open an option to see the photos and the details, then choose the one you'd like.
+          {builderPick
+            ? `Your builder has approved “${builderPick.name}”. Open it to approve it too, or approve a different option.`
+            : "Open an option to see the photos and the details, then approve the one you'd like."}
         </p>
       )}
 
-      {!confirmed && canChoose && selection.clientCanAddOption && (
+      {canChoose && (signed || confirmed) && !["ordered", "received"].includes(selection.status) && (
+        <div className="flex items-center justify-between gap-3 rounded-md border p-3" data-testid="client-change-request">
+          <div className="min-w-0 text-sm text-muted-foreground">
+            <p>
+              {selection.changeRequestedAt
+                ? "You've asked for a change. Your builder will get back to you."
+                : signed && !confirmed
+                  ? "You've approved an option. Your builder needs to approve it too."
+                  : "This is locked in. Need something different?"}
+            </p>
+            {selection.changeDeclinedReason && (
+              <p className="mt-1 whitespace-pre-wrap break-words text-foreground" data-testid="text-change-declined">
+                Your builder declined your last change request: {selection.changeDeclinedReason}
+              </p>
+            )}
+          </div>
+          {!selection.changeRequestedAt && (
+            <Button variant="outline" size="sm" onClick={() => setChangeOpen(true)} data-testid="button-request-change">
+              Request a change
+            </Button>
+          )}
+        </div>
+      )}
+      <ReasonDialog
+        open={changeOpen}
+        onOpenChange={setChangeOpen}
+        title="Request a change"
+        description="Your builder will check whether it can still be changed and let you know."
+        placeholder="What would you like to change?"
+        confirmLabel="Send request"
+        pending={requestChange.isPending}
+        onConfirm={(reason) => requestChange.mutate(reason)}
+      />
+
+      {!confirmed && !signed && canChoose && selection.clientCanAddOption && (
         <div className="flex items-center justify-between gap-3 rounded-md border border-dashed p-3">
           <p className="text-sm text-muted-foreground">Seen something you'd prefer? Suggest it and your builder will price it.</p>
           <Button variant="outline" size="sm" onClick={() => setSuggestOpen(true)} data-testid="button-suggest-option">
@@ -265,7 +321,7 @@ export default function ClientSelectionDetail() {
       <OptionsSection
         options={options.map(toOptionView)}
         onOpen={(option) => setOpenOptionId(option.id)}
-        chosenLabel="Your choice"
+        chosenLabel="You approved this"
         allowanceCents={allowanceCents}
         hasDecision={!!chosen}
         emptyHint="Your builder hasn't added options to choose from yet."
@@ -277,7 +333,7 @@ export default function ClientSelectionDetail() {
         open={!!openOptionId}
         onOpenChange={(next) => setOpenOptionId(next ? openOptionId : null)}
         showPrice={showMoney}
-        canChoose={canChoose && !confirmed && selection.clientCanChange !== false}
+        canChoose={canChoose && !confirmed && !signed}
         choosing={choose.isPending}
         onChoose={() => openOptionId && choose.mutate(openOptionId)}
       />

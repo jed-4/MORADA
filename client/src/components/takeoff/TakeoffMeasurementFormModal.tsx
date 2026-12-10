@@ -11,10 +11,12 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { unitFitsType, unitForType } from "./useTakeoffGeometry";
+import { isLineTakeoffType, takeoffMarksSurvive, takeoffTypeLabel } from "@shared/takeoffTypes";
 import { useToast } from "@/hooks/use-toast";
 import type { TakeoffCategory, TakeoffMeasurement } from "@shared/schema";
 
-export type MeasurementType = "area" | "linear" | "count" | "manual";
+export type MeasurementType = "area" | "linear" | "wall" | "count" | "manual";
 
 export type FillPattern =
   | "solid" | "vertical" | "horizontal"
@@ -29,7 +31,7 @@ export interface MeasurementFormData {
   color: string;
   multiplier: number;
   wastePercent: number;
-  /** Linear items only: wall height in mm, or null for a plain lm run. */
+  /** Vertical walls only: height in mm. */
   heightMm: number | null;
   unit: string;
   fillPattern: FillPattern;
@@ -54,14 +56,17 @@ export const COLOR_SWATCHES = [
 
 export const TYPE_OPTIONS: Array<{ value: MeasurementType; label: string; hint: string }> = [
   { value: "area", label: "Area", hint: "Polygon area on plan" },
-  { value: "linear", label: "Linear", hint: "Polyline length, or a wall height" },
+  { value: "linear", label: "Linear", hint: "Length along a line" },
+  { value: "wall", label: "Vertical wall", hint: "Length × height" },
   { value: "count", label: "Count", hint: "Click to place items" },
   { value: "manual", label: "Manual", hint: "Type quantity manually" },
 ];
 
 export const UNIT_OPTIONS: Record<MeasurementType, string[]> = {
   area: ["m²", "ft²"],
-  linear: ["lm", "m", "m²", "ft"],
+  // No m²: a length times a height is a Vertical wall.
+  linear: ["lm", "m", "ft"],
+  wall: ["m²"],
   count: ["each", "pcs"],
   manual: ["", "m", "m²", "m³", "kg", "L", "hrs", "each"],
 };
@@ -86,7 +91,7 @@ export const LINE_TYPE_OPTIONS: Array<{ value: LineType; label: string }> = [
 export const LINE_SIZE_OPTIONS = [1, 2, 3];
 
 function defaultUnitFor(type: MeasurementType): string {
-  if (type === "area") return "m²";
+  if (type === "area" || type === "wall") return "m²";
   if (type === "linear") return "lm";
   if (type === "count") return "each";
   return "";
@@ -114,7 +119,16 @@ export default function TakeoffMeasurementFormModal({
   const drawnShapes = Array.isArray((editing as any)?.geometry)
     ? ((editing as any).geometry as unknown[]).length
     : 0;
-  const typeLocked = isEdit && drawnShapes > 0;
+  /* Area, Linear and Vertical wall can be swapped even after drawing: it is the
+     fix for an item set up as the wrong one (a joist run drawn as an area).
+     Linear and Vertical wall keep their marks. An area's marks can't be re-read
+     as a length, nor the reverse, so those are cleared on save, and the form
+     says so before that happens. Count and Manual stay locked once there
+     are marks — nothing they hold converts. */
+  const storedType = (editing?.measurementType ?? "area") as MeasurementType;
+  const swappable = (t: MeasurementType) => t === "area" || isLineTakeoffType(t);
+  const typeLocked = isEdit && drawnShapes > 0 && !swappable(storedType);
+  const restrictToSwap = isEdit && drawnShapes > 0 && swappable(storedType);
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState<string>("__none__");
   const [newCategory, setNewCategory] = useState("");
@@ -127,7 +141,7 @@ export default function TakeoffMeasurementFormModal({
   const [lineType, setLineType] = useState<LineType>("solid");
   const [lineSize, setLineSize] = useState<number>(2);
   // Metres in the box, millimetres in the column — 2.4 is how a wall height is
-  // said out loud, and "" means the item has no height at all.
+  // said out loud. Vertical walls only, and they need one.
   const [heightM, setHeightM] = useState("");
 
   useEffect(() => {
@@ -140,7 +154,16 @@ export default function TakeoffMeasurementFormModal({
       setColor(editing.color);
       setMultiplier(String(editing.multiplier ?? 1));
       setWastePercent(String(editing.wastePercent ?? 0));
-      setUnit(editing.unit || defaultUnitFor(editing.measurementType as MeasurementType));
+      // Seeded with a unit that fits the type. A stored mismatch (an area
+      // labelled "lm") would otherwise sit in the picker as a value it doesn't
+      // offer, show blank, and be saved straight back.
+      setUnit(
+        unitForType(
+          editing.measurementType,
+          editing.unit || defaultUnitFor(editing.measurementType as MeasurementType),
+          (editing as { heightMm?: number | null }).heightMm ?? null,
+        ),
+      );
       setFillPattern((editing.fillPattern as FillPattern) || "solid");
       setLineType((editing.lineType as LineType) || "solid");
       setLineSize(editing.lineSize ?? 2);
@@ -192,6 +215,12 @@ export default function TakeoffMeasurementFormModal({
       toast({ title: "Name is required", variant: "destructive" });
       return;
     }
+    // Without a height a wall measures nothing, and would sit at 0 m².
+    if (measurementType === "wall" && !heightMmValue) {
+      toast({ title: "Enter the wall height", variant: "destructive" });
+      document.getElementById("m-height")?.focus();
+      return;
+    }
     let finalCategoryId: string | null = null;
     if (categoryId === "__new__" && newCategory.trim()) {
       try {
@@ -213,9 +242,7 @@ export default function TakeoffMeasurementFormModal({
       multiplier: parseFloat(multiplier) || 1,
       wastePercent: parseFloat(wastePercent) || 0,
       heightMm: heightMmValue,
-      // A height turns a run into an area, so the unit follows it rather than
-      // leaving the row saying "lm" beside a square-metre figure.
-      unit: heightMmValue ? "m²" : unit,
+      unit,
       fillPattern,
       lineType,
       lineSize,
@@ -223,11 +250,11 @@ export default function TakeoffMeasurementFormModal({
   };
 
   const heightMmValue =
-    measurementType === "linear" && parseFloat(heightM) > 0
+    measurementType === "wall" && Math.round(parseFloat(heightM) * 1000) > 0
       ? Math.round(parseFloat(heightM) * 1000)
       : null;
   const showFillRow = measurementType === "area";
-  const showLineRow = measurementType === "area" || measurementType === "linear";
+  const showLineRow = measurementType === "area" || isLineTakeoffType(measurementType);
   const unitOptions = UNIT_OPTIONS[measurementType];
 
   return (
@@ -291,7 +318,11 @@ export default function TakeoffMeasurementFormModal({
                 </SelectTrigger>
                 <SelectContent>
                   {TYPE_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
+                    <SelectItem
+                      key={opt.value}
+                      value={opt.value}
+                      disabled={restrictToSwap && !swappable(opt.value)}
+                    >
                       <span className="font-medium">{opt.label}</span>
                       <span className="text-muted-foreground ml-2 text-xs">{opt.hint}</span>
                     </SelectItem>
@@ -308,15 +339,20 @@ export default function TakeoffMeasurementFormModal({
                   Delete them to change the type.
                 </p>
               )}
+              {restrictToSwap && !takeoffMarksSurvive(storedType, measurementType) && (
+                <p className="text-xs text-destructive" data-testid="text-type-change-clears">
+                  Saving clears the {drawnShapes} mark{drawnShapes !== 1 ? "s" : ""} already drawn —
+                  {drawnShapes !== 1 ? " they were" : " it was"} measured as {storedType === "area" ? "an area" : "a length"}.
+                  Draw {drawnShapes !== 1 ? "them" : "it"} again afterwards.
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label>Unit</Label>
-              {/* A height decides the unit — the item is an area now — so the
-                  picker shows what will be saved rather than a stale "lm". */}
               <Select
-                value={heightMmValue ? "m²" : unit}
+                value={unit}
                 onValueChange={setUnit}
-                disabled={!!heightMmValue}
+                disabled={unitOptions.length === 1}
               >
                 <SelectTrigger data-testid="select-measurement-unit">
                   <SelectValue placeholder="Unit" />
@@ -332,19 +368,36 @@ export default function TakeoffMeasurementFormModal({
             </div>
           </div>
 
-          {measurementType === "linear" && (
+          {/* An item saved with a unit that doesn't fit its type — an Area
+              labelled "lm" — measured one thing and claimed another. Say
+              which, so the fix is a click rather than a mystery. */}
+          {isEdit && editing && measurementType === storedType &&
+            !unitFitsType(editing.measurementType, editing.unit, (editing as { heightMm?: number | null }).heightMm ?? null) && (
+            <p
+              className="text-xs rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5"
+              data-testid="text-unit-type-mismatch"
+            >
+              This item measures <strong>{takeoffTypeLabel(storedType)}</strong> but was labelled
+              {" "}<strong>{editing.unit}</strong>.
+              {storedType === "area" && ["lm", "m", "ft"].includes(editing.unit ?? "")
+                ? " If it's a length, set Type to Linear."
+                : " Saving corrects the label."}
+            </p>
+          )}
+
+          {measurementType === "wall" && (
             <div className="space-y-1.5">
               <Label htmlFor="m-height">Height (m)</Label>
               <Input
                 id="m-height" type="number" step="0.01" min="0"
                 value={heightM} onChange={(e) => setHeightM(e.target.value)}
-                placeholder="Leave empty to measure in lm"
+                placeholder="e.g. 2.4"
                 data-testid="input-measurement-height"
               />
               <p className="text-xs text-muted-foreground">
                 {heightMmValue
-                  ? `Trace the wall run — the item reports m² (length × ${heightM} m). For wall linings and tiles.`
-                  : "Give a wall height to measure linings or tiles as area; leave it empty for a plain length."}
+                  ? `Trace along the wall — the item reports m² (length × ${heightMmValue / 1000} m).`
+                  : "Trace along the wall and this height makes it m². For wall tiles and linings."}
               </p>
             </div>
           )}
@@ -436,24 +489,10 @@ export default function TakeoffMeasurementFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="m-multiplier">Multiplier</Label>
-              <Input
-                id="m-multiplier" type="number" step="0.01"
-                value={multiplier} onChange={(e) => setMultiplier(e.target.value)}
-                data-testid="input-multiplier"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="m-waste">Waste %</Label>
-              <Input
-                id="m-waste" type="number" step="0.1"
-                value={wastePercent} onChange={(e) => setWastePercent(e.target.value)}
-                data-testid="input-waste-percent"
-              />
-            </div>
-          </div>
+          {/* Waste lives on the estimate line (its Wastage %), where it shows
+              in the quantity ordered. The take-off's own waste % and
+              multiplier were never used in any total and are no longer
+              offered; stored values are passed through unchanged. */}
         </div>
 
         <DialogFooter>

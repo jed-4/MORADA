@@ -12,7 +12,7 @@
  * only ever serves a file that is (a) in that token's project and (b) on site.
  */
 import type { Express, Request, Response } from "express";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { randomBytes } from "crypto";
 // @ts-expect-error -- qrcode ships no types (same as everywhere else it is imported)
 import QRCode from "qrcode";
@@ -135,6 +135,16 @@ function logoOf(row: { logoData?: string | null; logoMime?: string | null } | nu
   } catch {
     return null;
   }
+}
+
+/** Lets the site page skip asking for a logo that isn't there. */
+export async function companyHasLogo(companyId: string | null): Promise<boolean> {
+  if (!companyId) return false;
+  const [row] = await db.select({ mime: companySettings.logoMime })
+    .from(companySettings)
+    .where(and(eq(companySettings.companyId, companyId), isNotNull(companySettings.logoData)))
+    .limit(1);
+  return !!row?.mime?.startsWith("image/");
 }
 
 export function registerSiteBoardRoutes(app: Express) {
@@ -449,6 +459,25 @@ export function registerSiteBoardRoutes(app: Express) {
   });
 
   // ── public: what the printed code shows ──────────────────────────────────
+  /** The builder's logo for the page header. 404 = no logo (the page checks
+   *  `hasLogo` first and shows the company name instead). */
+  app.get("/api/portal/project/:token/logo", async (req: Request, res: Response) => {
+    try {
+      const project = await projectBySiteToken(req.params.token);
+      const logo = project?.companyId ? logoOf((await settingsRow(project.companyId)) ?? null) : null;
+      if (!logo || !logo.mime.startsWith("image/")) return res.status(404).json({ error: "Not found" });
+      res.setHeader("Content-Type", logo.mime);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      // An SVG opened directly must not run scripts on our origin.
+      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(logo.bytes);
+    } catch (error) {
+      console.error("[site-board] public logo failed:", error);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to load the logo" });
+    }
+  });
+
   app.get("/api/portal/project/:token/files", async (req: Request, res: Response) => {
     try {
       const project = await projectBySiteToken(req.params.token);

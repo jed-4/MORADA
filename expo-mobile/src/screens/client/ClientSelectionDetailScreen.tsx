@@ -22,7 +22,7 @@ import { haptic } from '../../lib/haptics';
 import { timeAgo } from '../../lib/format';
 import { useTheme, fontSize, fontWeight, radius, fonts, size, colors as palette } from '../../theme';
 import { firstImage, formatMoney, type SelectionOption } from '../../lib/selections';
-import { PORTAL_KEYS, canClientChoose, formatDay, selectionStatus } from '../../lib/clientPortal';
+import { PORTAL_KEYS, canClientAskForChange, canClientChoose, formatDay, selectionStatus, splitOtherOptions } from '../../lib/clientPortal';
 import CroppedImage from '../../components/selections/CroppedImage';
 import { PressableScale } from '../../components/ui/PressableScale';
 import { readableFrame } from '../../components/ui/ReadableColumn';
@@ -35,15 +35,15 @@ import type { ClientSelectionRow } from './ClientSelectionsScreen';
 /**
  * One selection, for a client deciding — the phone twin of the web portal's
  * ClientSelectionDetail. Open an option to see every photo and the specs, and
- * choose it there. A pick is a pick, not an approval: the builder confirms it.
+ * approve it there. It takes the client and the builder approving the same one.
  *
  * Choosing, suggesting and commenting go through the session routes the web
  * portal uses (…/client-select, …/client-options, …/client-comments), which
- * share the emailed link's guards — locked once confirmed, clientCanChange,
+ * share the emailed link's guards — locked once the client approves,
  * the decision log and the builder's notification.
  */
 
-type ClientOption = SelectionOption & { clientSuggested?: boolean | null; suggestedBy?: string | null };
+type ClientOption = SelectionOption & { builderApproved?: boolean; clientSuggested?: boolean | null; suggestedBy?: string | null };
 
 interface SelectionComment {
   id: string;
@@ -70,12 +70,16 @@ export default function ClientSelectionDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [missing, setMissing] = useState(false);
+  const [othersChoice, setOthersChoice] = useState<{ confirmed: boolean; show: boolean } | null>(null);
   const [openOptionId, setOpenOptionId] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [draft, setDraft] = useState('');
   const [posting, setPosting] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [changeReason, setChangeReason] = useState('');
+  const [asking, setAsking] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -108,7 +112,10 @@ export default function ClientSelectionDetailScreen() {
   const merged = useMemo(() => (selection ? { ...selection, options } : null), [selection, options]);
   const status = merged ? selectionStatus(merged) : null;
   const confirmed = options.find((o) => o.approvedAt);
+  const builderPick = options.find((o) => o.builderApproved);
   const chosen = confirmed ?? options.find((o) => o.isSelectedByClient);
+  // A choice made before it's confirmed doesn't outlive that, as on the web.
+  const others = splitOtherOptions(options, chosen?.id, othersChoice?.confirmed === !!confirmed ? othersChoice.show : null);
   const showMoney = options.some((o) => o.totalCost != null);
   const allowanceCents = showMoney ? selection?.allowance ?? null : null;
   const canChoose = canChoosePerm && !!merged && canClientChoose(merged);
@@ -121,11 +128,26 @@ export default function ClientSelectionDetailScreen() {
       haptic.success();
       setOpenOptionId(null);
       await load();
-      Alert.alert('Choice sent', 'Your builder has been notified. They will confirm it with you.');
+      Alert.alert('Approved', 'Your builder has been notified.');
     } catch (err: any) {
       Alert.alert("We couldn't save that", err?.message || 'Please try again, or contact your builder.');
     } finally {
       setChoosing(false);
+    }
+  };
+
+  const askForChange = async () => {
+    setAsking(true);
+    try {
+      await apiRequest(`/api/selections/${selectionId}/request-change`, 'POST', { reason: changeReason.trim() });
+      haptic.success();
+      setChangeOpen(false);
+      setChangeReason('');
+      await load();
+    } catch (err: any) {
+      Alert.alert("We couldn't send that", err?.message || 'Please try again.');
+    } finally {
+      setAsking(false);
     }
   };
 
@@ -202,7 +224,9 @@ export default function ClientSelectionDetailScreen() {
 
           {canChoose && options.length > 0 && (
             <Text style={[styles.hint, { color: theme.textSecondary }]}>
-              Open an option to see the photos and details, then choose the one you'd like.
+              {builderPick
+                ? `Your builder has approved “${builderPick.name}”. Open it to approve it too, or approve a different option.`
+                : "Open an option to see the photos and details, then approve the one you'd like."}
             </Text>
           )}
 
@@ -218,21 +242,73 @@ export default function ClientSelectionDetailScreen() {
             </Pressable>
           )}
 
+          {canChoosePerm && !!merged && canClientAskForChange(merged) && (
+            <ClientCard style={styles.comments}>
+              <Text style={{ color: theme.textSecondary, fontSize: fontSize.sm }}>
+                {merged.changeRequestedAt
+                  ? "You've asked for a change. Your builder will get back to you."
+                  : confirmed ? 'This is locked in.' : "You've approved an option. Your builder needs to approve it too."}
+              </Text>
+              {!!merged.changeDeclinedReason && (
+                <Text style={{ color: theme.textPrimary, fontSize: fontSize.sm }}>
+                  Your builder declined your last change request: {merged.changeDeclinedReason}
+                </Text>
+              )}
+              {!merged.changeRequestedAt && !changeOpen && (
+                <Pressable onPress={() => setChangeOpen(true)} hitSlop={8}>
+                  <Text style={{ color: theme.primary, fontSize: fontSize.sm, fontWeight: fontWeight.semibold }}>Request a change</Text>
+                </Pressable>
+              )}
+              {changeOpen && (
+                <View style={[styles.composer, { borderColor: theme.border, backgroundColor: theme.background }]}>
+                  <TextInput
+                    value={changeReason}
+                    onChangeText={setChangeReason}
+                    placeholder="What would you like to change?"
+                    placeholderTextColor={theme.textMuted}
+                    multiline
+                    autoFocus
+                    style={[styles.composerInput, { color: theme.textPrimary }]}
+                  />
+                  <Pressable
+                    onPress={askForChange}
+                    disabled={!changeReason.trim() || asking}
+                    accessibilityLabel="Send change request"
+                    style={[styles.send, { backgroundColor: changeReason.trim() ? theme.primary : theme.border }]}
+                  >
+                    {asking ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="arrow-up" size={18} color="#FFFFFF" />}
+                  </Pressable>
+                </View>
+              )}
+            </ClientCard>
+          )}
+
           <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
             OPTIONS{options.length ? ` · ${options.length}` : ''}
           </Text>
+          {others.otherCount > 0 && (
+            <Pressable
+              onPress={() => { haptic.select(); setOthersChoice({ confirmed: !!confirmed, show: !others.show }); }}
+              hitSlop={8}
+              accessibilityState={{ expanded: others.show }}
+            >
+              <Text style={{ color: theme.primary, fontSize: fontSize.sm, fontWeight: fontWeight.semibold }}>
+                {others.show ? 'Hide' : 'Show'} {others.otherCount} other option{others.otherCount === 1 ? '' : 's'}
+              </Text>
+            </Pressable>
+          )}
           {options.length === 0 ? (
             <ClientCard>
               <Text style={{ color: theme.textSecondary, fontSize: fontSize.sm }}>Your builder hasn't added options to choose from yet.</Text>
             </ClientCard>
           ) : (
             <View style={styles.stack}>
-              {options.map((option) => {
+              {others.visible.map((option) => {
                 const image = firstImage(option);
                 const isChosen = chosen?.id === option.id;
                 return (
                   <PressableScale key={option.id} onPress={() => { haptic.select(); setOpenOptionId(option.id); }}>
-                    <ClientCard style={[styles.option, isChosen && { borderColor: theme.primary, borderWidth: 1.5 }]}>
+                    <ClientCard style={[styles.option, isChosen && { borderColor: theme.primary, borderWidth: 1.5 }, !!chosen && !isChosen && { opacity: 0.55 }]}>
                       <View style={[styles.optionThumb, isWide && styles.optionThumbWide, { backgroundColor: theme.subtle }]}>
                         {image ? (
                           <CroppedImage filePath={image.filePath} x={image.thumbnailX} y={image.thumbnailY} zoom={image.thumbnailZoom} style={StyleSheet.absoluteFill} />
@@ -251,7 +327,9 @@ export default function ClientSelectionDetailScreen() {
                           {option.approvedAt ? (
                             <ClientStatusPill label="Confirmed" tone="done" />
                           ) : option.isSelectedByClient ? (
-                            <ClientStatusPill label="Your choice" tone="info" />
+                            <ClientStatusPill label="You approved this" tone="info" />
+                          ) : option.builderApproved ? (
+                            <ClientStatusPill label="Approved by your builder" tone="waiting" />
                           ) : null}
                           {option.clientSuggested && (
                             <ClientStatusPill label={option.suggestedBy ? `Suggested by ${option.suggestedBy}` : 'Suggested'} tone="waiting" />

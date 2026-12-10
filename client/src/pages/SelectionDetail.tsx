@@ -21,8 +21,8 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useProject } from "@/contexts/ProjectContext";
 import { useAuth } from "@/hooks/use-auth";
 import { usePermission } from "@/hooks/use-permission";
-import { useSelectionStatusOptions } from "@/hooks/useSelectionStatusOptions";
 import {
+  ProcurementPill,
   SelectionStatusPill,
   RestrictedNotice,
   RestrictedPill,
@@ -32,6 +32,9 @@ import {
   firstImage,
 } from "@/components/selections/selectionHelpers";
 import { useSelectionPdfExport } from "@/components/selections/useSelectionPdfExport";
+import { SelectionProcurementPanel } from "@/components/selections/SelectionProcurementPanel";
+import { ReasonDialog } from "@/components/selections/ReasonDialog";
+import { SelectionSignoffPanel, signoffError } from "@/components/selections/SelectionSignoffPanel";
 import { OptionsSection, type OptionView } from "@/components/selections/OptionViews";
 import { OptionDialog, type OptionDialogValues } from "@/components/selections/OptionDialog";
 import { 
@@ -83,7 +86,6 @@ import {
 } from "@/components/ui/accordion";
 import {
   ChevronLeft,
-  HardHat,
   Plus,
   Search,
   MoreVertical,
@@ -108,10 +110,7 @@ import {
   ExternalLink,
   Users,
   X,
-  MessageSquare,
   Send,
-  ShoppingCart,
-  PackageCheck,
   Camera,
   Image as ImageIcon,
   Upload,
@@ -135,6 +134,9 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 import { BouncedAddressWarning } from "@/components/email-log/BouncedAddressWarning";
 
 function SortableAttachmentThumb({ att, onDelete, selectionId }: { att: OptionAttachment; onDelete: (id: string) => void; selectionId: string }) {
@@ -296,7 +298,7 @@ export default function SelectionDetail() {
   const [isEditingDetails, setIsEditingDetails] = useState(false);
   const { toast } = useToast();
   const { user } = useAuth();
-  const { statusOptions, getStatusInfo, getStatusLabel } = useSelectionStatusOptions();
+  const [onBehalfOptionId, setOnBehalfOptionId] = useState<string | null>(null);
   const noteSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -381,8 +383,11 @@ export default function SelectionDetail() {
   }, [selection]);
 
   useEffect(() => {
-    const subscription = selectionForm.watch(() => {
-      setHasUnsavedChanges(true);
+    // Only a change to a named field is an edit. reset() — which loads the
+    // saved values on open and again after every save — fires this with no
+    // name, and used to flag the page dirty so Save showed straight away.
+    const subscription = selectionForm.watch((_value, { name }) => {
+      if (name) setHasUnsavedChanges(true);
     });
     return () => subscription.unsubscribe();
   }, [selectionForm.watch]);
@@ -394,6 +399,7 @@ export default function SelectionDetail() {
   const invalidateSelection = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/selections", id] });
     queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/selections", id, "history"] });
   };
 
   const updateSelectionMutation = useMutation({
@@ -565,28 +571,19 @@ export default function SelectionDetail() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: async (optionId: string) => {
-      return await apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH");
+    mutationFn: async ({ optionId, onBehalfNote }: { optionId: string; onBehalfNote?: string }) => {
+      return await apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH",
+        onBehalfNote ? { onBehalfOfClient: true, note: onBehalfNote } : {});
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      setOnBehalfOptionId(null);
       invalidateSelection();
-      toast({ title: "Option approved", description: "The option has been approved and locked." });
+      toast(data?.approved
+        ? { title: "Approved by both sides", description: "The option is now locked." }
+        : { title: "Approved by your team", description: "Waiting for the client to approve the same option." });
     },
     onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to approve option.", variant: "destructive" });
-    },
-  });
-
-  const unapproveMutation = useMutation({
-    mutationFn: async (optionId: string) => {
-      return await apiRequest(`/api/selection-options/${optionId}/unapprove`, "PATCH");
-    },
-    onSuccess: () => {
-      invalidateSelection();
-      toast({ title: "Approval removed", description: "The option has been unlocked." });
-    },
-    onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to unapprove option.", variant: "destructive" });
+      toast({ title: "Couldn't approve", description: signoffError(err, "Please try again."), variant: "destructive" });
     },
   });
 
@@ -704,19 +701,6 @@ export default function SelectionDetail() {
     };
     reader.readAsDataURL(file);
   };
-
-  const markReceivedMutation = useMutation({
-    mutationFn: async () => {
-      return await apiRequest(`/api/selections/${id}/mark-received`, "PATCH");
-    },
-    onSuccess: () => {
-      invalidateSelection();
-      toast({ title: "Marked as received", description: "This selection has been marked as received." });
-    },
-    onError: (err: any) => {
-      toast({ title: "Error", description: err?.message ?? "Failed to mark as received.", variant: "destructive" });
-    },
-  });
 
   const [pendingImages, setPendingImages] = useState<Array<{ file: File; previewUrl: string }>>([]);
   const pendingImageInputRef = useRef<HTMLInputElement>(null);
@@ -1102,8 +1086,10 @@ export default function SelectionDetail() {
   // "add your first product" state for options that already exist.
   const restricted = isRestricted(selection as any);
 
-  const currentStatus = getStatusInfo(selection.status);
-  const StatusIcon = currentStatus.icon;
+  // Signable by the team: open, not locked, and no client change request waiting.
+  const selectionOpenToSign = canApproveSelections && !selection.changeRequestedAt
+    && ["open", "pending_client", "pending_builder"].includes(selection.status);
+  const canSignOption = (o: SelectionOption) => selectionOpenToSign && selection.teamSignedOptionId !== o.id;
 
   // Calculate selected price from options (ensure we have valid numbers)
   const selectedOption = selection.options?.find(opt => opt.isSelectedByClient);
@@ -1359,115 +1345,108 @@ export default function SelectionDetail() {
     </>
   );
 
+  // Quiet context in the header: the project, when the shell has it loaded.
+  const headerContext =
+    currentProject && currentProject.id === selection.projectId ? currentProject.name : null;
+
   return (
-    <div className="flex flex-col h-full">
-      {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="p-4 space-y-6">
-
-
-          {/* Breadcrumb + title row. The project header and section tabs come
-              from the project shell, so this page only owns its own crumb. */}
-          <div>
-            {/* The project shell already renders one crumb row
-                (Project · Selections), so Back sits inline with the title
-                rather than adding a second row */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-2">
-                <button
-                  onClick={goBack}
-                  className="h-7 w-7 -ml-1 rounded-md hover-elevate active-elevate-2 flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
-                  data-testid="button-back"
-                  aria-label="Back to Selections"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <h2 className="text-2xl font-bold leading-tight truncate">{selection.name}</h2>
-              </div>
-      <div className="flex items-center gap-2">
-        {hasUnsavedChanges && !isEditingDetails && (
-          <Button
-            size="sm"
-            onClick={handleSaveSelection}
-            disabled={updateSelectionMutation.isPending}
-            data-testid="button-save-selection"
-          >
-            {updateSelectionMutation.isPending ? (
-              <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-            ) : (
-              <Save className="w-3.5 h-3.5 mr-1" />
-            )}
-            Save
-          </Button>
-        )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-7 w-7" data-testid="button-selection-menu">
-              <MoreVertical className="w-4 h-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {/* Every item here is unsafe against a withheld stub: the edit form
-                is populated from fields the server did not send, so saving it
-                would blank the description, deadline and allowance and store
-                the synthetic "awaiting_approval" status; the portal link, QR
-                and PDF all need a portalToken that was stripped. */}
-            {restricted ? (
-              <DropdownMenuItem disabled>
-                <Lock className="w-4 h-4 mr-2" />
-                Hidden — no permission
-              </DropdownMenuItem>
-            ) : (
+    <div className="flex h-full flex-col" data-testid="page-selection-detail">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="selection-frame"
+        header={
+          <DocumentHeader
+            onBack={goBack}
+            title={selection.name}
+            status={
+              <span className="flex-shrink-0">
+                {restricted ? <RestrictedPill /> : <div className="flex gap-1.5"><SelectionStatusPill derived={getDerivedStatus(selection as any)} /><ProcurementPill selection={selection as any} /></div>}
+              </span>
+            }
+            context={headerContext}
+            data-testid="header-selection"
+            actions={
               <>
-                <DropdownMenuItem onClick={() => setIsEditingDetails(true)}>
-                  <Settings className="w-4 h-4 mr-2" />
-                  Edit Details
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setSendDialogOpen(true)} data-testid="menu-send-to-client">
-                  <Send className="w-4 h-4 mr-2" />
-                  Send to Client
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleCopyPortalLink}>
-                  <LinkIcon className="w-4 h-4 mr-2" />
-                  {portalLinkCopied ? "Link copied!" : "Copy Portal Link"}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setShowQrModal(true)}>
-                  <QrCode className="w-4 h-4 mr-2" />
-                  Show QR Code
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={(e) => e.preventDefault()}
-                  disabled={isExportingPdf}
-                  onClick={() => exportPdf({ selectionId: id!, filename: `${selection?.name || "selection"}.pdf` })}
-                >
-                  {isExportingPdf ? (
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  ) : (
-                    <Package className="w-4 h-4 mr-2" />
-                  )}
-                  {isExportingPdf ? "Exporting…" : "Export PDF"}
-                </DropdownMenuItem>
+                {hasUnsavedChanges && !isEditingDetails && (
+                  <Button
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={handleSaveSelection}
+                    disabled={updateSelectionMutation.isPending}
+                    data-testid="button-save-selection"
+                  >
+                    {updateSelectionMutation.isPending ? (
+                      <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5 mr-1" />
+                    )}
+                    Save
+                  </Button>
+                )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" data-testid="button-selection-menu">
+                      <MoreVertical className="w-4 h-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {/* Every item here is unsafe against a withheld stub: the edit form
+                        is populated from fields the server did not send, so saving it
+                        would blank the description, deadline and allowance and store
+                        the synthetic "awaiting_approval" status; the portal link, QR
+                        and PDF all need a portalToken that was stripped. */}
+                    {restricted ? (
+                      <DropdownMenuItem disabled>
+                        <Lock className="w-4 h-4 mr-2" />
+                        Hidden — no permission
+                      </DropdownMenuItem>
+                    ) : (
+                      <>
+                        <DropdownMenuItem onClick={() => setIsEditingDetails(true)}>
+                          <Settings className="w-4 h-4 mr-2" />
+                          Edit Details
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setSendDialogOpen(true)} data-testid="menu-send-to-client">
+                          <Send className="w-4 h-4 mr-2" />
+                          Send to Client
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={handleCopyPortalLink}>
+                          <LinkIcon className="w-4 h-4 mr-2" />
+                          {portalLinkCopied ? "Link copied!" : "Copy Portal Link"}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setShowQrModal(true)}>
+                          <QrCode className="w-4 h-4 mr-2" />
+                          Show QR Code
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={(e) => e.preventDefault()}
+                          disabled={isExportingPdf}
+                          onClick={() => exportPdf({ selectionId: id!, filename: `${selection?.name || "selection"}.pdf` })}
+                        >
+                          {isExportingPdf ? (
+                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                          ) : (
+                            <Package className="w-4 h-4 mr-2" />
+                          )}
+                          {isExportingPdf ? "Exporting…" : "Export PDF"}
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-            </div>
-          </div>
-
-
+            }
+          />
+        }
+      >
           {/* Selection Details — summary strip OR inline edit form */}
-          <div className="surface-panel p-3" data-testid="selection-details-block">
+          <div className="rounded-[10px] border border-border bg-card p-3" data-testid="selection-details-block">
             {!isEditingDetails ? (
               <>
               <div className="flex items-start gap-4">
               {/* Left: the selection's own details */}
               <div className="flex-1 min-w-0 flex items-center gap-6 flex-wrap">
-                {/* Status */}
-                <div>
-                  <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Status</div>
-                  {restricted ? <RestrictedPill /> : <SelectionStatusPill derived={getDerivedStatus(selection as any)} />}
-                </div>
+                {/* Status lives in the header now. */}
 
                 {/* Category */}
                 <div>
@@ -1799,30 +1778,6 @@ export default function SelectionDetail() {
                     />
                     <FormField
                       control={selectionForm.control}
-                      name="status"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-data text-muted-foreground uppercase tracking-wide">Status</FormLabel>
-                          <Select onValueChange={(val) => { field.onChange(val); setHasUnsavedChanges(true); }} value={field.value || ""}>
-                            <FormControl>
-                              <SelectTrigger className="h-9 text-sm shadow-none border-border" data-testid="select-status">
-                                <SelectValue placeholder="Select status" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              {statusOptions.map((status) => (
-                                <SelectItem key={status.key} value={status.key}>
-                                  {status.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={selectionForm.control}
                       name="estimateItemId"
                       render={({ field }) => (
                         <FormItem>
@@ -1893,27 +1848,6 @@ export default function SelectionDetail() {
                         </div>
                       </AccordionTrigger>
                       <AccordionContent className="pt-2 pb-3 space-y-2">
-                        <FormField
-                          control={selectionForm.control}
-                          name="clientCanChange"
-                          render={({ field }) => (
-                            <FormItem className="flex flex-row items-center justify-between rounded-md border p-2 gap-3">
-                              <div className="space-y-0.5">
-                                <FormLabel className="text-sm">Allow Changes</FormLabel>
-                                <FormDescription className="text-xs">
-                                  Client can change their selection after choosing
-                                </FormDescription>
-                              </div>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={(val) => { field.onChange(val); setHasUnsavedChanges(true); }}
-                                  data-testid="switch-client-can-change"
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
                         <FormField
                           control={selectionForm.control}
                           name="clientCanSeePrice"
@@ -1999,12 +1933,34 @@ export default function SelectionDetail() {
               approve, unapprove, lock, save to the library, and measure against
               the allowance. Those are passed in as render props rather than
               branched on inside the view. */}
+          {!restricted && (
+            <SelectionSignoffPanel
+              selection={selection as any}
+              canEdit={canEditSelectionsPerm}
+              canApprove={canApproveSelections}
+              onChanged={invalidateSelection}
+            />
+          )}
+          {!restricted && (
+            <SelectionProcurementPanel selection={selection as any} canEdit={canEditSelectionsPerm} onChanged={invalidateSelection} />
+          )}
+          <ReasonDialog
+            open={!!onBehalfOptionId}
+            onOpenChange={(o) => { if (!o) setOnBehalfOptionId(null); }}
+            title="Approve for the client?"
+            description="This approves the option for both sides and locks it. Your name and note stay on the record."
+            placeholder="How did the client approve? e.g. by phone today"
+            confirmLabel="Approve for client"
+            pending={approveMutation.isPending}
+            onConfirm={(note) => onBehalfOptionId && approveMutation.mutate({ optionId: onBehalfOptionId, onBehalfNote: note })}
+          />
+
           <OptionsSection
             options={optionViews}
             viewStorageKey="selection-options-view"
             allowanceCents={selection.allowance}
             hasDecision={hasDecision}
-            chosenLabel="Client selected"
+            chosenLabel={selection.clientSignedOptionId ? "Client approved" : "Team approved"}
             onOpen={(v) => {
               const option = rowOf(v);
               if (option.lockedAt) handleViewOption(option); else handleEditOption(option);
@@ -2047,7 +2003,6 @@ export default function SelectionDetail() {
             )}
             renderPrimaryAction={(v) => {
               const option = rowOf(v);
-              const isApproved = !!option.approvedAt;
               /* Approve, promoted out of the hover-only kebab. `approvedAt` is
                  what the server's visibility rules actually gate on
                  (server/selectionVisibility.ts), and the ONLY control in the
@@ -2060,13 +2015,13 @@ export default function SelectionDetail() {
                  purely on `isSelectedByClient` would leave the builder with no
                  visible way to approve anything. Once a decision exists, the
                  other cards fall back to the kebab. */
-              if (!canApproveSelections || isApproved) return null;
+              if (!canSignOption(option)) return null;
               if (!option.isSelectedByClient && hasDecision) return null;
               return (
                 <Button
                   size="sm"
                   className="mt-2 w-full h-7 text-xs"
-                  onClick={(e) => { e.stopPropagation(); approveMutation.mutate(option.id); }}
+                  onClick={(e) => { e.stopPropagation(); approveMutation.mutate({ optionId: option.id }); }}
                   disabled={approveMutation.isPending}
                   data-testid={`button-approve-option-${option.id}`}
                 >
@@ -2075,20 +2030,18 @@ export default function SelectionDetail() {
                   ) : (
                     <CheckCircle className="w-3.5 h-3.5 mr-1" />
                   )}
-                  Approve
+                  Approve this option
                 </Button>
               );
             }}
             renderMenu={(v, place) => {
               const option = rowOf(v);
-              const isApproved = !!option.approvedAt;
               const isLocked = !!option.lockedAt;
               /* Was `isAdminUser` alone, which hid the whole menu — and with it
                  the only Approve control in the DEFAULT view — from a site
                  manager who actually holds `projects.selections:approve`. */
               if (!canApproveSelections && !canEditOptions && !canDeleteOptions && !canSaveToLibrary) return null;
               return (
-                <AlertDialog>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -2112,13 +2065,22 @@ export default function SelectionDetail() {
                         <Eye className="w-4 h-4 mr-2" />
                         View
                       </DropdownMenuItem>
-                      {canApproveSelections && !isApproved && (
+                      {canSignOption(option) && (
                         <DropdownMenuItem
-                          onClick={(e) => { e.stopPropagation(); approveMutation.mutate(option.id); }}
+                          onClick={(e) => { e.stopPropagation(); approveMutation.mutate({ optionId: option.id }); }}
                           disabled={approveMutation.isPending}
                         >
                           <CheckCircle className="w-4 h-4 mr-2" />
-                          Approve
+                          Approve this option
+                        </DropdownMenuItem>
+                      )}
+                      {selectionOpenToSign && selection.clientSignedOptionId !== option.id && (
+                        <DropdownMenuItem
+                          onClick={(e) => { e.stopPropagation(); setOnBehalfOptionId(option.id); }}
+                          data-testid={`menu-approve-for-client-${option.id}`}
+                        >
+                          <Users className="w-4 h-4 mr-2" />
+                          Approve for client
                         </DropdownMenuItem>
                       )}
                       {canEditOptions && !isLocked && (
@@ -2126,14 +2088,6 @@ export default function SelectionDetail() {
                           <Edit3 className="w-4 h-4 mr-2" />
                           Edit
                         </DropdownMenuItem>
-                      )}
-                      {canApproveSelections && isApproved && (
-                        <AlertDialogTrigger asChild>
-                          <DropdownMenuItem onSelect={(e) => e.preventDefault()} onClick={(e) => e.stopPropagation()}>
-                            <XCircle className="w-4 h-4 mr-2" />
-                            Remove approval
-                          </DropdownMenuItem>
-                        </AlertDialogTrigger>
                       )}
                       {/* Writing to the company catalogue is an "add", deleting
                           an option is a "delete" — separate rights from approval,
@@ -2161,113 +2115,30 @@ export default function SelectionDetail() {
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <AlertDialogContent onClick={(e) => e.stopPropagation()}>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>Remove approval?</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        This will unlock <span className="font-medium text-foreground">{option.name}</span> and revert the selection status to submitted.
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction onClick={() => unapproveMutation.mutate(option.id)}>
-                        Remove approval
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
               );
             }}
           />
 
-          {/* Procurement section — only for ordered/received */}
-          {((selection as any).status === "ordered" || (selection as any).status === "received") && (
-            <div className="surface-panel p-3" data-testid="selection-procurement">
-              <div className="flex items-center gap-2 mb-3">
-                <ShoppingCart className="w-3.5 h-3.5 text-muted-foreground" />
-                <span className="text-data text-muted-foreground uppercase tracking-wide">Procurement</span>
-              </div>
-              <div className="flex items-center gap-6 flex-wrap">
-                {/* PO link */}
-                {(selection as any).purchaseOrderId && (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Purchase Order</div>
-                    <a
-                      href={`/projects/${selection.projectId}/purchase-orders/${(selection as any).purchaseOrderId}`}
-                      className="inline-flex items-center gap-1 text-sm font-medium text-[#4a90d4] hover:underline"
-                      data-testid="link-procurement-po"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      View PO
-                    </a>
-                  </div>
-                )}
-
-                {/* Ordered date */}
-                {(selection as any).orderedAt && (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Ordered On</div>
-                    <div className="text-sm font-medium">
-                      {format(new Date((selection as any).orderedAt), "dd MMM yyyy")}
-                    </div>
-                  </div>
-                )}
-
-                {/* Received date or Mark as Received button */}
-                {(selection as any).status === "received" && (selection as any).receivedAt ? (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Received On</div>
-                    <div className="text-sm font-medium flex items-center gap-1 text-[#68b088]">
-                      <PackageCheck className="w-3.5 h-3.5" />
-                      {format(new Date((selection as any).receivedAt), "dd MMM yyyy")}
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="text-data text-muted-foreground uppercase tracking-wide mb-1">Delivery</div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => markReceivedMutation.mutate()}
-                      disabled={markReceivedMutation.isPending}
-                      data-testid="button-mark-received"
-                    >
-                      {markReceivedMutation.isPending ? (
-                        <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-                      ) : (
-                        <PackageCheck className="w-3.5 h-3.5 mr-1.5" />
-                      )}
-                      Mark as Received
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           {/* Comments */}
-          <div className="surface-panel" data-testid="selection-comments">
-            <button
-              type="button"
-              onClick={() => setCommentsExpanded((v) => !v)}
-              className="w-full flex items-center gap-2 p-3 hover-elevate rounded-t-md text-left"
-            >
-              <MessageSquare className="w-3.5 h-3.5 text-muted-foreground" />
-              <span className="text-data text-muted-foreground uppercase tracking-wide">Comments</span>
-              {comments.length > 0 && (
-                <Badge variant="secondary" className="text-xs">{comments.length}</Badge>
-              )}
-              {!commentsExpanded && (() => {
-                const unread = comments.filter((c) => new Date(c.createdAt).getTime() > commentsSeenAt).length;
-                return unread > 0 ? (
-                  <Badge variant="status-danger" className="rounded-[5px] text-xs">{unread} new</Badge>
-                ) : null;
-              })()}
-              <ChevronDown className={cn("w-3.5 h-3.5 text-muted-foreground ml-auto transition-transform duration-150", commentsExpanded && "rotate-180")} />
-            </button>
-
-            {commentsExpanded && (
-              <div className="px-3 pb-3">
+          {/* Comments and notes to trades: the conversation and the team-only
+              brief, one card. */}
+          <DocumentCard>
+          <DocumentSection
+            title="Comments"
+            role="client"
+            count={comments.length}
+            open={commentsExpanded}
+            onOpenChange={setCommentsExpanded}
+            isEmpty={comments.length === 0}
+            summary={!commentsExpanded ? (() => {
+              const unread = comments.filter((c) => new Date(c.createdAt).getTime() > commentsSeenAt).length;
+              return unread > 0 ? (
+                <Badge variant="status-danger" className="rounded-[5px] text-xs">{unread} new</Badge>
+              ) : null;
+            })() : null}
+            data-testid="selection-comments"
+          >
+              <div className="px-3.5 pb-3 pt-3">
                 {comments.length === 0 ? (
                   <div className="text-center py-4 text-muted-foreground">
                     <p className="text-sm">No comments yet</p>
@@ -2336,23 +2207,20 @@ export default function SelectionDetail() {
                   </Button>
                 </div>
               </div>
-            )}
-          </div>
+          </DocumentSection>
 
           {/* Notes to trades — collapsible, below comments */}
-          <div className="surface-panel" data-testid="selection-trades-notes">
-            <button
-              type="button"
-              onClick={() => setNotesPanelExpanded((v) => !v)}
-              className="w-full flex items-center gap-2 p-3 hover-elevate rounded-t-md text-left"
-            >
-              <HardHat className="w-3.5 h-3.5 text-muted-foreground" />
-              <span className="text-data text-muted-foreground uppercase tracking-wide">Notes to Trades</span>
-              {!!localNotes && <Badge variant="secondary" className="text-xs">set</Badge>}
-              <ChevronDown className={cn("w-3.5 h-3.5 text-muted-foreground ml-auto transition-transform duration-150", notesPanelExpanded && "rotate-180")} />
-            </button>
-            {notesPanelExpanded && (
-              <div className="px-3 pb-3 space-y-1.5">
+          <DocumentSection
+            title="Notes to Trades"
+            role="meta"
+            open={notesPanelExpanded}
+            onOpenChange={setNotesPanelExpanded}
+            isEmpty={!localNotes}
+            summary={localNotes ? <Badge variant="secondary" className="text-xs">set</Badge> : "Internal team only"}
+            divider={false}
+            data-testid="selection-trades-notes"
+          >
+              <div className="px-3.5 pb-3 pt-3 space-y-1.5">
                 <p className="text-xs px-2 py-1 rounded-md bg-status-warning-bg text-status-warning border border-status-warning/30">
                   Visible to your internal team only — not the client.
                 </p>
@@ -2366,10 +2234,9 @@ export default function SelectionDetail() {
                   data-testid="input-selection-notes"
                 />
               </div>
-            )}
-          </div>
-        </div>
-      </div>
+          </DocumentSection>
+          </DocumentCard>
+      </DetailFrame>
 
       {/* Add/Edit Option Dialog — the shared one. This page supplies the
           persistence (rows + multipart uploads into option_attachments) and the

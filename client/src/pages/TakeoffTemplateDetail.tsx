@@ -28,7 +28,7 @@ import {
   type MeasurementType,
 } from "@/components/takeoff/TakeoffMeasurementFormModal";
 import type { TakeoffTemplate, TakeoffTemplateItem } from "@shared/takeoffTemplates";
-import { useResizableColumns, type ResizableColumn } from "@/components/useResizableColumns";
+import { useResizableColumns, fitWidthFromHandle, type ResizableColumn } from "@/components/useResizableColumns";
 
 /**
  * Edit one take-off template's items.
@@ -134,13 +134,12 @@ const COLUMNS: ResizableColumn[] = [
   { key: "color", defaultWidth: 56, fixed: true },
   { key: "name", defaultWidth: 240, flex: true },
   { key: "category", defaultWidth: 150 },
-  { key: "measurementType", defaultWidth: 110 },
+  { key: "measurementType", defaultWidth: 150 },
   { key: "unit", defaultWidth: 90 },
   { key: "heightMm", defaultWidth: 100 },
   { key: "fillPattern", defaultWidth: 130 },
   { key: "lineType", defaultWidth: 115 },
   { key: "lineSize", defaultWidth: 85 },
-  { key: "wastePercent", defaultWidth: 85 },
 ];
 
 const COLUMN_LABELS: Record<string, string> = {
@@ -153,11 +152,10 @@ const COLUMN_LABELS: Record<string, string> = {
   fillPattern: "Fill",
   lineType: "Line",
   lineSize: "Weight",
-  wastePercent: "Waste %",
 };
 
 function defaultUnitFor(type: string): string {
-  if (type === "area") return "m²";
+  if (type === "area" || type === "wall") return "m²";
   if (type === "linear") return "lm";
   if (type === "count") return "each";
   return "";
@@ -352,7 +350,7 @@ export default function TakeoffTemplateDetail() {
     });
   };
 
-  const { cols, gridTemplate, minWidth, startResize, headerDragProps, draggingKey, resetOrder } =
+  const { cols, gridTemplate, minWidth, startResize, setWidth, headerDragProps, draggingKey, resetOrder } =
     useResizableColumns("takeoff-template-items", COLUMNS, 40, { reorderable: true });
 
   /** One cell. Keyed by column so the header's order drives the row's order. */
@@ -417,8 +415,8 @@ export default function TakeoffTemplateDetail() {
               update(index, {
                 measurementType,
                 unit: allowed.includes(item.unit ?? "") ? item.unit : defaultUnitFor(measurementType),
-                // A wall height only means anything on a linear run.
-                heightMm: measurementType === "linear" ? item.heightMm ?? null : null,
+                // A height only means anything on a vertical wall.
+                heightMm: measurementType === "wall" ? item.heightMm ?? null : null,
               });
             }}
           >
@@ -457,17 +455,18 @@ export default function TakeoffTemplateDetail() {
         );
 
       case "heightMm":
-        // Wall height turns a run into an area, so it only applies to linear.
+        // Only a vertical wall has a height. Blank is allowed here: it is then
+        // set on each job.
         // The cell stays present but empty, because the column is shared: a
         // row that dropped out of the grid would take its alignment with it.
-        return item.measurementType === "linear" ? (
+        return item.measurementType === "wall" ? (
           <Input
             type="number"
             value={item.heightMm ?? ""}
             onChange={(e) =>
-              update(index, { heightMm: e.target.value === "" ? null : Number(e.target.value) })
+              update(index, { heightMm: Number(e.target.value) > 0 ? Number(e.target.value) : null })
             }
-            placeholder="Height mm"
+            placeholder="Per job"
             className="h-8 w-full"
             data-testid={`input-height-${index}`}
           />
@@ -516,18 +515,6 @@ export default function TakeoffTemplateDetail() {
               ))}
             </SelectContent>
           </Select>
-        );
-
-      case "wastePercent":
-        return (
-          <Input
-            type="number"
-            value={item.wastePercent}
-            onChange={(e) => update(index, { wastePercent: Number(e.target.value) || 0 })}
-            className="h-8 w-full"
-            title="Waste %"
-            data-testid={`input-waste-${index}`}
-          />
         );
 
       default:
@@ -715,7 +702,12 @@ export default function TakeoffTemplateDetail() {
                     <div
                       className="absolute right-0 top-0 bottom-0 w-3 flex items-center justify-center cursor-col-resize group/resize z-10"
                       onMouseDown={(e) => startResize(col.key, e.clientX, col.width)}
-                      title="Drag to resize"
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        const w = fitWidthFromHandle(e.currentTarget);
+                        if (w) setWidth(col.key, w);
+                      }}
+                      title="Drag to resize · double-click to fit"
                     >
                       <div className="w-px h-full bg-border/0 group-hover/resize:bg-border transition-colors" />
                     </div>

@@ -7,22 +7,61 @@ import express from "express";
 import { createServer, type Server } from "http";
 import * as Sentry from "@sentry/node";
 import { sentryEnabled } from "./instrument";
-import { storage, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
+import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
+import { summariseEstimates } from "./lib/estimateSummaries";
+import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
+import {
+  allowanceRefsFor,
+  assertAllowanceEditable,
+  getAllowanceUsage,
+  guardAllowanceEdit,
+  reopenIfFinalised,
+} from "./services/allowanceUsage";
+import { describeAllowanceUse, isFinalisedAllowance } from "@shared/allowanceUsage";
+import { isBlankZeroLine, resolveSalesLineTaxType } from "@shared/xeroSalesTax";
 import { resolveClockTime, StaleClientTimeError } from "./clockTime";
+import { requestRecordId, isIdClash } from "./requestIds";
+import { diaryMoment, safeTimezone } from "./diaryTime";
 import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, gstSplit, formatCents } from "@shared/money";
+import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
+import {
+  sumRows as sumMoneyRows,
+  sumByMonth as sumMoneyByMonth,
+  sumByProject as sumMoneyByProject,
+  addPair as addMoneyPair,
+  subPair as subMoneyPair,
+  marginPercent,
+  exGstShareCents,
+  monthKey as moneyMonthKey,
+  ZERO_PAIR as ZERO_MONEY,
+  compareWorstMarginFirst,
+  type MoneyPair,
+} from "@shared/businessMoney";
+import { businessPeriodRange, financialYearMonths, fyStartMonthFrom, kpiPeriodRange, parseBusinessPeriod, sameTimeLastYearRange } from "@shared/businessPeriod";
+import { ISSUED_INVOICE_STATUSES as ISSUED_INVOICE_STATUS_SET, invoiceBalanceCents, isIssuedInvoice, CANCELLED_INVOICE_STATUS } from "@shared/invoiceMetrics";
+import { timesheetLabourCents } from "@shared/projectCost";
+import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
+import { subPoLineParts } from "@shared/subPoLines";
 import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
+import {
+  afterOptionEdit, clientSign, clientStatusOf, declinedChangeReason, FINALISED_STATUSES, isFinalised, isOrderedOrLater,
+  isVisibleToClient, materialChanges, openSelection, returnToDraft, signOnBehalf, teamSign, undoApproval, type MaterialChange,
+} from "@shared/selectionSignoff";
+import {
+  applyProcurement, applySignoff, declineChange, getSelectionEvents, requestChange, signoffStateOf, type SignoffActor,
+} from "./services/selectionSignoff";
 import { db, pool } from "./db";
 import { google } from "googleapis";
 import { randomBytes, randomUUID } from "crypto";
 import { format, startOfISOWeek, startOfMonth, addDays, addMonths, subDays, subMonths, getISOWeek } from "date-fns";
 import { setupAuth, isAuthenticated, sessionMiddleware, ensureLegacySessionFields } from "./auth";
 import { buildClientVariationDocument } from "./clientVariationDocument";
-import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed } from "./siteBoard";
+import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed, companyHasLogo } from "./siteBoard";
 import { resolveSiteSelectionFields } from "@shared/siteBoard";
 import {
   DefectError,
@@ -31,6 +70,8 @@ import {
   defectListQuerySchema,
   createDefectSchema,
   transitionSchema,
+  bulkClientVisibilitySchema,
+  setClientVisibilityBulk,
   commentSchema,
   photosSchema,
   createLocationSchema,
@@ -77,7 +118,22 @@ import {
   getBackcharge,
   listBackcharges,
 } from "./services/defectHandover";
+import {
+  clientDefectPhotoPath,
+  clientMarkDone,
+  clientDefectAccessSchema,
+  clientReportSchema,
+  getClientDefectAccess,
+  listClientDefects,
+  listClientLocations,
+  reportClientDefect,
+  setClientDefectAccess,
+} from "./services/defectClient";
 import { registerDeliveryRoutes, deliverySummaryFor } from "./deliveries";
+import {
+  registerAssemblyRoutes, applyAssemblyPatchRules, applyAssemblyBulkRules, afterAssemblyLineSaved,
+  copyAssemblyComponents, resolveImportedAssemblyRefs, rescaleAssemblyComponents, resolveSheetAssemblies,
+} from "./assemblies";
 import { sendInvitationEmail, sendClientPortalInviteEmail, initializeEmailServices, sendGenericEmail, notifySenderOfProblem } from "./utils/email";
 import { renderReminderText } from "@shared/rfqReminders";
 import { statusOnReinstate, endOfDay } from "@shared/proposalExpiry";
@@ -316,6 +372,7 @@ import { buildRoundingLine } from "./services/xeroBillRounding";
 import { isLockedInXero, messageLooksLocked } from "./services/xeroLockedBill";
 import { findDuplicateBlocker, pushToXeroTarget, xeroStatusForPush } from "./services/xeroPushTarget";
 import { deriveBillStatusFromXero, isDeadInXero } from "./services/xeroBillStatus";
+import { receiptDueDate, receiptLine, supplierNameKey } from "@shared/receiptBill";
 import { computeVariationTotals, computeVariationLinePriceCents } from "@shared/variationTotals";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
 import {
@@ -327,9 +384,11 @@ import {
   projectClientVariation,
   projectClientVariationItems,
 } from "./clientProjections";
-import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY } from "@shared/clientPortalPermissions";
+import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY, PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { isFullyClaimedPercent, ClaimOverBillingError, findWorsenedOverClaims } from "@shared/invoiceClaims";
 import { PENDING_VARIATION_STATUSES, isApprovedVariationStatus, frozenContractTotalFrom } from "@shared/projectMetrics";
+import { loadJobValues, sumJobValues } from "./services/jobValues";
+import { loadActiveProjectsBoard, loadLeadsSummary } from "./services/dashboardJobs";
 import { matchSupplier } from "@shared/supplierMatcher";
 import {
   fuzzyMatchTimesheetCostCode,
@@ -343,10 +402,13 @@ import {
   readTakeoffTemplates,
   updateTakeoffTemplateSchema,
 } from "@shared/takeoffTemplates";
+import { takeoffMarksSurvive } from "@shared/takeoffTypes";
 import { computeEstimateItemPrice, resolveEstimateStoredPrice, resolveUnitCostBasis } from "@shared/pricing";
 import {
-  resolveFormulaOnWrite, syncItemRefs, repriceLinesForMeasurement, getMeasurementUsage,
+  resolveFormulaOnWrite, syncItemRefs, lineTakeoffFormulas, repriceLinesForMeasurement, getMeasurementUsage,
+  loadTakeoffIndex, insertRefsForNewItems, linkWaitingLines, copyEstimateTakeoff,
 } from "./services/quantityFormulas";
+import { linkTemplateFormula } from "@shared/quantityFormula";
 import { compareNumberedNames } from "@shared/utils";
 import { scheduleItemTier, computeProjectBands } from "@shared/scheduleVisibility";
 import {
@@ -360,8 +422,10 @@ import { refuseDecision, buildDecisionSnapshot, normaliseDecisionComment, decisi
 import { shouldRaiseVariation, buildVariationForReview } from "./reviews/variationHook";
 import { parseLayerKeys, getLayer, type BusinessCalendarLayerEvent } from "@shared/businessCalendarLayers";
 import { reflowLinkedTasks, scheduleDatesChanged, SCHEDULE_BOOKING_REFERENCE } from "./utils/scheduleTaskLinks";
+import { hasDependencyCycle, buildDependencyGraph, referencedTaskIds } from "./utils/scheduleRefs";
 import { scheduleDayString, scheduleDayUTC } from "@shared/scheduleDates";
 import { storedDay } from "@shared/scheduleTemplateDates";
+import { pickSchedule } from "@shared/schedulePick";
 import { z } from "zod";
 import { fromZodError } from "zod-validation-error";
 import { buildLegacyApplyRows, buildFlatApplyRows, optionFromRows } from "@shared/applyTemplate";
@@ -374,6 +438,12 @@ import { followedDates, invoiceDateChanged, itemClaimDate, shiftedDueDate } from
 import { syncInvoice, syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 import { PO_MOUNT, PO_MOUNTS, PO_SERVER_MANAGED_FIELDS, decidePOAccess, narrowPOList, poActionFor } from "./poAccessPolicy";
 import { requireAuth, requireAdmin, requireTeamMember, requireTeamMemberOrClient, requirePermission, requireTeamPermission, userHasPermission, requireBudgetAccess, getBudgetAccess, requirePlatformStaff, toSafeUser, toSafeCompany, isAdminRole, getSessionCompanyId } from "./middleware/auth";
+import {
+  registerImpersonationExit,
+  registerImpersonationStart,
+  isImpersonating,
+  impersonationSummary,
+} from "./impersonation";
 import { clientAccessGate, getClientUser } from "./middleware/clientAccess";
 import { isPublicProposalShareRoute } from "./middleware/publicProposalRoutes";
 import { requireActivePlan } from "./middleware/plan";
@@ -417,6 +487,12 @@ import { ensureCompanyReferralCode, getCompanyIdByReferralCode, getReferralStats
 import multer from "multer";
 import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
+import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
+import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
+import { canSeeNote, changesPrivacy, isNoteOwner, letsOthersIn } from "./noteAccess";
+import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
+import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
+import { saveChecklistChange } from "./services/taskChecklist";
 import { initializeSocketManager, emitTaskCreated, emitTaskUpdated, emitTaskDeleted, emitNotification, emitReactionUpdated, emitMessagesRead, getIO, getConnectedUserIdsForCompany } from "./socketManager";
 import { dispatchChatMessageNotifications } from "./utils/chatNotifications";
 import { fireWorkflowEvent, fireProjectChangeWorkflows, runWorkflowManually, actorFrom, normaliseWorkflow } from "./services/workflowEngine";
@@ -1579,6 +1655,97 @@ const XERO_PAYMENT_METHOD = "Xero";
  */
 
 /**
+ * The supplier a phone receipt names. The crew picks a contact (supplierId) or,
+ * for a shop that isn't in the list yet, types its name. Bills keep only the
+ * contact, so a typed name used to be dropped. Match it to an existing
+ * supplier/trade by name (case and spacing ignored), else create a supplier
+ * contact for it (decided 2026-12-10). Never throws: a receipt is never lost
+ * over its supplier.
+ */
+async function resolveReceiptSupplierId(companyId: string, typedName: unknown): Promise<string | null> {
+  try {
+    if (typeof typedName !== "string") return null;
+    const name = typedName.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!name) return null;
+    const key = supplierNameKey(name);
+    const existing = await db.select({ id: schema.contacts.id })
+      .from(schema.contacts)
+      .where(and(
+        eq(schema.contacts.companyId, companyId),
+        inArray(schema.contacts.contactType, ["supplier", "trade"] as any),
+        sql`lower(regexp_replace(trim(${schema.contacts.name}), '\s+', ' ', 'g')) = ${key}`,
+      ))
+      .limit(1);
+    if (existing[0]) return existing[0].id;
+    const created = await storage.createContact({ companyId, name, contactType: "supplier" } as any);
+    return created?.id ?? null;
+  } catch (err) {
+    console.error("[bills/create] receipt supplier lookup failed:", err);
+    return null;
+  }
+}
+
+/**
+ * Keep a "Paid by me" receipt's reimbursement in step with the bill itself.
+ *
+ * Paying the bill (in Xero, or Record Payment here) is paying the worker
+ * back, so when the bill becomes paid we stamp the reimbursement as paid and
+ * tell the person who submitted it. If a payment is voided or removed and the
+ * bill is no longer paid, it goes back to owed. Idempotent: safe to call after
+ * every payment change, from any path.
+ *
+ * Claims settled the old way (Reimbursements tab "Mark paid") carry a
+ * reimbursementMethod and are never reopened here.
+ */
+async function settleReimbursement(billId: string): Promise<void> {
+  try {
+    const bill: any = await storage.getBillById(billId);
+    if (!bill?.paidByEmployee) return;
+
+    if (bill.status === "paid" && bill.reimbursementStatus !== "paid") {
+      const payments = (await storage.getBillPayments(billId)).filter((p) => !p.isVoided);
+      const last = payments.sort(
+        (x, y) => new Date(y.paymentDate).getTime() - new Date(x.paymentDate).getTime(),
+      )[0];
+      await storage.updateBill(billId, {
+        reimbursementStatus: "paid",
+        reimbursedAt: last?.paymentDate ? new Date(last.paymentDate) : new Date(),
+        reimbursedByUserId: last?.recordedBy ?? null,
+      } as any);
+
+      if (bill.createdById && bill.companyId) {
+        try {
+          const notification = await storage.createNotification({
+            userId: bill.createdById,
+            companyId: bill.companyId,
+            type: "reimbursement_paid",
+            title: "Reimbursement Paid",
+            message: `Your reimbursement of $${((bill.total || 0) / 100).toFixed(2)} has been paid.`,
+            link: bill.projectId ? `/projects/${bill.projectId}/bills/${bill.id}` : `/bills/${bill.id}`,
+            entityType: "bill",
+            entityId: bill.id,
+            isRead: false,
+            createdByUserId: last?.recordedBy ?? null,
+          } as any);
+          emitNotification(bill.createdById, notification);
+        } catch (notifErr) {
+          console.error("[settleReimbursement] notification failed:", notifErr);
+        }
+      }
+    } else if (bill.status !== "paid" && bill.reimbursementStatus === "paid" && !bill.reimbursementMethod) {
+      await storage.updateBill(billId, {
+        reimbursementStatus: "pending",
+        reimbursedAt: null,
+        reimbursedByUserId: null,
+      } as any);
+    }
+  } catch (err) {
+    // Never fail a payment or a Xero sync over the reimbursement stamp.
+    console.error("[settleReimbursement] failed for bill", billId, err);
+  }
+}
+
+/**
  * Mirror the payments Xero holds against an invoice into `bill_payments`.
  *
  * `syncBillFromXeroInternal` has always written the `paidAmount` scalar without
@@ -1687,6 +1854,8 @@ async function applySafeXeroPaymentState(
       xeroLastSyncStatus: "success",
       xeroLastSyncError: null,
     } as any);
+
+    await settleReimbursement(bill.id);
 
     // Payment state moved, so any linked PO's status may have moved with it.
     if (bill.matchedSitePOId) {
@@ -1832,6 +2001,7 @@ async function syncBillFromXeroInternal(
     if (!billIsCredit) {
       await mirrorXeroBillPayments(bill.id, invoice);
     }
+    await settleReimbursement(bill.id);
 
     // If this bill is linked to a PO, payment-state may have shifted →
     // recompute the PO's status from all of its linked bills.
@@ -2337,6 +2507,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Compatibility bridge: sync Passport user to legacy session fields
   // This allows old routes checking req.session.userId to work with Replit Auth
   app.use('/api', ensureLegacySessionFields);
+
+  // "View as client" exit. Registered ahead of the auth/client gates below:
+  // while viewing as a client the session IS a client session, and
+  // clientAccessGate refuses a client anything off its allow-list. The
+  // read-only guard itself is mounted in setupAuth. See server/impersonation.ts.
+  registerImpersonationExit(app);
 
   // Uploaded files. Mounted HERE — below setupAuth — and not in index.ts,
   // where it was an unauthenticated express.static mount.
@@ -3025,6 +3201,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // use storage to perform CRUD operations on the storage interface
   // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
 
+  // Tasks live in the notes table, so a note route given a task's id reaches it.
+  // A private note is for its owner and whoever they assigned or mentioned.
+  const isHiddenNote = (req: Request, note: any): boolean =>
+    note?.type === "task"
+      ? !canSeeTask(req.user as any, note)
+      : !canSeeNote(req.user as any, note);
+
   // Notes API Routes
   app.get("/api/notes", async (req, res) => {
     try {
@@ -3055,7 +3238,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      res.json(notes);
+      res.json(notes.filter(n => canSeeNote(user, n)));
     } catch (error) {
       console.error("[Notes API] Error fetching notes:", error);
       res.status(500).json({ error: "Failed to fetch notes" });
@@ -3072,7 +3255,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       res.json(note);
@@ -3159,15 +3342,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Verify the note belongs to the user's company before updating
       const currentNote = await storage.getNote(req.params.id, companyId);
-      if (!currentNote) {
+      if (!currentNote || isHiddenNote(req,currentNote)) {
         return res.status(404).json({ error: "Note not found" });
+      }
+
+      // Whether a note is private is its owner's call, and so is who owns it:
+      // otherwise anyone who can edit a note could hide it or open it up.
+      if (currentNote.type !== "task" && !isNoteOwner(user, currentNote)) {
+        if (changesPrivacy(currentNote, validationResult.data.visibility as string | undefined)) {
+          return res.status(403).json({ error: "Only the person who wrote this note can make it private or share it" });
+        }
+        delete validationResult.data.ownerId;
+        delete validationResult.data.ownerName;
+        if (currentNote.visibility === "private") delete validationResult.data.type;
+        if (letsOthersIn(currentNote, validationResult.data as Partial<schema.Note>)) {
+          return res.status(403).json({ error: "Only the person who wrote this private note can add people to it" });
+        }
       }
 
       // Check if trying to pin a note
       if (validationResult.data.pinned === true) {
         // Count currently pinned notes for this project (excluding the note being updated)
         const allNotes = await storage.getNotes(currentNote.projectId || undefined, companyId, user?.id);
-        const pinnedCount = allNotes.filter(n => n.pinned && n.id !== req.params.id).length;
+        const pinnedCount = allNotes.filter(n => n.pinned && n.id !== req.params.id && canSeeNote(user, n)).length;
         
         if (pinnedCount >= 3) {
           return res.status(400).json({ 
@@ -3210,10 +3407,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company before deleting
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
+      // Someone assigned to a private note can work on it, not destroy it.
+      if (note.type !== "task" && note.visibility === "private" && !isNoteOwner(user, note)) {
+        return res.status(403).json({ error: "Only the person who wrote this private note can delete it" });
+      }
+
       const success = await storage.deleteNote(req.params.id);
       if (!success) {
         return res.status(404).json({ error: "Note not found" });
@@ -3236,7 +3438,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3263,7 +3465,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note) {
+      if (!note || isHiddenNote(req,note)) {
         return res.status(404).json({ error: "Note not found" });
       }
       
@@ -3927,6 +4129,113 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Tasks API Routes (with optional date range filtering for calendar performance)
+  // The tasks a user may see: private tasks only for assignees/admins, and
+  // project tasks only on projects they can open (or are assigned to).
+  // Shared by GET /api/tasks and the dashboard's task summary.
+  async function visibleTasksFor<T>(user: any, input: T[]): Promise<T[]> {
+    if (!user?.id) return input;
+    const userId = String(user.id);
+    let tasks = input.filter((task: any) => canSeeTask(user, task));
+    if (isTaskAdmin(user)) return tasks;
+    const [userAccess, ownedProjects] = await Promise.all([
+      storage.getUserProjectAccess(userId),
+      storage.getProjects(userId),
+    ]);
+    const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
+    const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
+    return tasks.filter((task: any) => {
+      // Legacy format: filter by projectId field
+      if (task.projectId) {
+        return accessibleProjectIds.has(task.projectId) ||
+          ownedProjectIds.has(task.projectId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // New polymorphic format: filter by taskContextId when type is "project"
+      if (task.taskContextType === "project" && task.taskContextId) {
+        return accessibleProjectIds.has(task.taskContextId) ||
+          ownedProjectIds.has(task.taskContextId) ||
+          (task.assigneeIds || []).includes(userId) ||
+          task.assigneeId === userId;
+      }
+      // Business tasks or tasks with no project context — allow through
+      return true;
+    });
+  }
+
+  /**
+   * Dashboard task roll-up for one user, worked out on the server so the
+   * browser no longer downloads every task in the company. Unarchived tasks
+   * the user can see; "done"/"complete" count as finished.
+   *
+   * `asAt` also counts how many were overdue at that moment: created by
+   * then, due before then, and not completed by then. A task marked done
+   * with no completedAt can't be placed in time, so it's left out of that
+   * count rather than guessed.
+   */
+  async function openTaskSummaryFor(user: any, asAt?: Date) {
+    const companyId = user?.companyId as string;
+    const n = schema.notes;
+    const rows = await db
+      .select({
+        id: n.id,
+        title: n.title,
+        status: n.status,
+        priority: n.priority,
+        dueDate: n.dueDate,
+        projectId: n.projectId,
+        taskContextType: n.taskContextType,
+        taskContextId: n.taskContextId,
+        isPrivate: n.isPrivate,
+        assigneeId: n.assigneeId,
+        assigneeIds: n.assigneeIds,
+        ownerId: n.ownerId,
+        createdAt: n.createdAt,
+        completedAt: n.completedAt,
+      })
+      .from(n)
+      .where(and(eq(n.type, "task"), eq(n.companyId, companyId), isNull(n.archivedAt)));
+    const tasks = await visibleTasksFor(user, rows);
+    const now = Date.now();
+    const weekAhead = now + 7 * 24 * 60 * 60 * 1000;
+    const isDone = (s: string | null) => s === "done" || s === "complete";
+    const projectOf = (t: (typeof rows)[number]) =>
+      t.projectId || (t.taskContextType === "project" ? t.taskContextId : null);
+    const byProject = new Map<string, { total: number; done: number; overdue: number }>();
+    const overdue: typeof rows = [];
+    const dueSoonHigh: typeof rows = [];
+    for (const t of tasks) {
+      const pid = projectOf(t);
+      const due = t.dueDate ? new Date(t.dueDate).getTime() : null;
+      const late = !isDone(t.status) && due !== null && due < now;
+      if (pid) {
+        const c = byProject.get(pid) ?? { total: 0, done: 0, overdue: 0 };
+        c.total++;
+        if (isDone(t.status)) c.done++;
+        if (late) c.overdue++;
+        byProject.set(pid, c);
+      }
+      if (late) overdue.push(t);
+      else if (!isDone(t.status) && due !== null && due <= weekAhead && (t.priority === "high" || t.priority === "urgent")) dueSoonHigh.push(t);
+    }
+    const byDue = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+      new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime();
+    overdue.sort(byDue);
+    dueSoonHigh.sort(byDue);
+
+    let overdueAsAt: number | null = null;
+    if (asAt) {
+      const at = asAt.getTime();
+      overdueAsAt = tasks.filter((t) => {
+        if (!t.dueDate || new Date(t.dueDate).getTime() >= at) return false;
+        if (t.createdAt && new Date(t.createdAt).getTime() > at) return false;
+        if (t.completedAt) return new Date(t.completedAt).getTime() > at;
+        return !isDone(t.status);
+      }).length;
+    }
+    return { byProject, overdue, dueSoonHigh, projectOf, overdueAsAt };
+  }
+
   app.get("/api/tasks", async (req, res) => {
     try {
       const user = req.user as any;
@@ -3947,51 +4256,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         user?.companyId as string | undefined
       );
       
-      // Filter private tasks: only show if user is assigned or is admin
-      if (user?.id) {
-        const userId = String(user.id);
-        const isAdmin = user.roleName?.toLowerCase()?.includes('admin') || 
-                        user.roleName?.toLowerCase()?.includes('owner') ||
-                        user.roleName?.toLowerCase()?.includes('general manager');
-        
-        tasks = tasks.filter((task: any) => {
-          // Not private - show to everyone
-          if (!task.isPrivate) return true;
-          // Admin sees all
-          if (isAdmin) return true;
-          // Check if user is assigned
-          const assigneeIds = task.assigneeIds || [];
-          return assigneeIds.includes(userId) || task.assigneeId === userId;
-        });
-        
-        if (!isAdmin) {
-          const userAccess = await storage.getUserProjectAccess(userId);
-          const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-          const allProjects = await storage.getProjects();
-          const ownedProjectIds = new Set(
-            allProjects.filter(p => p.ownerId === userId).map(p => p.id)
-          );
-          tasks = tasks.filter((task: any) => {
-            // Legacy format: filter by projectId field
-            if (task.projectId) {
-              return accessibleProjectIds.has(task.projectId) ||
-                ownedProjectIds.has(task.projectId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // New polymorphic format: filter by taskContextId when type is "project"
-            if (task.taskContextType === "project" && task.taskContextId) {
-              return accessibleProjectIds.has(task.taskContextId) ||
-                ownedProjectIds.has(task.taskContextId) ||
-                (task.assigneeIds || []).includes(userId) ||
-                task.assigneeId === userId;
-            }
-            // Business tasks or tasks with no project context — allow through
-            return true;
-          });
-        }
-      }
-      
+      tasks = await visibleTasksFor(user, tasks);
       res.json(tasks);
     } catch (error) {
       console.error("[GET /api/tasks] Error:", error);
@@ -4032,12 +4297,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let projectNameMap = new Map<string, string>();
       if (projectIds.length > 0) {
-        const allProjects = await storage.getProjects();
-        projectNameMap = new Map(
-          allProjects
-            .filter((p: any) => projectIds.includes(p.id))
-            .map((p: any) => [p.id, p.name as string]),
-        );
+        const named = await db.select({ id: projectsTable.id, name: projectsTable.name })
+          .from(projectsTable)
+          .where(and(eq(projectsTable.isActive, true), inArray(projectsTable.id, projectIds)));
+        projectNameMap = new Map(named.map((p) => [p.id, p.name]));
       }
 
       const enriched = tasks.map((t: any) => {
@@ -4167,6 +4430,157 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Everything after a task update is a side effect: the task is already saved.
+  // A notification or activity-log failure (a notification edge case, schema
+  // drift on a table it touches) used to reach the route's catch and answer
+  // 500, so the Kanban rolled the card back and said "Failed to move task" for
+  // a move that had in fact been saved. Log it; never fail the request on it.
+  async function bestEffort(label: string, taskId: string, fn: () => unknown): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      console.error(`[tasks] ${label} failed after task ${taskId} was saved:`, err);
+    }
+  }
+
+  async function taskStatusOptions(companyId: string): Promise<TaskStatusOption[]> {
+    try {
+      const category = await storage.getFieldCategoryWithOptions("task.status", companyId);
+      return (category?.options ?? []) as TaskStatusOption[];
+    } catch (err) {
+      console.error("[tasks] Couldn't load task statuses:", err);
+      return [];
+    }
+  }
+
+  /** The status an un-ticked task goes back to: the one it was done from. */
+  async function statusBeforeDone(task: any, options: TaskStatusOption[]): Promise<string> {
+    try {
+      const history = await storage.getTaskActivity(task.id);
+      const completed = history
+        .filter((entry) => entry.eventType === "status" && entry.newValue === task.status)
+        .pop();
+      const previous = completed?.previousValue;
+      const stillAnOption = options.length === 0 || options.some((o) => o.key === previous);
+      if (previous && stillAnOption && !isTaskStatusDone(previous, options)) return previous;
+    } catch (err) {
+      console.error(`[tasks] Couldn't read the history of task ${task.id}:`, err);
+    }
+    return openTaskStatus(options);
+  }
+
+  /**
+   * Saves a change to a task and does everything that follows from it. Every
+   * route that changes an existing task goes through here, so ticking one on a
+   * phone, in a list or in bulk all mean the same thing.
+   */
+  async function applyTaskUpdate(
+    req: any,
+    storedTask: any,
+    changes: Record<string, any>,
+    intent: { reopen?: boolean; checklistBase?: TaskChecklistItem[] } = {},
+  ): Promise<any | undefined> {
+    const user = req.user as any;
+    const data: Record<string, any> = { ...changes };
+    let existingTask = storedTask;
+    const touchesStatus =
+      typeof data.status === "string" || Array.isArray(data.checklist) || !!intent.reopen;
+    const options = touchesStatus ? await taskStatusOptions(user.companyId) : [];
+
+    // Told what the person started from, only their change is applied; without
+    // it (phones) the list they sent replaces the stored one, as before.
+    if (Array.isArray(data.checklist) && intent.checklistBase) {
+      const { before, after } = await saveChecklistChange(existingTask.id, intent.checklistBase, data.checklist);
+      existingTask = { ...existingTask, checklist: before };
+      data.checklist = after;
+    }
+
+    if (intent.reopen) {
+      if (isTaskStatusDone(existingTask.status, options)) {
+        data.status = await statusBeforeDone(existingTask, options);
+      } else {
+        delete data.status;
+      }
+    } else if (typeof data.status === "string") {
+      data.status = normaliseTaskStatus(data.status, options);
+    } else if (Array.isArray(data.checklist)) {
+      const implied = statusAfterChecklistChange(
+        existingTask.checklist as any[], data.checklist, existingTask.status, options);
+      if (implied) {
+        data.status = isTaskStatusDone(implied, options)
+          ? implied
+          : await statusBeforeDone(existingTask, options);
+      }
+    }
+    // Already stored, under the lock. Writing it again here would undo a change
+    // that landed in between.
+    if (intent.checklistBase) delete data.checklist;
+
+    const wasDone = touchesStatus && isTaskStatusDone(existingTask.status, options);
+    const nowDone = touchesStatus && isTaskStatusDone(data.status ?? existingTask.status, options);
+    if (nowDone && !wasDone) data.completedAt = new Date();
+    if (touchesStatus && !nowDone) data.completedAt = null;
+
+    // Lists are filtered on the task's context, so a move has to move that too.
+    // projectId alone left the task on its old project's page.
+    if (data.projectId !== undefined) {
+      if (data.projectId) {
+        data.taskContextType = "project";
+        data.taskContextId = data.projectId;
+      } else if (existingTask.projectId) {
+        data.projectId = null;
+        data.taskContextType = "business";
+        data.taskContextId = user.companyId;
+      }
+    }
+
+    // The single-assignee column is kept in step with the list. Left behind, it
+    // kept an unassigned task in that person's My Tasks.
+    if (Array.isArray(data.assigneeIds)) {
+      data.assigneeId = data.assigneeIds[0] ?? null;
+    } else if (typeof data.assigneeId === "string" && data.assigneeId !== existingTask.assigneeId) {
+      // A quick-assign sends only the one person, meaning "this person instead".
+      data.assigneeIds = [data.assigneeId];
+      const person = await storage.getUser(data.assigneeId);
+      const name = person ? `${person.firstName || ""} ${person.lastName || ""}`.trim() : "";
+      data.assigneeNames = name ? [name] : [];
+    }
+
+    const task: any = await storage.updateTask(existingTask.id, data as any);
+    if (!task) return undefined;
+
+    const actorName = user.firstName && user.lastName
+      ? `${user.firstName} ${user.lastName}`
+      : user.email || "Someone";
+
+    if (nowDone && !wasDone) {
+      if (task.dueDate) {
+        // Operational Tasks (template-based): create next week's instance.
+        if (task.templateId) {
+          await bestEffort("createNextRecurringTask", task.id, () =>
+            storage.createNextRecurringTask(task, user.companyId));
+        } else if (task.isRecurring && task.recurringType) {
+          await bestEffort("createNextStandardRecurringTask", task.id, () =>
+            storage.createNextStandardRecurringTask(task, user.companyId, openTaskStatus(options)));
+        }
+      }
+      // Notify the task owner/assigner when it's newly completed by someone else.
+      await bestEffort("notifyTaskCompleted", task.id, () =>
+        notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName }));
+      fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
+    }
+
+    if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
+      await bestEffort("notifyTaskAssignment", task.id, () =>
+        notifyTaskAssignment({ task, previousTask: existingTask, actorUserId: user.id, companyId: user.companyId, actorName }));
+    }
+
+    // Record auto-activity for meaningful field changes (best-effort).
+    await bestEffort("recordTaskActivity", task.id, () => recordTaskActivity(req, existingTask, task));
+    await bestEffort("emitTaskUpdated", task.id, () => emitTaskUpdated(user.companyId, task, user.id));
+    return task;
+  }
+
   app.patch("/api/tasks/:id", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -4178,17 +4592,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingTask = await getOwnedTask(req, res, req.params.id);
       if (!existingTask) return;
 
-      // Preprocess: drop empty-string date/time/assignee fields to avoid validation errors.
-      // startTime/endTime keep an explicit null — that is how a task is un-timeboxed and
-      // sent back to the unscheduled tray. Dropping null made clearing them impossible.
-      // dueDate is the same: an explicit null is "remove the due date", and has to
-      // reach the update. Only "" — a date input the browser reports as empty — is
-      // normalised, because z.coerce.date() would read it as an Invalid Date.
+      // Preprocess: an explicit null clears a date or time, so it has to reach
+      // the update. "" is what an emptied input sends and means the same thing;
+      // z.coerce.date() would otherwise read it as an Invalid Date.
       const body = { ...req.body };
       if (body.dueDate === "") body.dueDate = null;
-      if (body.startTime === "") delete body.startTime;
-      if (body.endTime === "") delete body.endTime;
-      if (body.assigneeId === "" || body.assigneeId === null) delete body.assigneeId;
+      if (body.startTime === "") body.startTime = null;
+      if (body.endTime === "") body.endTime = null;
+      // Cleared assignee: carried by assigneeIds, which the schema allows empty.
+      if (body.assigneeId === "" || body.assigneeId === null) {
+        delete body.assigneeId;
+        if (body.assigneeIds === undefined) {
+          body.assigneeIds = [];
+          body.assigneeNames = [];
+        }
+      }
 
       const updateSchema = insertTaskSchema.partial();
       const validationResult = updateSchema.safeParse(body);
@@ -4199,61 +4617,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const task = await storage.updateTask(req.params.id, validationResult.data);
+      const changes = validationResult.data;
+      // A move writes into the target project, so it has to be one of ours.
+      if (changes.projectId && changes.projectId !== existingTask.projectId
+        && !(await enforceProjectCompany(req, res, String(changes.projectId), "Project not found"))) return;
+
+      const task = await applyTaskUpdate(req, existingTask, changes, {
+        reopen: body.reopen === true,
+        checklistBase: Array.isArray(body.checklistBase) ? body.checklistBase : undefined,
+      });
       if (!task) {
         return res.status(404).json({ error: "Task not found" });
       }
-
-      // Handle recurring tasks when transitioning to 'done'
-      const wasNotDone = existingTask.status !== 'done';
-      const nowDone = task.status === 'done';
-      
-      if (wasNotDone && nowDone && task.dueDate) {
-        // Operational Tasks (template-based): Create next week's instance
-        if (task.templateId) {
-          try {
-            await storage.createNextRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next recurring task:", err);
-          }
-        }
-        // Standard recurring tasks (isRecurring=true): Create next instance based on recurringType
-        else if (task.isRecurring && task.recurringType) {
-          try {
-            await storage.createNextStandardRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next standard recurring task:", err);
-          }
-        }
-      }
-
-      // Notify the task owner/assigner when it's newly completed by someone else.
-      if (wasNotDone && nowDone) {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName });
-        fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
-      }
-
-      // Create notification when task is assigned to a different user
-      {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await notifyTaskAssignment({
-          task,
-          previousTask: existingTask,
-          actorUserId: user.id,
-          companyId: user.companyId,
-          actorName,
-        });
-      }
-
-      // Record auto-activity for meaningful field changes (best-effort).
-      await recordTaskActivity(req, existingTask, task);
-
-      emitTaskUpdated(user.companyId, task, user.id);
       res.json(task);
     } catch (error) {
       console.error("Error updating task:", error);
@@ -4264,57 +4639,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/tasks/:id/status", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
+      if (!user?.companyId) {
+        return res.status(401).json({ error: "Unauthorized - no company context" });
+      }
       const { status } = req.body;
-      if (!status || !["todo", "in-progress", "done"].includes(status)) {
+      if (!status || typeof status !== "string") {
         return res.status(400).json({ error: "Invalid status" });
       }
 
       // Get existing task to check previous status (also enforces company ownership)
       const existingTask = await getOwnedTask(req, res, req.params.id);
       if (!existingTask) return;
-      
-      const task = await storage.updateTaskStatus(req.params.id, status);
+
+      const task = await applyTaskUpdate(req, existingTask, { status });
       if (!task) {
         return res.status(404).json({ error: "Task not found" });
       }
-      
-      // Handle recurring tasks when transitioning to 'done'
-      const wasNotDone = existingTask?.status !== 'done';
-      const nowDone = status === 'done';
-      
-      if (wasNotDone && nowDone && task.dueDate) {
-        // Operational Tasks (template-based)
-        if (task.templateId) {
-          try {
-            await storage.createNextRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next recurring task:", err);
-          }
-        }
-        // Standard recurring tasks
-        else if (task.isRecurring && task.recurringType) {
-          try {
-            await storage.createNextStandardRecurringTask(task as any, user.companyId);
-          } catch (err) {
-            console.error("Failed to create next standard recurring task:", err);
-          }
-        }
-      }
-
-      // Notify the task owner/assigner when it's newly completed by someone else.
-      if (wasNotDone && nowDone) {
-        const actorName = user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.email || "Someone";
-        await notifyTaskCompleted({ task, actorUserId: user.id, companyId: user.companyId, actorName });
-        fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: task.id, taskTitle: task.title, templateId: task.templateId ?? null, projectId: task.projectId ?? null, actor: actorFrom(user) });
-      }
-
-      // Record auto-activity for the status change (best-effort).
-      await recordTaskActivity(req, existingTask, task);
-
       res.json(task);
     } catch (error) {
+      console.error("Error updating task status:", error);
       res.status(500).json({ error: "Failed to update task status" });
     }
   });
@@ -4387,13 +4730,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
             case "changeStatus":
               if (!status) throw new Error("Status required");
               const existingBulkTask = await storage.getTask(taskId);
-              const updatedBulkTask = await storage.updateTask(taskId, { status });
-              if (existingBulkTask && updatedBulkTask) {
-                await recordTaskActivity(req, existingBulkTask, updatedBulkTask);
-                if (existingBulkTask.status !== "done" && updatedBulkTask.status === "done" && (updatedBulkTask as any).companyId === user.companyId) {
-                  fireWorkflowEvent({ type: "task_completed", companyId: user.companyId, taskId: updatedBulkTask.id, taskTitle: updatedBulkTask.title, templateId: (updatedBulkTask as any).templateId ?? null, projectId: (updatedBulkTask as any).projectId ?? null, actor: actorFrom(user) });
-                }
-              }
+              if (!existingBulkTask) throw new Error("Task not found");
+              await applyTaskUpdate(req, existingBulkTask, { status });
               success++;
               break;
               
@@ -4606,6 +4944,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/projects/:projectId/defects", requireAuth, requireTeamMember, requirePermission("projects.defects", "add"), async (req, res) => {
     if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
     return defectCreate(req, res, req.params.projectId);
+  });
+
+  // Bulk "Visible to client" from the list's row selection.
+  app.post("/api/projects/:projectId/defects/client-visibility", requireAuth, requireTeamMember, requirePermission("projects.defects", "edit"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = bulkClientVisibilitySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Validation failed" });
+      res.json(await setClientVisibilityBulk({ companyId, projectId: req.params.projectId, actor: actorFromReq(req), body: parsed.data }));
+    } catch (error) {
+      defectFail(res, error, "Failed to change who can see them");
+    }
   });
 
   // Legacy list (dashboard widgets, pinned items): a plain array, every row.
@@ -4966,6 +5318,112 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(await setHandoverSharing(companyId, req.params.projectId, parsed.data.shareWithClient));
     } catch (error) {
       defectFail(res, error, "Failed to save");
+    }
+  });
+
+  // Team: per-project client access to Defects (none → view → report).
+  app.get("/api/projects/:projectId/client-defect-access", requireAuth, requireTeamMember, requirePermission("projects.defects", "view"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await getClientDefectAccess(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load client access");
+    }
+  });
+
+  app.put("/api/projects/:projectId/client-defect-access", requireAuth, requireTeamMember, requirePermission("projects.defects", "edit"), async (req, res) => {
+    try {
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = clientDefectAccessSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: fromZodError(parsed.error).toString() });
+      res.json(await setClientDefectAccess(companyId, req.params.projectId, parsed.data.access));
+    } catch (error) {
+      defectFail(res, error, "Failed to save client access");
+    }
+  });
+
+  // ── Defects in the client portal (PR 3) ──────────────────────────────────
+  // Client logins only, and only through clientAccessGate (portal.defects,
+  // project granted). The service shows only defects visible to the client and
+  // projects them — no trade names, checker, comments or money.
+  const clientOnly = (req: Request, res: Response): boolean => {
+    if (isClientSession(req)) return true;
+    res.status(403).json({ error: "This is the client's view of defects" });
+    return false;
+  };
+
+  app.get("/api/projects/:projectId/client-defects/locations", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await listClientLocations(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load rooms");
+    }
+  });
+
+  app.get("/api/projects/:projectId/client-defects", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await listClientDefects(companyId, req.params.projectId));
+    } catch (error) {
+      defectFail(res, error, "Failed to load defects");
+    }
+  });
+
+  app.get("/api/projects/:projectId/client-defects/:defectId/photos/:index", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const path = await clientDefectPhotoPath(companyId, req.params.projectId, req.params.defectId, Number.parseInt(req.params.index, 10));
+      if (!path) return res.status(404).json({ error: "Not found" });
+      const objectStorage = new ObjectStorageService();
+      const file = await objectStorage.getObjectEntityFile(path.replace(/^\/objects\/company\/[^/]+\//, "/objects/"));
+      await objectStorage.downloadObject(file, res, 300);
+    } catch (error: any) {
+      if (error?.name === "ObjectNotFoundError") return res.status(404).json({ error: "Not found" });
+      if (!res.headersSent) defectFail(res, error, "Failed to load the photo");
+    }
+  });
+
+  app.post("/api/projects/:projectId/client-defects", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const parsed = clientReportSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Validation failed" });
+      res.status(201).json(await reportClientDefect({
+        companyId, projectId: req.params.projectId, actor: actorFromReq(req), body: parsed.data,
+      }));
+    } catch (error) {
+      defectFail(res, error, "Failed to report the issue");
+    }
+  });
+
+  app.post("/api/projects/:projectId/client-defects/:defectId/done", requireAuth, requireTeamMemberOrClient, async (req, res) => {
+    try {
+      if (!clientOnly(req, res)) return;
+      const companyId = defectCompany(req, res);
+      if (!companyId) return;
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      res.json(await clientMarkDone({
+        companyId, projectId: req.params.projectId, defectId: req.params.defectId, actor: actorFromReq(req),
+      }));
+    } catch (error) {
+      defectFail(res, error, "Failed to mark it done");
     }
   });
 
@@ -5791,6 +6249,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return;
       const option = await storage.getFieldOption(req.params.id, companyId);
       if (!option) {
+        // Phone builds up to 22 ask for /api/field-options/defect.trade, a
+        // category key, and expect its list.
+        const category = await storage.getFieldCategoryWithOptions(req.params.id, companyId);
+        if (category) return res.json(category.options);
         return res.status(404).json({ error: "Field option not found" });
       }
       res.json(option);
@@ -6403,7 +6865,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // and any consumer that needs the revised contract price server-side).
   app.get("/api/projects/:id/contract-metrics", requireAuth, async (req, res) => {
     try {
-      const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
       const project = await storage.getProject(req.params.id);
       if (!project) return res.status(404).json({ error: "Project not found" });
 
@@ -6414,38 +6875,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Project not found" });
       }
 
-      const items = project.selectedEstimateId
-        ? await storage.getEstimateItems(project.selectedEstimateId)
-        : [];
-      const variations = await storage.getVariations(req.params.id);
-      const selectedEstimate = project.selectedEstimateId
-        ? await storage.getEstimate(project.selectedEstimateId)
-        : null;
-      const projectMarkupPercent =
-        (selectedEstimate as any)?.projectMarkupPercent ?? 0;
-      const taxRate = (selectedEstimate as any)?.taxRate ?? 10;
-
-      // Once contracted, the original contract is the FROZEN sum — the estimate
-      // items below no longer influence it. Approved variations still apply on
-      // top, so Revised = frozen + approved variations.
-      const metrics = computeContractMetrics(
-        items.map((i: any) => ({
-          priceIncTax: i.priceIncTax,
-          taxAmount: i.taxAmount,
-          unitCostExTax: i.unitCostExTax,
-          quantity: i.quantity,
-          markupPercent: i.markupPercent,
-        })),
-        variations.map((v: any) => ({
-          status: v.status ?? null,
-          subtotal: v.subtotal ?? null,
-          totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-        })),
-        projectMarkupPercent,
-        taxRate,
-        frozenContractTotalFrom(project as any),
-      );
-      res.json(metrics);
+      // The contract estimate (status "contract"), frozen sum winning once
+      // contracted; no contract estimate = no contract value yet.
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      res.json(await loadContractMetrics(project));
     } catch (error) {
       console.error("[GET /api/projects/:id/contract-metrics] Error:", error);
       res.status(500).json({ error: "Failed to compute contract metrics" });
@@ -7124,12 +7557,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     (await storage.getSystemConfiguration(companyId).catch(() => undefined))?.timezone || "Australia/Sydney";
 
   // Ranked candidate fences + the company's geofence settings.
-  // Optional ?lat=&lng= (the phone's last known position) ranks by distance
+  // Optional lat/lng (the phone's last known position) ranks by distance
   // inside each group. The position is used for this response only — never stored.
-  app.get("/api/mobile/site-fences", requireAuth, async (req, res) => {
+  // POST takes it in the body, so it stays out of URLs; GET (?lat=&lng=) is for
+  // app builds up to 1.4.0.
+  const handleSiteFences = async (
+    req: any, res: any, companyId: string | null | undefined, rawPosition: { lat?: unknown; lng?: unknown },
+  ) => {
     try {
       const user = req.user as any;
-      const companyId = getSessionCompanyId(req);
       if (!user?.id || !companyId) return res.status(401).json({ error: "Unauthorized" });
       const userId = String(user.id);
       const settings = geofenceSettingsOf(await storage.getCompanySettings(companyId).catch(() => null));
@@ -7186,8 +7622,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         recentProjectIds = recent.map((r) => r.projectId).filter((id): id is string => !!id);
       }
 
-      const lat = Number(req.query.lat);
-      const lng = Number(req.query.lng);
+      const lat = Number(rawPosition.lat ?? NaN);
+      const lng = Number(rawPosition.lng ?? NaN);
       const position = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
         ? { lat, lng } : null;
 
@@ -7200,10 +7636,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.json({ settings, timezone, activeTimesheet: active, fences });
     } catch (error: any) {
-      console.error("[GET /api/mobile/site-fences]", error);
+      console.error("[/api/mobile/site-fences]", error);
       res.status(500).json({ error: "Failed to load site fences" });
     }
-  });
+  };
+  app.get("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.query));
+  app.post("/api/mobile/site-fences", requireAuth, (req, res) =>
+    handleSiteFences(req, res, getSessionCompanyId(req), req.body ?? {}));
 
   const handleSiteVisit = async (kind: "arrive" | "leave", req: any, res: any, companyId: string | null | undefined) => {
     try {
@@ -7887,6 +8327,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Totals for a whole list of estimates, by estimate id: two reads however many
+  // estimates there are. The list used to ask for /:id/summary once per row.
+  // Must stay above /api/estimates/:id.
+  app.get("/api/estimates/summaries", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      const projectId = req.query.projectId as string | undefined;
+      if (projectId && !(await enforceProjectCompany(req, res, projectId))) return;
+      const scope = and(
+        eq(projectsTable.companyId, companyId),
+        projectId ? eq(schema.estimates.projectId, projectId) : undefined,
+      );
+      const [estimates, lines] = await Promise.all([
+        db.select({
+          id: schema.estimates.id,
+          projectMarkupPercent: schema.estimates.projectMarkupPercent,
+          taxRate: schema.estimates.taxRate,
+        })
+          .from(schema.estimates)
+          .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+          .where(scope),
+        db.select({ estimateId: schema.estimateItems.estimateId, ...estimatePricingColumns })
+          .from(schema.estimateItems)
+          .innerJoin(schema.estimates, eq(schema.estimateItems.estimateId, schema.estimates.id))
+          .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+          .where(scope)
+          .orderBy(schema.estimateItems.order),
+      ]);
+      res.json(summariseEstimates({ estimates, lines }));
+    } catch (error) {
+      console.error("Failed to calculate estimate summaries:", error);
+      res.status(500).json({ error: "Failed to calculate estimate summaries" });
+    }
+  });
+
   // Cross-tenant ownership guards. Each loads a record by id and verifies it
   // belongs to the caller's company, returning the record (or true) when owned
   // and sending a 404 otherwise — 404 rather than 403 so the existence of
@@ -7968,10 +8446,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     req: any, res: any, estimateId: string, notFound = "Estimate not found",
   ): Promise<any | null> => {
     if (!estimateId) { res.status(404).json({ error: notFound }); return null; }
-    const estimate = await storage.getEstimate(estimateId);
-    if (!estimate) { res.status(404).json({ error: notFound }); return null; }
-    if (!(await enforceProjectCompany(req, res, (estimate as any).projectId, notFound))) return null;
-    return estimate;
+    // Estimate and its project's company in one read: this guards every
+    // estimate route, and two reads was a round trip on each of them. A failed
+    // read is a 404, as it is for storage.getEstimate.
+    const [row] = await db.select({ estimate: schema.estimates, companyId: projectsTable.companyId })
+      .from(schema.estimates)
+      .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
+      .where(eq(schema.estimates.id, estimateId))
+      .limit(1)
+      .catch((error) => { console.error("Database error in getOwnedEstimate:", error); return []; });
+    const companyId = req.user?.companyId;
+    if (!row || !companyId || row.companyId !== companyId) {
+      res.status(404).json({ error: notFound }); return null;
+    }
+    return row.estimate;
   };
 
   const getOwnedEstimateItem = async (
@@ -8007,6 +8495,48 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!group) { res.status(404).json({ error: notFound }); return null; }
     if (!(await getOwnedEstimate(req, res, (group as any).estimateId, notFound))) return null;
     return group;
+  };
+
+  /**
+   * Validate a proposed set of group re-parentings before any of it is written.
+   *
+   * A single move cannot be judged on its own once a batch is in flight: two
+   * moves that are each acyclic can compose into a cycle (A under B, B under A),
+   * and a cycle makes the client's totals recursion non-terminating. So the
+   * whole batch is resolved against the estimate's current tree first, then
+   * every affected group is walked to its root.
+   *
+   * Returns an error string, or null when the batch is safe.
+   */
+  const checkGroupReparenting = async (
+    estimateId: string,
+    moves: Array<{ id: string; parentGroupId: string | null }>,
+  ): Promise<string | null> => {
+    if (moves.length === 0) return null;
+    const siblings = await storage.getEstimateGroups(estimateId);
+    const parentOf = new Map<string, string | null>(
+      siblings.map((g: any) => [g.id as string, (g.parentGroupId ?? null) as string | null]),
+    );
+    for (const { id, parentGroupId } of moves) {
+      if (!parentOf.has(id)) return "Estimate group not found";
+      if (parentGroupId === id) return "A group cannot be its own parent";
+      // A parent outside this estimate would splice two estimates' trees
+      // together — the group would vanish from both pages.
+      if (parentGroupId !== null && !parentOf.has(parentGroupId)) {
+        return "Parent group must belong to the same estimate";
+      }
+      parentOf.set(id, parentGroupId);
+    }
+    for (const { id } of moves) {
+      const seen = new Set<string>([id]);
+      let cursor = parentOf.get(id) ?? null;
+      while (cursor) {
+        if (seen.has(cursor)) return "That move would create a circular group nesting";
+        seen.add(cursor);
+        cursor = parentOf.get(cursor) ?? null;
+      }
+    }
+    return null;
   };
 
   /**
@@ -8162,6 +8692,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!companyId || (task as any).companyId !== companyId) {
       res.status(404).json({ error: notFound }); return null;
     }
+    // A private task is hidden from lists; knowing its id must not open it,
+    // its comments or its edits either.
+    if (!canSeeTask(req.user, task as any)) {
+      res.status(404).json({ error: notFound }); return null;
+    }
     return task;
   };
 
@@ -8293,6 +8828,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return updates.filter((u: any) => allowed.has(u?.id)) as any;
   };
 
+  /**
+   * Writes many sortOrder values in ONE statement. The storage reorder helpers
+   * loop an UPDATE per row, which is ~400ms a row against Neon — a drag in a
+   * 20-row list took seconds to land.
+   */
+  const bulkSetSortOrder = async (table: any, all: { id: string; sortOrder: number }[]) => {
+    const updates = all.filter(u => Number.isFinite(Number(u.sortOrder)));
+    if (updates.length === 0) return;
+    const cases = sql.join(
+      updates.map(u => sql`when ${table.id} = ${u.id} then ${Math.round(Number(u.sortOrder))}::integer`),
+      sql` `,
+    );
+    await db.update(table)
+      .set({ sortOrder: sql`case ${cases} else ${table.sortOrder} end` })
+      .where(inArray(table.id, updates.map(u => u.id)));
+  };
+
   /** category → labour estimate → project → company */
   const getOwnedLabourEstimateCategory = async (req: any, res: any, id: string, notFound = "Category not found") => {
     if (!id) { res.status(404).json({ error: notFound }); return null; }
@@ -8340,6 +8892,129 @@ export async function registerRoutes(app: Express): Promise<Server> {
   }, "Schedule item not found");
 
   const ownsAllTasks = makeOwnsAllVia(getOwnedTask as any, "Task not found");
+
+  /** The ids in `ids` that are tasks of `companyId` — one query, whatever the count. */
+  const ownedTaskIdSet = async (companyId: string, ids: string[]): Promise<Set<string>> => {
+    if (ids.length === 0) return new Set();
+    const rows = await db
+      .select({ id: schema.notes.id })
+      .from(schema.notes)
+      .where(and(inArray(schema.notes.id, ids), eq(schema.notes.companyId, companyId)));
+    return new Set(rows.map((r: any) => String(r.id)));
+  };
+
+  /**
+   * Every id a schedule-item write can point at, checked before the write.
+   *
+   * Item ownership alone is not enough: the server later ACTS on these ids.
+   * `taskLinkOffsets` make every move rewrite those tasks' due dates, a parent
+   * gets its dates and progress rolled up from the child, and `dependencies`
+   * drive the cascade. Unchecked, an owned item could reach into another
+   * company's tasks or schedule rows.
+   *
+   * `writes` is the batch: each item's schedule, its own id (absent on create)
+   * and the validated payload. Returns an error message, or null when safe.
+   *
+   * Id LISTS are filtered rather than rejected: rows already hold ids of
+   * deleted tasks and items (deletes never cleaned them up), and the client
+   * sends those lists back whole, so a reject would break ordinary saves.
+   * Dropping an id that isn't ours only removes a link that could never work.
+   * The payload is edited in place.
+   */
+  const checkScheduleItemRefs = async (
+    req: any,
+    writes: Array<{ scheduleId: string; selfId?: string; data: any }>,
+  ): Promise<string | null> => {
+    const companyId = req.user?.companyId;
+    if (!companyId) return "Not authorised";
+
+    // Parents: on the same schedule, and never the item itself.
+    for (const w of writes) {
+      const parentId = w.data?.parentItemId;
+      if (!parentId) continue;
+      if (parentId === w.selfId) return "Item cannot be its own parent";
+      const parent = await storage.getScheduleItem(parentId);
+      if (!parent || parent.scheduleId !== w.scheduleId) {
+        return "Parent must be an item on the same schedule";
+      }
+    }
+
+    // Dependencies: on the same schedule, not the item itself, and no cycle
+    // across the schedule once every write in the batch is applied.
+    const depWrites = writes.filter((w) => Array.isArray(w.data?.dependencies));
+    const bySchedule = new Map<string, typeof depWrites>();
+    for (const w of depWrites) {
+      const list = bySchedule.get(w.scheduleId) ?? [];
+      list.push(w);
+      bySchedule.set(w.scheduleId, list);
+    }
+    for (const [scheduleId, list] of Array.from(bySchedule.entries())) {
+      const items = await storage.getScheduleItems(scheduleId);
+      const onSchedule = new Set(items.map((i: any) => String(i.id)));
+      const overrides = new Map<string, string[]>();
+      for (const w of list) {
+        if ((w.data.dependencies as any[]).some((d) => String(d?.id) === w.selfId)) {
+          return "Item cannot depend on itself";
+        }
+        w.data.dependencies = (w.data.dependencies as any[]).filter((d) => onSchedule.has(String(d?.id)));
+        if (w.selfId) overrides.set(w.selfId, (w.data.dependencies as any[]).map((d) => String(d.id)));
+      }
+      // Only a cycle THIS write introduces is refused. The old check missed
+      // long cycles, so a schedule may already hold one; refusing every later
+      // save on it would lock the user out of fixing it.
+      if (
+        overrides.size > 0 &&
+        hasDependencyCycle(buildDependencyGraph(items as any, overrides)) &&
+        !hasDependencyCycle(buildDependencyGraph(items as any))
+      ) {
+        return "This would create a circular dependency";
+      }
+    }
+
+    // Linked tasks (taskIds + taskLinkOffsets): this company's tasks only.
+    const taskIds = Array.from(new Set(writes.flatMap((w) => referencedTaskIds(w.data ?? {}))));
+    if (taskIds.length > 0) {
+      const owned = await ownedTaskIdSet(companyId, taskIds);
+      for (const w of writes) {
+        if (Array.isArray(w.data?.taskIds)) {
+          w.data.taskIds = (w.data.taskIds as any[]).filter((id) => owned.has(String(id)));
+        }
+        if (Array.isArray(w.data?.taskLinkOffsets)) {
+          w.data.taskLinkOffsets = (w.data.taskLinkOffsets as any[]).filter((o) => owned.has(String(o?.taskId)));
+        }
+      }
+    }
+
+    // Linked checklists: this company's checklists only.
+    const checklistIds = Array.from(new Set(writes.flatMap((w) =>
+      Array.isArray(w.data?.checklistIds) ? (w.data.checklistIds as any[]).map(String) : [])));
+    if (checklistIds.length > 0) {
+      const rows = await db
+        .select({ id: schema.checklistInstances.id })
+        .from(schema.checklistInstances)
+        .where(and(inArray(schema.checklistInstances.id, checklistIds), eq(schema.checklistInstances.companyId, companyId)));
+      const owned = new Set(rows.map((r: any) => String(r.id)));
+      for (const w of writes) {
+        if (Array.isArray(w.data?.checklistIds)) {
+          w.data.checklistIds = (w.data.checklistIds as any[]).filter((id) => owned.has(String(id)));
+        }
+      }
+    }
+
+    return null;
+  };
+
+  /**
+   * Re-run the linked-task reflow, touching only this company's tasks.
+   * A row saved before the checks above existed may still carry a foreign
+   * task id; this keeps a move from ever writing to it.
+   */
+  const reflowOwnedLinkedTasks = async (req: any, item: any) => {
+    const ids = referencedTaskIds(item ?? {});
+    if (ids.length === 0) return 0;
+    const owned = await ownedTaskIdSet(req.user?.companyId, ids);
+    return reflowLinkedTasks(item, storage, owned);
+  };
 
   /**
    * Every project id in one round trip. Used by the bulk project-access route,
@@ -8674,6 +9349,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
   };
 
+  // Estimate assemblies: Library CRUD + dropping one into an estimate
+  // (server/assemblies.ts). Registered here because it needs the recalc above.
+  registerAssemblyRoutes(app, { onEstimateItemsChanged: triggerBudgetAutoRecalc });
+
   // Estimate Items API Routes
   app.get("/api/estimates/:id/items", async (req, res) => {
     try {
@@ -8710,7 +9389,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // A quantity can be a formula over take-off measurements. Evaluated here,
       // server-side, so what gets stored is never just what a client posted.
-      const formulaOutcome = await resolveFormulaOnWrite(req.body, null, estimate.projectId);
+      const formulaOutcome = await resolveFormulaOnWrite(req.body, null, estimate.id);
       if (!formulaOutcome.ok) {
         return res.status(400).json({ error: formulaOutcome.error });
       }
@@ -8909,6 +9588,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         groupIdByRawPath.set(raw, await resolveGroupPath(raw));
       }
 
+      /* Take-off quantities from a template arrive by NAME — `{Wall tiles} *
+         1.1` — because a template belongs to no project. Each name becomes
+         this project's item of that name; a line whose item isn't measured
+         yet keeps the name and waits at 0 (linkWaitingLines picks it up when
+         one is). The take-off is read once, and only if a row needs it. */
+      // An assembly line's named inputs can name take-off items too (phase 3).
+      const needsTakeoff = (i: any) =>
+        (typeof i?.quantityFormula === "string" && i.quantityFormula.trim())
+        || (Array.isArray(i?.assemblyInputs) && i.assemblyInputs.some((x: any) => typeof x?.formula === "string" && x.formula.trim()));
+      const takeoffIndex = items.some(needsTakeoff)
+        ? await loadTakeoffIndex(estimate.id)
+        : null;
+      const takeoffSummary = { linked: 0, waiting: 0, waitingFor: [] as string[], ambiguous: [] as string[] };
+      const noteName = (list: string[], name: string) => {
+        if (!list.some((n) => n.toLowerCase() === name.toLowerCase())) list.push(name);
+      };
+
+      // Assemblies, when a template that holds them is applied. Only this
+      // company's ids are kept (resolveImportedAssemblyRefs).
+      const assemblyRefs = await resolveImportedAssemblyRefs((req.user as any).companyId, items);
+      // …and when a SHEET names one in its Assembly column (phase 5): linked
+      // by name to the Library, components matched by name.
+      const sheetAssemblies = await resolveSheetAssemblies(
+        (req.user as any).companyId,
+        items,
+        linkSubItemRows(items.map((i: any) => i?.isSubItem === true)),
+      );
+
       // Validate all items first
       const validatedItems: any[] = [];
       // Parallel to validatedItems: whether that row said it is a sub-item.
@@ -8946,8 +9653,53 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const rawGroupPath = typeof item.group === "string" ? item.group.trim() : "";
         const groupIdToStore = rawGroupPath ? (groupIdByRawPath.get(rawGroupPath) ?? null) : null;
         
-        const unitCostExTax = item.unitCostExTax || 0;
-        const quantity = item.quantity ?? 0;
+        // An assembly line carries no money of its own — its components do.
+        const sheetFields = sheetAssemblies.fields.get(index);
+        const isAssemblyLine =
+          (typeof item.assemblyId === "string" && assemblyRefs.assemblyIds.has(item.assemblyId) && item.isSubItem !== true)
+          || !!sheetFields?.assemblyId;
+        const isComponent =
+          item.isSubItem === true && (item.assemblyQtyMode === "per_unit" || item.assemblyQtyMode === "fixed"
+            // A recipe reads the assembly's named inputs only — never a take-off item.
+            || (item.assemblyQtyMode === "formula" && typeof item.assemblyQtyFormula === "string"
+              && !!item.assemblyQtyFormula.trim() && !/\{(?!input:)/.test(item.assemblyQtyFormula)));
+        // Named inputs on an assembly line (phase 3). A template names the
+        // take-off item an input follows (`{Slab edge}`); it links here exactly
+        // as the line's own quantity does, or waits for that item.
+        const assemblyInputs = isAssemblyLine && Array.isArray(item.assemblyInputs)
+          ? item.assemblyInputs
+              .filter((i: any) => i && typeof i.key === "string" && typeof i.label === "string")
+              .map((i: any) => {
+                const link = takeoffIndex && typeof i.formula === "string" && i.formula.trim()
+                  ? linkTemplateFormula(i.formula, takeoffIndex.byName, takeoffIndex.quantities)
+                  : null;
+                if (link?.formula) {
+                  link.waitingFor.forEach((n) => noteName(takeoffSummary.waitingFor, n));
+                  link.ambiguous.forEach((n) => noteName(takeoffSummary.ambiguous, n));
+                }
+                const typed = Number(i.value ?? i.defaultValue);
+                return {
+                  key: i.key,
+                  label: i.label,
+                  unit: typeof i.unit === "string" ? i.unit : null,
+                  defaultValue: Number(i.defaultValue) || 0,
+                  // A waiting input keeps the template's number until measured.
+                  value: link?.formula && link.linked ? (link.quantity ?? 0) : (Number.isFinite(typed) ? typed : 0),
+                  formula: link?.formula ?? null,
+                };
+              })
+          : null;
+        const unitCostExTax = isAssemblyLine ? 0 : (item.unitCostExTax || 0);
+        const takeoffLink = takeoffIndex
+          ? linkTemplateFormula(item.quantityFormula, takeoffIndex.byName, takeoffIndex.quantities)
+          : null;
+        if (takeoffLink?.formula) {
+          if (takeoffLink.linked) takeoffSummary.linked++;
+          else takeoffSummary.waiting++;
+          takeoffLink.waitingFor.forEach((n) => noteName(takeoffSummary.waitingFor, n));
+          takeoffLink.ambiguous.forEach((n) => noteName(takeoffSummary.ambiguous, n));
+        }
+        const quantity = takeoffLink?.formula ? (takeoffLink.quantity ?? 0) : (item.quantity ?? 0);
         const markupPercent = item.markupPercent ?? null;
 
         const { taxAmount, priceIncTax } = resolveEstimateStoredPrice({
@@ -8971,6 +9723,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           allowanceStatus: "pending",
           pcMarkupPercent: undefined,
           quantity,
+          quantityFormula: takeoffLink?.formula ?? null,
           // Wastage drives resolveEstimateStoredPrice above, so it has to be
           // persisted too — otherwise the imported price reflects wastage the
           // stored row says is 0, and the next edit recomputes it away.
@@ -8990,8 +9743,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
           shownAs: item.shownAs || undefined,
           trackLabourHours: false,
           order: index,
+          ...(isAssemblyLine
+            ? {
+                assemblyId: item.assemblyId,
+                assemblyVersion: Number.isFinite(Number(item.assemblyVersion)) ? Number(item.assemblyVersion) : null,
+                assemblyQtyLabel: typeof item.assemblyQtyLabel === "string" ? item.assemblyQtyLabel : null,
+                assemblyInputs,
+                markupPercent: null,
+                wastagePercent: 0,
+              }
+            : {}),
+          ...(isComponent
+            ? {
+                assemblyComponentId:
+                  typeof item.assemblyComponentId === "string" && assemblyRefs.componentIds.has(item.assemblyComponentId)
+                    ? item.assemblyComponentId
+                    : null,
+                assemblyQtyMode: item.assemblyQtyMode,
+                assemblyQtyFactor: Number(item.assemblyQtyFactor) || 0,
+                assemblyQtyFormula: item.assemblyQtyMode === "formula" ? item.assemblyQtyFormula.trim() : null,
+                assemblyQtyOverridden: item.assemblyQtyOverridden === true,
+              }
+            : {}),
+          // A sheet's Assembly / Inputs / Qty Rule columns, resolved above.
+          ...(sheetFields ?? {}),
         };
-        
+
         const validationResult = insertEstimateItemSchema.safeParse(itemData);
         
         if (!validationResult.success) {
@@ -9069,13 +9846,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         : [];
       const createdItems = [...createdParents, ...createdChildren];
 
+      if (takeoffIndex) {
+        await insertRefsForNewItems(createdItems as any[], new Set(takeoffIndex.quantities.keys()));
+      }
+
+      // An assembly line whose quantity came from this job's take-off now has
+      // a quantity the template didn't know; its components follow it. Lines
+      // with a typed quantity arrive already in step, so they're skipped (each
+      // rescale is a few round trips).
+      for (const line of createdParents as any[]) {
+        const followsTakeoff = line?.quantityFormula
+          || (Array.isArray(line?.assemblyInputs) && line.assemblyInputs.some((i: any) => i?.formula));
+        if (line?.assemblyId && followsTakeoff) await rescaleAssemblyComponents(line.id);
+      }
+
       if (createdItems.length > 0) {
         triggerBudgetAutoRecalc(estimateId);
       }
       res.status(201).json({
         success: true,
         count: createdItems.length,
-        items: createdItems
+        items: createdItems,
+        ...(takeoffIndex ? { takeoff: takeoffSummary } : {}),
+        // Assembly names in the sheet the Library doesn't have, and cells that didn't read.
+        assemblies: {
+          linked: Array.from(sheetAssemblies.fields.values()).filter((f) => f.assemblyId).length,
+          unlinked: sheetAssemblies.unlinked,
+          warnings: sheetAssemblies.warnings,
+        },
       });
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -9369,6 +10167,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!item) continue;
 
         const next: Record<string, any> = { ...cleanPatch };
+        // Assembly lines carry no money of their own; a component given a
+        // quantity in bulk stops following its assembly line (server/assemblies.ts).
+        applyAssemblyBulkRules(next, item as any);
 
         // Setting a quantity in bulk is a hand-typed quantity like any other:
         // it takes the line off the take-off rather than leaving a formula
@@ -9398,8 +10199,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         next.taxAmount = taxAmount;
         next.priceIncTax = priceIncTax;
 
-        await storage.updateEstimateItem(itemId, next);
+        const saved = await storage.updateEstimateItem(itemId, next);
         if (next.quantityFormula === null) await syncItemRefs(itemId, null);
+        await afterAssemblyLineSaved(item as any, saved as any);
         updated++;
       }
 
@@ -9561,6 +10363,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       const updateData: any = { ...req.body };
 
+      // Assemblies: an assembly line has no money of its own, and a component
+      // typed by hand stops following it (server/assemblies.ts).
+      const assemblyRefusal = await applyAssemblyPatchRules(updateData, existingItem as any, estimate.projectId);
+      if (assemblyRefusal) {
+        return res.status(400).json({ error: assemblyRefusal });
+      }
+
       // A supplied catalogue link must be one of THIS company's items. Estimate item
       // ids say nothing about the catalogue, so without this an id from another
       // tenant's price book would be stored verbatim.
@@ -9602,7 +10411,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // number in its place takes the line off the take-off, exactly as editing
       // a unit cost takes it off the catalogue above.
       const formulaOutcome = await resolveFormulaOnWrite(
-        updateData, existingItem as any, estimate.projectId,
+        updateData, existingItem as any, estimate.id,
       );
       if (!formulaOutcome.ok) {
         return res.status(400).json({ error: formulaOutcome.error });
@@ -9659,9 +10468,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // keystroke commit (~250ms of the ~2.1s save, measured on dev).
       const formulaWas = (existingItem as any).quantityFormula ?? null;
       const formulaNow = (item as any).quantityFormula ?? null;
-      if (updateData.quantityFormula !== undefined && !(formulaWas === null && formulaNow === null)) {
-        await syncItemRefs(item.id, formulaNow);
+      // An assembly line's named inputs can follow the take-off too.
+      if ((updateData.quantityFormula !== undefined && !(formulaWas === null && formulaNow === null))
+        || updateData.assemblyInputs !== undefined) {
+        await syncItemRefs(item.id, lineTakeoffFormulas(item as any));
       }
+      await afterAssemblyLineSaved(existingItem as any, item as any);
       triggerBudgetAutoRecalc(existingItem.estimateId);
       res.json(item);
     } catch (error: any) {
@@ -9755,6 +10567,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!["pending", "in_progress", "finalized"].includes(allowanceStatus)) {
         return res.status(400).json({ error: "Invalid allowanceStatus value" });
       }
+      // On a variation / client invoice the status is pinned at finalised.
+      if (allowanceStatus !== "finalized" && !(await guardAllowanceEdit(res, req.params.id))) return;
 
       const { estimateItems: estimateItemsTbl } = await import("@shared/schema");
       const result = await db.update(estimateItemsTbl)
@@ -9801,7 +10615,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!newItem) {
         return res.status(404).json({ error: "Failed to duplicate item" });
       }
-      
+      // An assembly line brings its components with it.
+      await copyAssemblyComponents(req.params.id, newItem as any);
+
       if (newItem.estimateId) {
         triggerBudgetAutoRecalc(newItem.estimateId);
       }
@@ -9845,7 +10661,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!newItem) {
         return res.status(404).json({ error: "Failed to copy item" });
       }
-      
+      // An assembly line brings its components with it.
+      await copyAssemblyComponents(req.params.id, newItem as any);
+
       triggerBudgetAutoRecalc(validationResult.data.targetEstimateId);
       res.status(201).json(newItem);
     } catch (error: any) {
@@ -9914,7 +10732,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/estimate-groups/reorder", async (req, res) => {
     try {
       const { groups } = req.body;
-      console.log('[REORDER] Received reorder request for groups:', JSON.stringify(groups, null, 2));
       
       if (!Array.isArray(groups)) {
         return res.status(400).json({ error: "Groups must be an array" });
@@ -9924,6 +10741,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       for (const group of groups) {
         if (!group.id || typeof group.order !== 'number') {
           return res.status(400).json({ error: "Each group must have id and order" });
+        }
+        if ('parentGroupId' in group
+            && group.parentGroupId !== null
+            && typeof group.parentGroupId !== 'string') {
+          return res.status(400).json({ error: "parentGroupId must be a group id or null" });
         }
       }
 
@@ -9946,24 +10768,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // Update each group's order and verify success
+      // Re-parenting arrives through this route too, so a drag that moves a
+      // group AND resequences its old and new siblings is one write rather
+      // than a reorder racing a separate PATCH. It is also what makes undo
+      // work: the undo snapshot has always carried parentGroupId, and this
+      // route used to drop it, so undoing a nest restored the ordering and
+      // left the group nested.
+      const moves = groups
+        .filter((g: any) => 'parentGroupId' in g)
+        .map((g: any) => ({ id: g.id as string, parentGroupId: (g.parentGroupId ?? null) as string | null }));
+      if (moves.length > 0) {
+        const estimateId = (await storage.getEstimateGroup(moves[0].id) as any)?.estimateId;
+        if (!estimateId) {
+          return res.status(404).json({ error: "Estimate group not found" });
+        }
+        const problem = await checkGroupReparenting(estimateId, moves);
+        if (problem) {
+          return res.status(400).json({ error: problem });
+        }
+      }
+
+      // Update each group's order (and parent, when the batch carries one).
       const results = await Promise.all(
-        groups.map(async ({ id, order }) => {
-          console.log(`[REORDER] Updating group ${id} to order ${order}`);
-          const existingGroup = await storage.getEstimateGroup(id);
-          console.log(`[REORDER] Existing group ${id}:`, existingGroup ? 'found' : 'NOT FOUND');
-          
-          const updated = await storage.updateEstimateGroup(id, { order });
+        groups.map(async ({ id, order, ...rest }: any) => {
+          const updates: { order: number; parentGroupId?: string | null } = { order };
+          if ('parentGroupId' in rest) updates.parentGroupId = rest.parentGroupId ?? null;
+          const updated = await storage.updateEstimateGroup(id, updates);
           if (!updated) {
-            console.log(`[REORDER] Failed to update group ${id}`);
             throw new Error(`Failed to update group ${id}`);
           }
-          console.log(`[REORDER] Successfully updated group ${id}`);
           return updated;
         })
       );
 
-      console.log('[REORDER] All groups updated successfully');
       res.json({ success: true, count: results.length });
     } catch (error: any) {
       console.error('[REORDER] Error:', error.message);
@@ -9994,26 +10831,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Guard re-parenting: the new parent must belong to the SAME estimate, and
       // must not make this group its own ancestor (a cycle would infinite-loop
       // the totals recursion). The client already prevents this, but a direct
-      // API call could otherwise corrupt the tree.
-      if ('parentGroupId' in validationResult.data && validationResult.data.parentGroupId) {
-        const newParentId = validationResult.data.parentGroupId as string;
-        if (newParentId === req.params.id) {
-          return res.status(400).json({ error: "A group cannot be its own parent" });
-        }
-        const parent = await storage.getEstimateGroup(newParentId);
-        if (!parent || parent.estimateId !== (owned as any).estimateId) {
-          return res.status(400).json({ error: "Parent group must belong to the same estimate" });
-        }
-        const seen = new Set<string>();
-        let cursor: string | null = newParentId;
-        while (cursor) {
-          if (cursor === req.params.id) {
-            return res.status(400).json({ error: "That move would create a circular group nesting" });
-          }
-          if (seen.has(cursor)) break; // pre-existing corrupt chain — stop walking
-          seen.add(cursor);
-          const ancestor = await storage.getEstimateGroup(cursor);
-          cursor = ancestor?.parentGroupId ?? null;
+      // API call could otherwise corrupt the tree. Shared with the reorder
+      // route so both paths judge a move the same way.
+      if ('parentGroupId' in validationResult.data) {
+        const problem = await checkGroupReparenting((owned as any).estimateId, [{
+          id: req.params.id,
+          parentGroupId: (validationResult.data.parentGroupId ?? null) as string | null,
+        }]);
+        if (problem) {
+          return res.status(400).json({ error: problem });
         }
       }
 
@@ -10171,6 +10997,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!(await getOwnedEstimate(req, res, req.params.id))) return;
       const newVersion = await storage.createEstimateVersion(req.params.id, req.body);
+      // Each revision has its own take-off: copy the previous revision's onto
+      // this one and point its cloned lines at the copies. The old revision is
+      // locked and keeps its own measurements, so re-measuring the new one
+      // never moves it.
+      await copyEstimateTakeoff(req.params.id, newVersion.id, { remapLines: true });
       res.status(201).json(newVersion);
     } catch (error: any) {
       if (error.message === "Estimate not found") {
@@ -10538,6 +11369,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // E-NOTES ROUTES
   // ============================================================
 
+  // An empty Details list is reseeded with the standard checklist on read.
+  const LAST_DETAIL_ROW = "Keep at least one row: an empty Details page refills with the standard checklist.";
+
   app.get("/api/estimates/:id/enotes", requireAuth, async (req, res) => {
     try {
       // Ownership: unguarded this both read a foreign estimate's notes and,
@@ -10565,6 +11399,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Drag-to-reorder of Details rows. Before /:categoryId, which would match it.
+  app.patch("/api/estimates/:id/enotes/reorder", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const updates = await ownedSortUpdates(
+        req.body?.updates, schema.estimateEnotes, schema.estimateEnotes.estimateId, req.params.id);
+      await bulkSetSortOrder(schema.estimateEnotes, updates);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("[enotes] reorder:", error);
+      res.status(500).json({ error: "Failed to reorder rows" });
+    }
+  });
+
   app.patch("/api/estimates/:id/enotes/:categoryId", requireAuth, async (req, res) => {
     try {
       const enote = await getOwnedEnote(req, res, req.params.categoryId, "Row not found");
@@ -10579,13 +11427,91 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /**
+   * Bulk edit of selected Details rows (the selection bar). One request.
+   *
+   * body: { action: "update" | "delete" | "duplicate", ids: string[],
+   *         changes?: { required?, rfiRequired?, rfqRequired?, labourRequired?,
+   *                     completed?, status?, groupName? } }
+   *
+   * Ids are filtered to rows on THIS estimate. Delete takes any row, but
+   * never every row on the estimate — the same rule as the single delete.
+   */
+  app.post("/api/estimates/:id/enotes/bulk-action", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const { estimateEnotes } = schema;
+      const action = String(req.body?.action ?? "");
+      const rawIds: string[] = Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((x: unknown): x is string => typeof x === "string").slice(0, 2000)
+        : [];
+      if (rawIds.length === 0) return res.status(400).json({ error: "No rows selected" });
+      const rows = await db.select().from(estimateEnotes)
+        .where(and(eq(estimateEnotes.estimateId, req.params.id), inArray(estimateEnotes.id, rawIds)))
+        .orderBy(asc(estimateEnotes.sortOrder));
+      const ids = rows.map(r => r.id);
+      if (ids.length === 0) return res.status(404).json({ error: "No matching rows" });
+
+      if (action === "update") {
+        const c = req.body?.changes ?? {};
+        const set: Record<string, any> = {};
+        if (c.required !== undefined) {
+          if (c.required !== null && typeof c.required !== "boolean") return res.status(400).json({ error: "Bad required value" });
+          set.required = c.required;
+        }
+        for (const k of ["rfiRequired", "rfqRequired", "labourRequired", "completed"] as const) {
+          if (c[k] !== undefined) {
+            if (typeof c[k] !== "boolean") return res.status(400).json({ error: `Bad ${k} value` });
+            set[k] = c[k];
+          }
+        }
+        if (c.status !== undefined) {
+          if (c.status !== null && typeof c.status !== "string") return res.status(400).json({ error: "Bad status value" });
+          set.status = c.status;
+        }
+        if (c.groupName !== undefined) {
+          const g = typeof c.groupName === "string" ? c.groupName.trim() : "";
+          if (!g) return res.status(400).json({ error: "Category name required" });
+          set.groupName = g;
+        }
+        if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        await db.update(estimateEnotes).set(set).where(inArray(estimateEnotes.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "delete") {
+        const [{ total }] = await db.select({ total: sql<number>`count(*)` })
+          .from(estimateEnotes).where(eq(estimateEnotes.estimateId, req.params.id));
+        if (Number(total) <= ids.length) return res.status(409).json({ error: LAST_DETAIL_ROW });
+        await db.delete(estimateEnotes).where(inArray(estimateEnotes.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "duplicate") {
+        const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${estimateEnotes.sortOrder}), -1)` })
+          .from(estimateEnotes).where(eq(estimateEnotes.estimateId, req.params.id));
+        const base = Number(max) + 1;
+        await db.insert(estimateEnotes).values(rows.map((r: any, i) => {
+          const { id: _id, sortOrder: _s, ...fields } = r;
+          return { ...fields, completed: false, isCustom: true, sortOrder: base + i };
+        }));
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[enotes bulk-action]", error);
+      res.status(500).json({ error: "Failed to update the selected rows" });
+    }
+  });
+
   app.delete("/api/estimate-enotes/:rowId", requireAuth, async (req, res) => {
     try {
       if (!(await getOwnedEnote(req, res, req.params.rowId, "Row not found"))) return;
       const result = await storage.deleteEstimateEnote(req.params.rowId);
       if (!result.success) {
         if (result.reason === "not_found") return res.status(404).json({ error: "Row not found" });
-        if (result.reason === "not_custom") return res.status(403).json({ error: "Only custom rows can be deleted" });
+        if (result.reason === "last_row") return res.status(409).json({ error: LAST_DETAIL_ROW });
         return res.status(500).json({ error: "Failed to delete e-note" });
       }
       res.status(204).send();
@@ -10621,7 +11547,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await storage.deleteEstimateEnote(req.params.categoryId);
       if (!result.success) {
         if (result.reason === "not_found") return res.status(404).json({ error: "Row not found" });
-        if (result.reason === "not_custom") return res.status(403).json({ error: "Only custom rows can be deleted" });
+        if (result.reason === "last_row") return res.status(409).json({ error: LAST_DETAIL_ROW });
         return res.status(500).json({ error: "Failed to delete e-note" });
       }
       res.status(204).send();
@@ -10819,7 +11745,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedLabourEstimateCategory(req, res, req.params.catId))) return;
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourEstimateTasks, schema.labourEstimateTasks.categoryId, req.params.catId);
-      await storage.reorderLabourEstimateTasks(updates);
+      await bulkSetSortOrder(schema.labourEstimateTasks, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder tasks" });
@@ -11008,10 +11934,180 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "No company" });
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourTaskTemplates, schema.labourTaskTemplates.companyId, companyId);
-      await storage.reorderLabourTaskTemplates(updates);
+      await bulkSetSortOrder(schema.labourTaskTemplates, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder templates" });
+    }
+  });
+
+  /** Drag-to-reorder of Details template categories. Same shape as labour's. */
+  app.patch("/api/enote-templates/reorder", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const updates = await ownedSortUpdates(
+        req.body?.updates, schema.enoteTemplates, schema.enoteTemplates.companyId, companyId);
+      await bulkSetSortOrder(schema.enoteTemplates, updates);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("[enote-templates] reorder:", error);
+      res.status(500).json({ error: "Failed to reorder templates" });
+    }
+  });
+
+  /**
+   * Bulk select on the Estimate Templates pages (Details + Labour). One
+   * request per action. Ids are filtered to the caller's company; a foreign id
+   * is ignored. Copies and moves stay in the row's own template (set).
+   */
+  const templateBulkIds = (body: any): string[] =>
+    Array.isArray(body?.ids)
+      ? body.ids.filter((x: unknown): x is string => typeof x === "string").slice(0, 2000)
+      : [];
+
+  /** Next free sortOrder at the bottom of one group of one template. */
+  const nextTemplateSort = async (table: any, groupCol: any, companyId: string, setId: string | null, group: string) => {
+    const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${table.sortOrder}), -1)` })
+      .from(table)
+      .where(and(
+        eq(table.companyId, companyId),
+        setId ? eq(table.templateSetId, setId) : isNull(table.templateSetId),
+        eq(groupCol, group),
+      ));
+    return Number(max) + 1;
+  };
+
+  // body: { action: "delete" | "duplicate" | "move", ids, groupName? }
+  app.post("/api/enote-templates/bulk-action", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const t = schema.enoteTemplates;
+      const raw = templateBulkIds(req.body);
+      if (raw.length === 0) return res.status(400).json({ error: "No rows selected" });
+      const rows = await db.select().from(t)
+        .where(and(eq(t.companyId, companyId), inArray(t.id, raw)))
+        .orderBy(asc(t.sortOrder));
+      if (rows.length === 0) return res.status(404).json({ error: "No matching rows" });
+      const ids = rows.map(r => r.id);
+      const action = String(req.body?.action ?? "");
+
+      if (action === "delete") {
+        await db.delete(t).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "duplicate" || action === "move") {
+        const target = action === "move" ? String(req.body?.groupName ?? "").trim() : null;
+        if (action === "move" && !target) return res.status(400).json({ error: "Group name required" });
+        // One template per selection in practice, but group by set anyway so
+        // a copy never lands in a different template from its original.
+        const bySet = new Map<string | null, typeof rows>();
+        rows.forEach(r => bySet.set(r.templateSetId ?? null, [...(bySet.get(r.templateSetId ?? null) ?? []), r]));
+        for (const [setId, setRows] of Array.from(bySet.entries())) {
+          const group = target ?? setRows[0].groupName;
+          let next = await nextTemplateSort(t, t.groupName, companyId, setId, group);
+          if (action === "duplicate") {
+            await db.insert(t).values(setRows.map(r => {
+              const { id: _id, sortOrder: _s, ...fields } = r as any;
+              return { ...fields, sortOrder: next++ };
+            }));
+          } else {
+            // A group's Required flag lives on its rows; take the target
+            // group's so the moved rows don't flip how the group reads.
+            const [peer] = await db.select({ isRequired: t.isRequired }).from(t)
+              .where(and(
+                eq(t.companyId, companyId),
+                setId ? eq(t.templateSetId, setId) : isNull(t.templateSetId),
+                eq(t.groupName, group),
+              )).limit(1);
+            const cases = sql.join(setRows.map(r => sql`when ${t.id} = ${r.id} then ${next++}::integer`), sql` `);
+            await db.update(t)
+              .set({
+                groupName: group,
+                sortOrder: sql`case ${cases} else ${t.sortOrder} end`,
+                ...(peer ? { isRequired: peer.isRequired } : {}),
+              })
+              .where(inArray(t.id, setRows.map(r => r.id)));
+          }
+        }
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[enote-templates] bulk-action:", error);
+      res.status(500).json({ error: "Failed to update the selected rows" });
+    }
+  });
+
+  // body: { action: "update" | "delete" | "duplicate" | "move", ids,
+  //         changes?: { numMen?, hoursPerMan?, subHeading? }, categoryName? }
+  app.post("/api/labour-task-templates/bulk-action", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const t = schema.labourTaskTemplates;
+      const raw = templateBulkIds(req.body);
+      if (raw.length === 0) return res.status(400).json({ error: "No tasks selected" });
+      const rows = await db.select().from(t)
+        .where(and(eq(t.companyId, companyId), inArray(t.id, raw)))
+        .orderBy(asc(t.sortOrder));
+      if (rows.length === 0) return res.status(404).json({ error: "No matching tasks" });
+      const ids = rows.map(r => r.id);
+      const action = String(req.body?.action ?? "");
+
+      if (action === "update") {
+        const c = req.body?.changes ?? {};
+        const set: Record<string, any> = {};
+        for (const k of ["numMen", "hoursPerMan"] as const) {
+          if (c[k] === undefined) continue;
+          const v = Number(c[k]);
+          if (!Number.isFinite(v) || v < 0) return res.status(400).json({ error: `${k} must be a number, 0 or more` });
+          set[k] = v;
+        }
+        if (c.subHeading !== undefined) {
+          if (c.subHeading !== null && typeof c.subHeading !== "string") return res.status(400).json({ error: "Bad sub-heading" });
+          set.subHeading = typeof c.subHeading === "string" && c.subHeading.trim() ? c.subHeading.trim() : null;
+        }
+        if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        await db.update(t).set(set).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "delete") {
+        await db.delete(t).where(inArray(t.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "duplicate" || action === "move") {
+        const target = action === "move" ? String(req.body?.categoryName ?? "").trim() : null;
+        if (action === "move" && !target) return res.status(400).json({ error: "Group name required" });
+        const bySet = new Map<string | null, typeof rows>();
+        rows.forEach(r => bySet.set(r.templateSetId ?? null, [...(bySet.get(r.templateSetId ?? null) ?? []), r]));
+        for (const [setId, setRows] of Array.from(bySet.entries())) {
+          const group = target ?? setRows[0].categoryName;
+          let next = await nextTemplateSort(t, t.categoryName, companyId, setId, group);
+          if (action === "duplicate") {
+            await db.insert(t).values(setRows.map(r => {
+              const { id: _id, sortOrder: _s, ...fields } = r as any;
+              return { ...fields, sortOrder: next++ };
+            }));
+          } else {
+            const cases = sql.join(setRows.map(r => sql`when ${t.id} = ${r.id} then ${next++}::integer`), sql` `);
+            await db.update(t)
+              .set({ categoryName: group, sortOrder: sql`case ${cases} else ${t.sortOrder} end` })
+              .where(inArray(t.id, setRows.map(r => r.id)));
+          }
+        }
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[labour-task-templates] bulk-action:", error);
+      res.status(500).json({ error: "Failed to update the selected tasks" });
     }
   });
 
@@ -11425,13 +12521,77 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const patch: Record<string, unknown> = {};
       if (description !== undefined) patch.description = description;
       if (subHeading !== undefined) patch.subHeading = subHeading;
-      if (numMen !== undefined) patch.numMen = numMen;
-      if (hoursPerMan !== undefined) patch.hoursPerMan = hoursPerMan;
+      // Same rule as the bulk paste: a number, never negative.
+      const nonNegative = (v: unknown) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+      if (numMen !== undefined) patch.numMen = nonNegative(numMen);
+      if (hoursPerMan !== undefined) patch.hoursPerMan = nonNegative(hoursPerMan);
       if (sortOrder !== undefined) patch.sortOrder = sortOrder;
       const updated = await storage.updateLabourEstimateTask(req.params.taskId, patch);
       res.json(updated);
     } catch (error) {
       res.status(500).json({ error: "Failed to update task" });
+    }
+  });
+
+  /**
+   * Duplicate a task: the copy goes directly below the original, in the same
+   * category. Later tasks shift down one in a single UPDATE (not a loop —
+   * each round trip to the US database is ~400ms).
+   */
+  app.post("/api/labour-estimate-tasks/:taskId/duplicate", requireAuth, async (req, res) => {
+    try {
+      const task: any = await getOwnedLabourEstimateTask(req, res, req.params.taskId);
+      if (!task) return;
+      const { labourEstimateTasks } = await import("@shared/schema");
+      const at = Number(task.sortOrder) || 0;
+      await db.update(labourEstimateTasks)
+        .set({ sortOrder: sql`${labourEstimateTasks.sortOrder} + 1` })
+        .where(and(eq(labourEstimateTasks.categoryId, task.categoryId), gt(labourEstimateTasks.sortOrder, at)));
+      const copy = await storage.createLabourEstimateTask({
+        categoryId: task.categoryId,
+        description: task.description ?? "",
+        // text column (the sub-heading's label), not a flag — copy as-is.
+        subHeading: task.subHeading ?? null,
+        numMen: task.numMen,
+        hoursPerMan: task.hoursPerMan,
+        sortOrder: at + 1,
+      });
+      res.status(201).json(copy);
+    } catch (error) {
+      console.error("[labour task duplicate]", error);
+      res.status(500).json({ error: "Failed to duplicate task" });
+    }
+  });
+
+  /**
+   * Move a task to another category of the SAME labour estimate (it lands at
+   * the bottom). The PATCH above deliberately can't change categoryId; this
+   * route checks both ends belong to one estimate the caller owns.
+   */
+  app.post("/api/labour-estimate-tasks/:taskId/move", requireAuth, async (req, res) => {
+    try {
+      const task: any = await getOwnedLabourEstimateTask(req, res, req.params.taskId);
+      if (!task) return;
+      const targetId = typeof req.body?.categoryId === "string" ? req.body.categoryId : "";
+      if (targetId === task.categoryId) return res.json(task);
+      const target: any = await getOwnedLabourEstimateCategory(req, res, targetId);
+      if (!target) return;
+      const { labourEstimateTasks, labourEstimateCategories } = await import("@shared/schema");
+      const [source] = await db.select().from(labourEstimateCategories)
+        .where(eq(labourEstimateCategories.id, task.categoryId)).limit(1);
+      if (!source || (source as any).labourEstimateId !== target.labourEstimateId) {
+        return res.status(400).json({ error: "Tasks can only move between categories of the same estimate" });
+      }
+      const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${labourEstimateTasks.sortOrder}), -1)` })
+        .from(labourEstimateTasks).where(eq(labourEstimateTasks.categoryId, targetId));
+      const [moved] = await db.update(labourEstimateTasks)
+        .set({ categoryId: targetId, sortOrder: Number(max) + 1 })
+        .where(eq(labourEstimateTasks.id, task.id))
+        .returning();
+      res.json(moved);
+    } catch (error) {
+      console.error("[labour task move]", error);
+      res.status(500).json({ error: "Failed to move task" });
     }
   });
 
@@ -11443,6 +12603,102 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete task" });
+    }
+  });
+
+  /**
+   * Bulk edit of selected tasks in ONE category (the Labour sheet's selection
+   * bar). One request, a handful of statements — never a loop of round trips.
+   *
+   * body: { action: "update" | "delete" | "move" | "duplicate", ids: string[],
+   *         changes?: { numMen?, hoursPerMan? }, categoryId?: string }
+   *
+   * Ids are filtered to tasks actually in :catId, which the caller owns, so a
+   * foreign id in the list is silently ignored rather than touched.
+   */
+  app.post("/api/labour-estimate-categories/:catId/tasks/bulk-action", requireAuth, async (req, res) => {
+    try {
+      const cat: any = await getOwnedLabourEstimateCategory(req, res, req.params.catId);
+      if (!cat) return;
+      const { labourEstimateTasks } = await import("@shared/schema");
+      const action = String(req.body?.action ?? "");
+      const rawIds: string[] = Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((x: unknown): x is string => typeof x === "string").slice(0, 1000)
+        : [];
+      if (rawIds.length === 0) return res.status(400).json({ error: "No tasks selected" });
+      const rows = await db.select().from(labourEstimateTasks)
+        .where(and(eq(labourEstimateTasks.categoryId, cat.id), inArray(labourEstimateTasks.id, rawIds)))
+        .orderBy(asc(labourEstimateTasks.sortOrder));
+      const ids = rows.map(r => r.id);
+      if (ids.length === 0) return res.status(404).json({ error: "No matching tasks" });
+
+      if (action === "update") {
+        const c = req.body?.changes ?? {};
+        const nonNegative = (v: unknown) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : null);
+        const set: Record<string, any> = {};
+        if (c.numMen !== undefined) {
+          const v = nonNegative(c.numMen);
+          if (v === null) return res.status(400).json({ error: "No. men must be a number" });
+          set.numMen = v;
+        }
+        if (c.hoursPerMan !== undefined) {
+          const v = nonNegative(c.hoursPerMan);
+          if (v === null) return res.status(400).json({ error: "Hrs per man must be a number" });
+          set.hoursPerMan = v;
+        }
+        if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        // totalHours is stored: recompute it in the same statement from the
+        // row's own other factor.
+        const men = set.numMen ?? sql`coalesce(${labourEstimateTasks.numMen}, 1)`;
+        const hrs = set.hoursPerMan ?? sql`coalesce(${labourEstimateTasks.hoursPerMan}, 0)`;
+        set.totalHours = sql`${men} * ${hrs}`;
+        await db.update(labourEstimateTasks).set(set).where(inArray(labourEstimateTasks.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "delete") {
+        await db.delete(labourEstimateTasks).where(inArray(labourEstimateTasks.id, ids));
+        return res.json({ count: ids.length });
+      }
+
+      if (action === "move" || action === "duplicate") {
+        let targetId = cat.id;
+        if (action === "move") {
+          targetId = typeof req.body?.categoryId === "string" ? req.body.categoryId : "";
+          if (targetId === cat.id) return res.json({ count: 0 });
+          const target: any = await getOwnedLabourEstimateCategory(req, res, targetId);
+          if (!target) return;
+          if (target.labourEstimateId !== cat.labourEstimateId) {
+            return res.status(400).json({ error: "Tasks can only move between categories of the same estimate" });
+          }
+        }
+        const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${labourEstimateTasks.sortOrder}), -1)` })
+          .from(labourEstimateTasks).where(eq(labourEstimateTasks.categoryId, targetId));
+        const base = Number(max) + 1;
+        if (action === "move") {
+          // Keep their relative order; land at the bottom of the target.
+          const cases = sql.join(ids.map((id, i) => sql`when ${labourEstimateTasks.id} = ${id} then ${base + i}::integer`), sql` `);
+          await db.update(labourEstimateTasks)
+            .set({ categoryId: targetId, sortOrder: sql`case ${cases} else ${labourEstimateTasks.sortOrder} end` })
+            .where(inArray(labourEstimateTasks.id, ids));
+        } else {
+          await db.insert(labourEstimateTasks).values(rows.map((t: any, i) => ({
+            categoryId: cat.id,
+            description: t.description ?? "",
+            subHeading: t.subHeading ?? null, // text label, not a flag
+            numMen: t.numMen,
+            hoursPerMan: t.hoursPerMan,
+            totalHours: t.totalHours,
+            sortOrder: base + i,
+          })));
+        }
+        return res.json({ count: ids.length });
+      }
+
+      res.status(400).json({ error: "Unknown action" });
+    } catch (error) {
+      console.error("[labour tasks bulk-action]", error);
+      res.status(500).json({ error: "Failed to update the selected tasks" });
     }
   });
 
@@ -12295,7 +13551,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // Referral code for the "Refer a Builder" panel — generated lazily
           // so legacy companies get one on first load.
           referralCode = (company as any).referralCode ?? null;
-          if (!referralCode) {
+          // Not while viewing as a client: that mode writes nothing.
+          if (!referralCode && !isImpersonating(req)) {
             try {
               referralCode = await ensureCompanyReferralCode(company.id);
             } catch (refErr) {
@@ -12312,6 +13569,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // bypass: built-in role AND name matches admin / owner / general manage.
       const effectivePermissions: Record<string, string[]> = {};
       let isAdminLike = false;
+      // Labour hours limited to these cost categories; null = all of them.
+      let labourHoursCostCategoryIds: string[] | null = null;
       if (user.roleId) {
         try {
           const role = user.companyId ? await storage.getUserRole(user.roleId, user.companyId) : undefined;
@@ -12341,6 +13600,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
               : [];
             effectivePermissions[perm.key] = actions;
           }
+          if (!isAdminLike) {
+            labourHoursCostCategoryIds = labourHoursCategoryScope(
+              rps.map((rp: any) => ({
+                key: permById.get(rp.permissionId)?.key ?? "",
+                allowedActions: rp.allowedActions,
+                viewScope: rp.viewScope,
+                viewableRoleIds: rp.viewableRoleIds,
+              })),
+            );
+          }
         } catch (permErr) {
           console.error('[GET /api/auth/user] effectivePermissions error:', permErr);
         }
@@ -12354,10 +13623,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         companyNickname,
         isAdminLike,
       });
-      res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, ...planInfo, referralCode });
+      // While a staff admin is viewing as this client, the browser draws the
+      // read-only banner from this. Null otherwise.
+      const impersonation = impersonationSummary(req);
+      res.json({ ...safeUser, companyNickname, effectivePermissions, isAdminLike, labourHoursCostCategoryIds, ...planInfo, referralCode, impersonation });
     } catch (error) {
+      // Almost always the database (e.g. getCompany timing out). The user IS
+      // signed in, so answer 503 and let the client retry — never a 401.
       console.error("Error fetching user:", error);
-      res.status(500).json({ message: "Failed to fetch user" });
+      respondAuthStoreUnavailable(res);
     }
   });
 
@@ -13682,9 +14956,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       .pick({ color: true, geometry: true, label: true, fontSize: true, strokeWidth: true })
       .partial();
     // Measurement mutable fields — explicit allowlist (excludes projectId/planId/pageId/companyId).
+    // 🚨 measurementType was missing from this list from the day it was written
+    // (May 2026), and zod's pick() drops unlisted keys SILENTLY — so changing an
+    // item's type in Edit returned 200 and changed nothing. #327 made the client
+    // send the type; it never arrived. An item set from Area to Linear carried
+    // on drawing and measuring as an area while saying "lm".
     const updateTakeoffMeasurementSchema = insertTakeoffMeasurementSchema
       .pick({
-        name: true, categoryId: true, color: true, geometry: true,
+        name: true, categoryId: true, color: true, geometry: true, measurementType: true,
         quantity: true, unit: true, heightMm: true, multiplier: true, wastePercent: true,
         fillPattern: true, lineType: true, lineSize: true,
         isVisible: true, order: true,
@@ -13808,11 +15087,110 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
 
     // Measurements
+    /**
+     * Whose take-off a request is about (migration 0153: each estimate, and
+     * each revision, has its own measurements; plans and pages are shared).
+     *
+     *   ?estimateId=<id>   that estimate's — it must be on this job
+     *   ?estimateId=none   the job's unassigned ones (taken off before it had
+     *                      an estimate)
+     *   (absent)           every measurement on the job
+     *
+     * Returns false after sending a 404 for an estimate that isn't this job's.
+     */
+    const takeoffEstimateParam = async (
+      req: any, res: any, raw: unknown,
+    ): Promise<{ ok: true; estimateId: string | null | undefined } | { ok: false }> => {
+      if (raw === undefined || raw === "") return { ok: true, estimateId: undefined };
+      if (raw === null || raw === "none") return { ok: true, estimateId: null };
+      if (typeof raw !== "string") {
+        res.status(400).json({ error: "Invalid estimate" });
+        return { ok: false };
+      }
+      const estimate = await storage.getEstimate(raw);
+      if (!estimate || estimate.projectId !== req.params.projectId) {
+        res.status(404).json({ error: "Estimate not found" });
+        return { ok: false };
+      }
+      return { ok: true, estimateId: estimate.id };
+    };
+
+    /**
+     * A locked estimate is a record — a sent quote, or a revision superseded by
+     * a newer one — and its take-off is part of that record. Same rule as its
+     * lines: unlock it, or start a new revision (which gets its own copy).
+     */
+    const takeoffLockedReason = async (m: { estimateId: string | null }): Promise<string | null> => {
+      if (!m.estimateId) return null;
+      const estimate = await storage.getEstimate(m.estimateId);
+      return estimate?.isLocked
+        ? "This estimate is locked, so its take-off is too. Unlock it, or start a new revision."
+        : null;
+    };
+
     app.get("/api/projects/:projectId/takeoff/measurements", requireAuth, requireTeamMember, async (req: any, res) => {
       try {
-        const ms = await storage.getTakeoffMeasurements(req.params.projectId, req.user.companyId);
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        const ms = await storage.getTakeoffMeasurements(req.params.projectId, req.user.companyId, scope.estimateId);
         res.json(ms);
       } catch (e) { console.error("[takeoff] getMeasurements:", e); res.status(500).json({ error: "Failed to load measurements" }); }
+    });
+
+    /**
+     * Start one estimate's take-off from another's.
+     *
+     *   { fromEstimateId: <id>,   toEstimateId } — COPY: the target gets its own
+     *     copies of every measurement, added alongside what it has. Neither
+     *     estimate's later edits touch the other's.
+     *   { fromEstimateId: "none", toEstimateId } — MOVE the job's unassigned
+     *     measurements onto the estimate (they had no owner to keep a copy).
+     *
+     * Lines in the target waiting on a take-off name are linked afterwards.
+     */
+    app.post("/api/projects/:projectId/takeoff/copy", requireAuth, requireTeamMember, async (req: any, res) => {
+      try {
+        const project = await storage.getProject(req.params.projectId);
+        if (!project || project.companyId !== req.user.companyId) {
+          return res.status(404).json({ error: "Project not found" });
+        }
+        const from = await takeoffEstimateParam(req, res, req.body?.fromEstimateId ?? "none");
+        if (!from.ok) return;
+        const to = await takeoffEstimateParam(req, res, req.body?.toEstimateId);
+        if (!to.ok) return;
+        if (!to.estimateId) return res.status(400).json({ error: "Choose the estimate to copy the take-off to" });
+        if (from.estimateId === to.estimateId) return res.status(400).json({ error: "That is the same estimate" });
+        const target = await storage.getEstimate(to.estimateId);
+        if (target?.isLocked) {
+          return res.status(409).json({ error: "That estimate is locked. Unlock it, or start a new revision." });
+        }
+
+        let count = 0;
+        if (from.estimateId === null) {
+          const moved = await db.update(schema.takeoffMeasurements)
+            .set({ estimateId: to.estimateId, updatedAt: new Date() })
+            .where(and(
+              eq(schema.takeoffMeasurements.projectId, req.params.projectId),
+              eq(schema.takeoffMeasurements.companyId, req.user.companyId),
+              isNull(schema.takeoffMeasurements.estimateId),
+            ))
+            .returning({ id: schema.takeoffMeasurements.id });
+          count = moved.length;
+        } else {
+          count = (await copyEstimateTakeoff(from.estimateId!, to.estimateId, { remapLines: false })).size;
+        }
+
+        let linkedItems: string[] = [];
+        try {
+          linkedItems = await linkWaitingLines(to.estimateId);
+        } catch (e) {
+          console.error("[takeoff] linkWaitingLines:", e);
+        }
+        res.json({ count, linkedItems });
+      } catch (e) {
+        console.error("[takeoff] copy:", e);
+        res.status(500).json({ error: "Failed to copy the take-off" });
+      }
     });
 
     // Which estimate lines are built on each measurement — the note in the
@@ -13823,7 +15201,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!project || project.companyId !== req.user.companyId) {
           return res.status(404).json({ error: "Project not found" });
         }
-        res.json(await getMeasurementUsage(req.params.projectId));
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        res.json(await getMeasurementUsage(req.params.projectId, scope.estimateId ?? undefined));
       } catch (e) {
         console.error("[takeoff] measurementUsage:", e);
         res.status(500).json({ error: "Failed to load usage" });
@@ -13836,7 +15216,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!page) return res.status(404).json({ error: "Page not found" });
         const plan = await storage.getTakeoffPlan(page.planId, req.user.companyId);
         if (!plan || plan.projectId !== req.params.projectId) return res.status(404).json({ error: "Page not found" });
-        const ms = await storage.getTakeoffMeasurementsByPage(req.params.pageId);
+        const scope = await takeoffEstimateParam(req, res, req.query.estimateId);
+        if (!scope.ok) return;
+        const ms = await storage.getTakeoffMeasurementsByPage(req.params.pageId, scope.estimateId);
         res.json(ms.filter(m => m.companyId === req.user.companyId));
       } catch (e) { console.error("[takeoff] getPageMeasurements:", e); res.status(500).json({ error: "Failed to load measurements" }); }
     });
@@ -13849,6 +15231,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           companyId: req.user.companyId,
         });
         if (!parsed.success) return res.status(400).json({ error: "Invalid measurement data", details: parsed.error.flatten() });
+        // Whose take-off this goes on. An estimate on this job, or none only
+        // while the job has no estimate to put it on.
+        const scope = await takeoffEstimateParam(req, res, parsed.data.estimateId ?? "none");
+        if (!scope.ok) return;
+        if (scope.estimateId) {
+          const owner = await storage.getEstimate(scope.estimateId);
+          if (owner?.isLocked) {
+            return res.status(409).json({ error: "This estimate is locked, so its take-off is too. Unlock it, or start a new revision." });
+          }
+        }
+        parsed.data.estimateId = scope.estimateId ?? null;
         // Verify plan belongs to this project + company.
         const plan = await storage.getTakeoffPlan(parsed.data.planId, req.user.companyId);
         if (!plan || plan.projectId !== req.params.projectId) return res.status(403).json({ error: "Plan does not belong to this project" });
@@ -13861,7 +15254,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!cat || cat.projectId !== req.params.projectId) return res.status(403).json({ error: "Invalid category" });
         }
         const m = await storage.createTakeoffMeasurement(parsed.data);
-        res.status(201).json(m);
+        // A new name on the take-off: estimate lines loaded from a template
+        // that were waiting for an item called this link to it now.
+        let linkedItems: string[] = [];
+        try {
+          if (m.estimateId) linkedItems = await linkWaitingLines(m.estimateId);
+        } catch (e) {
+          console.error("[takeoff] linkWaitingLines:", e);
+        }
+        res.status(201).json({ ...m, linkedItems });
       } catch (e) { console.error("[takeoff] createMeasurement:", e); res.status(500).json({ error: "Failed to create measurement" }); }
     });
 
@@ -13869,12 +15270,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const existing = await storage.getTakeoffMeasurement(req.params.id, req.user.companyId);
         if (!existing || existing.projectId !== req.params.projectId) return res.status(404).json({ error: "Measurement not found" });
+        const locked = await takeoffLockedReason(existing);
+        if (locked) return res.status(409).json({ error: locked });
         const parsed = updateTakeoffMeasurementSchema.safeParse(req.body);
         if (!parsed.success) return res.status(400).json({ error: "Invalid measurement data", details: parsed.error.flatten() });
         // If categoryId is being changed (to a non-null id), verify it belongs to this project.
         if (parsed.data.categoryId) {
           const cat = await storage.getTakeoffCategory(parsed.data.categoryId, req.user.companyId);
           if (!cat || cat.projectId !== req.params.projectId) return res.status(403).json({ error: "Invalid category" });
+        }
+        // A type change can't keep marks measured as the old type: a polygon's
+        // area is not a length (linear and wall both are, so those can swap).
+        // The edit form clears them and says so; any other caller has to do the
+        // same, explicitly.
+        if (parsed.data.measurementType && !takeoffMarksSurvive(existing.measurementType, parsed.data.measurementType)) {
+          const hadMarks = Array.isArray(existing.geometry) && (existing.geometry as unknown[]).length > 0;
+          const clears = Array.isArray(parsed.data.geometry) && (parsed.data.geometry as unknown[]).length === 0;
+          if (hadMarks && !clears) {
+            return res.status(400).json({
+              error: "Changing the type clears the marks already drawn — send geometry: [] with the new type.",
+            });
+          }
         }
         const updated = await storage.updateTakeoffMeasurement(req.params.id, req.user.companyId, parsed.data);
         if (!updated) return res.status(404).json({ error: "Measurement not found" });
@@ -13889,7 +15305,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
             console.error("[takeoff] repriceLinesForMeasurement:", e);
           }
         }
-        res.json({ ...updated, repricedItems });
+        // Renamed onto a name a waiting line wants → link it. Lines already
+        // linked are by id, so renaming never unlinks anything.
+        let linkedItems: string[] = [];
+        if (parsed.data.name !== undefined && parsed.data.name !== existing.name) {
+          try {
+            if (existing.estimateId) linkedItems = await linkWaitingLines(existing.estimateId);
+          } catch (e) {
+            console.error("[takeoff] linkWaitingLines:", e);
+          }
+        }
+        res.json({ ...updated, repricedItems, linkedItems });
       } catch (e) { console.error("[takeoff] updateMeasurement:", e); res.status(500).json({ error: "Failed to update measurement" }); }
     });
 
@@ -13897,6 +15323,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const existing = await storage.getTakeoffMeasurement(req.params.id, req.user.companyId);
         if (!existing || existing.projectId !== req.params.projectId) return res.status(404).json({ error: "Measurement not found" });
+        const locked = await takeoffLockedReason(existing);
+        if (locked) return res.status(409).json({ error: locked });
         await storage.deleteTakeoffMeasurement(req.params.id, req.user.companyId);
         res.status(204).send();
       } catch (e) { console.error("[takeoff] deleteMeasurement:", e); res.status(500).json({ error: "Failed to delete measurement" }); }
@@ -15204,6 +16632,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         dashboardType,
         projectId as string | undefined
       );
+      // ?lite=1: the app frame reads only the page colours on every page load;
+      // the background image is an inline data URL that can run to ~450 kB.
+      if (theme && req.query.lite === "1") {
+        const { backgroundImage: _image, ...rest } = theme as any;
+        return res.json(rest);
+      }
       res.json(theme || null);
     } catch (error) {
       console.error("Error fetching dashboard theme:", error);
@@ -15391,26 +16825,60 @@ export async function registerRoutes(app: Express): Promise<Server> {
     period: KPIPeriod,
     now: Date = new Date(),
   ): Promise<{ start: Date; end: Date }> {
-    const end = new Date(now);
-    if (period === "month") {
-      return { start: new Date(now.getFullYear(), now.getMonth(), 1), end };
-    }
-    if (period === "quarter") {
-      const q = Math.floor(now.getMonth() / 3);
-      return { start: new Date(now.getFullYear(), q * 3, 1), end };
-    }
-    let fyStartMonth = 7;
+    return kpiPeriodRange(period, now, await loadFyStartMonth(companyId));
+  }
+
+  // The company's Financial Year Start setting as a month (default July). Every
+  // "year" and "YTD" on the company dashboard is the financial year
+  // (shared/businessPeriod.ts).
+  async function loadFyStartMonth(companyId: string): Promise<number> {
     try {
       const settings = await storage.getCompanySettings(companyId);
-      const raw = (settings as any)?.fiscalYearStart;
-      if (typeof raw === "string") {
-        const m = parseInt(raw.split("-")[0] || "", 10);
-        if (m >= 1 && m <= 12) fyStartMonth = m;
-      }
-    } catch {}
-    const month = now.getMonth() + 1;
-    const fyStartYear = month >= fyStartMonth ? now.getFullYear() : now.getFullYear() - 1;
-    return { start: new Date(fyStartYear, fyStartMonth - 1, 1), end };
+      return fyStartMonthFrom((settings as any)?.fiscalYearStart);
+    } catch {
+      return fyStartMonthFrom(null);
+    }
+  }
+
+  // A local calendar date for Xero report ranges. Not toISOString(): 1 July
+  // 00:00 in Sydney is 30 June in UTC, which would pull in the previous
+  // financial year's last day.
+  function localYmd(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  // A money KPI answers in both GST bases (dollars); the dashboard's inc/ex
+  // switch picks one. `value` stays ex GST for any older client.
+  function kpiMoney(pair: MoneyPair): { value: number; valueEx: number; valueInc: number } {
+    return { value: pair.exGstCents / 100, valueEx: pair.exGstCents / 100, valueInc: pair.incGstCents / 100 };
+  }
+
+  // Same time last year, like for like: last FY from 1 July to today's date
+  // last year (or the same month / quarter last year, cut off at the same
+  // day), plus that whole period for the tooltip (shared/businessPeriod.ts).
+  async function resolveLastYearKpiRange(companyId: string, period: KPIPeriod) {
+    return sameTimeLastYearRange(period, new Date(), await loadFyStartMonth(companyId));
+  }
+
+  // Adds last year's figure to a money KPI, in both GST bases: the like-for-
+  // like window (`previousValue*`), that whole period (`previousFull*`) and
+  // the window's dates.
+  function withPreviousMoney<T extends object>(
+    payload: T,
+    prev: MoneyPair,
+    full: MoneyPair,
+    range: { start: Date; end: Date },
+  ) {
+    return {
+      ...payload,
+      previousValue: prev.exGstCents / 100,
+      previousValueEx: prev.exGstCents / 100,
+      previousValueInc: prev.incGstCents / 100,
+      previousFullValueEx: full.exGstCents / 100,
+      previousFullValueInc: full.incGstCents / 100,
+      previousFrom: localYmd(range.start),
+      previousTo: localYmd(range.end),
+    };
   }
 
   function parseKpiPeriod(value: unknown): KPIPeriod {
@@ -15425,105 +16893,114 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return new Set(rows.map((r) => r.id));
   }
 
-  // ---- Snapshot counts -------------------------------------------------
+  // ---- Jobs by stage ---------------------------------------------------
 
-  app.get("/api/kpis/in-construction", requireAuth, async (req, res) => {
+  type JobStage = "lead" | "pre_construction" | "construction";
+
+  /**
+   * Unarchived jobs in these stages: how many, and what they're worth (inc
+   * and ex GST cents). A job's worth (Jed, 12-07):
+   *   1. Marked as Contract: the REVISED contract sum — frozen contract sum
+   *      + approved variations (isApprovedVariationStatus), the same figure
+   *      as computeContractMetrics' revisedContractPrice
+   *   2. else the linked estimate's total: projects.contractPrice, the cached
+   *      estimate total (inc GST) kept in step with the estimate until the
+   *      job is contracted. The sent proposal carries the same figure, and
+   *      this one needs no extra query.
+   *   3. else (no estimate linked yet) the newest SENT proposal, at the price
+   *      frozen when it was sent
+   *   4. else the client's budget
+   * Single-figure sources are stored inc GST; ex is backed out at 10%.
+   * Leads, Pre-con, In Construction and Pipeline all use this, so Pipeline
+   * (Both) = Leads $ + Pre-con $.
+   */
+  async function jobsByStage(companyId: string, stages: JobStage[]) {
+    // The rule lives in server/services/jobValues.ts, shared with the Active
+    // Projects board and the Leads widget so their figures always match.
+    return sumJobValues(await loadJobValues(companyId, stages));
+  }
+
+  // How many jobs are at a stage. The dollar total rides along only for
+  // people who can see financial figures (Edit KPIs → "Count + $").
+  app.get("/api/kpis/jobs/:stage", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
+      const stage = req.params.stage;
+      if (stage !== "lead" && stage !== "pre_construction" && stage !== "construction") {
+        return res.status(404).json({ error: "Unknown stage" });
+      }
+      const [jobs, canMoney] = await Promise.all([
+        jobsByStage(companyId, [stage]),
+        storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false),
+      ]);
+      res.json(
+        canMoney
+          ? { value: jobs.count, totalEx: jobs.exGstCents / 100, totalInc: jobs.incGstCents / 100 }
+          : { value: jobs.count },
+      );
     } catch (err) {
-      console.error("[/api/kpis/in-construction] error:", err);
+      console.error("[/api/kpis/jobs] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/pre-construction", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select({ id: projectsTable.id })
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "pre_construction"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/pre-construction] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/in-construction and /pre-construction became /api/kpis/jobs/:stage
+  // (12-07). /variations-pending, /overdue-tasks and /avg-margin were retired
+  // with their KPIs (see kpiDefinitions.ts).
 
-  app.get("/api/kpis/variations-pending", requireAuth, async (req, res) => {
+  // /:stages = lead | pre_construction | both (default both). The widget's
+  // Edit KPIs switch picks it; it's in the path so ?period= appends cleanly.
+  app.get("/api/kpis/pipeline-value/:stages?", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const { variations: variationsTbl } = await import("@shared/schema");
-      const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ id: variationsTbl.id })
-        .from(variationsTbl)
-        .where(
-          and(
-            inArray(variationsTbl.status, [...PENDING_VARIATION_STATUSES]),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-          ),
-        );
-      res.json({ value: rows.length });
-    } catch (err) {
-      console.error("[/api/kpis/variations-pending] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  app.get("/api/kpis/pipeline-value", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const rows = await db
-        .select()
-        .from(projectsTable)
-        .where(
-          and(
-            eq(projectsTable.companyId, companyId),
-            eq(projectsTable.currentSystemPhase, "lead"),
-            eq(projectsTable.isArchived, false),
-          ),
-        );
-      // Pipeline projects are pre-contract: prefer the client's stated budget,
-      // then any agreed contract figure, then the legacy internal budget.
-      const totalCents = rows.reduce((sum: number, p: any) => {
-        const v =
-          (Number(p.clientBudget) || 0) ||
-          (Number(p.contractCost) || 0) ||
-          (Number(p.contractPrice) || 0) ||
-          (Number(p.budget) || 0);
-        return sum + v;
-      }, 0);
-      res.json({ value: totalCents / 100 });
+      const stages = req.params.stages;
+      const jobs = await jobsByStage(
+        companyId,
+        stages === "lead" ? ["lead"] : stages === "pre_construction" ? ["pre_construction"] : ["lead", "pre_construction"],
+      );
+      res.json(kpiMoney(jobs));
     } catch (err) {
       console.error("[/api/kpis/pipeline-value] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
+    }
+  });
+
+  // Active Projects board (Pre-con + Construction jobs by construction stage).
+  // Every $ figure — card values, sources, column totals, claimed % — is only
+  // sent with dashboard.financial; without it the board gets names, stages
+  // and counts only.
+  app.get("/api/business/active-projects", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadActiveProjectsBoard(companyId, canMoney));
+    } catch (err) {
+      console.error("[/api/business/active-projects] error:", err);
+      res.status(500).json({ error: "Failed to load active projects" });
+    }
+  });
+
+  // Leads widget. ?period = month | quarter | year (for "New leads").
+  // Dollar figures (lead values, quotes out $, pipeline $) need
+  // dashboard.financial and are left out of the response without it.
+  app.get("/api/business/leads", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const p = String(req.query.period ?? "month");
+      const period = p === "quarter" || p === "year" ? p : "month";
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadLeadsSummary(companyId, canMoney, period));
+    } catch (err) {
+      console.error("[/api/business/leads] error:", err);
+      res.status(500).json({ error: "Failed to load leads" });
     }
   });
 
@@ -15536,16 +17013,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
       if (companyProjectIds.size === 0) return res.json({ value: 0 });
       const rows = await db
-        .select({ status: invoicesTbl.status, balanceAmount: invoicesTbl.balanceAmount })
+        .select({
+          status: invoicesTbl.status,
+          totalAmount: invoicesTbl.totalAmount,
+          gstAmount: invoicesTbl.gstAmount,
+          paidAmount: invoicesTbl.paidAmount,
+          balanceAmount: invoicesTbl.balanceAmount,
+        })
         .from(invoicesTbl)
         .where(
           and(
             inArray(invoicesTbl.projectId, Array.from(companyProjectIds)),
-            inArray(invoicesTbl.status, ["sent", "partial", "overdue"]),
+            inArray(invoicesTbl.status, Array.from(ISSUED_INVOICE_STATUS_SET)),
           ),
         );
-      const totalCents = rows.reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      // Same rule as the Invoices page: unpaid balance on every ISSUED invoice
+      // ("approved" used to be missed, so approved-but-unsent claims vanished).
+      let incCents = 0;
+      let exCents = 0;
+      for (const i of rows) {
+        const bal = invoiceBalanceCents(i);
+        if (bal <= 0) continue;
+        incCents += bal;
+        exCents += exGstShareCents(bal, i.totalAmount || 0, i.gstAmount || 0);
+      }
+      res.json(kpiMoney({ exGstCents: exCents, incGstCents: incCents }));
     } catch (err) {
       console.error("[/api/kpis/outstanding-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
@@ -15561,29 +17053,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
       const period = parseKpiPeriod(req.query.period);
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { clientInvoices: invoicesTbl } = await import("@shared/schema");
-      const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ paidAmount: invoicesTbl.paidAmount, invoiceDate: invoicesTbl.invoiceDate })
-        .from(invoicesTbl)
-        .where(
-          and(
-            inArray(invoicesTbl.projectId, Array.from(companyProjectIds)),
-            inArray(invoicesTbl.status, ["paid", "partial"]),
-            gte(invoicesTbl.invoiceDate, start),
-            lte(invoicesTbl.invoiceDate, end),
-          ),
-        );
-      const totalCents = rows.reduce((s: number, i: any) => s + (Number(i.paidAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      // Revenue = invoices issued in the period (shared/businessMoney.ts).
+      // Was: money RECEIVED, but dated by invoice date — neither basis.
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
+      // hasSource: has this company ever issued an invoice? A $0 with no
+      // invoices at all is "no data yet", not a real zero.
+      const hasAnyIssuedInvoice = async () => {
+        const projectIds = Array.from(await loadCompanyProjectIdSet(companyId));
+        if (projectIds.length === 0) return false;
+        const found = await db
+          .select({ id: clientInvoices.id })
+          .from(clientInvoices)
+          .where(
+            and(
+              inArray(clientInvoices.projectId, projectIds),
+              inArray(clientInvoices.status, Array.from(ISSUED_INVOICE_STATUS_SET)),
+            ),
+          )
+          .limit(1);
+        return found.length > 0;
+      };
+      const [rows, prevRows, fullRows, hasSource] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: start, to: end }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.start, to: prevRange.end }),
+        loadCompanyMoneyRows(companyId, { from: prevRange.fullStart, to: prevRange.fullEnd }),
+        hasAnyIssuedInvoice(),
+      ]);
+      res.json({
+        ...withPreviousMoney(
+          kpiMoney(sumMoneyRows(rows.invoiced)),
+          sumMoneyRows(prevRows.invoiced),
+          sumMoneyRows(fullRows.invoiced),
+          prevRange,
+        ),
+        hasSource,
+      });
     } catch (err) {
       console.error("[/api/kpis/revenue-buildpro] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/variations-approved", requireAuth, async (req, res) => {
+  // Dollar totals, so behind the financial permission like every money KPI.
+  app.get("/api/kpis/variations-approved", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
@@ -15592,218 +17104,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { start, end } = await resolveKpiPeriodRange(companyId, period);
       const { variations: variationsTbl } = await import("@shared/schema");
       const companyProjectIds = await loadCompanyProjectIdSet(companyId);
-      if (companyProjectIds.size === 0) return res.json({ value: 0 });
-      const rows = await db
-        .select({ totalAmount: variationsTbl.totalAmount })
-        .from(variationsTbl)
-        .where(
-          and(
-            eq(variationsTbl.status, "approved"),
-            inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
-            gte(variationsTbl.approvedDate, start),
-            lte(variationsTbl.approvedDate, end),
-          ),
-        );
-      const totalCents = rows.reduce((s: number, v: any) => s + (Number(v.totalAmount) || 0), 0);
-      res.json({ value: totalCents / 100 });
+      if (companyProjectIds.size === 0) return res.json({ value: 0, previousValue: 0, previousValueEx: 0, previousValueInc: 0 });
+      // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
+      const approvedIn = async (from: Date, to: Date): Promise<MoneyPair> => {
+        const rows = await db
+          .select({ subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
+          .from(variationsTbl)
+          .where(
+            and(
+              eq(variationsTbl.status, "approved"),
+              inArray(variationsTbl.projectId, Array.from(companyProjectIds)),
+              gte(variationsTbl.approvedDate, from),
+              lte(variationsTbl.approvedDate, to),
+            ),
+          );
+        return {
+          exGstCents: rows.reduce((s, v) => s + (Number(v.subtotal) || 0), 0),
+          incGstCents: rows.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+        };
+      };
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
+      const [cur, prev, full] = await Promise.all([
+        approvedIn(start, end),
+        approvedIn(prevRange.start, prevRange.end),
+        approvedIn(prevRange.fullStart, prevRange.fullEnd),
+      ]);
+      res.json(withPreviousMoney(kpiMoney(cur), prev, full, prevRange));
     } catch (err) {
       console.error("[/api/kpis/variations-approved] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
     }
   });
 
-  app.get("/api/kpis/overdue-tasks", requireAuth, async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const taskRows = await storage
-        .getTasks(undefined, undefined, undefined, undefined, undefined, companyId)
-        .catch(() => [] as any[]);
-      const count = taskRows.filter((t: any) => {
-        if (t.status === "done" || t.status === "complete") return false;
-        if (!t.dueDate) return false;
-        const due = new Date(t.dueDate).getTime();
-        // "Became overdue within the period": due date is in the window and
-        // already past. We use end (≈ now) as the reference.
-        return due >= start.getTime() && due <= end.getTime();
-      }).length;
-      res.json({ value: count });
-    } catch (err) {
-      console.error("[/api/kpis/overdue-tasks] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
   // ---- Composite endpoints -------------------------------------------
 
-  app.get("/api/kpis/budget-variance", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { bills: billsTbl, budgets: budgetsTbl } = await import("@shared/schema");
-
-      const projectRows = await db
-        .select()
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeProjectIds = new Set(
-        projectRows.filter((p: any) => p.status === "active").map((p: any) => p.id),
-      );
-      if (activeProjectIds.size === 0) return res.json({ value: null, trend: [] });
-
-      const activeIdsArr = Array.from(activeProjectIds);
-      const [billRows, budgetRows] = await Promise.all([
-        db
-          .select({ projectId: billsTbl.projectId, status: billsTbl.status, paidAmount: billsTbl.paidAmount, billDate: billsTbl.billDate })
-          .from(billsTbl)
-          .where(and(inArray(billsTbl.projectId, activeIdsArr), eq(billsTbl.status, "paid"))),
-        db
-          .select({ revisedAmount: budgetsTbl.revisedAmount })
-          .from(budgetsTbl)
-          .where(inArray(budgetsTbl.projectId, activeIdsArr)),
-      ]);
-
-      const totalRevisedCents = budgetRows.reduce(
-        (s: number, b: any) => s + (Number(b.revisedAmount) || 0),
-        0,
-      );
-
-      // Pro-rate the annual budget down to the period length so the variance
-      // is comparable to the actual spend over the same window.
-      const periodMs = Math.max(1, end.getTime() - start.getTime());
-      const yearMs = 365 * 24 * 60 * 60 * 1000;
-      const proRataFactor = Math.min(1, periodMs / yearMs);
-      const proRatedBudgetDollars = (totalRevisedCents * proRataFactor) / 100;
-
-      const periodPaidCents = billRows
-        .filter((b: any) => {
-          const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-          return t >= start.getTime() && t <= end.getTime();
-        })
-        .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-      const periodActualDollars = periodPaidCents / 100;
-
-      const variancePercent =
-        proRatedBudgetDollars > 0
-          ? ((proRatedBudgetDollars - periodActualDollars) / proRatedBudgetDollars) * 100
-          : null;
-
-      // Trend: last 6 months of (budget - actual) / budget * 100, where the
-      // budget for each month is the company-wide revised budget pro-rated to
-      // 1/12. Returns at most as many months as we have any bill data for.
-      const monthlyBudgetDollars = totalRevisedCents / 12 / 100;
-      const trend: { month: string; variance: number }[] = [];
-      const now = end;
-      let monthsWithBills = 0;
-      for (let i = 5; i >= 0; i--) {
-        const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-        const monthPaidCents = billRows
-          .filter((b: any) => {
-            const t = b.billDate ? new Date(b.billDate).getTime() : 0;
-            return t >= mStart.getTime() && t < mEnd.getTime();
-          })
-          .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0);
-        if (monthPaidCents > 0) monthsWithBills += 1;
-        const monthActual = monthPaidCents / 100;
-        const monthVariance =
-          monthlyBudgetDollars > 0
-            ? ((monthlyBudgetDollars - monthActual) / monthlyBudgetDollars) * 100
-            : 0;
-        trend.push({
-          month: mStart.toLocaleDateString("en", { month: "short" }),
-          variance: monthVariance,
-        });
-      }
-
-      if (monthsWithBills < 2) {
-        return res.json({ value: null, trend: [] });
-      }
-
-      res.json({ value: variancePercent, trend });
-    } catch (err) {
-      console.error("[/api/kpis/budget-variance] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
-
-  app.get("/api/kpis/avg-margin", requireAuth, requireBudgetAccess("full"), async (req, res) => {
-    try {
-      const user = req.user as any;
-      const companyId = user?.companyId;
-      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
-      const period = parseKpiPeriod(req.query.period);
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const { clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-
-      const projectRows = await db
-        .select()
-        .from(projectsTable)
-        .where(and(eq(projectsTable.companyId, companyId), eq(projectsTable.isArchived, false)));
-      const activeProjectIds = new Set(
-        projectRows.filter((p: any) => p.status === "active").map((p: any) => p.id),
-      );
-      if (activeProjectIds.size === 0) return res.json({ value: null });
-
-      const activeIdsArr = Array.from(activeProjectIds);
-      const [invoiceRows, billRows] = await Promise.all([
-        db
-          .select({ projectId: invoicesTbl.projectId, paidAmount: invoicesTbl.paidAmount })
-          .from(invoicesTbl)
-          .where(
-            and(
-              inArray(invoicesTbl.projectId, activeIdsArr),
-              inArray(invoicesTbl.status, ["paid", "partial"]),
-              gte(invoicesTbl.invoiceDate, start),
-              lte(invoicesTbl.invoiceDate, end),
-            ),
-          ),
-        db
-          .select({ projectId: billsTbl.projectId, paidAmount: billsTbl.paidAmount })
-          .from(billsTbl)
-          .where(
-            and(
-              inArray(billsTbl.projectId, activeIdsArr),
-              eq(billsTbl.status, "paid"),
-              gte(billsTbl.billDate, start),
-              lte(billsTbl.billDate, end),
-            ),
-          ),
-      ]);
-
-      const invByProject = new Map<string, number>();
-      for (const i of invoiceRows) {
-        invByProject.set(i.projectId, (invByProject.get(i.projectId) || 0) + (Number(i.paidAmount) || 0));
-      }
-      const billByProject = new Map<string, number>();
-      for (const b of billRows) {
-        billByProject.set(b.projectId, (billByProject.get(b.projectId) || 0) + (Number(b.paidAmount) || 0));
-      }
-
-      // Weighted aggregate margin across active projects with both invoices
-      // and bills in the period: (SUM(invoices) - SUM(bills)) / SUM(invoices).
-      let qualifyingInvCents = 0;
-      let qualifyingBillCents = 0;
-      for (const [pid, invCents] of invByProject) {
-        const billCents = billByProject.get(pid);
-        if (!billCents || invCents <= 0) continue;
-        qualifyingInvCents += invCents;
-        qualifyingBillCents += billCents;
-      }
-      if (qualifyingInvCents <= 0) return res.json({ value: null });
-      const margin = ((qualifyingInvCents - qualifyingBillCents) / qualifyingInvCents) * 100;
-      res.json({ value: margin });
-    } catch (err) {
-      console.error("[/api/kpis/avg-margin] error:", err);
-      res.status(500).json({ error: "Failed to compute KPI" });
-    }
-  });
+  // /api/kpis/budget-variance retired 12-04 (see kpiDefinitions.ts): paid
+  // bills only, no labour, whole-job budgets spread over 365 days.
 
   // ---------------------------------------------------------------------------
   // Xero-backed KPI endpoints (revenue, outstanding A/R, cash position)
@@ -15858,15 +17194,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const connection = await storage.getXeroConnectionByCompanyId(companyId);
       if (!connection) return res.status(503).json({ error: "xero_unavailable" });
 
-      const cacheKey = `${connection.id}:revenue:${period}`;
+      // "revenue-ly": payloads now compare with the same time last year;
+      // older cached ones held the whole previous period. The day is in the
+      // key so a cached figure never outlives its date window.
+      const { start, end } = await resolveKpiPeriodRange(companyId, period);
+      const cacheKey = `${connection.id}:revenue-ly:${period}:${localYmd(end)}`;
       const cached = xeroKpiCacheGet(cacheKey);
       if (cached !== null) return res.json(cached);
 
-      const { start, end } = await resolveKpiPeriodRange(companyId, period);
-      const fromDate = start.toISOString().slice(0, 10);
-      const toDate = end.toISOString().slice(0, 10);
-      const total = await xeroService.getRevenueTotal(connection.id, fromDate, toDate);
-      const payload = { value: total };
+      const prevRange = await resolveLastYearKpiRange(companyId, period);
+      const [total, prevTotal, fullTotal] = await Promise.all([
+        xeroService.getRevenueTotal(connection.id, localYmd(start), localYmd(end)),
+        xeroService.getRevenueTotal(connection.id, localYmd(prevRange.start), localYmd(prevRange.end)),
+        xeroService.getRevenueTotal(connection.id, localYmd(prevRange.fullStart), localYmd(prevRange.fullEnd)),
+      ]);
+      // Xero's P&L income is ex GST; the inc figure is grossed up at 10%.
+      const pair = (dollars: number): MoneyPair => {
+        const ex = Math.round(dollars * 100);
+        return { exGstCents: ex, incGstCents: incGstFromEx(ex) };
+      };
+      const payload = withPreviousMoney(kpiMoney(pair(total)), pair(prevTotal), pair(fullTotal), prevRange);
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.revenue);
       res.json(payload);
     } catch (err: any) {
@@ -15892,7 +17239,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (cached !== null) return res.json(cached);
 
       const total = await xeroService.getOutstandingReceivablesTotal(connection.id);
-      const payload = { value: total };
+      // Receivables are invoice balances, so inc GST; ex is backed out at 10%.
+      const incCents = Math.round(total * 100);
+      const payload = kpiMoney({ exGstCents: exGstFromInc(incCents), incGstCents: incCents });
       xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.outstanding);
       res.json(payload);
     } catch (err: any) {
@@ -15966,7 +17315,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const start = new Date(d.getFullYear(), d.getMonth(), 1);
         const end = new Date(d.getFullYear(), d.getMonth() + 1, 1);
         buckets.push({
-          label: start.toLocaleDateString("en", { month: "short" }),
+          // 12M is 13 buckets, so the same month appears twice ("Dec … Dec");
+          // add the year there so the axis and tooltip can tell them apart.
+          label: start.toLocaleDateString("en", range === "12m" ? { month: "short", year: "2-digit" } : { month: "short" }),
           key: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`,
           start,
           end,
@@ -15976,13 +17327,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       if (range === "ytd") {
-        // Australian financial year starts July 1
-        const fyStartYear = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;
-        let cursor = new Date(fyStartYear, 6, 1);
-        while (cursor <= currentMonthStart) {
-          pushBucket(cursor);
-          cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
-        }
+        // Financial year to date (company setting, default 1 July).
+        for (const m of financialYearMonths(now, await loadFyStartMonth(companyId))) pushBucket(m);
       } else {
         // 6m or 12m: last N complete months + current month (N+1 buckets total)
         const span = range === "12m" ? 12 : 6;
@@ -15991,41 +17337,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows] = await Promise.all([
-        db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-      ]);
-      const companyProjectIds = new Set(projectRows.map((p: any) => p.id));
+      // Invoiced by invoice date, collected by PAYMENT date (shared/businessMoney.ts).
+      // Was: "collected" was the invoice's paid amount dated by its invoice
+      // date, every tenant's invoices were read, and cancelled invoices counted
+      // as revenue (the filter looked for "void", which is stored as "cancelled").
+      const rangeStart = buckets[0]?.start ?? currentMonthStart;
+      const rangeEnd = new Date((buckets[buckets.length - 1]?.end ?? new Date()).getTime() - 1);
+      const rows = await loadCompanyMoneyRows(companyId, { from: rangeStart, to: rangeEnd });
+      const invoicedByMonth = sumMoneyByMonth(rows.invoiced);
+      const collectedByMonth = sumMoneyByMonth(rows.collected);
 
-      const rangeStart = buckets[0]?.start.getTime() ?? 0;
-      const rangeEnd = buckets[buckets.length - 1]?.end.getTime() ?? Date.now();
-
-      let totalInvoiced = 0;
-      let totalCollected = 0;
-
-      for (const inv of invoiceRows) {
-        if (!companyProjectIds.has(inv.projectId)) continue;
-        const d = new Date(inv.invoiceDate);
-        const t = d.getTime();
-        if (t < rangeStart || t >= rangeEnd) continue;
-        // Skip drafts / voids — they don't represent real invoiced revenue
-        if (inv.status === "draft" || inv.status === "void") continue;
-        const bucket = buckets.find((b) => t >= b.start.getTime() && t < b.end.getTime());
-        if (!bucket) continue;
-        const total = (Number(inv.totalAmount) || 0) / 100;
-        const paid = inv.status === "paid"
-          ? total
-          : (Number(inv.paidAmount) || 0) / 100;
-        bucket.invoiced += total;
-        bucket.collected += paid;
-        totalInvoiced += total;
-        totalCollected += paid;
-      }
-
+      // Dollars. `invoiced` / `collected` stay ex GST for any older client.
+      const figures = (inv: MoneyPair, col: MoneyPair) => ({
+        invoiced: inv.exGstCents / 100,
+        collected: col.exGstCents / 100,
+        invoicedEx: inv.exGstCents / 100,
+        invoicedInc: inv.incGstCents / 100,
+        collectedEx: col.exGstCents / 100,
+        collectedInc: col.incGstCents / 100,
+      });
       res.json({
-        data: buckets.map((b) => ({ month: b.label, invoiced: b.invoiced, collected: b.collected })),
-        totals: { invoiced: totalInvoiced, collected: totalCollected },
+        data: buckets.map((b) => ({
+          month: b.label,
+          ...figures(invoicedByMonth.get(b.key) ?? ZERO_MONEY, collectedByMonth.get(b.key) ?? ZERO_MONEY),
+        })),
+        totals: figures(sumMoneyRows(rows.invoiced), sumMoneyRows(rows.collected)),
       });
     } catch (err) {
       console.error("[/api/business/revenue-trends] error:", err);
@@ -16033,29 +17369,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Period helper: month/quarter/ytd/year → date range
-  function getBusinessPeriodRange(period: string): { from: Date; to: Date } {
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    let from: Date;
-    let to: Date = today;
-    switch (period) {
-      case "month":
-        from = new Date(now.getFullYear(), now.getMonth(), 1);
-        break;
-      case "quarter":
-        from = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
-        break;
-      case "year":
-        from = new Date(now.getFullYear(), 0, 1);
-        to = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
-        break;
-      case "ytd":
-      default:
-        from = new Date(now.getFullYear(), 0, 1);
-        break;
-    }
-    return { from, to };
+  // Period helper: month/quarter/ytd/year → date range. "ytd" and "year" are
+  // the FINANCIAL year (default 1 July) — they used to start on 1 January.
+  async function getBusinessPeriodRange(companyId: string, period: string): Promise<{ from: Date; to: Date }> {
+    return businessPeriodRange(parseBusinessPeriod(period), new Date(), await loadFyStartMonth(companyId));
   }
 
   // 15-minute in-process cache for /api/business/pnl (per company + period)
@@ -16068,71 +17385,62 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const period = String(req.query.period || "ytd");
-      const { from: periodFrom, to: periodTo } = getBusinessPeriodRange(period);
+      const period = parseBusinessPeriod(req.query.period);
+      const { from: periodFrom, to: periodTo } = await getBusinessPeriodRange(companyId, period);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
       const canViewBills = await storage.checkUserPermission(user.id, "financial.bills", "view").catch(() => false);
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows, billRows] = await Promise.all([
-        db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-        canViewBills ? db.select().from(billsTbl) : Promise.resolve([] as any[]),
+      const { projects: projectsTbl, clientInvoices: invoicesTbl } = await import("@shared/schema");
+      const projectRows = await db.select({ id: projectsTbl.id }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId));
+      const projectIds = projectRows.map((p) => p.id);
+      const [money, openInvoices] = await Promise.all([
+        loadCompanyMoneyRows(companyId, { from: periodFrom, to: periodTo }, { projectIds }),
+        projectIds.length === 0
+          ? Promise.resolve([] as any[])
+          : db
+              .select({
+                status: invoicesTbl.status,
+                dueDate: invoicesTbl.dueDate,
+                totalAmount: invoicesTbl.totalAmount,
+                gstAmount: invoicesTbl.gstAmount,
+                paidAmount: invoicesTbl.paidAmount,
+                balanceAmount: invoicesTbl.balanceAmount,
+              })
+              .from(invoicesTbl)
+              .where(and(inArray(invoicesTbl.projectId, projectIds), inArray(invoicesTbl.status, Array.from(ISSUED_INVOICE_STATUS_SET)))),
       ]);
-      const companyProjectIds = new Set(projectRows.map((p: any) => p.id));
-      const companyInvoices = invoiceRows.filter((i: any) => companyProjectIds.has(i.projectId));
-      const companyBills = billRows.filter((b: any) => companyProjectIds.has(b.projectId));
 
-      const inPeriod = (d: any): boolean => {
-        if (!d) return false;
-        const t = new Date(d).getTime();
-        return t >= periodFrom.getTime() && t <= periodTo.getTime();
-      };
-
-      // Row 1 - Income
-      // Revenue: invoices in period that are sent/paid/partial/overdue (excludes draft + void)
-      const revenue = companyInvoices
-        .filter((i: any) =>
-          inPeriod(i.invoiceDate) &&
-          (i.status === "sent" || i.status === "paid" || i.status === "partial" || i.status === "overdue"),
-        )
-        .reduce((s: number, i: any) => s + (Number(i.totalAmount) || 0), 0) / 100;
-
-      // Collected: payments received (paid + partial) — uses paidAmount
-      const collected = companyInvoices
-        .filter((i: any) => inPeriod(i.invoiceDate) && (i.status === "paid" || i.status === "partial"))
-        .reduce((s: number, i: any) => s + (Number(i.paidAmount) || 0), 0) / 100;
+      // Definitions: shared/businessMoney.ts. Every money figure is a
+      // { exGstCents, incGstCents } pair; the dashboard's GST switch picks one.
+      const revenue = sumMoneyRows(money.invoiced);
+      const collected = sumMoneyRows(money.collected);
 
       // WIP: no reliable WIP source in current schema — return null so widget shows "Not configured"
       const wip: number | null = null;
 
-      // Row 2 - Costs
-      const billsPaid = canViewBills
-        ? companyBills
-            .filter((b: any) => inPeriod(b.billDate) && b.status === "paid")
-            .reduce((s: number, b: any) => s + (Number(b.paidAmount) || 0), 0) / 100
-        : null;
+      // Cost = bills + approved labour, counted as the Budget page counts them.
+      // Was: PAID bills only (inc GST, by bill date), no labour — margins looked
+      // better until the bills were paid.
+      const billsCost = canViewBills ? sumMoneyRows(money.bills) : null;
+      const labourCost = canViewBills ? sumMoneyRows(money.labour) : null;
+      const costs = billsCost && labourCost ? addMoneyPair(billsCost, labourCost) : null;
 
-      // Outstanding (snapshot, period-agnostic): all invoices not paid/void/draft
-      const outstandingInvoices = companyInvoices.filter((i: any) =>
-        i.status !== "paid" && i.status !== "void" && i.status !== "draft",
-      );
-      const outstanding = outstandingInvoices
-        .reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0) / 100;
+      // Outstanding / overdue (snapshot, period-agnostic): unpaid balance on issued invoices
+      let outstanding: MoneyPair = ZERO_MONEY;
+      let overdue: MoneyPair = ZERO_MONEY;
+      for (const i of openInvoices) {
+        const inc = invoiceBalanceCents(i);
+        if (inc <= 0) continue;
+        const pair = { exGstCents: exGstShareCents(inc, i.totalAmount || 0, i.gstAmount || 0), incGstCents: inc };
+        outstanding = addMoneyPair(outstanding, pair);
+        if (i.dueDate && new Date(i.dueDate).getTime() < today.getTime()) overdue = addMoneyPair(overdue, pair);
+      }
 
-      // Overdue (snapshot): outstanding past due date
-      const overdue = outstandingInvoices
-        .filter((i: any) => i.dueDate && new Date(i.dueDate).getTime() < today.getTime())
-        .reduce((s: number, i: any) => s + (Number(i.balanceAmount) || 0), 0) / 100;
-
-      // Row 3 - Summary
-      const netPosition = canViewBills && billsPaid !== null ? revenue - billsPaid : null;
-      const grossMargin =
-        canViewBills && billsPaid !== null && revenue > 0
-          ? ((revenue - billsPaid) / revenue) * 100
-          : null;
+      const netPosition = costs ? subMoneyPair(revenue, costs) : null;
+      // Margin is always ex GST.
+      const grossMargin = costs ? marginPercent(revenue.exGstCents, costs.exGstCents) : null;
 
       // Xero balance (best-effort, doesn't fail the whole response)
       let xeroBalance: number | null = null;
@@ -16161,8 +17469,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         period,
         revenue,
         collected,
+        from: periodFrom.toISOString(),
+        to: periodTo.toISOString(),
         wip,
-        billsPaid,
+        costs,
+        billsCost,
+        labourCost,
         outstanding,
         overdue,
         netPosition,
@@ -16185,10 +17497,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const period = String(req.query.period || "ytd");
-      const { from, to } = getBusinessPeriodRange(period);
-      const fromIso = from.toISOString().slice(0, 10);
-      const toIso = to.toISOString().slice(0, 10);
+      const period = parseBusinessPeriod(req.query.period);
+      const { from, to } = await getBusinessPeriodRange(companyId, period);
+      const fromIso = localYmd(from);
+      const toIso = localYmd(to);
 
       const cacheKey = `${companyId}:pnl:${period}:${fromIso}:${toIso}`;
       const cached = businessPnLCache.get(cacheKey);
@@ -16207,22 +17519,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(503).json({ error: "xero_unavailable" });
       }
 
-      // Sum monthly buckets (keyed YYYY-MM) within the requested window
-      const fromYM = fromIso.slice(0, 7);
-      const toYM = toIso.slice(0, 7);
-      const inRange = (ym: string) => ym >= fromYM && ym <= toYM;
-      const sumByMonths = (obj: Record<string, number> | undefined): number =>
-        Object.entries(obj || {}).reduce((s, [ym, v]) => (inRange(ym) ? s + (Number(v) || 0) : s), 0);
-
-      const revenue = sumByMonths(report.incomeTotals);
-      const cogs = sumByMonths(report.directCostTotals);
-      const overheads = Object.values(report.byAccount || {}).reduce(
-        (s: number, acc: any) => s + sumByMonths(acc?.amounts),
-        0,
+      // Sum monthly buckets (keyed YYYY-MM) within the requested window —
+      // the same sum the Financial Summary's P&L footer uses.
+      const { summarisePnl } = await import("./services/financialSummaryReaders");
+      const { revenue, cogs, overheads, grossProfit, netProfit } = summarisePnl(
+        report,
+        fromIso.slice(0, 7),
+        toIso.slice(0, 7),
       );
-      const grossProfit = revenue - cogs;
       const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : null;
-      const netProfit = grossProfit - overheads;
       const netMargin = revenue > 0 ? (netProfit / revenue) * 100 : null;
 
       const payload = {
@@ -16248,53 +17553,219 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Financial Summary widget (Business → Overview): cash, the weekly cash
+  // forecast, who owes us, bills due, this month's P&L and GST to set aside —
+  // all in one read. READ-ONLY to Xero, cached 15 min per company
+  // (server/services/financialSummary.ts). Behind the financial permission,
+  // so no figure reaches a browser without it.
+  app.get(
+    "/api/business/financial-summary/xero",
+    requireAuth,
+    requirePermission("dashboard.financial", "view"),
+    async (req, res) => {
+      try {
+        const user = req.user as any;
+        const companyId = user?.companyId;
+        if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+        const { readFsSettings, sectionsFromParam } = await import("@shared/financialSummary");
+        const { getFinancialSummary } = await import("./services/financialSummary");
+        // ?sections=cash,forecast — only those sections' Xero reads are made.
+        const settings = readFsSettings(
+          {
+            weeks: req.query.weeks,
+            bufferCents: req.query.buffer,
+            claims: req.query.claims === "1",
+            overheads: req.query.overheads === "1",
+            // ?accounts=id,id — the Xero bank accounts this widget counts.
+            accountIds: typeof req.query.accounts === "string" ? req.query.accounts : undefined,
+            bufferAccountId: req.query.bufferAccount,
+          },
+          sectionsFromParam(req.query.sections),
+        );
+        // Claims and recurring expenses come from Business → Cashflow, so
+        // they need that page's permission as well.
+        if (settings.claims || settings.overheads) {
+          const canCashflow = await storage.checkUserPermission(user.id, "business.cashflow", "view").catch(() => false);
+          if (!canCashflow) {
+            settings.claims = false;
+            settings.overheads = false;
+          }
+        }
+        res.json(await getFinancialSummary(companyId, settings, { refresh: req.query.refresh === "1" }));
+      } catch (err) {
+        console.error("[/api/business/financial-summary/xero] error:", err);
+        res.status(500).json({ status: "error", error: "Failed to build the financial summary" });
+      }
+    },
+  );
+
   app.get("/api/business/project-profitability", requireAuth, requireBudgetAccess("full"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const { projects: projectsTbl, clientInvoices: invoicesTbl, bills: billsTbl } = await import("@shared/schema");
-      const [projectRows, invoiceRows, billRows] = await Promise.all([
-        db.select({ id: projectsTbl.id, name: projectsTbl.name }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(invoicesTbl),
-        db.select().from(billsTbl),
-      ]);
+      const { projects: projectsTbl } = await import("@shared/schema");
+      // Archived jobs are history: leave them off. Every other job with money
+      // on it is listed, whatever its phase.
+      const projectRows = await db
+        .select({ id: projectsTbl.id, name: projectsTbl.name })
+        .from(projectsTbl)
+        .where(
+          and(
+            eq(projectsTbl.companyId, companyId),
+            sql`coalesce(${projectsTbl.currentSystemPhase}, '') <> 'archive'`,
+          ),
+        );
+      const projectsMap = new Map(projectRows.map((p) => [p.id, p.name as string]));
 
-      const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
+      // All time, per job (shared/businessMoney.ts). Cost is the Budget page's
+      // "Spent" (bills + labour) to the cent. Was: inc-GST invoices vs PAID
+      // bills only, no labour, every tenant's rows read and filtered in JS.
+      const money = await loadCompanyMoneyRows(companyId, undefined, { projectIds: projectRows.map((p) => p.id) });
+      const revenueBy = sumMoneyByProject(money.invoiced);
+      const billsBy = sumMoneyByProject(money.bills);
+      const labourBy = sumMoneyByProject(money.labour);
+      const dollars = (c: number) => c / 100;
 
-      const totals = new Map<string, { revenue: number; costs: number }>();
-      for (const inv of invoiceRows) {
-        if (!projectsMap.has(inv.projectId)) continue;
-        if (inv.status !== "sent" && inv.status !== "paid" && inv.status !== "partial" && inv.status !== "overdue") continue;
-        const t = totals.get(inv.projectId) || { revenue: 0, costs: 0 };
-        t.revenue += (Number(inv.totalAmount) || 0) / 100;
-        totals.set(inv.projectId, t);
-      }
-      for (const bill of billRows) {
-        if (!projectsMap.has(bill.projectId)) continue;
-        if (bill.status !== "paid") continue;
-        const t = totals.get(bill.projectId) || { revenue: 0, costs: 0 };
-        t.costs += (Number(bill.total) || 0) / 100;
-        totals.set(bill.projectId, t);
-      }
-
-      const items = Array.from(totals.entries())
-        .filter(([, t]) => t.revenue > 0)
-        .map(([projectId, t]) => ({
-          id: projectId,
-          name: projectsMap.get(projectId) || "Unknown",
-          revenue: Math.round(t.revenue * 100) / 100,
-          costs: Math.round(t.costs * 100) / 100,
-          margin: Math.round(((t.revenue - t.costs) / t.revenue) * 1000) / 10,
-        }))
-        .sort((a, b) => b.margin - a.margin)
-        .slice(0, 8);
+      // A job is listed once it has invoices OR costs: a job with bills and
+      // nothing invoiced yet is the one most worth seeing, not one to hide.
+      const items = projectRows
+        .map((p) => p.id)
+        .filter((projectId) => revenueBy.has(projectId) || billsBy.has(projectId) || labourBy.has(projectId))
+        .map((projectId) => {
+          const rev = revenueBy.get(projectId) ?? ZERO_MONEY;
+          const bill = billsBy.get(projectId) ?? ZERO_MONEY;
+          const labour = labourBy.get(projectId) ?? ZERO_MONEY;
+          const cost = addMoneyPair(bill, labour);
+          // null = nothing invoiced yet, so no margin to speak of.
+          const margin = rev.exGstCents > 0 ? marginPercent(rev.exGstCents, cost.exGstCents) : null;
+          return {
+            id: projectId,
+            name: projectsMap.get(projectId) || "Unknown",
+            revenue: dollars(rev.exGstCents),
+            costs: dollars(cost.exGstCents),
+            revenueEx: dollars(rev.exGstCents),
+            revenueInc: dollars(rev.incGstCents),
+            costsEx: dollars(cost.exGstCents),
+            costsInc: dollars(cost.incGstCents),
+            labourCost: dollars(labour.exGstCents),
+            /** Always ex GST. Null when nothing has been invoiced. */
+            margin: margin === null ? null : Math.round(margin * 10) / 10,
+          };
+        })
+        .filter((p) => p.revenue !== 0 || p.costs !== 0)
+        .sort(compareWorstMarginFirst);
 
       res.json({ projects: items });
     } catch (err) {
       console.error("[/api/business/project-profitability] error:", err);
       res.status(500).json({ error: "Failed to compute project profitability" });
+    }
+  });
+
+  // Cash in (client payments) vs cash out (bill payments) per month, each by
+  // its PAYMENT date. The widget used to fetch every bill and invoice, date
+  // bill payments by bill date, and date invoice payments by a `paidAt` column
+  // that doesn't exist (so, by invoice date). Wages aren't recorded as
+  // payments in Morada, so labour isn't in "out".
+  app.get("/api/business/cash-flow", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      // Client payments are invoice data — same gate the widget applies client-side.
+      const canViewInvoices = await storage.checkUserPermission(user.id, "projects.invoices", "view").catch(() => false);
+      if (!canViewInvoices) return res.status(403).json({ error: "Forbidden" });
+
+      const count = Math.min(Math.max(parseInt(String(req.query.months ?? "6"), 10) || 6, 1), 24);
+      const now = new Date();
+      const first = new Date(now.getFullYear(), now.getMonth() - (count - 1), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, -1);
+
+      const money = await loadCompanyMoneyRows(companyId, { from: first, to: end });
+      const inBy = sumMoneyByMonth(money.collected);
+      const outBy = sumMoneyByMonth(money.billPayments);
+
+      const months = [];
+      for (let i = 0; i < count; i++) {
+        const key = moneyMonthKey(new Date(first.getFullYear(), first.getMonth() + i, 1));
+        const cashIn = inBy.get(key) ?? ZERO_MONEY;
+        const cashOut = outBy.get(key) ?? ZERO_MONEY;
+        months.push({
+          key,
+          inExGstCents: cashIn.exGstCents,
+          inIncGstCents: cashIn.incGstCents,
+          outExGstCents: cashOut.exGstCents,
+          outIncGstCents: cashOut.incGstCents,
+        });
+      }
+      res.json({ months });
+    } catch (err) {
+      console.error("[/api/business/cash-flow] error:", err);
+      res.status(500).json({ error: "Failed to compute cash flow" });
+    }
+  });
+
+  // What needs attention, for the Active Projects and Alerts widgets: task
+  // counts per job, overdue + high-priority-due-soon tasks, and bills waiting
+  // on the office. Replaces those widgets downloading every task and bill.
+  app.get("/api/business/attention", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const LIST_CAP = 10;
+
+      const projectRows = await db
+        .select({ id: schema.projects.id, name: schema.projects.name })
+        .from(schema.projects)
+        .where(eq(schema.projects.companyId, companyId));
+      const projectName = new Map(projectRows.map((p) => [p.id, p.name]));
+      const projectIds = projectRows.map((p) => p.id);
+
+      const [summary, canSeeBills] = await Promise.all([
+        openTaskSummaryFor(user),
+        userHasPermission(user, "financial.bills", "view"),
+      ]);
+
+      let billsAwaiting: number | null = null;
+      if (canSeeBills) {
+        const b = schema.bills;
+        const owned = projectIds.length > 0
+          ? or(inArray(b.projectId, projectIds), and(isNull(b.projectId), eq(b.companyId, companyId)))
+          : and(isNull(b.projectId), eq(b.companyId, companyId));
+        const [row] = await db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(b)
+          .where(and(inArray(b.status, ["needs_review", "awaiting_approval"]), owned));
+        billsAwaiting = row?.n ?? 0;
+      }
+
+      const toRow = (t: any) => {
+        const pid = summary.projectOf(t);
+        return {
+          id: t.id,
+          title: t.title,
+          dueDate: t.dueDate,
+          priority: t.priority,
+          projectId: pid,
+          projectName: pid ? projectName.get(pid) ?? null : null,
+        };
+      };
+
+      res.json({
+        projects: Array.from(summary.byProject, ([projectId, c]) => ({ projectId, ...c }))
+          .filter((p) => projectName.has(p.projectId)),
+        overdue: summary.overdue.slice(0, LIST_CAP).map(toRow),
+        overdueCount: summary.overdue.length,
+        dueSoon: summary.dueSoonHigh.slice(0, LIST_CAP).map(toRow),
+        dueSoonCount: summary.dueSoonHigh.length,
+        billsAwaiting,
+      });
+    } catch (err) {
+      console.error("[/api/business/attention] error:", err);
+      res.status(500).json({ error: "Failed to load" });
     }
   });
 
@@ -16307,14 +17778,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const limit = Math.min(parseInt(String(req.query.limit || "10")) || 10, 50);
 
       const { projects: projectsTbl, activities: activitiesTbl, users: usersTbl } = await import("@shared/schema");
-      const [projectRows, activityRows, userRows] = await Promise.all([
-        db.select({ id: projectsTbl.id, name: projectsTbl.name }).from(projectsTbl).where(eq(projectsTbl.companyId, companyId)),
-        db.select().from(activitiesTbl),
-        db.select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email }).from(usersTbl),
+      const projectRows = await db
+        .select({ id: projectsTbl.id, name: projectsTbl.name })
+        .from(projectsTbl)
+        .where(eq(projectsTbl.companyId, companyId));
+      const projectIdList = projectRows.map((p) => p.id);
+      // Filtered, sorted and limited in SQL. It used to read EVERY tenant's
+      // activities and users and filter in JS, so it slowed as Morada grew.
+      const [activityRows, userRows] = await Promise.all([
+        db
+          .select()
+          .from(activitiesTbl)
+          .where(
+            projectIdList.length > 0
+              ? or(eq(activitiesTbl.companyId, companyId), inArray(activitiesTbl.projectId, projectIdList))
+              : eq(activitiesTbl.companyId, companyId),
+          )
+          .orderBy(desc(activitiesTbl.createdAt))
+          .limit(limit),
+        db
+          .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
+          .from(usersTbl)
+          .where(eq(usersTbl.companyId, companyId)),
       ]);
 
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      // Where a row opens. Only entities with a stable detail page; anything
+      // else opens its job, or nothing.
+      const hrefFor = (a: any): string | null => {
+        const id = a.entityId;
+        if (id) {
+          switch (a.activityType) {
+            case "variation": return a.projectId ? `/projects/${a.projectId}/variations/${id}` : `/variations/${id}`;
+            case "bill": return `/bills/${id}`;
+            case "proposal": return `/proposals/${id}`;
+            case "rfi": return `/rfis/${id}`;
+            case "estimate": return `/estimates/${id}`;
+            case "invoice": return `/client-invoices/${id}`;
+            case "purchase_order": return `/purchase-orders/${id}`;
+            case "selection": return `/selections/${id}`;
+          }
+        }
+        return a.projectId ? `/projects/${a.projectId}` : null;
+      };
 
       const initials = (name: string): string => {
         const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -16324,18 +17831,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const filtered = activityRows
-        .filter((a: any) =>
-          a.companyId === companyId ||
-          (a.projectId && projectsMap.has(a.projectId)),
-        )
-        .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-        .slice(0, limit)
         .map((a: any) => {
           const u = a.userId ? usersMap.get(a.userId) : null;
-          const actorName = a.userName
-            || (u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() || (u as any).email : null)
-            || "System";
+          const fullName = u ? `${(u as any).firstName || ""} ${(u as any).lastName || ""}`.trim() : "";
+          // The person's current name first: older rows stored an email in
+          // userName, which then showed in place of a name.
+          const storedName = a.userName && !String(a.userName).includes("@") ? a.userName : null;
+          const actorName = fullName || storedName || a.userName || (u as any)?.email || "System";
           return {
+            href: hrefFor(a),
             id: a.id,
             type: a.activityType,
             description: a.description,
@@ -16506,13 +18010,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/business/variations-pending", requireAuth, async (req, res) => {
+  // Lists dollar amounts, so behind the financial permission.
+  app.get("/api/business/variations-pending", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
     try {
       const user = req.user as any;
       const companyId = user?.companyId;
       if (!companyId) return res.status(401).json({ error: "Unauthorized" });
 
-      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl } = await import("@shared/schema");
+      const { projects: projectsTbl, variations: variationsTbl, users: usersTbl, variationSends: variationSendsTbl } = await import("@shared/schema");
       // Scoped to this company's projects and users in SQL — previously both
       // tables were read in full and filtered in JS, so the query grew with
       // every other tenant's data.
@@ -16521,9 +18026,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(projectsTbl)
         .where(eq(projectsTbl.companyId, companyId));
       const projectsMap = new Map(projectRows.map((p: any) => [p.id, p.name as string]));
-      if (projectsMap.size === 0) return res.json({ variations: [], totalValue: 0, count: 0 });
+      if (projectsMap.size === 0) {
+        return res.json({ variations: [], totalValue: 0, totalValueEx: 0, totalValueInc: 0, count: 0 });
+      }
 
-      const [variationRows, userRows] = await Promise.all([
+      const [variationRows, userRows, sendRows] = await Promise.all([
         db
           .select()
           .from(variationsTbl)
@@ -16537,13 +18044,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .select({ id: usersTbl.id, firstName: usersTbl.firstName, lastName: usersTbl.lastName, email: usersTbl.email })
           .from(usersTbl)
           .where(eq(usersTbl.companyId, companyId)),
+        // Latest send per variation: the client has been sitting on it since then.
+        db
+          .select({ variationId: variationSendsTbl.variationId, lastSentAt: sql<string>`max(${variationSendsTbl.sentAt})` })
+          .from(variationSendsTbl)
+          .where(eq(variationSendsTbl.companyId, companyId))
+          .groupBy(variationSendsTbl.variationId),
       ]);
 
       const usersMap = new Map(userRows.map((u: any) => [u.id, u]));
+      const lastSentBy = new Map(sendRows.map((r: any) => [r.variationId, r.lastSentAt]));
       const now = Date.now();
+      // Waiting since it was last sent (send log, else the portal send date);
+      // a variation never sent counts from when it was created.
+      const waitingSince = (v: any): Date => new Date(lastSentBy.get(v.id) ?? v.portalSentAt ?? v.createdAt);
 
       const pending = [...variationRows].sort(
-        (a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        (a: any, b: any) => waitingSince(a).getTime() - waitingSince(b).getTime(),
       );
 
       const variations = pending.map((v: any) => {
@@ -16557,18 +18074,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
           id: v.id,
           ref: v.variationNumber,
           title: v.name,
+          projectId: v.projectId,
           projectName: projectsMap.get(v.projectId) || "Unknown project",
+          // Dollars. `amount` stays inc GST for any older client; the pair
+          // feeds the dashboard's Ex/Inc GST switch.
           amount: (Number(v.totalAmount) || 0) / 100,
-          daysWaiting: Math.max(0, Math.floor((now - new Date(v.createdAt).getTime()) / (1000 * 60 * 60 * 24))),
+          amountEx: (Number(v.subtotal) || 0) / 100,
+          amountInc: (Number(v.totalAmount) || 0) / 100,
+          sent: Boolean(lastSentBy.get(v.id) ?? v.portalSentAt),
+          daysWaiting: Math.max(0, Math.floor((now - waitingSince(v).getTime()) / (1000 * 60 * 60 * 24))),
           submittedBy,
         };
       });
 
-      const totalValue = variations.reduce((s, v) => s + v.amount, 0);
+      const sum = (key: "amount" | "amountEx" | "amountInc") =>
+        Math.round(variations.reduce((s, v) => s + v[key], 0) * 100) / 100;
 
       res.json({
         variations,
-        totalValue: Math.round(totalValue * 100) / 100,
+        totalValue: sum("amount"),
+        totalValueEx: sum("amountEx"),
+        totalValueInc: sum("amountInc"),
         count: variations.length,
       });
     } catch (err) {
@@ -16578,6 +18104,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Business Dashboard Views Routes (with access control)
+  const BUSINESS_VIEW_VISIBILITIES = ["everyone", "roles", "users", "private"];
+
   app.get("/api/business-dashboard-views", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
@@ -16627,13 +18155,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ error: "Unauthorized - no company context" });
       }
       
-      const viewData = {
-        ...req.body,
+      const { name, widgets, visibility, allowedRoleIds, allowedUserIds, displayOrder } = req.body ?? {};
+      if (typeof name !== "string" || !name.trim()) {
+        return res.status(400).json({ error: "View name is required" });
+      }
+      if (visibility !== undefined && !BUSINESS_VIEW_VISIBILITIES.includes(visibility)) {
+        return res.status(400).json({ error: "Invalid visibility" });
+      }
+
+      // Whitelisted, not spread: a spread let the client set isDefault (and
+      // mint a second default view that the delete route then refuses) or
+      // another company's id.
+      const view = await storage.createBusinessDashboardView({
+        name: name.trim(),
+        widgets: Array.isArray(widgets) ? widgets : [],
+        visibility: visibility ?? "everyone",
+        allowedRoleIds: visibility === "roles" && Array.isArray(allowedRoleIds) ? allowedRoleIds : null,
+        allowedUserIds: visibility === "users" && Array.isArray(allowedUserIds) ? allowedUserIds : null,
+        displayOrder: Number.isInteger(displayOrder) ? displayOrder : 0,
+        isDefault: false,
         companyId,
         createdById: user.id,
-      };
-      
-      const view = await storage.createBusinessDashboardView(viewData);
+      });
       res.json(view);
     } catch (error) {
       console.error("Error creating dashboard view:", error);
@@ -16665,15 +18208,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "You don't have permission to edit this view" });
       }
       
-      // Validate that only allowed fields are updated
-      const allowedFields = ['name', 'widgets', 'visibility', 'allowedRoleIds', 'allowedUserIds', 'displayOrder'];
+      // The default view is the company's shared layout, so any team member
+      // may arrange its widgets — but only that. Renaming or re-scoping a view
+      // is for its creator or an admin, and nobody may take the default view
+      // off "everyone": it has no creator, so a private default was invisible
+      // to every user and ensureDefaultBusinessDashboardView never recreated it.
+      const allowedFields = isCreator || isAdmin
+        ? ['name', 'widgets', 'visibility', 'allowedRoleIds', 'allowedUserIds', 'displayOrder']
+        : ['widgets'];
+      const body = req.body ?? {};
+      const blocked = Object.keys(body).filter((key) => body[key] !== undefined && !allowedFields.includes(key));
+      if (blocked.length > 0) {
+        return res.status(403).json({ error: `You don't have permission to change ${blocked.join(", ")} on this view` });
+      }
       const updates: Record<string, any> = {};
       for (const key of allowedFields) {
-        if (req.body[key] !== undefined) {
-          updates[key] = req.body[key];
+        if (body[key] !== undefined) {
+          updates[key] = body[key];
         }
       }
-      
+      if (updates.visibility !== undefined) {
+        if (!BUSINESS_VIEW_VISIBILITIES.includes(updates.visibility)) {
+          return res.status(400).json({ error: "Invalid visibility" });
+        }
+        if (existingView.isDefault && updates.visibility !== "everyone") {
+          return res.status(400).json({ error: "The default view must stay visible to everyone" });
+        }
+      }
+      if (existingView.isDefault) {
+        delete updates.allowedRoleIds;
+        delete updates.allowedUserIds;
+      }
+
       const view = await storage.updateBusinessDashboardView(req.params.id, companyId, updates);
       res.json(view);
     } catch (error) {
@@ -16964,7 +18530,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const permissionSchema = z.object({
         permissionId: z.string(),
         allowedActions: z.array(z.enum(["view", "add", "edit", "delete", "approve", "send", "convert", "summary_only", "close"])),
-        viewScope: z.enum(["own", "selected_roles", "all"]).optional(),
+        // "cost_categories" is only meaningful on financial.budget_labour
+        // (see shared/labourHoursScope.ts).
+        viewScope: z.enum(["own", "selected_roles", "all", "cost_categories"]).optional(),
         viewableRoleIds: z.array(z.string()).optional(),
       });
       
@@ -17516,7 +19084,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await storage.updateSelection(selection.id, { portalToken: token } as any);
         selection.portalToken = token;
       }
-      res.json(applySelectionVisibilityToOne(selection, viewer));
+      const visible = applySelectionVisibilityToOne(selection, viewer);
+      if (!visible) return res.status(404).json({ error: "Selection not found" });
+      if (viewer.isClient) {
+        visible.changeDeclinedReason = declinedChangeReason(
+          { ...signoffStateOf(selection), changeRequestedAt: selection.changeRequestedAt },
+          await getSelectionEvents(selection.id),
+        );
+      }
+      res.json(visible);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch selection" });
     }
@@ -17538,7 +19114,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // A role without selections pricing can't set the allowance, and gets
       // the saved row back without it.
       const viewer = await resolveSelectionViewer(req);
-      const selection = await storage.createSelection(stripSelectionMoneyForWrite(validationResult.data, viewer));
+      // Every selection starts as a draft; only opening it shows it to the client.
+      const creator = await resolveApprover(req);
+      const selection = await storage.createSelection(stripSelectionMoneyForWrite({
+        ...validationResult.data,
+        status: "draft",
+        createdBy: creator?.id ?? null,
+      }, viewer));
       res.status(201).json(redactSelectionForViewer(selection, viewer));
     } catch (error) {
       res.status(500).json({ error: "Failed to create selection" });
@@ -17564,7 +19146,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: `${original.name} (Copy)`,
         status: "draft",
         portalToken: randomUUID(),
+        portalSentAt: null,
         purchaseOrderId: null,
+        procurementStatus: "not_ordered",
+        orderedAt: null,
+        receivedAt: null,
+        installedAt: null,
+        clientSignedOptionId: null,
+        clientSignedAt: null,
+        clientSignedBy: null,
+        teamSignedOptionId: null,
+        teamSignedAt: null,
+        teamSignedBy: null,
+        changeRequestedAt: null,
+        changeRequestedBy: null,
+        changeRequestReason: null,
         estimateItemId: null,
         sortOrder: (original.sortOrder ?? 0) + 1,
       }).returning();
@@ -17707,17 +19303,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const sel = await storage.getSelectionWithOptions(selId);
         // Tenant isolation: every selection must belong to the verified project
         if (!sel || sel.projectId !== projectId) { skipped.push({ id: selId, reason: "Not found" }); continue; }
-        if (sel.status === "ordered" || sel.status === "received" || sel.purchaseOrderId) {
+        if (isOrderedOrLater(sel) || sel.purchaseOrderId) {
           skipped.push({ id: selId, reason: "Already ordered" });
           continue;
         }
+        if (sel.changeRequestedAt) { skipped.push({ id: selId, reason: "The client has asked for a change" }); continue; }
+        // Both sides have approved it; a pick alone is not something to order.
+        if (!isFinalised(sel.status)) { skipped.push({ id: selId, reason: "Not approved yet" }); continue; }
         const chosenOption = sel.options?.find((o: any) => o.isSelectedByClient);
         if (!chosenOption) { skipped.push({ id: selId, reason: "No client selection made" }); continue; }
         eligible.push({ selection: sel, chosenOption });
       }
 
       if (eligible.length === 0) {
-        return res.status(400).json({ error: "No eligible selections — all must have a chosen option.", skipped });
+        return res.status(400).json({ error: `Nothing to order: ${Array.from(new Set(skipped.map((s) => s.reason.toLowerCase()))).join(", ")}.`, skipped });
       }
 
       // Generate PO number
@@ -17764,6 +19363,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Create one line item per selection and update the selection status
       const updatedSelections: any[] = [];
+      const orderer = await resolveApprover(req);
       for (let i = 0; i < eligible.length; i++) {
         const { selection, chosenOption } = eligible[i];
         const rawUnit = chosenOption.unitCost ?? 0;
@@ -17791,12 +19391,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           console.warn("Skipping invalid PO item:", fromZodError(itemValidation.error).toString());
         }
 
-        const updated = await storage.updateSelection(selection.id, {
-          status: "ordered",
-          purchaseOrderId: po.id,
-          orderedAt: new Date(),
-        } as any);
-        if (updated) updatedSelections.push(updated);
+        const outcome = await applyProcurement({
+          selectionId: selection.id, to: "ordered", purchaseOrderId: po.id, note: `Purchase order ${po.poNumber}`,
+          actor: { side: "team", via: "app", id: orderer?.id ?? null, name: orderer?.name ?? "Your team" },
+        });
+        if (outcome.ok) updatedSelections.push(outcome.selection);
+        else console.warn("[selection PO] not marked ordered:", selection.id, outcome.error);
       }
 
       const viewer = await resolveSelectionViewer(req);
@@ -17811,27 +19411,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Mark an ordered selection as received
-  app.patch("/api/selections/:id/mark-received", requireAuth, requireTeamMember, async (req, res) => {
+  // Where an approved selection is up to: not ordered, ordered, on site, installed.
+  // Team only; the client is never told.
+  app.patch("/api/selections/:id/procurement", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res) => {
     try {
-      if (!req.user) return res.status(401).json({ error: "Not authenticated" });
-
-      const selection = await storage.getSelectionWithOptions(req.params.id);
-      if (!selection) return res.status(404).json({ error: "Selection not found" });
-      if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
-      if (selection.status !== "ordered") {
-        return res.status(400).json({ error: "Selection must be in 'ordered' status to mark as received" });
-      }
-
-      const updated = await storage.updateSelection(req.params.id, {
-        status: "received",
-        receivedAt: new Date(),
-      } as any);
-
-      res.json(redactSelectionForViewer(updated as any, await resolveSelectionViewer(req)));
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const who = await resolveApprover(req);
+      const outcome = await applyProcurement({
+        selectionId: selection.id,
+        to: req.body?.status,
+        actor: { side: "team", via: "app", id: who?.id ?? null, name: who?.name ?? "Your team" },
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
     } catch (error) {
-      console.error("Error marking selection as received:", error);
-      res.status(500).json({ error: "Failed to mark selection as received" });
+      console.error("Selection procurement error:", error);
+      res.status(500).json({ error: "Failed to update the ordering status" });
     }
   });
 
@@ -17854,7 +19450,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The edit form of a role without selections pricing never received the
       // allowance, so it must not be able to set (or blank) it either.
       const viewer = await resolveSelectionViewer(req);
-      const selection = await storage.updateSelection(req.params.id, stripSelectionMoneyForWrite(validationResult.data, viewer));
+      // Status and ordering move only through their own routes. The edit forms
+      // send the whole row, so these are dropped rather than refused.
+      const {
+        status: _status, purchaseOrderId: _po, orderedAt: _ordered, receivedAt: _received,
+        portalToken: _token, projectId: _project, createdBy: _createdBy, ...editable
+      } = validationResult.data;
+      const selection = await storage.updateSelection(req.params.id, stripSelectionMoneyForWrite(editable, viewer));
       if (!selection) {
         return res.status(404).json({ error: "Selection not found" });
       }
@@ -17909,6 +19511,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return data;
   }
 
+  // Which option is chosen, approved or locked is the sign-off service's to
+  // write; an option form saving its whole row must not move it.
+  function withoutSignoffFields<T extends Record<string, any>>(data: T): T {
+    const { isSelectedByClient, approvedAt, approvedById, approvedBy, lockedAt, ...rest } = data as any;
+    return rest as T;
+  }
+
   app.post("/api/selections/:selectionId/options", async (req, res) => {
     try {
       const validationResult = insertSelectionOptionSchema.safeParse({
@@ -17933,7 +19542,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await enforceProjectCompany(req, res, parentSelection.projectId, "Selection not found"))) return;
 
       const viewer = await resolveSelectionViewer(req);
-      const option = await storage.createSelectionOption(withOptionLineTotal(stripOptionMoneyForWrite(validationResult.data, viewer)));
+      const option = await storage.createSelectionOption(withOptionLineTotal(
+        withoutSignoffFields(stripOptionMoneyForWrite(validationResult.data, viewer)),
+      ));
       res.status(201).json(redactOptionForViewer(option, viewer));
     } catch (error) {
       res.status(500).json({ error: "Failed to create selection option" });
@@ -17964,18 +19575,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "An option can't be moved to another selection" });
       }
       const viewer = await resolveSelectionViewer(req);
-      const updateData: Partial<InsertSelectionOption> & { lockedAt?: Date } = withOptionLineTotal(
-        stripOptionMoneyForWrite({ ...validationResult.data } as Partial<InsertSelectionOption>, viewer),
+      const updateData: Partial<InsertSelectionOption> = withOptionLineTotal(
+        withoutSignoffFields(stripOptionMoneyForWrite({ ...validationResult.data } as Partial<InsertSelectionOption>, viewer)),
         existing,
       );
-      if (validationResult.data.isSelectedByClient === true && !existing.lockedAt) {
-        updateData.lockedAt = new Date();
+      const parent = await storage.getSelection(existing.selectionId);
+      const clientSigned = parent?.clientSignedOptionId === existing.id;
+      if (clientSigned && updateData.visibleToClient === false) {
+        return res.status(409).json({ error: "The client has approved this option, so it can't be hidden from them." });
       }
       const option = await storage.updateSelectionOption(req.params.id, updateData);
       if (!option) {
         return res.status(404).json({ error: "Selection option not found" });
       }
-      res.json(redactOptionForViewer(option, viewer));
+      // The client approved what it was. If that has changed, they approve again.
+      let signoffCleared = false;
+      const changes = clientSigned ? materialChanges(existing, option, {
+        before: optionClientPriceCents(existing), after: optionClientPriceCents(option),
+      }) : [];
+      if (changes.length > 0) {
+        const editor = await resolveApprover(req);
+        const outcome = await applySignoff({
+          selectionId: existing.selectionId,
+          optionId: existing.id,
+          actor: { side: "team", via: "app", id: editor?.id ?? null, name: editor?.name ?? "Your team" },
+          changes,
+          decide: (state) => {
+            const cleared = afterOptionEdit(state, existing.id, changes);
+            return cleared
+              ? { ok: true, approved: false, ...cleared }
+              : { ok: false, code: 409, error: "No sign-off to clear" };
+          },
+        });
+        if (outcome.ok) {
+          signoffCleared = true;
+          void notifyClientsOfSelection(outcome.selection, "An option you approved has changed",
+            `“${option.name}” on ${outcome.selection.name} has changed. Please check it and approve again.`, editor?.id);
+        }
+      }
+      res.json({ ...redactOptionForViewer(option, viewer), signoffCleared });
     } catch (error) {
       res.status(500).json({ error: "Failed to update selection option" });
     }
@@ -17988,6 +19626,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (existing.lockedAt) {
         return res.status(403).json({ error: "This option is locked and cannot be deleted." });
       }
+      const parent = await storage.getSelection(existing.selectionId);
+      if (parent && (parent.clientSignedOptionId === existing.id || parent.teamSignedOptionId === existing.id)) {
+        return res.status(409).json({ error: "This option has been approved by one side, so it can't be deleted." });
+      }
       const success = await storage.deleteSelectionOption(req.params.id);
       if (!success) {
         return res.status(404).json({ error: "Selection option not found" });
@@ -17998,10 +19640,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Selection approval is driven by the permission system: admin-like roles keep
-  // their implicit bypass, everyone else needs projects.selections:approve. This
-  // is what lets a client with that permission ticked approve a selection and
-  // have it flow through exactly as a staff approval does.
+  // The TEAM's sign-off is driven by the permission system: admin-like roles keep
+  // their implicit bypass, everyone else needs projects.selections:approve. A
+  // client signs through client-select or their emailed link instead.
   // Resolves the acting user from the session because the dev auth block injects
   // a req.user whose `id` may be a replitId rather than users.id.
   async function resolveApprover(req: any): Promise<{ id: string; name: string } | null> {
@@ -18025,44 +19666,218 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return await storage.checkUserPermission(approver.id, "projects.selections", "approve");
   }
 
-  app.patch("/api/selection-options/:id/unapprove", requireAuth, async (req, res) => {
+  /**
+   * Tell the project's clients about a selection. Never about a draft. Not
+   * awaited by callers: the sign-off is saved, and nobody should wait on bells.
+   */
+  async function notifyClientsOfSelection(sel: any, title: string, message: string, exceptUserId?: string | null) {
+    if (!isVisibleToClient(sel)) return;
+    const project = await storage.getProject(sel.projectId).catch(() => undefined);
+    await notifyProjectClients({
+      projectId: sel.projectId,
+      companyId: (project as any)?.companyId,
+      type: "selection_signoff",
+      title,
+      message,
+      link: `/projects/${sel.projectId}/selections/${sel.id}`,
+      entityType: "selection",
+      entityId: sel.id,
+      exceptUserId,
+    });
+  }
+
+  /** The caller as the team's signatory, or null with the 403 already sent. */
+  async function requireSelectionApprover(req: any, res: any): Promise<SignoffActor | null> {
+    const approver = await resolveApprover(req);
+    if (!approver || !(await canApproveSelections(req))) {
+      res.status(403).json({ error: "You don't have permission to approve selections." });
+      return null;
+    }
+    return { side: "team", via: "app", id: approver.id, name: approver.name };
+  }
+
+  async function getOwnedSelection(req: any, res: any, id: string) {
+    const selection = await storage.getSelection(id);
+    if (!selection) { res.status(404).json({ error: "Selection not found" }); return null; }
+    if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return null;
+    return selection;
+  }
+
+  /**
+   * Undo an approval: back to open, both sign-offs cleared. Takes the costing it
+   * put on the allowance back out, and refuses when that allowance is locked on
+   * a variation or invoice, so the two can't disagree.
+   */
+  async function undoSelectionApproval(req: any, res: any, selection: any, actor: SignoffActor, reason: unknown) {
+    const note = typeof reason === "string" ? reason : null;
+    const check = undoApproval(
+      signoffStateOf(selection),
+      note,
+    );
+    if (!check.ok) return void res.status(check.code).json({ error: check.error });
+
+    const synced = selection.estimateItemId
+      ? (await storage.getAllowanceItems(selection.estimateItemId)).filter((i: any) => i.sourceSelectionId === selection.id)
+      : [];
+    if (synced.length > 0 && !(await guardAllowanceEdit(res, selection.estimateItemId))) return;
+
+    const outcome = await applySignoff({
+      selectionId: selection.id, actor, note, decide: (state) => undoApproval(state, note),
+    });
+    if (!outcome.ok) return void res.status(outcome.code).json({ error: outcome.error });
+
+    for (const item of synced) await storage.deleteAllowanceItem(item.id);
+    if (synced.length > 0) await reopenIfFinalised(selection.estimateItemId);
+    await clearClientChoice(selection.id);
+    const keptVariation = await syncOverAllowanceVariation(selection.id);
+    void notifyClientsOfSelection(outcome.selection, "A selection has been reopened",
+      `${outcome.selection.name} needs to be approved again.`, actor.id);
+    res.json({ selection: redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)), keptVariation });
+  }
+
+  app.patch("/api/selection-options/:id/unapprove", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      if (!(await canApproveSelections(req))) {
-        return res.status(403).json({ error: "You don't have permission to unapprove selections." });
-      }
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
       const existing = await assertOptionAccess(req, res, req.params.id);
       if (!existing) return;
-      const option = await storage.unapproveSelectionOption(req.params.id);
-      // Revert selection status to "submitted" (option still selected by client, just no longer admin-approved)
-      if (existing.selectionId) {
-        await storage.updateSelection(existing.selectionId, { status: "submitted" });
-      }
-      res.json(redactOptionForViewer(option, await resolveSelectionViewer(req)));
+      const selection = await storage.getSelection(existing.selectionId);
+      if (!selection) return res.status(404).json({ error: "Selection not found" });
+      await undoSelectionApproval(req, res, selection, actor, req.body?.reason);
     } catch (error) {
+      console.error("Unapprove selection error:", error);
       res.status(500).json({ error: "Failed to unapprove selection option" });
     }
   });
 
-  app.patch("/api/selection-options/:id/approve", requireAuth, async (req, res) => {
+  // The team signs an option. With onBehalfOfClient it signs for both sides,
+  // which needs a note saying how the client approved.
+  app.patch("/api/selection-options/:id/approve", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      const approver = await resolveApprover(req);
-      if (!approver || !(await canApproveSelections(req))) {
-        return res.status(403).json({ error: "You don't have permission to approve selections." });
-      }
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
       // Verify the authenticated user's company owns this option (prevents cross-tenant approval)
       const existing = await assertOptionAccess(req, res, req.params.id);
       if (!existing) return;
-      const option = await storage.approveSelectionOption(req.params.id, approver.id, approver.name);
-      // Also mark the parent selection as approved
-      if (existing.selectionId) {
-        await storage.updateSelection(existing.selectionId, { status: "approved" });
-        // If this selection is linked to a PC allowance, mirror the approved
-        // option's costing into the allowance (upsert — never duplicates).
-        await syncSelectionCostingToAllowance(existing.selectionId);
+      const onBehalf = req.body?.onBehalfOfClient === true;
+      const note = typeof req.body?.note === "string" ? req.body.note : null;
+      if (existing.visibleToClient === false) {
+        return res.status(409).json({ error: "This option is hidden from the client. Show it to them before approving it." });
       }
-      res.json(redactOptionForViewer(option, await resolveSelectionViewer(req)));
+      const outcome = await applySignoff({
+        selectionId: existing.selectionId,
+        optionId: existing.id,
+        actor: onBehalf ? { ...actor, via: "on_behalf" } : actor,
+        note,
+        decide: (state, optionId) => onBehalf ? signOnBehalf(state, optionId, note) : teamSign(state, optionId),
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+
+      // The team picked something other than the client's choice: theirs lapses.
+      if (!outcome.selection.clientSignedOptionId) await clearClientChoice(existing.selectionId);
+      if (outcome.approved) await syncSelectionCostingToAllowance(existing.selectionId);
+      await syncOverAllowanceVariation(existing.selectionId);
+      void notifyClientsOfSelection(
+        outcome.selection,
+        outcome.approved ? "Selection approved" : "Your builder has approved an option",
+        outcome.approved
+          ? `“${existing.name}” is approved for ${outcome.selection.name}.`
+          : `“${existing.name}” on ${outcome.selection.name} is waiting for your approval.`,
+        actor.id,
+      );
+      res.json({
+        ...redactOptionForViewer(await storage.getSelectionOption(existing.id), await resolveSelectionViewer(req)),
+        approved: outcome.approved,
+        selectionStatus: outcome.selection.status,
+      });
     } catch (error) {
+      console.error("Approve selection error:", error);
       res.status(500).json({ error: "Failed to approve selection option" });
+    }
+  });
+
+  // Draft → open (the client can now see it), and back while nobody has signed.
+  async function moveDraft(req: any, res: any, selection: any, decide: typeof openSelection) {
+    try {
+      const who = await resolveApprover(req);
+      const outcome = await applySignoff({
+        selectionId: selection.id,
+        actor: { side: "team", via: "app", id: who?.id ?? null, name: who?.name ?? "Your team" },
+        decide,
+      });
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      if (outcome.selection.status === "open") {
+        void notifyClientsOfSelection(outcome.selection, "A selection is ready for you",
+          `${outcome.selection.name} is ready for you to choose.`, who?.id);
+      }
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
+    } catch (error) {
+      console.error("Selection open/draft error:", error);
+      res.status(500).json({ error: "Failed to update selection" });
+    }
+  }
+  app.post("/api/selections/:id/open", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res, next) => {
+    try {
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (selection) await moveDraft(req, res, selection, openSelection);
+    } catch (error) { next(error); }
+  });
+  app.post("/api/selections/:id/return-to-draft", requireAuth, requireTeamMember, requirePermission("projects.selections", "edit"), async (req, res, next) => {
+    try {
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (selection) await moveDraft(req, res, selection, returnToDraft);
+    } catch (error) { next(error); }
+  });
+
+  // Permanent history. Prices only for those who may see them.
+  app.get("/api/selections/:id/history", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const viewer = await resolveSelectionViewer(req);
+      if (!viewer.canSeePending) return res.status(403).json({ error: "You don't have permission to see this." });
+      const events = await getSelectionEvents(selection.id);
+      res.json(viewer.canSeePricing ? events : events.map((e) => ({
+        ...e,
+        priceCents: null,
+        changes: Array.isArray(e.changes)
+          ? (e.changes as MaterialChange[]).filter((c) => c.field !== "clientPrice") : e.changes,
+      })));
+    } catch (error) {
+      console.error("Selection history error:", error);
+      res.status(500).json({ error: "Failed to load history" });
+    }
+  });
+
+  // The client asked to change what they approved. Accepting reopens it.
+  app.post("/api/selections/:id/change-request/accept", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (!selection) return;
+      if (!selection.changeRequestedAt) return res.status(409).json({ error: "There's no change request to accept." });
+      await undoSelectionApproval(req, res, selection, actor, `Change requested by the client: ${selection.changeRequestReason}`);
+    } catch (error) {
+      console.error("Accept change request error:", error);
+      res.status(500).json({ error: "Failed to accept the change request" });
+    }
+  });
+
+  app.post("/api/selections/:id/change-request/decline", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const actor = await requireSelectionApprover(req, res);
+      if (!actor) return;
+      const selection = await getOwnedSelection(req, res, req.params.id);
+      if (!selection) return;
+      const outcome = await declineChange(selection.id, actor, req.body?.reason);
+      if (!outcome.ok) return res.status(outcome.code).json({ error: outcome.error });
+      void notifyClientsOfSelection(outcome.selection, "Your change request was declined",
+        `${outcome.selection.name}: ${String(req.body.reason).trim().slice(0, 200)}`, actor.id);
+      res.json(redactSelectionForViewer(outcome.selection, await resolveSelectionViewer(req)));
+    } catch (error) {
+      console.error("Decline change request error:", error);
+      res.status(500).json({ error: "Failed to decline the change request" });
     }
   });
 
@@ -18110,6 +19925,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         sortOrder: 0,
       };
 
+      // A locked allowance (on a variation / client invoice) keeps the cost it
+      // was billed at — the selection change does not flow through.
+      await assertAllowanceEditable(selection.estimateItemId);
+
       const existingItems = await storage.getAllowanceItems(selection.estimateItemId);
       const existing = existingItems.find((i: any) => i.sourceSelectionId === selectionId);
       if (existing) {
@@ -18117,6 +19936,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else {
         await storage.createAllowanceItem(payload as any);
       }
+      await reopenIfFinalised(selection.estimateItemId);
     } catch (err: any) {
       console.warn("[selection→allowance sync] failed:", err?.message);
     }
@@ -18311,7 +20131,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       const project = await storage.getProject(selection.projectId).catch(() => undefined);
-      await notifyProjectClients({
+      if (isVisibleToClient(selection)) await notifyProjectClients({
         projectId: selection.projectId,
         companyId: (project as any)?.companyId,
         type: "selection_builder_comment",
@@ -18354,6 +20174,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const selection = await storage.getSelection(req.params.id);
       if (!selection) return res.status(404).json({ error: "Selection not found" });
       if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
+      if (!isVisibleToClient(selection)) {
+        return res.status(409).json({ error: "This selection is still a draft. Open it before sharing it with the client." });
+      }
       let token = selection.portalToken;
       if (!token) {
         token = randomBytes(24).toString("hex");
@@ -18374,6 +20197,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!selection) return res.status(404).json({ error: "Selection not found" });
       if (!(await enforceProjectCompany(req, res, selection.projectId, "Selection not found"))) return;
 
+      if (!isVisibleToClient(selection)) {
+        return res.status(409).json({ error: "This selection is still a draft. Open it before sending it to the client." });
+      }
       const { to, message } = req.body ?? {};
       if (!to || typeof to !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim())) {
         return res.status(400).json({ error: "A valid recipient email is required" });
@@ -19775,6 +21601,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to load client access" });
     }
   });
+
+  // Start viewing the portal as this contact's client login (admins only).
+  registerImpersonationStart(app, requireAuth);
 
   app.get("/api/contacts/:id/portal-access", requireAuth, requirePermission(CLIENT_PORTAL_ACCESS_KEY, "view"), async (req, res) => {
     try {
@@ -21270,11 +23099,79 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Public Selection Portal (no auth required - clients access via token link)
-  // A selection is closed to further client changes once an option is approved
-  // (locked) or the selection has moved into procurement.
-  function isSelectionLockedForClient(sel: any, options: any[]): boolean {
-    if (["approved", "ordered", "received"].includes(sel.status)) return true;
-    return options.some((o: any) => o.lockedAt);
+  // Closed to the client once they have signed an option, or once it's approved.
+  // From there they ask for a change rather than making one.
+  function isSelectionLockedForClient(sel: any): boolean {
+    return isFinalised(sel.status) || !!sel.clientSignedOptionId;
+  }
+
+  /** The selection behind an emailed link. A draft's link resolves to nothing. */
+  async function selectionByPortalToken(token: string) {
+    const [sel] = await db.select().from(schema.selections)
+      .where(eq(schema.selections.portalToken, token)).limit(1);
+    return sel && isVisibleToClient(sel) ? sel : null;
+  }
+
+  /** Keep the older client_selections row in step with the sign-off. */
+  async function clearClientChoice(selectionId: string) {
+    await db.delete(schema.clientSelections).where(eq(schema.clientSelections.selectionId, selectionId));
+  }
+
+  /**
+   * Maintain the draft over-allowance variation for a selection: raised when the
+   * signed option exceeds the allowance, updated as that changes, removed when
+   * it fits or the approval is undone. Only ever touches the DRAFT. Returns the
+   * number of one already sent, which is left for a person to deal with.
+   * Non-fatal: variation upkeep must not break a sign-off.
+   */
+  async function syncOverAllowanceVariation(selectionId: string): Promise<string | null> {
+    try {
+      // One at a time per selection, from what is signed NOW: two approvals
+      // landing together must not each raise a variation.
+      return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`selection-variation:${selectionId}`}))`);
+      const sel = await storage.getSelection(selectionId);
+      if (!sel) return null;
+      const leading = sel.clientSignedOptionId ?? sel.teamSignedOptionId;
+      const option = leading ? await storage.getSelectionOption(leading) : null;
+
+      const related = (await db.select().from(schema.variations).where(eq(schema.variations.relatedTo, sel.id)))
+        .filter((v) => String(v.variationNumber || "").startsWith("SEL-OA-"));
+      const draft = related.find((v) => v.status === "draft");
+      const live = related.find((v) => !["draft", "rejected", "declined", "void", "cancelled"].includes(String(v.status).toLowerCase()));
+      if (live) return live.variationNumber;
+
+      const allowanceCents = Number(sel.allowance) || 0;
+      const overage = option && allowanceCents > 0
+        ? (selectionOptionClientPriceCents(option) ?? 0) - allowanceCents : 0;
+      if (overage > 0) {
+        // Overage is inc GST (client price vs inc-GST allowance) — split it
+        const { exGst, gst } = gstSplit(overage);
+        const payload = {
+          name: `Over-allowance: ${sel.name}`,
+          subtotal: exGst,
+          gstAmount: gst,
+          totalAmount: overage,
+          paidAmount: 0,
+          balanceAmount: overage,
+        };
+        if (draft) await storage.updateVariation(draft.id, payload as any);
+        else await storage.createVariation({
+          projectId: sel.projectId,
+          variationNumber: `SEL-OA-${Date.now().toString(36).toUpperCase()}`,
+          status: "draft",
+          relatedTo: sel.id,
+          ...payload,
+        });
+      } else if (draft) {
+        await storage.deleteVariation(draft.id);
+      }
+      return null;
+      });
+    } catch (error) {
+      console.warn("[selection→variation sync] failed:", (error as any)?.message);
+    }
+    return null;
   }
 
   // Rewrite an attachment's file path to the public, token-scoped portal file
@@ -21298,10 +23195,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/portal/selections/:token", async (req, res) => {
     try {
       const { token } = req.params;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, token))
-        .limit(1);
+      const sel = await selectionByPortalToken(token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const options = await storage.getSelectionOptions(sel.id);
@@ -21345,13 +23239,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         category: (sel as any).category,
         room: (sel as any).room,
         description: (sel as any).description,
-        status: (sel as any).status,
+        status: clientStatusOf(sel),
         deadline: (sel as any).deadline,
         clientCanChange: (sel as any).clientCanChange,
         clientCanAddOption: !!(sel as any).clientCanAddOption,
         clientCanSeePrice,
         allowance: clientCanSeePrice ? (sel as any).allowance : null,
-        locked: isSelectionLockedForClient(sel, options),
+        locked: isSelectionLockedForClient(sel),
+        clientSignedOptionId: sel.clientSignedOptionId,
+        clientSignedAt: sel.clientSignedAt,
+        teamSignedOptionId: sel.teamSignedOptionId,
+        changeRequestedAt: sel.changeRequestedAt,
+        changeDeclinedReason: declinedChangeReason(
+          { ...signoffStateOf(sel), changeRequestedAt: sel.changeRequestedAt },
+          await getSelectionEvents(sel.id),
+        ),
         options: safeOptions,
       };
 
@@ -21368,10 +23270,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/portal/selections/:token/attachments/:attachmentId", async (req, res) => {
     try {
       const { token, attachmentId } = req.params;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, token))
-        .limit(1);
+      const sel = await selectionByPortalToken(token);
       if (!sel) return res.status(404).json({ error: "Not found" });
 
       const attachment = await storage.getOptionAttachmentById(attachmentId);
@@ -21399,7 +23298,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   /**
-   * Record the client's choice of option — shared by the emailed selection
+   * Tell whoever is running this selection: its creator and anyone who has
+   * opened or approved it. Selections made from a template have no creator.
+   */
+  const notifyTeamOfSelection = async (sel: any, type: string, title: string, message: string): Promise<void> => {
+    try {
+      const companyId = (await storage.getProject(sel.projectId))?.companyId;
+      if (!companyId) return;
+      const events = await getSelectionEvents(sel.id);
+      const recipients = new Set<string>(
+        [sel.createdBy, ...events.filter((e) => e.side === "team").map((e) => e.actorId)].filter(Boolean) as string[],
+      );
+      for (const userId of Array.from(recipients)) {
+        const notification = await storage.createNotification({
+          userId, companyId, type, title, message,
+          link: `/projects/${sel.projectId}/selections/${sel.id}`,
+          entityType: "selection",
+          entityId: sel.id,
+          isRead: false,
+          createdByUserId: null,
+        });
+        emitNotification(userId, notification);
+      }
+    } catch (error) {
+      console.error("[selection team notify] failed:", error);
+    }
+  };
+
+  /** The client asks to change what they approved — either door. */
+  const askForSelectionChange = async (
+    sel: any, reason: unknown, clientName: string, door: { via: "portal" | "link"; id: string | null },
+  ): Promise<{ status: number; body: any }> => {
+    const outcome = await requestChange(sel.id, { side: "client", via: door.via, id: door.id, name: clientName }, reason);
+    if (!outcome.ok) return { status: outcome.code, body: { error: outcome.error } };
+    void notifyTeamOfSelection(sel, "selection_change_request", "Client asked for a change",
+      `${clientName} wants to change ${sel.name}: ${String(reason).trim().slice(0, 160)}`);
+    return { status: 200, body: { changeRequestedAt: outcome.selection.changeRequestedAt } };
+  };
+
+  /**
+   * Record the client's sign-off on an option — shared by the emailed selection
    * link and a signed-in client in the portal. Everything downstream of the
    * choice (the decision log, the builder notification, the auto-maintained
    * over-allowance variation) lives here so both doors behave identically.
@@ -21408,135 +23346,52 @@ export async function registerRoutes(app: Express): Promise<Server> {
     sel: any,
     optionId: string,
     clientName: string,
+    door: { via: "portal" | "link"; id: string | null; showPrice: boolean },
   ): Promise<{ status: number; body: any }> => {
     try {
-      const { eq: eqFn, and: andFn } = await import("drizzle-orm");
-      const allOptions = await storage.getSelectionOptions(sel.id);
-      if (isSelectionLockedForClient(sel, allOptions)) {
-        return { status: 403, body: { error: "This selection has been finalised and can no longer be changed. Please contact your builder." } };
-      }
+      const outcome = await applySignoff({
+        selectionId: sel.id,
+        optionId,
+        actor: { side: "client", via: door.via, id: door.id, name: clientName },
+        showPrice: door.showPrice,
+        decide: clientSign,
+      });
+      if (!outcome.ok) return { status: outcome.code, body: { error: outcome.error } };
+      const option = outcome.option!;
 
-      const option = allOptions.find(o => o.id === optionId);
-      if (!option || option.visibleToClient === false) {
-        return { status: 403, body: { error: "Option not accessible" } };
-      }
-
-      const prevClientSelection = await storage.getClientSelectionBySelectionId(sel.id);
-      if (prevClientSelection && (sel as any).clientCanChange === false) {
-        return { status: 403, body: { error: "Your choice has been submitted and can no longer be changed. Please contact your builder." } };
-      }
-      const prevChosen = allOptions.find(o => o.isSelectedByClient);
-      if (prevClientSelection) await storage.deleteClientSelection(prevClientSelection.id);
-
-      // Move the client's choice: clear any current choice, set the new one
-      const now = new Date();
-      await db.update(schema.selectionOptions)
-        .set({ isSelectedByClient: false, updatedAt: now })
-        .where(andFn(
-          eqFn(schema.selectionOptions.selectionId, sel.id),
-          eqFn(schema.selectionOptions.isSelectedByClient, true),
-        ));
-      await db.update(schema.selectionOptions)
-        .set({ isSelectedByClient: true, updatedAt: now })
-        .where(eqFn(schema.selectionOptions.id, optionId));
-
+      await clearClientChoice(sel.id);
       const newClientSelection = await storage.createClientSelection({
         projectId: sel.projectId,
         selectionId: sel.id,
         optionId,
       });
 
-      // A choice moves a still-draft selection into pending review
-      if ((sel as any).status === "draft") {
-        await storage.updateSelection(sel.id, { status: "pending" } as any);
-      }
-
-      // Timestamped decision log + builder notification. Non-fatal — the
-      // client's choice is already saved.
+      // Conversation log + builder notification. Non-fatal — the sign-off and
+      // its permanent record are already saved.
       try {
         const priceCents = selectionOptionClientPriceCents(option);
         const priceText = priceCents != null && (sel as any).clientCanSeePrice
           ? ` ($${(priceCents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2 })} inc GST)` : "";
-        const changeText = prevChosen && prevChosen.id !== optionId
-          ? ` — changed from “${prevChosen.name}”` : "";
         await storage.createSelectionComment({
           selectionId: sel.id,
-          content: `${clientName} chose “${option.name}”${priceText}${changeText}`,
+          content: `${clientName} approved “${option.name}”${priceText}`,
           attachmentUrls: [],
           attachmentFileNames: [],
           createdById: null,
           createdByName: "Decision log",
           isClientComment: false,
         });
-
-        if ((sel as any).createdBy) {
-          const notification = await storage.createNotification({
-            userId: (sel as any).createdBy,
-            companyId: (await storage.getProject(sel.projectId))?.companyId!,
-            type: "selection_client_choice",
-            title: "Client made a selection",
-            message: `${clientName} chose “${option.name}” on ${(sel as any).name}${changeText ? " (changed)" : ""}`,
-            link: `/projects/${sel.projectId}/selections/${sel.id}`,
-            entityType: "selection",
-            entityId: sel.id,
-            isRead: false,
-            createdByUserId: null,
-          });
-          emitNotification((sel as any).createdBy, notification);
-        }
+        void notifyTeamOfSelection(sel, "selection_client_choice",
+          outcome.approved ? "Selection approved" : "Client approved an option",
+          `${clientName} approved “${option.name}” on ${(sel as any).name}${outcome.approved ? "" : " — waiting for your approval"}`);
       } catch (_logErr) {
         // Non-fatal
       }
 
-      // Maintain the auto-generated draft over-allowance variation for this
-      // selection: create it when the chosen option exceeds the allowance,
-      // update it when the client changes choice, remove it when the new
-      // choice fits within the allowance. Non-fatal — variation upkeep must
-      // not break the client's selection.
-      try {
-        const allowanceCents = Number((sel as any).allowance) || 0;
-        if (allowanceCents > 0) {
-          const priceCents = selectionOptionClientPriceCents(option) ?? 0;
-          const overageIncCents = priceCents - allowanceCents;
+      if (outcome.approved) await syncSelectionCostingToAllowance(sel.id);
+      await syncOverAllowanceVariation(sel.id);
 
-          const existingDrafts = await db.select().from(schema.variations)
-            .where(andFn(
-              eqFn(schema.variations.relatedTo, sel.id),
-              eqFn(schema.variations.status, "draft"),
-            ));
-          const existingAuto = existingDrafts.find((v: any) => String(v.variationNumber || "").startsWith("SEL-OA-"));
-
-          if (overageIncCents > 0) {
-            // Overage is inc GST (client price vs inc-GST allowance) — split it
-            const { exGst, gst } = gstSplit(overageIncCents);
-            const payload = {
-              name: `Over-allowance: ${(sel as any).name}`,
-              subtotal: exGst,
-              gstAmount: gst,
-              totalAmount: overageIncCents,
-              paidAmount: 0,
-              balanceAmount: overageIncCents,
-            };
-            if (existingAuto) {
-              await storage.updateVariation(existingAuto.id, payload as any);
-            } else {
-              await storage.createVariation({
-                projectId: sel.projectId,
-                variationNumber: `SEL-OA-${Date.now().toString(36).toUpperCase()}`,
-                status: "draft",
-                relatedTo: sel.id,
-                ...payload,
-              });
-            }
-          } else if (existingAuto) {
-            await storage.deleteVariation(existingAuto.id);
-          }
-        }
-      } catch (_varErr) {
-        // Non-fatal — variation auto-gen failure should not break selection
-      }
-
-      return { status: 200, body: { clientSelection: newClientSelection } };
+      return { status: 200, body: { clientSelection: newClientSelection, status: outcome.selection.status } };
     } catch (error) {
       console.error("Client selection choice failed:", error);
       return { status: 500, body: { error: "Failed to save selection" } };
@@ -21563,7 +23418,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return { status: 403, body: { error: "Suggestions aren't switched on for this selection." } };
     }
     const options = await storage.getSelectionOptions(sel.id);
-    if (isSelectionLockedForClient(sel, options)) {
+    if (isSelectionLockedForClient(sel)) {
       return { status: 409, body: { error: "This selection is already confirmed." } };
     }
     const name = typeof body?.name === "string" ? body.name.trim() : "";
@@ -21711,6 +23566,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     entityId: string;
     /** Never notify the person who just acted. */
     exceptUserId?: string | null;
+    /** Narrow it further, e.g. to the clients whose role shows this section. */
+    onlyUserIds?: string[];
   }): Promise<void> => {
     try {
       if (!input.companyId) return;
@@ -21719,6 +23576,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       for (const client of clients) {
         if (!client.id || client.id === input.exceptUserId) continue;
+        if (input.onlyUserIds && !input.onlyUserIds.includes(client.id)) continue;
         if ((client as any).isActive === false) continue;
         // Only clients actually granted this project — a company can have
         // several clients, one per job.
@@ -21766,19 +23624,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Tenancy: token-authorised, so there is no session companyId. The token
       // resolves to a single selection and the chosen option must belong to it
       // (checked in applyClientOptionChoice).
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
         ? req.body.clientName.trim().slice(0, 100) : "Client";
-      const result = await applyClientOptionChoice(sel, req.params.optionId, clientName);
+      const result = await applyClientOptionChoice(sel, req.params.optionId, clientName,
+        { via: "link", id: null, showPrice: !!sel.clientCanSeePrice });
       res.status(result.status).json(result.body);
     } catch (error) {
       console.error("Portal select error:", error);
       res.status(500).json({ error: "Failed to save selection" });
+    }
+  });
+
+  app.post("/api/portal/selections/:token/request-change", async (req, res) => {
+    // No session, so no companyId to scope by: the emailed token is the
+    // credential and names exactly one selection.
+    try {
+      const sel = await selectionByPortalToken(req.params.token);
+      if (!sel) return res.status(404).json({ error: "Invalid link" });
+      const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
+        ? req.body.clientName.trim().slice(0, 100) : "Client";
+      const result = await askForSelectionChange(sel, req.body?.reason, clientName, { via: "link", id: null });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("Portal change request error:", error);
+      res.status(500).json({ error: "Failed to send your request" });
+    }
+  });
+
+  app.post("/api/selections/:id/request-change", requireAuth, async (req, res) => {
+    try {
+      const client = getClientUser(req);
+      if (!client) return res.status(403).json({ error: "not_available_for_client" });
+      const sel = await storage.getSelection(req.params.id);
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+        return res.status(404).json({ error: "Selection not found" });
+      }
+      const result = await askForSelectionChange(sel, req.body?.reason, clientDisplayName(client), { via: "portal", id: client.id });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("Client change request error:", error);
+      res.status(500).json({ error: "Failed to send your request" });
     }
   });
 
@@ -21792,10 +23680,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
-      const result = await applyClientOptionChoice(sel, req.params.optionId, clientDisplayName(client));
+      const viewer = await resolveSelectionViewer(req);
+      const result = await applyClientOptionChoice(sel, req.params.optionId, clientDisplayName(client),
+        { via: "portal", id: client.id, showPrice: viewer.canSeePricing && sel.clientCanSeePrice === true });
       res.status(result.status).json(result.body);
     } catch (error) {
       console.error("Client select error:", error);
@@ -21809,7 +23699,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       // The decision log may name a price. A client sees it only when their
@@ -21829,7 +23719,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       const project = await storage.getProject(sel.projectId);
@@ -21847,7 +23737,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const client = getClientUser(req);
       if (!client) return res.status(403).json({ error: "not_available_for_client" });
       const sel = await storage.getSelection(req.params.id);
-      if (!sel || !(await clientOwnsProject(sel.projectId, client.companyId))) {
+      if (!sel || !isVisibleToClient(sel) || !(await clientOwnsProject(sel.projectId, client.companyId))) {
         return res.status(404).json({ error: "Selection not found" });
       }
       const result = await addClientSelectionComment(sel, req.body?.content, clientDisplayName(client));
@@ -21862,12 +23752,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       // Token-authorised, like the comment and choose routes: the token
       // resolves to exactly one selection.
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
-      const clientName = typeof req.body?.clientName === "string" && req.body.clientName.trim()
+      const clientName =typeof req.body?.clientName === "string" && req.body.clientName.trim()
         ? req.body.clientName.trim().slice(0, 100) : "Client";
       const project = await storage.getProject((sel as any).projectId);
       const result = await addClientSuggestedOption(sel, req.body, clientName, project?.companyId ?? null);
@@ -21883,10 +23770,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Tenancy: token-authorised, no session companyId — as for the select
       // route above, the token resolves to exactly one selection.
       const { content, clientName } = req.body;
-      const { eq: eqFn } = await import("drizzle-orm");
-      const [sel] = await db.select().from(schema.selections as any)
-        .where(eqFn((schema.selections as any).portalToken, req.params.token))
-        .limit(1);
+      const sel = await selectionByPortalToken(req.params.token);
       if (!sel) return res.status(404).json({ error: "Invalid link" });
 
       const name = typeof clientName === "string" && clientName.trim()
@@ -21926,7 +23810,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const urlPrefix = `/api/portal/project/${token}/trades`;
       const fields = resolveSiteSelectionFields((project as any).siteSelectionFields);
       const safeSelections = selectionsWithOptions
-        .filter((s: any) => s.showOnSite !== false)
+        .filter((s: any) => s.showOnSite !== false && isVisibleToClient(s))
         .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)))
         .map((s: any) => {
           const visible = (s.options ?? []).filter((o: any) => o.visibleToClient !== false);
@@ -21968,6 +23852,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // The address lives in `location` ("Address" in the UI); there is no `address` column.
         project: { id: project.id, name: project.name, address: project.location ?? null },
         companyName: (company as any)?.nickname || company?.name || null,
+        hasLogo: await companyHasLogo(project.companyId),
         selections: safeSelections,
       });
     } catch (error) {
@@ -21995,7 +23880,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // kept off the site page, or a detail (photos/documents) switched off.
       if (
         !selection || selection.projectId !== project.id || option?.visibleToClient === false ||
-        (selection as any).showOnSite === false ||
+        (selection as any).showOnSite === false || !isVisibleToClient(selection) ||
         !siteAttachmentAllowed(attachment, resolveSiteSelectionFields((project as any).siteSelectionFields))
       ) {
         return res.status(404).json({ error: "Not found" });
@@ -22060,8 +23945,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // First view moves the recipient from "sent" to "viewed", which is what
-      // the list page's per-supplier state reads.
-      if (!portal.viewedAt) {
+      // the list page's per-supplier state reads. Not while staff are viewing
+      // the portal as a client.
+      if (!portal.viewedAt && !isImpersonating(req)) {
         const now = new Date();
         if (portal.recipientId) {
           const recipient = await storage.getRFQRecipient(portal.recipientId);
@@ -22635,6 +24521,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return /bill_number/i.test(haystack);
   };
 
+  /** Object paths already attached to a bill (older rows hold plain strings). */
+  const billAttachmentPaths = (bill: { attachmentUrls?: unknown }): string[] =>
+    (Array.isArray(bill.attachmentUrls) ? bill.attachmentUrls : [])
+      .map((a: any) => (typeof a === "string" ? a : a?.objectPath))
+      .filter((p: unknown): p is string => typeof p === "string");
+
   const createBillRetryingNumber = async (data: any, companyId: string | null | undefined) => {
     try {
       return await storage.createBill(data);
@@ -22674,6 +24566,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!billData.companyId) {
         return res.status(400).json({ error: "No company associated with current user" });
       }
+      // The phone repeats clientRequestId when it retries a receipt: a repeat
+      // gets the bill it already made (and its photo, if that step was missed).
+      const requestedId = requestRecordId("bill", currentUser.id, req.body?.clientRequestId);
+      const inlinePhoto = (bill: schema.Bill): string | null => {
+        const path = req.body?.objectPath;
+        return bill.billType === "receipt" && typeof path === "string" && path ? path : null;
+      };
+      const replay = async (): Promise<boolean> => {
+        const made = requestedId ? await storage.getBillById(requestedId) : undefined;
+        if (!made || made.companyId !== billData.companyId) return false;
+        const path = inlinePhoto(made);
+        const has = path && billAttachmentPaths(made).includes(path);
+        const current = path && !has ? await storage.appendBillAttachment(made.id, {
+          objectPath: path,
+          filename: path.split("/").pop() || "receipt.jpg",
+          mimeType: "image/jpeg",
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: currentUser.id,
+          source: "manual",
+        }) : made;
+        res.json({ ...current, replayed: true });
+        return true;
+      };
+      if (await replay()) return;
+
+      // A phone receipt arrives as a bare header (see shared/receiptBill.ts):
+      // give it its supplier, its due date, and one line carrying the amount
+      // and the cost code, so it behaves like any other bill.
+      const bareReceiptLine = receiptLine({
+        billType: billData.billType,
+        total: billData.total,
+        tax: billData.tax,
+        notes: billData.notes,
+        costCodeId: typeof req.body?.costCodeId === "string" ? req.body.costCodeId : null,
+        lineCount: Array.isArray(req.body?.lineItems) ? req.body.lineItems.length : 0,
+      });
+      if (billData.billType === "receipt") {
+        billData.dueDate = receiptDueDate({ billType: "receipt", billDate: billData.billDate, dueDate: billData.dueDate, lineCount: 0 });
+        if (!billData.supplierId) {
+          const supplierId = await resolveReceiptSupplierId(billData.companyId, req.body?.supplierName);
+          if (supplierId) billData.supplierId = supplierId;
+        } else if (!(await storage.getContact(billData.supplierId, billData.companyId))) {
+          // A picked supplier must be one of this company's contacts.
+          delete billData.supplierId;
+        }
+        // The amount the crew typed is inc GST; an inclusive line reproduces it.
+        if (bareReceiptLine) billData.taxMode = "inclusive";
+      }
+
       const requestedBillNumber = billData.billNumber;
       billData.billNumber = await storage.getNextBillNumber(billData.companyId);
 
@@ -22695,7 +24636,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Still retried: getNextBillNumber reads the max and adds one with no
       // lock, so two simultaneous creates can still be handed the same number.
-      const bill = await createBillRetryingNumber(validationResult.data, billData.companyId);
+      let bill: schema.Bill;
+      try {
+        bill = await createBillRetryingNumber(
+          requestedId ? { ...validationResult.data, id: requestedId } : validationResult.data,
+          billData.companyId,
+        );
+      } catch (err) {
+        if (isIdClash(err, "bills") && (await replay())) return;
+        throw err;
+      }
       if (requestedBillNumber && requestedBillNumber !== bill.billNumber) {
         console.log(
           `[bills/create] client asked for ${requestedBillNumber}; assigned ${bill.billNumber}`,
@@ -22718,6 +24668,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           await storage.appendBillAttachment(bill.id, attachment);
         } catch (attachErr) {
           console.error("[bills/create] failed to attach receipt photo:", attachErr);
+        }
+      }
+
+      if (bareReceiptLine) {
+        try {
+          // Only a cost code of this company goes on the line.
+          const costCodeOk = bareReceiptLine.costCodeId
+            ? !!(await storage.getCostCode(bareReceiptLine.costCodeId, billData.companyId))
+            : false;
+          await storage.createBillLineItem({
+            ...bareReceiptLine,
+            costCodeId: costCodeOk ? bareReceiptLine.costCodeId : null,
+            billId: bill.id,
+          } as any);
+          bill = (await storage.getBillById(bill.id)) || bill;
+        } catch (lineErr) {
+          console.error("[bills/create] failed to add the receipt line:", lineErr);
         }
       }
 
@@ -22993,7 +24960,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let updatedResponseBill = bill;
       const matchSignalsChanged =
         ("supplierId" in validationResult.data && (validationResult.data as any).supplierId !== (previous as any)?.supplierId)
-        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total);
+        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total)
+        // A new AI read can bring the PO reference the invoice quoted.
+        || ("ocrData" in validationResult.data && (validationResult.data as any).ocrData != null);
       if (!linkChanged && !(bill as any)?.matchedSitePOId && matchSignalsChanged) {
         try {
           await applyPOSuggestionsToBill(bill as any, { autoApply: true });
@@ -23151,6 +25120,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // owned through bills.companyId instead of being refused outright.
       const bill = await getOwnedBill(req, res, req.params.id);
       if (!bill) return;
+      // A retry whose first attempt landed: each upload has its own path, so
+      // the same path again is the same page.
+      if (billAttachmentPaths(bill).includes(objectPath)) {
+        return res.json({ bill, replayed: true });
+      }
       const userId = (req as any).user?.id;
 
       const allowedSources = ["manual", "ai_reader", "email", "xero"] as const;
@@ -23173,151 +25147,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // ── Reimbursement action routes ────────────────────────────────────────────
-
-  // Approve a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/approve", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-      if (!(bill as any).paidByEmployee) return res.status(400).json({ error: "Bill is not a reimbursement claim" });
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "approved",
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_approved",
-            title: "Reimbursement Approved",
-            message: `Your receipt for ${totalLabel} has been approved. Payment is on its way.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/approve] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/approve] error:", error);
-      res.status(500).json({ error: "Failed to approve reimbursement" });
-    }
-  });
-
-  // Mark a reimbursement as paid
-  app.patch("/api/bills/:id/reimbursement/mark-paid", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { method, notes } = req.body;
-      const allowedMethods = ["bank_transfer", "added_to_wages", "cash"];
-      if (!method || !allowedMethods.includes(method)) {
-        return res.status(400).json({ error: "method must be one of: bank_transfer, added_to_wages, cash" });
-      }
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "paid",
-        reimbursementMethod: method,
-        reimbursementNotes: notes || null,
-        reimbursedAt: new Date(),
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const methodLabel = method === "bank_transfer" ? "bank transfer" : method === "added_to_wages" ? "wages" : "cash";
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_paid",
-            title: "Reimbursement Paid",
-            message: `Your reimbursement of ${totalLabel} has been paid via ${methodLabel}.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/mark-paid] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/mark-paid] error:", error);
-      res.status(500).json({ error: "Failed to mark reimbursement as paid" });
-    }
-  });
-
-  // Reject / return a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/reject", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { reason } = req.body;
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "rejected",
-        paidByEmployee: false,
-        reimbursementNotes: reason || null,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_rejected",
-            title: "Reimbursement Needs Attention",
-            message: reason ? `Your receipt was returned: ${reason}` : "Your reimbursement request was returned. Please check with your manager.",
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/reject] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/reject] error:", error);
-      res.status(500).json({ error: "Failed to reject reimbursement" });
-    }
-  });
+  // Reimbursements have no routes of their own: a "Paid by me" receipt is
+  // approved and paid like any other bill, and settleReimbursement() follows
+  // the bill's payments (see shared/reimbursement.ts).
 
   // Atomic remove of an attachment by objectPath
   app.delete("/api/bills/:id/attachments", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
@@ -23340,7 +25172,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const previous = await getOwnedBill(req, res, req.params.id);
       if (!previous) return;
+      // Deleting the bill takes its cost off any allowance it was allocated to.
+      const billAllowanceIds = Array.from(new Set(
+        (await storage.getBillLineItemAllowancesByBillId(req.params.id)).map((a) => a.estimateItemId),
+      ));
+      for (const id of billAllowanceIds) {
+        if (!(await guardAllowanceEdit(res, id))) return;
+      }
       await storage.deleteBill(req.params.id);
+      for (const id of billAllowanceIds) await reopenIfFinalised(id);
       if ((previous as any)?.matchedSitePOId) {
         await recomputePOStatusFromBills((previous as any).matchedSitePOId);
       }
@@ -23690,6 +25530,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
+      // Allowances whose cost this save moves. One that sits on a variation or
+      // client invoice is locked; checked up front, before anything is written.
+      const touchedAllowances = new Set<string>();
+      {
+        const links = await storage.getBillLineItemAllowancesByBillId(billId);
+        const parsedById = new Map(parsed.filter((p) => p.id).map((p) => [p.id!, p]));
+        for (const link of links) {
+          const p = parsedById.get(link.billLineItemId);
+          if (!p || p.allowanceItemId !== link.estimateItemId || ((p.data as any).total ?? 0) !== link.amount) {
+            touchedAllowances.add(link.estimateItemId);
+          }
+        }
+        for (const p of parsed) {
+          if (!p.allowanceItemId) continue;
+          const link = p.id ? links.find((a) => a.billLineItemId === p.id) : undefined;
+          if (!link || link.estimateItemId !== p.allowanceItemId || ((p.data as any).total ?? 0) !== link.amount) {
+            touchedAllowances.add(p.allowanceItemId);
+          }
+        }
+        for (const id of Array.from(touchedAllowances)) {
+          if (!(await guardAllowanceEdit(res, id))) return;
+        }
+      }
+
       const keptIds = new Set(parsed.map((p) => p.id).filter(Boolean) as string[]);
       for (const line of existing) {
         if (!keptIds.has(line.id)) await storage.deleteBillLineItem(line.id);
@@ -23723,6 +25587,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           await storage.deleteBillLineItemAllowance(currentLink.id);
         }
       }
+
+      for (const id of Array.from(touchedAllowances)) await reopenIfFinalised(id);
 
       // Once, at the end — not once per line.
       await storage.recomputeBillTotals(billId).catch((e) =>
@@ -23794,7 +25660,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (await billIsPaidLocked(parentBillId)) {
         return res.status(409).json({ error: PAID_BILL_LOCK_MESSAGE, code: "BILL_HAS_PAYMENTS" });
       }
+      const lineAllowanceIds = Array.from(new Set(
+        (await storage.getBillLineItemAllowancesByBillId(parentBillId))
+          .filter((a) => a.billLineItemId === req.params.id)
+          .map((a) => a.estimateItemId),
+      ));
+      for (const id of lineAllowanceIds) {
+        if (!(await guardAllowanceEdit(res, id))) return;
+      }
       await storage.deleteBillLineItem(req.params.id);
+      for (const id of lineAllowanceIds) await reopenIfFinalised(id);
       void maybeAutoPushParentBill(parentBillId, (req as any).user?.companyId);
       await recalcBudgetForBill(parentBillId);
       res.status(204).send();
@@ -23878,6 +25753,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const payment = await storage.createBillPayment(validationResult.data);
+      await settleReimbursement(req.params.id);
       // Payments are never sent to Xero from here — see the PATCH route.
       res.status(201).json(payment);
     } catch (error) {
@@ -23896,6 +25772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const result = await storage.voidBillPayment(req.params.id);
       if (!result) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.json(result);
     } catch (error) {
       console.error("Error voiding bill payment:", error);
@@ -23911,6 +25788,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const deleted = await storage.deleteBillPayment(req.params.id);
       if (!deleted) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.status(204).send();
     } catch (error) {
       console.error("Error deleting bill payment:", error);
@@ -24192,8 +26070,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
       if (!(await allowanceRefsOwned(req, res, validationResult.data))) return;
+      if (!(await guardAllowanceEdit(res, validationResult.data.estimateItemId))) return;
 
       const allowance = await storage.createBillLineItemAllowance(validationResult.data);
+      await reopenIfFinalised(validationResult.data.estimateItemId);
       res.status(201).json(allowance);
     } catch (error) {
       res.status(500).json({ error: "Failed to create bill line item allowance" });
@@ -24204,12 +26084,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { billLineItemAllowances: aTbl, billLineItems: bliTbl } = await import("@shared/schema");
       const [aRow] = await db
-        .select({ billId: bliTbl.billId })
+        .select({ billId: bliTbl.billId, estimateItemId: aTbl.estimateItemId })
         .from(aTbl)
         .innerJoin(bliTbl, eq(aTbl.billLineItemId, bliTbl.id))
         .where(eq(aTbl.id, req.params.id));
       if (!aRow) return res.status(404).json({ error: "Bill line item allowance not found" });
       if (!(await getOwnedBill(req, res, aRow.billId, "Bill line item allowance not found"))) return;
+      if (!(await guardAllowanceEdit(res, aRow.estimateItemId))) return;
 
       const validationResult = insertBillLineItemAllowanceSchema.partial().safeParse(req.body);
       if (!validationResult.success) {
@@ -24220,10 +26101,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (!(await allowanceRefsOwned(req, res, validationResult.data))) return;
+      const movingTo = validationResult.data.estimateItemId;
+      if (movingTo && movingTo !== aRow.estimateItemId && !(await guardAllowanceEdit(res, movingTo))) return;
       const allowance = await storage.updateBillLineItemAllowance(req.params.id, validationResult.data);
       if (!allowance) {
         return res.status(404).json({ error: "Bill line item allowance not found" });
       }
+      await reopenIfFinalised(aRow.estimateItemId);
+      if (movingTo && movingTo !== aRow.estimateItemId) await reopenIfFinalised(movingTo);
       res.json(allowance);
     } catch (error) {
       res.status(500).json({ error: "Failed to update bill line item allowance" });
@@ -24234,13 +26119,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { billLineItemAllowances: aTbl, billLineItems: bliTbl } = await import("@shared/schema");
       const [aRow] = await db
-        .select({ billId: bliTbl.billId })
+        .select({ billId: bliTbl.billId, estimateItemId: aTbl.estimateItemId })
         .from(aTbl)
         .innerJoin(bliTbl, eq(aTbl.billLineItemId, bliTbl.id))
         .where(eq(aTbl.id, req.params.id));
       if (!aRow) return res.status(404).json({ error: "Bill line item allowance not found" });
       if (!(await getOwnedBill(req, res, aRow.billId, "Bill line item allowance not found"))) return;
+      if (!(await guardAllowanceEdit(res, aRow.estimateItemId))) return;
       await storage.deleteBillLineItemAllowance(req.params.id);
+      await reopenIfFinalised(aRow.estimateItemId);
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete bill line item allowance" });
@@ -24772,12 +26659,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
       }
-      const APPROVED = new Set(["approved", "released"]);
       const projectsAffected = new Set<string>();
       previous.forEach((prev: any) => {
         if (!prev) return;
-        const wasApproved = APPROVED.has(prev.status ?? "");
-        const isApproved = APPROVED.has(status);
+        const wasApproved = isApprovedVariationStatus(prev.status);
+        const isApproved = isApprovedVariationStatus(status);
         if (wasApproved !== isApproved && prev.projectId) projectsAffected.add(prev.projectId);
       });
       if (projectsAffected.size > 0) {
@@ -24846,6 +26732,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /** Company default Global Markup % for new variations, or null when unset. */
+  const companyVariationMarkupDefault = async (companyId: string | null | undefined): Promise<number | null> => {
+    if (!companyId) return null;
+    const settings = await storage.getCompanySettings(companyId);
+    const def = (settings as any)?.defaultVariationMarkupPercent;
+    return typeof def === "number" && Number.isFinite(def) && def >= 0 ? def : null;
+  };
+
   app.post("/api/variations", requireAuth, async (req, res) => {
     try {
       const validationResult = createVariationSchema.safeParse(req.body);
@@ -24868,6 +26762,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const autoNumber = !providedNumber || providedNumber === "Auto-generated";
       const generateVariationNumber = (bump: number) =>
         nextVariationNumber(validationResult.data.projectId, bump);
+
+      // Seed Global Markup from the company default when none was set (checked
+      // on the raw body — a blank field arrives as null). A typed 0 stays 0.
+      if (req.body.globalMarkupPercent === undefined || req.body.globalMarkupPercent === null) {
+        const def = await companyVariationMarkupDefault(getSessionCompanyId(req));
+        if (def !== null) (validationResult.data as any).globalMarkupPercent = def;
+      }
 
       // Money totals start at zero — recomputeVariationTotals fills them as
       // items/bills/timesheets are attached (guarded fields are stripped from
@@ -25095,8 +26996,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Task #257: emit a marker log whenever a variation crosses the approved
       // boundary so downstream consumers (and operators tailing logs) can
       // confirm contract-metrics will recompute on the next client fetch.
-      const prevApproved = ["approved", "released"].includes((prevVariation as any)?.status ?? "");
-      const nextApproved = ["approved", "released"].includes((variation as any)?.status ?? "");
+      const prevApproved = isApprovedVariationStatus((prevVariation as any)?.status);
+      const nextApproved = isApprovedVariationStatus((variation as any)?.status);
       if (prevApproved !== nextApproved && (variation as any).projectId) {
         console.log(
           `[ContractMetrics] variation ${req.params.id} approved-status changed (${(prevVariation as any)?.status ?? "none"} → ${(variation as any).status}); recomputing budget for project ${(variation as any).projectId}`,
@@ -25154,6 +27055,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /**
+   * An allowance line imported onto a variation: the allowance must be on the
+   * variation's project, finalised, and on no other live variation (nor twice
+   * on this one). Sends the error and returns false when it isn't allowed.
+   * Only called when the line's source allowance is new or changing.
+   */
+  async function checkVariationAllowanceSource(
+    res: any,
+    variation: { id: string; projectId: string },
+    sourceEstimateItemId: string,
+    selfItemId?: string,
+  ): Promise<boolean> {
+    const [ref] = await allowanceRefsFor([sourceEstimateItemId]);
+    if (!ref || ref.projectId !== variation.projectId) {
+      res.status(400).json({ error: "That allowance isn't on this variation's project" });
+      return false;
+    }
+    if (!isFinalisedAllowance(ref.allowanceStatus)) {
+      res.status(409).json({ error: "Only finalised allowances can be added to a variation. Finalise it on the Allowances page first.", code: "ALLOWANCE_NOT_FINALISED" });
+      return false;
+    }
+    const { variationItems: viTbl } = await import("@shared/schema");
+    const onThis = await db.select({ id: viTbl.id }).from(viTbl).where(and(
+      eq(viTbl.variationId, variation.id),
+      eq(viTbl.sourceEstimateItemId, sourceEstimateItemId),
+    ));
+    if (onThis.some((r) => r.id !== selfItemId)) {
+      res.status(409).json({ error: "That allowance is already on this variation.", code: "ALLOWANCE_ALREADY_ON_VARIATION" });
+      return false;
+    }
+    const elsewhere = ((await getAllowanceUsage([ref], { excludeVariationId: variation.id })).get(ref.id) ?? [])
+      .filter((u) => u.kind === "variation");
+    if (elsewhere.length > 0) {
+      res.status(409).json({
+        error: `That allowance is already on ${describeAllowanceUse(elsewhere[0])}. An allowance can only be on one variation.`,
+        code: "ALLOWANCE_ON_OTHER_VARIATION",
+        usedOn: elsewhere,
+      });
+      return false;
+    }
+    return true;
+  }
+
   app.post("/api/variations/:id/items", async (req, res) => {
     try {
       const ownedVariation = await getOwnedVariation(req, res, req.params.id);
@@ -25166,10 +27110,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         variationId: req.params.id
       });
       if (!validationResult.success) {
-        return res.status(400).json({ 
-          error: "Validation failed", 
-          details: fromZodError(validationResult.error).toString() 
+        return res.status(400).json({
+          error: "Validation failed",
+          details: fromZodError(validationResult.error).toString()
         });
+      }
+      if (validationResult.data.sourceEstimateItemId) {
+        if (validationResult.data.itemType !== "allowance") {
+          return res.status(400).json({ error: "Only allowance lines can link to an allowance" });
+        }
+        if (!(await checkVariationAllowanceSource(res, ownedVariation as any, validationResult.data.sourceEstimateItemId))) return;
       }
 
       // Cost-line client prices are derived server-side from the builder cost
@@ -25231,6 +27181,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           error: "Validation failed",
           details: fromZodError(validationResult.error).toString()
         });
+      }
+      const nextSource = validationResult.data.sourceEstimateItemId;
+      if (nextSource && nextSource !== viRow.sourceEstimateItemId) {
+        if ((validationResult.data.itemType ?? viRow.itemType) !== "allowance") {
+          return res.status(400).json({ error: "Only allowance lines can link to an allowance" });
+        }
+        if (!(await checkVariationAllowanceSource(res, parentVariation as any, nextSource, viRow.id))) return;
       }
 
       // Same server-side pricing rule as item create: recompute the stored
@@ -25318,7 +27275,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const owned = await getOwnedVariation(req, res, req.params.id);
       if (!owned) return;
       const timesheets = await storage.getVariationTimesheets(req.params.id);
-      res.json(timesheets);
+      res.json((await canViewTimesheetRates(req.user)) ? timesheets : timesheets.map(stripTimesheetPay));
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch variation timesheets" });
     }
@@ -25562,6 +27519,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
   };
 
+  /** Record that the client opened a variation, by the emailed link or signed in
+   *  to the portal. Fire-and-forget: a tracking write must never fail the page
+   *  load. isSeen keeps the builder's list column honest. */
+  const recordVariationClientView = (req: any, variation: any, latestSend: any) => {
+    // Staff viewing as the client are not the client opening it.
+    if (isImpersonating(req)) return;
+    if (!variation.portalViewedAt) {
+      storage
+        .updateVariation(variation.id, { portalViewedAt: new Date(), isSeen: true } as any)
+        .catch((err) => console.error("[portal] failed to record variation view:", err));
+    }
+    if (latestSend) {
+      const now = new Date();
+      db.update(schema.variationSends)
+        .set({
+          firstViewedAt: latestSend.firstViewedAt ?? now,
+          lastViewedAt: now,
+          viewCount: (latestSend.viewCount ?? 0) + 1,
+        })
+        .where(eq(schema.variationSends.id, latestSend.id))
+        .catch((err: unknown) => console.error("[portal] failed to record send view:", err));
+    }
+  };
+
+  /** The clients who will see this project's variations when they sign in, by
+   *  the same rules clientAccessGate enforces. */
+  const variationPortalClients = async (projectId: string, companyId: string) => {
+    const clients = await storage.getUsersByCompanyWithRoles(companyId, "client" as any);
+    const checked = await Promise.all(clients.map(async (client) => {
+      const access = await storage.getUserProjectAccess(client.id);
+      if (!access.some((a) => a.projectId === projectId)) return null;
+      const [canView, canSign] = await Promise.all([
+        storage.checkUserPermission(client.id, PORTAL_KEYS.variations, "view"),
+        storage.checkUserPermission(client.id, PORTAL_KEYS.variations, "approve"),
+      ]);
+      return canView ? { id: client.id, name: clientDisplayName(client), canSign } : null;
+    }));
+    return checked.filter((c): c is NonNullable<typeof c> => c !== null);
+  };
+
+  app.get("/api/variations/:id/portal-clients", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const variation = await getOwnedVariation(req, res, req.params.id);
+      if (!variation) return;
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(400).json({ error: "No company context" });
+      res.json(await variationPortalClients(variation.projectId, companyId));
+    } catch (error) {
+      console.error("Error listing portal clients:", error);
+      res.status(500).json({ error: "Failed to load the project's clients" });
+    }
+  });
+
   /** The client's own view of a variation, opened from the link they were
    *  emailed. */
   app.get("/api/portal/variation/:token", async (req, res) => {
@@ -25596,24 +27606,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // even when the rest is frozen.
       payload.variation = { ...payload.variation, ...projectPortalVariation(variation) };
 
-      // Record the view. Fire-and-forget: a tracking write must never fail the
-      // page load. isSeen keeps the builder's list column honest.
-      if (!(variation as any).portalViewedAt) {
-        storage
-          .updateVariation(variation.id, { portalViewedAt: new Date(), isSeen: true } as any)
-          .catch((err) => console.error("[portal] failed to record variation view:", err));
-      }
-      if (latestSend) {
-        const now = new Date();
-        db.update(variationSends)
-          .set({
-            firstViewedAt: (latestSend as any).firstViewedAt ?? now,
-            lastViewedAt: now,
-            viewCount: ((latestSend as any).viewCount ?? 0) + 1,
-          })
-          .where(eq(variationSends.id, (latestSend as any).id))
-          .catch((err: unknown) => console.error("[portal] failed to record send view:", err));
-      }
+      recordVariationClientView(req, variation, latestSend);
 
       res.json(payload);
     } catch (error) {
@@ -25713,6 +27706,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       .where(eq(variationSends.variationId, variation.id))
       .orderBy(desc(variationSends.sentAt))
       .limit(1);
+
+    // The approval writes the LIVE total and days, so they must still be the
+    // ones the client is looking at. A rejection is always allowed: saying no
+    // to an old version commits nobody to anything.
+    if (action === "approve") {
+      const { sentVersionDiffers, VARIATION_CHANGED_SINCE_SENT_MESSAGE } = await import("./services/variationSendDrift");
+      const snapshotVariation = (signedSend as any)?.contentSnapshot?.payload?.variation;
+      if (sentVersionDiffers(snapshotVariation, variation)) {
+        return { status: 409, body: { error: VARIATION_CHANGED_SINCE_SENT_MESSAGE, code: "VARIATION_CHANGED_SINCE_SENT" } };
+      }
+    }
 
     // Audit trail: server timestamp + request origin (trust proxy is set,
     // so the caller's ip reflects the real client IP behind the proxy).
@@ -25906,7 +27910,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await clientOwnsProject(variation.projectId, client.companyId))) {
         return res.status(404).json({ error: "Variation not found" });
       }
-      const payload = await buildVariationPortalPayload(variation);
+      const [payload, [latestSend]] = await Promise.all([
+        buildVariationPortalPayload(variation),
+        db.select().from(schema.variationSends)
+          .where(eq(schema.variationSends.variationId, variation.id))
+          .orderBy(desc(schema.variationSends.sentAt))
+          .limit(1),
+      ]);
+      recordVariationClientView(req, variation, latestSend);
       // `document` is for the phone app, which can't run the web's document
       // model itself — the same model, over the same client-safe payload.
       res.json({ ...payload, document: buildClientVariationDocument(payload) });
@@ -26131,12 +28142,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         pdfBase64?: string;
         pdfFilename?: string;
       };
+      // Goes out for approval in the client portal, with nothing emailed.
+      const portalOnly = req.body?.portalOnly === true;
 
-      if (!to || !subject || !body) return res.status(400).json({ error: "to, subject, and body are required" });
+      if (portalOnly) {
+        // Asks for a decision, so there has to be one left to make.
+        if (!["draft", "action", "pending"].includes(variation.status) || (variation as any).clientSignedDate) {
+          return res.status(409).json({ error: "This variation has already been decided, so there is nothing for the client to approve." });
+        }
+      } else if (!to || !subject || !body) {
+        return res.status(400).json({ error: "to, subject, and body are required" });
+      }
 
-      // Ensure portal token exists
+      // Ensure portal token exists. Only the emailed link needs one: a client
+      // signed in to the portal is authorised by their session.
       let token = (variation as any).portalToken;
-      if (!token) {
+      if (!token && !portalOnly) {
         token = randomUUID();
         await storage.updateVariation(variation.id, { portalToken: token } as any);
         (variation as any).portalToken = token;
@@ -26175,9 +28196,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           variationId: variation.id,
           companyId,
           sentById: userId,
-          sentTo: [{ email: to }],
-          subject,
-          body,
+          // Nobody was emailed, so there is no address and nobody to chase.
+          sentTo: portalOnly ? [] : [{ email: to }],
+          subject: portalOnly ? null : subject,
+          body: portalOnly ? null : body,
           contentSnapshot: {
             version: VARIATION_SNAPSHOT_VERSION,
             capturedAt: new Date().toISOString(),
@@ -26186,6 +28208,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
           sentPdfPath,
         } as any)
         .returning();
+
+      if (portalOnly) {
+        // "pending" is what makes it visible in the portal (clientProjections).
+        await storage.updateVariation(variation.id, { portalSentAt: new Date(), status: "pending" } as any);
+        const clients = await variationPortalClients(variation.projectId, companyId).catch((err: any) => {
+          console.error("[variation-send] could not list portal clients:", err?.message);
+          return [];
+        });
+        // The bell in their portal, never an email.
+        await notifyProjectClients({
+          projectId: variation.projectId,
+          companyId,
+          type: "variation_sent_to_portal",
+          title: "A variation needs your approval",
+          message: [variation.variationNumber, variation.name].filter(Boolean).join(" — "),
+          link: `/projects/${variation.projectId}/variations/${variation.id}`,
+          entityType: "variation",
+          entityId: variation.id,
+          exceptUserId: userId,
+          onlyUserIds: clients.map((c) => c.id),
+        });
+        return res.json({
+          success: true,
+          status: "pending",
+          sendId: (sendRow as any)?.id ?? null,
+          archived: !!sentPdfPath,
+          emailed: false,
+        });
+      }
 
       const attachments = pdfBase64 ? [{
         filename: pdfFilename || `variation-${(variation as any).variationNumber || variation.id}.pdf`,
@@ -26359,7 +28410,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const template = await svc.getVariationReminderTemplate(req.params.templateId, companyId);
       if (!template) return res.status(404).json({ error: "Reminder not found" });
       const recipients = await svc.variationRecipients(variation.id);
-      if (recipients.length === 0) return res.status(409).json({ error: "This variation hasn't been sent to anyone yet." });
+      if (recipients.length === 0) return res.status(409).json({ error: (variation as any).portalSentAt
+        ? "This variation was last sent to the client portal without an email, so there's no address to send a reminder to."
+        : "This variation hasn't been sent to anyone yet." });
       const results = [];
       for (const recipient of recipients) {
         results.push(await svc.sendVariationReminder({ variation, template, recipient, companyId, force: true }));
@@ -26499,8 +28552,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
 
-        // Auto-set for site POs
-        req.body.status = 'draft';
+        // Site POs need no approval; they are issued as Sent below.
         req.body.requiresApproval = false;
       }
 
@@ -26513,6 +28565,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdById: req.user.id
       };
       for (const field of PO_SERVER_MANAGED_FIELDS) delete poData[field];
+
+      // A site PO is raised at the counter and the number handed straight to
+      // the supplier, so it is issued (Sent) the moment it exists — no
+      // approval step. Only open POs are matched to incoming bills, so a draft
+      // one could never find its bill.
+      if (poType === "site") {
+        poData.status = "sent";
+        poData.sentAt = new Date();
+        poData.gstMode = "inclusive"; // the amount the crew enters is inc GST
+        // Keep the supplier's name on the PO for display (cards, PDF) when it
+        // was picked from the contacts list.
+        if (poData.supplierId && !poData.supplierName) {
+          const contact = await storage.getContact(poData.supplierId, req.user.companyId).catch(() => undefined);
+          if (contact) poData.supplierName = contact.name;
+        }
+      }
 
       // Mutual exclusivity: a PO supplier is either a contact OR a team-member user, never both.
       if (poData.supplierUserId && poData.supplierId) {
@@ -26532,6 +28600,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
       const po = await storage.createPurchaseOrder(validationResult.data);
+
+      // A site PO carries one line: what was bought, against its cost code,
+      // for the amount entered. The header's subtotal / GST then come from
+      // that line (a header-only site PO stored the whole amount with no GST
+      // split, which overstated its ex-GST committed cost by the GST).
+      if (poType === "site") {
+        try {
+          const amount = Math.round(Number(validationResult.data.total) || 0);
+          await storage.createPurchaseOrderItem({
+            purchaseOrderId: po.id,
+            description: String(validationResult.data.description || "").trim() || "Site purchase",
+            quantity: "1",
+            unitPrice: amount,
+            total: amount,
+            costCodeId: validationResult.data.costCodeId ?? null,
+            displayOrder: 0,
+          } as any);
+          const synced = await syncPOTotals(po.id);
+          return res.status(201).json(synced ?? po);
+        } catch (lineErr) {
+          // The PO and its number exist either way; the line can be added on the web.
+          console.error("[purchase-orders/create] site PO line failed:", lineErr);
+        }
+      }
       res.status(201).json(po);
     } catch (error) {
       console.error("Failed to create purchase order:", error);
@@ -27177,8 +29269,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Pulling a timesheet line off a PO releases that timesheet back to the
       // queue, same as deleting the whole PO. Scoped to this PO so a timesheet
       // that has since been linked elsewhere is left alone.
+      // A split timesheet owns several lines: release it only once its LAST
+      // line on this PO is gone, or it would be re-queued for a second PO while
+      // its other lines are still on this one.
       const sourceTimesheetId = (existingItem as any).sourceTimesheetId;
-      if (sourceTimesheetId) {
+      const siblingLineRemains = !!sourceTimesheetId &&
+        (await storage.getPurchaseOrderItems(req.params.poId)).some((i) => i.sourceTimesheetId === sourceTimesheetId);
+      if (sourceTimesheetId && !siblingLineRemains) {
         await db
           .update(schema.timesheets)
           .set({
@@ -27794,6 +29891,192 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Shared by "Generate PO" and the PO page's "Import timesheets": the caller's
+  // own awaiting-PO timesheets for ONE person, plus that person's profile cost
+  // rate. Sends the error response itself and returns null when it refuses.
+  async function loadSubPoTimesheets(req: any, res: any, timesheetIds: unknown) {
+    if (!Array.isArray(timesheetIds) || timesheetIds.length === 0) {
+      res.status(400).json({ error: "At least one timesheet ID is required" });
+      return null;
+    }
+    const fetched = await storage.getTimesheetsByIds(timesheetIds as string[]);
+    // Tenancy: timesheets resolve company through their owning user — batch
+    // the owner lookups and drop anything outside the caller's company.
+    const ownerIds = Array.from(new Set(fetched.map((ts) => ts.userId)));
+    const owners = await Promise.all(ownerIds.map((uid) => storage.getUser(uid)));
+    const ownCompanyUserIds = new Set(
+      owners.filter((u) => u?.companyId === req.user.companyId).map((u) => u!.id)
+    );
+    const timesheets = fetched.filter(
+      (ts) => ts.poStatus === "awaiting_po" && ownCompanyUserIds.has(ts.userId)
+    );
+    if (timesheets.length === 0) {
+      res.status(400).json({ error: "No valid timesheets found with 'Awaiting PO' status" });
+      return null;
+    }
+
+    // All lines are priced at one person's rate, so a mixed-user selection would
+    // silently bill everyone at the first person's rate. A subcontractor PO
+    // is per-person by definition — reject the mix rather than misprice it.
+    const distinctUserIds = Array.from(new Set(timesheets.map((ts) => ts.userId)));
+    if (distinctUserIds.length > 1) {
+      res.status(400).json({
+        error: "Multiple team members selected",
+        message: "A subcontractor PO covers one person. Select timesheets for a single team member and generate a separate PO for each.",
+      });
+      return null;
+    }
+
+    const subUser = await storage.getUser(timesheets[0].userId);
+    // The PO prices every line off the subcontractor's PROFILE cost rate
+    // (their timesheets are intentionally $0 — the cost comes from the bill).
+    // With no rate on the profile this used to build a PO of $0 lines with no
+    // warning, which is impossible to spot until the PO is opened.
+    const profileRate = subUser?.hourlyRate ? parseFloat(subUser.hourlyRate) : 0;
+    if (!(profileRate > 0)) {
+      const who = subUser
+        ? `${subUser.firstName || ""} ${subUser.lastName || ""}`.trim() || subUser.email || "This team member"
+        : "This team member";
+      res.status(400).json({
+        error: "Missing cost rate",
+        message: `${who} has no cost rate set on their user profile, so every line on this PO would be $0. Add their cost rate in user settings, then try again.`,
+      });
+      return null;
+    }
+    return { timesheets, subUser, profileRate };
+  }
+
+  // One PO line per timesheet — or per cost-code split when the timesheet is
+  // split, so the PO and the bill raised from it carry the same breakdown as
+  // the timesheet. Every line keeps sourceTimesheetId, so one timesheet can own
+  // several. `projects` must already be filtered to the caller's company.
+  async function buildSubPoLineItems(
+    companyId: string,
+    timesheets: any[],
+    payRate: number,
+    projects: any[],
+    firstDisplayOrder: number,
+  ) {
+    const allCostCodes = await storage.getCostCodes(companyId);
+    const allSplits = await storage.getTimesheetCostCodesByTimesheetIds(timesheets.map((ts) => ts.id));
+    const lineItems: Array<{
+      description: string;
+      quantity: string;
+      unit: string;
+      unitPrice: number;
+      total: number;
+      costCodeId: string | null;
+      sourceTimesheetId: string;
+      displayOrder: number;
+    }> = [];
+
+    for (const ts of timesheets) {
+      const project = projects.find((p: any) => p.id === ts.projectId);
+      const splits = allSplits.filter((s) => s.timesheetId === ts.id);
+      const tsHours = parseFloat(ts.duration || "0");
+
+      const dateStr = ts.date ? new Date(ts.date).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "2-digit" }) : "";
+      const timeRange = `${ts.startTime || "?"} - ${ts.endTime || "?"}`;
+      const breakStr = ts.breakDuration ? ` (${ts.breakDuration}hr break)` : "";
+
+      for (const part of subPoLineParts(ts, splits)) {
+        const costCode = part.costCodeId ? allCostCodes.find((cc: any) => cc.id === part.costCodeId) : null;
+        const costCodeStr = costCode ? `${costCode.code} - ${costCode.title}` : "";
+        // The job goes on EVERY line, first, because a PO does not belong to one
+        // job. Timesheets are gathered by "awaiting PO" and subcontractor, not by
+        // project, so a single PO routinely carries a week split across several
+        // sites — and the header can only name the one it was raised against.
+        // Naming it once up there left every other line unattributable, and a
+        // returning invoice impossible to match back without opening the app.
+        const descParts: string[] = [];
+        if (project?.name) descParts.push(project.name);
+        descParts.push(`${dateStr} -- ${timeRange}${breakStr}`);
+        if (part.splitOf) {
+          descParts.push(`${costCodeStr || "No cost code"} (split ${part.splitOf.index} of ${part.splitOf.count}: ${part.hours.toFixed(2)} of ${tsHours.toFixed(2)} hrs)`);
+        } else if (costCodeStr) {
+          descParts.push(costCodeStr);
+        }
+        if (ts.description) descParts.push(ts.description);
+
+        lineItems.push({
+          description: descParts.join("\n"),
+          quantity: part.hours.toFixed(2),
+          unit: "hours",
+          unitPrice: Math.round(payRate * 100),
+          total: Math.round(part.hours * payRate * 100),
+          costCodeId: part.costCodeId,
+          sourceTimesheetId: ts.id,
+          displayOrder: firstDisplayOrder + lineItems.length,
+        });
+      }
+    }
+    return lineItems;
+  }
+
+  async function companyProjectsById(companyId: string | null | undefined, ids: (string | null | undefined)[]) {
+    if (!companyId) return [];
+    const unique = Array.from(new Set(ids.filter(Boolean))) as string[];
+    return (await Promise.all(unique.map((id) => storage.getProject(id))))
+      .filter((p): p is NonNullable<typeof p> => !!p && p.companyId === companyId);
+  }
+
+  // The PO page's "Import timesheets": adds awaiting-PO timesheets to an
+  // existing draft PO with the same lines Generate builds (profile rate, one
+  // line per split, job named) and puts them on this PO. It used to post
+  // client-built lines to /items/bulk — priced at the timesheet's own rate
+  // ($0 for subbies), with no cost code, and the timesheets were never marked
+  // on_po, so they stayed in the queue and could be put on a second PO.
+  app.post("/api/purchase-orders/:poId/items/from-timesheets", async (req, res) => {
+    try {
+      if (!req.user?.companyId) {
+        return res.status(401).json({ error: "Not authenticated" });
+      }
+      const po = await storage.getPurchaseOrder(req.params.poId);
+      if (!po || po.companyId !== req.user.companyId) {
+        return res.status(404).json({ error: "Purchase order not found" });
+      }
+      const loaded = await loadSubPoTimesheets(req, res, req.body?.timesheetIds);
+      if (!loaded) return;
+      const { timesheets, subUser, profileRate } = loaded;
+
+      // One person per subcontractor PO, here too.
+      const existingItems = await storage.getPurchaseOrderItems(po.id);
+      const existingTsIds = Array.from(new Set(existingItems.map((i) => i.sourceTimesheetId).filter(Boolean))) as string[];
+      const existingUserIds = new Set(
+        (existingTsIds.length ? await storage.getTimesheetsByIds(existingTsIds) : []).map((ts) => ts.userId),
+      );
+      if (po.supplierUserId) existingUserIds.add(po.supplierUserId);
+      if (existingUserIds.size > 0 && !existingUserIds.has(subUser!.id)) {
+        return res.status(400).json({
+          error: "Different team member",
+          message: "This PO is for another team member. A subcontractor PO covers one person — generate a separate PO for these timesheets.",
+        });
+      }
+
+      const projects = await companyProjectsById(req.user.companyId, timesheets.map((ts: any) => ts.projectId));
+      const firstOrder = existingItems.reduce((m, i) => Math.max(m, (i.displayOrder ?? 0) + 1), 0);
+      const lineItems = await buildSubPoLineItems(req.user.companyId, timesheets, profileRate, projects, firstOrder);
+
+      const created = [];
+      for (const item of lineItems) {
+        created.push(await storage.createPurchaseOrderItem({ purchaseOrderId: po.id, ...item } as any));
+      }
+      await syncPOTotals(po.id);
+
+      for (const ts of timesheets) {
+        await storage.updateTimesheet(ts.id, {
+          poStatus: "on_po",
+          linkedPurchaseOrderId: po.id,
+        });
+      }
+
+      res.status(201).json(created);
+    } catch (error: any) {
+      console.error("Failed to import timesheets onto PO:", error);
+      res.status(500).json({ error: "Failed to import timesheets" });
+    }
+  });
+
   app.post("/api/purchase-orders/generate-from-timesheets", async (req, res) => {
     try {
       if (!req.user?.companyId) {
@@ -27808,61 +30091,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Project ID is required" });
       }
 
-      const fetched = await storage.getTimesheetsByIds(timesheetIds);
-      // Tenancy: timesheets resolve company through their owning user — batch
-      // the owner lookups and drop anything outside the caller's company.
-      const ownerIds = Array.from(new Set(fetched.map((ts) => ts.userId)));
-      const owners = await Promise.all(ownerIds.map((uid) => storage.getUser(uid)));
-      const ownCompanyUserIds = new Set(
-        owners.filter((u) => u?.companyId === (req.user as any).companyId).map((u) => u!.id)
-      );
-      const timesheets = fetched.filter(
-        (ts) => ts.poStatus === "awaiting_po" && ownCompanyUserIds.has(ts.userId)
-      );
-      if (timesheets.length === 0) {
-        return res.status(400).json({ error: "No valid timesheets found with 'Awaiting PO' status" });
-      }
-
-      const subUser = await storage.getUser(timesheets[0].userId);
-
-      // The PO prices every line off the subcontractor's PROFILE cost rate
-      // (their timesheets are intentionally $0 — the cost comes from the bill).
-      // With no rate on the profile this used to build a PO of $0 lines with no
-      // warning, which is impossible to spot until the PO is opened.
-      const profileRate = subUser?.hourlyRate ? parseFloat(subUser.hourlyRate) : 0;
-      if (!(profileRate > 0)) {
-        const who = subUser
-          ? `${subUser.firstName || ""} ${subUser.lastName || ""}`.trim() || subUser.email || "This team member"
-          : "This team member";
-        return res.status(400).json({
-          error: "Missing cost rate",
-          message: `${who} has no cost rate set on their user profile, so every line on this PO would be $0. Add their cost rate in user settings, then generate the PO again.`,
-        });
-      }
-
-      // All lines are priced at subUser's rate, so a mixed-user selection would
-      // silently bill everyone at the first person's rate. A subcontractor PO
-      // is per-person by definition — reject the mix rather than misprice it.
-      const distinctUserIds = Array.from(new Set(timesheets.map((ts) => ts.userId)));
-      if (distinctUserIds.length > 1) {
-        return res.status(400).json({
-          error: "Multiple team members selected",
-          message: "A subcontractor PO covers one person. Select timesheets for a single team member and generate a separate PO for each.",
-        });
-      }
+      const loaded = await loadSubPoTimesheets(req, res, timesheetIds);
+      if (!loaded) return;
+      const { timesheets, subUser, profileRate } = loaded;
 
       const poNumber = await storage.getNextPONumber(req.user.companyId, "main");
-      
-      const lineItems: Array<{
-        description: string;
-        quantity: string;
-        unit: string;
-        unitPrice: number;
-        total: number;
-        costCodeId: string | null;
-        sourceTimesheetId: string;
-        displayOrder: number;
-      }> = [];
 
       // Only the jobs these timesheets actually touch, fetched by id and checked
       // against the caller's company.
@@ -27873,51 +30106,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // project on each line and the one on the PO header. The previous attempt
       // to name the job blamed a field nothing populated; the field was fine,
       // the lookup never returned anything to populate it with.
-      const poCompanyId = getSessionCompanyId(req);
-      const neededProjectIds = Array.from(new Set(
-        [projectId, ...timesheets.map((ts: any) => ts.projectId)].filter(Boolean),
-      )) as string[];
-      const allProjects = (await Promise.all(neededProjectIds.map(id => storage.getProject(id))))
-        .filter((p): p is NonNullable<typeof p> => !!p && p.companyId === poCompanyId);
-      const allCostCodes = await storage.getCostCodes(req.user.companyId);
+      const allProjects = await companyProjectsById(
+        getSessionCompanyId(req),
+        [projectId, ...timesheets.map((ts: any) => ts.projectId)],
+      );
       const poProject = allProjects.find((p: any) => p.id === projectId);
-
-      for (let i = 0; i < timesheets.length; i++) {
-        const ts = timesheets[i];
-        const project = allProjects.find((p: any) => p.id === ts.projectId);
-        const costCode = ts.costCodeId ? allCostCodes.find((cc: any) => cc.id === ts.costCodeId) : null;
-
-        const netHours = parseFloat(ts.duration || "0");
-        const payRate = profileRate; // validated non-zero above
-        const lineTotal = Math.round(netHours * payRate * 100);
-
-        const dateStr = ts.date ? new Date(ts.date).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "2-digit" }) : "";
-        const timeRange = `${ts.startTime || "?"} - ${ts.endTime || "?"}`;
-        const breakStr = ts.breakDuration ? ` (${ts.breakDuration}hr break)` : "";
-        const costCodeStr = costCode ? `${costCode.code} - ${costCode.title}` : "";
-        // The job goes on EVERY line, first, because a PO does not belong to one
-        // job. Timesheets are gathered by "awaiting PO" and subcontractor, not by
-        // project, so a single PO routinely carries a week split across several
-        // sites — and the header can only name the one it was raised against.
-        // Naming it once up there left every other line unattributable, and a
-        // returning invoice impossible to match back without opening the app.
-        const descParts: string[] = [];
-        if (project?.name) descParts.push(project.name);
-        descParts.push(`${dateStr} -- ${timeRange}${breakStr}`);
-        if (costCodeStr) descParts.push(costCodeStr);
-        if (ts.description) descParts.push(ts.description);
-
-        lineItems.push({
-          description: descParts.join("\n"),
-          quantity: netHours.toFixed(2),
-          unit: "hours",
-          unitPrice: Math.round(payRate * 100),
-          total: lineTotal,
-          costCodeId: ts.costCodeId || null,
-          sourceTimesheetId: ts.id,
-          displayOrder: i,
-        });
-      }
+      const lineItems = await buildSubPoLineItems(req.user.companyId, timesheets, profileRate, allProjects, 0);
 
       const headerTotals = computePOTotalsCents(lineItems, "exclusive");
 
@@ -28157,7 +30351,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // silently change a claim on an invoice the client has already received.
   const computeProjectContractPriceCents = async (projectId: string): Promise<number | null> => {
     try {
-      const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
+      const { frozenContractTotalFrom } = await import("@shared/projectMetrics");
       const project = await storage.getProject(projectId);
       if (!project) return null;
       // Contracted job: the frozen sum IS the contract price, with no estimate
@@ -28165,27 +30359,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // which is the point: the base can no longer drift under a sent claim.
       const frozenForLock = frozenContractTotalFrom(project as any);
       if (frozenForLock) return frozenForLock.incGstCents;
-      if (!project.selectedEstimateId) return (project as any)?.contractPrice ?? null;
-      const items = await storage.getEstimateItems(project.selectedEstimateId);
-      const variations = await storage.getVariations(projectId);
-      const selectedEstimate = await storage.getEstimate(project.selectedEstimateId);
-      const metrics = computeContractMetrics(
-        items.map((i: any) => ({
-          priceIncTax: i.priceIncTax,
-          taxAmount: i.taxAmount,
-          unitCostExTax: i.unitCostExTax,
-          quantity: i.quantity,
-          markupPercent: i.markupPercent,
-        })),
-        variations.map((v: any) => ({
-          status: v.status ?? null,
-          subtotal: v.subtotal ?? null,
-          totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-        })),
-        (selectedEstimate as any)?.projectMarkupPercent ?? 0,
-        (selectedEstimate as any)?.taxRate ?? 10,
-      );
-      return (metrics as any)?.originalContractPriceIncGstCents ?? null;
+      // Otherwise the contract estimate (status "contract"). No contract
+      // estimate = no contract price to lock (was: the working estimate, or
+      // the projects.contractPrice cache of it).
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      const metrics = await loadContractMetrics(project);
+      return metrics.contractEstimateId ? metrics.originalContractPriceIncGstCents : null;
     } catch (e) {
       console.error("[client-invoices] failed to compute contract price for lock:", e);
       return null;
@@ -28495,6 +30674,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           unit: (it as any).unit ?? null,
           costCodeId: (it as any).costCodeId ?? null,
           xeroAccountCode: (it as any).xeroAccountCode ?? null,
+          xeroTaxType: (it as any).xeroTaxType ?? null,
         } as any);
       }
       // Claim links are NOT copied blindly. Duplicating an invoice used to
@@ -28580,6 +30760,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       unit: z.string().nullish(),
       costCodeId: z.string().nullish(),
       xeroAccountCode: z.string().nullish(),
+      xeroTaxType: z.string().nullish(),
     })).default([]),
     variations: z.array(z.object({ variationId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
     allowances: z.array(z.object({ estimateItemId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
@@ -28709,6 +30890,66 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /**
+   * Only an option both sides have approved, on this project, can be billed.
+   * Ones already on this invoice are left alone (older invoices may hold picks
+   * from before this rule).
+   */
+  async function checkInvoiceSelectionsApproved(
+    res: any,
+    projectId: string,
+    optionIds: string[],
+    alreadyOnInvoice: Set<string> = new Set(),
+  ): Promise<boolean> {
+    const added = Array.from(new Set(optionIds)).filter((id) => id && !alreadyOnInvoice.has(id));
+    if (added.length === 0) return true;
+    const rows = await db.select({
+      name: schema.selections.name,
+      status: schema.selections.status,
+      picked: schema.selectionOptions.isSelectedByClient,
+    })
+      .from(schema.selectionOptions)
+      .innerJoin(schema.selections, eq(schema.selectionOptions.selectionId, schema.selections.id))
+      .where(and(inArray(schema.selectionOptions.id, added), eq(schema.selections.projectId, projectId)));
+    if (rows.length !== added.length) {
+      res.status(404).json({ error: "Selection option not found" });
+      return false;
+    }
+    const notApproved = rows.filter((r) => !r.picked || !isFinalised(r.status));
+    if (notApproved.length > 0) {
+      res.status(409).json({
+        error: `Only selections approved by both sides can be invoiced. Not approved yet: ${notApproved.map((r) => r.name).join(", ")}.`,
+        code: "SELECTION_NOT_APPROVED",
+      });
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Only a finalised allowance can be claimed on a client invoice. Allowances
+   * already on this invoice are left alone (they are locked at finalised, and
+   * older invoices may hold unfinalised ones from before this rule).
+   */
+  async function checkInvoiceAllowancesFinalised(
+    res: any,
+    estimateItemIds: string[],
+    alreadyOnInvoice: Set<string> = new Set(),
+  ): Promise<boolean> {
+    const added = estimateItemIds.filter((id) => id && !alreadyOnInvoice.has(id));
+    if (added.length === 0) return true;
+    const refs = await allowanceRefsFor(added);
+    const notFinal = refs.filter((r) => !isFinalisedAllowance(r.allowanceStatus));
+    if (notFinal.length > 0) {
+      res.status(409).json({
+        error: `Only finalised allowances can be claimed on an invoice: ${notFinal.map((r) => r.name || "an allowance").join(", ")} isn't finalised yet.`,
+        code: "ALLOWANCE_NOT_FINALISED",
+      });
+      return false;
+    }
+    return true;
+  }
+
   app.post("/api/client-invoices/full", requireAuth, requireTeamPermission("projects.invoices", "add"), async (req, res) => {
     try {
       const { invoice: invoiceBody, ...childrenBody } = (req.body ?? {}) as any;
@@ -28735,6 +30976,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const totalsMismatch = invoiceTotalsBreakdownMismatch(data);
       if (totalsMismatch) return res.status(400).json({ error: totalsMismatch });
       if (!(await verifyInvoiceChildrenOwnership(req, res, children))) return;
+      if (!(await checkInvoiceAllowancesFinalised(res, (children.allowances ?? []).map((a: any) => a.estimateItemId)))) return;
+      if (!(await checkInvoiceSelectionsApproved(res, data.projectId, children.selections))) return;
 
       // Same self-healing invoice-number retry as the plain create route.
       let payload = data;
@@ -28793,6 +31036,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const totalsMismatch = invoiceTotalsBreakdownMismatch(data);
       if (totalsMismatch) return res.status(400).json({ error: totalsMismatch });
       if (!(await verifyInvoiceChildrenOwnership(req, res, children))) return;
+      {
+        const onThisInvoice = new Set((await storage.getInvoiceAllowances(req.params.id)).map((a: any) => a.estimateItemId));
+        if (!(await checkInvoiceAllowancesFinalised(res, (children.allowances ?? []).map((a: any) => a.estimateItemId), onThisInvoice))) return;
+        const selectionsOnThisInvoice = new Set((await storage.getInvoiceSelections(req.params.id)).map((s: any) => s.selectionOptionId));
+        if (!(await checkInvoiceSelectionsApproved(res, (owned as any).projectId, children.selections, selectionsOnThisInvoice))) return;
+      }
 
       // Leaving draft locks the invoice to the contract price at that moment.
       if (
@@ -29186,6 +31435,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const estimateItem = await storage.getEstimateItem(validationResult.data.estimateItemId);
       if (!estimateItem) return res.status(404).json({ error: "Allowance item not found" });
       if (!(await getOwnedEstimate(req, res, (estimateItem as any).estimateId, "Allowance item not found"))) return;
+      if (!(await checkInvoiceAllowancesFinalised(res, [validationResult.data.estimateItemId]))) return;
 
       const allowance = await storage.createInvoiceAllowance(validationResult.data);
       res.status(201).json(allowance);
@@ -29380,13 +31630,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!optionSelection || optionSelection.projectId !== (ownedInvoice as any).projectId) {
         return res.status(404).json({ error: "Selection option not found" });
       }
+      if (!(await checkInvoiceSelectionsApproved(res, optionSelection.projectId, [option!.id]))) return;
       // Block double-billing: the option must not already sit on a live invoice
       const [existingLink] = await db.select({ id: schema.invoiceSelections.id })
         .from(schema.invoiceSelections)
         .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
         .where(and(
           eq(schema.invoiceSelections.selectionOptionId, validationResult.data.selectionOptionId),
-          ne(schema.clientInvoices.status, "void"),
+          // A cancelled invoice frees its options to be billed again. (This used
+          // to test "void", which is never stored, so cancelling didn't free them.)
+          ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
         ))
         .limit(1);
       if (existingLink) {
@@ -29554,16 +31807,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .where(
           and(
             eq(schema.selections.projectId, projectId),
+            // Only what both sides have approved can be billed.
+            inArray(schema.selections.status, FINALISED_STATUSES),
             eq(schema.selectionOptions.isSelectedByClient, true),
             gt(schema.selectionOptions.totalCost, 0),
-            // Exclude options already on a live (non-void) invoice so the
+            // Exclude options already on a live (not cancelled) invoice so the
             // same approved option can't be billed twice
             notExists(
               db.select({ one: sql`1` }).from(schema.invoiceSelections)
                 .innerJoin(schema.clientInvoices, eq(schema.invoiceSelections.invoiceId, schema.clientInvoices.id))
                 .where(and(
                   eq(schema.invoiceSelections.selectionOptionId, schema.selectionOptions.id),
-                  ne(schema.clientInvoices.status, "void"),
+                  ne(schema.clientInvoices.status, CANCELLED_INVOICE_STATUS),
                 ))
             )
           )
@@ -30824,7 +33079,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "This proposal is archived and cannot be viewed." });
       }
       const device = (req.headers['user-agent'] || null) as string | null;
-      const proposal = await storage.recordProposalView(req.params.id, device);
+      // Staff viewing as the client must not count as the client's view.
+      const proposal = isImpersonating(req)
+        ? existing
+        : await storage.recordProposalView(req.params.id, device);
       if (!proposal) return res.status(404).json({ error: "Proposal not found" });
       const stored = proposal.contentSnapshot;
       if (stored && typeof stored === 'object') {
@@ -31842,6 +34100,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             ocrData: invoiceData as any,
           });
 
+          // Now the bill has its supplier, total and the PO reference the
+          // invoice quoted: look for its PO. Best-effort, like every other path.
+          try {
+            const readBill = await storage.getBillById(billId);
+            if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+          } catch (suggestErr) {
+            console.error("[bulk-ai-read] PO auto-suggest failed:", suggestErr);
+          }
+
           // Create line items if present and bill had none
           const existingItems = await storage.getBillLineItems(billId);
           if (existingItems.length === 0 && invoiceData.lineItems && invoiceData.lineItems.length > 0) {
@@ -32039,6 +34306,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       try {
         const result = await processInvoiceWithAI(dataUrl, filename);
+        // Keep the read on the bill (as the bulk read does) so the PO matcher
+        // can see the PO reference and text the invoice carries, then look
+        // for its PO now. The page applies the other fields with its own
+        // PATCH, which looks again once the supplier is set.
+        try {
+          await storage.updateBill(bill.id, { ocrData: result as any });
+          const readBill = await storage.getBillById(bill.id);
+          if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+        } catch (suggestErr) {
+          console.error("[ocr-from-attachment] PO auto-suggest failed:", suggestErr);
+        }
         res.json({ ...result, attachment: attachmentMeta });
       } catch (aiErr: any) {
         console.error("[ocr-from-attachment] AI failed:", aiErr.message);
@@ -32066,8 +34344,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
+      // Same rule as PATCH: a bill going for approval needs a due date. The page
+      // sends the one on screen, since a read bill often has none saved yet.
+      const sentDue = req.body?.dueDate ? new Date(req.body.dueDate) : null;
+      const dueDate = sentDue && !isNaN(sentDue.getTime()) ? sentDue : bill.dueDate;
+      if (!dueDate) {
+        return res.status(400).json({
+          error: "Set a due date — a bill needs one to go for approval or to Xero.",
+          code: "DUE_DATE_REQUIRED",
+        });
+      }
+
       const updated = await storage.updateBill(req.params.id, {
         status: "awaiting_approval",
+        dueDate,
       });
       res.json(updated);
     } catch (error: any) {
@@ -32440,7 +34730,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // company scope below is bypassed by naming a foreign project.
       if (projectId && !(await enforceProjectCompany(req, res, projectId, "Project not found"))) return;
 
-      const activities = await storage.getActivities({ projectId, userId, companyId, limit });
+      // Same rule as GET /api/projects and the mobile dashboard: admins see the
+      // company; everyone else sees what they did themselves and what happened
+      // on projects they can open (the company's own "business" project counts).
+      const user = req.user as any;
+      let visibleTo: { userId: string; projectIds: string[] } | undefined;
+      if (!isTaskAdmin(user)) {
+        const callerId = String(user.id);
+        const [access, companyProjects] = await Promise.all([
+          storage.getUserProjectAccess(callerId),
+          db.select({ id: schema.projects.id, ownerId: schema.projects.ownerId, isBusiness: schema.projects.isBusiness })
+            .from(schema.projects)
+            .where(eq(schema.projects.companyId, companyId)),
+        ]);
+        const granted = new Set(access.map((a) => a.projectId));
+        visibleTo = {
+          userId: callerId,
+          projectIds: companyProjects
+            .filter((p) => granted.has(p.id) || p.ownerId === callerId || p.isBusiness)
+            .map((p) => p.id),
+        };
+      }
+
+      const activities = await storage.getActivities({ projectId, userId, companyId, limit, visibleTo });
       res.json(activities);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -32963,7 +35275,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Company not found" });
       }
       const date = req.query.date as string | undefined;
-      const entries = await storage.getSiteDiaryEntriesByCompany(companyId, date);
+      const entries = await storage.getSiteDiaryEntriesByCompany(companyId, date, safeTimezone((await storage.getSystemConfiguration(companyId))?.timezone));
       res.json(entries);
     } catch (error: any) {
       res.status(500).json({ 
@@ -32984,7 +35296,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isNaN(year) || isNaN(month) || month < 1 || month > 12) {
         return res.status(400).json({ error: "Valid year and month (1-12) are required" });
       }
-      const counts = await storage.getSiteDiaryEntryCountsByMonth(companyId, year, month);
+      const counts = await storage.getSiteDiaryEntryCountsByMonth(companyId, year, month, safeTimezone((await storage.getSystemConfiguration(companyId))?.timezone));
       res.json(counts);
     } catch (error: any) {
       res.status(500).json({ 
@@ -33021,9 +35333,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // The body with a zoneless entryDateTime (older phones) read as company time.
+  const withDiaryMoment = async (req: any): Promise<any> => {
+    const body = req.body;
+    const raw = body?.entryDateTime;
+    if (typeof raw !== "string" || diaryMoment(raw, null) === raw) return body;
+    const cfg = await storage.getSystemConfiguration(req.user?.companyId);
+    return { ...body, entryDateTime: diaryMoment(raw, cfg?.timezone) };
+  };
+
   app.post("/api/site-diary-entries", async (req, res) => {
     try {
-      const validationResult = insertSiteDiaryEntrySchema.safeParse(req.body);
+      const validationResult = insertSiteDiaryEntrySchema.safeParse(await withDiaryMoment(req));
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -33040,7 +35361,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Verify the project exists AND belongs to the caller's company.
       if (!(await enforceProjectCompany(req, res, validationResult.data.projectId, "Project not found"))) return;
 
-      const entry = await storage.createSiteDiaryEntry(validationResult.data);
+      // The phone repeats clientRequestId when it retries: a repeat gets the
+      // entry it already made. `replayed` tells it so.
+      const requestedId = requestRecordId("site-diary-entry", (req.user as any)?.id, req.body?.clientRequestId);
+      const replay = async () => {
+        const made = requestedId ? await storage.getSiteDiaryEntry(requestedId) : undefined;
+        if (!made) return false;
+        if (!(await enforceProjectCompany(req, res, made.projectId, "Project not found"))) return true;
+        res.json({ ...made, replayed: true });
+        return true;
+      };
+      if (await replay()) return;
+
+      let entry: schema.SiteDiaryEntry;
+      try {
+        entry = await storage.createSiteDiaryEntry({
+          ...validationResult.data,
+          ...(requestedId ? { id: requestedId } : {}),
+        } as any);
+      } catch (err) {
+        if (isIdClash(err, "site_diary_entries") && (await replay())) return;
+        throw err;
+      }
 
       // Log activity
       try {
@@ -33087,7 +35429,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/site-diary-entries/:id", async (req, res) => {
     try {
-      const validationResult = insertSiteDiaryEntrySchema.partial().safeParse(req.body);
+      const validationResult = insertSiteDiaryEntrySchema.partial().safeParse(await withDiaryMoment(req));
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -33103,13 +35445,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // Verify project exists if being updated
-      if (validationResult.data.projectId) {
-        const project = await storage.getProject(validationResult.data.projectId);
-        if (!project) {
-          return res.status(400).json({ error: "Project not found" });
-        }
-      }
+      // A new project must be one of the caller's company's.
+      if (validationResult.data.projectId
+        && !(await enforceProjectCompany(req, res, validationResult.data.projectId, "Project not found"))) return;
 
       const owned = await getOwnedSiteDiaryEntry(req, res, req.params.id, "Entry not found");
       if (!owned) return;
@@ -35988,7 +38326,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const labourHours = await storage.getLabourHoursBudget(req.params.projectId);
-      res.json(labourHours);
+      res.json(await scopeLabourHoursRows(req.user, labourHours));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to fetch labour hours budget",
@@ -35997,11 +38335,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Labour Hours drill-down — the timesheets behind one cost code's Pending
+  // (?status=submitted) or Approved (?status=approved) hours. Hours only, no
+  // pay rates, so it sits behind the same permission as the hours budget.
+  app.get("/api/projects/:projectId/labour-hours-entries", requireAuth, requirePermission("financial.budget_labour", "view"), async (req, res) => {
+    try {
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const costCodeId = typeof req.query.costCodeId === "string" ? req.query.costCodeId : "";
+      const status = req.query.status === "submitted" ? "submitted" : req.query.status === "approved" ? "approved" : null;
+      if (!costCodeId || !status) return res.status(400).json({ error: "costCodeId and status (submitted|approved) are required" });
+      // A role limited to some cost categories can't drill into the others.
+      if ((await scopeLabourHoursRows(req.user, [{ costCodeId }])).length === 0) {
+        return res.status(403).json({ error: "Your role can't see the hours for this cost code" });
+      }
+      const { loadLabourHoursEntries } = await import("./services/labourHoursEntries");
+      res.json(await loadLabourHoursEntries(req.params.projectId, costCodeId, status));
+    } catch (error: any) {
+      console.error("[GET /api/projects/:projectId/labour-hours-entries] Error:", error);
+      res.status(500).json({ error: "Failed to fetch labour hours entries" });
+    }
+  });
+
   app.post("/api/projects/:projectId/labour-hours-budget/recalculate", requireAuth, requirePermission("financial.budget_labour", "view"), async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const labourHours = await storage.recalculateLabourHoursBudget(req.params.projectId);
-      res.json(labourHours);
+      res.json(await scopeLabourHoursRows(req.user, labourHours));
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to recalculate labour hours budget",
@@ -36369,6 +38728,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const selection = await storage.getSelectionByEstimateItemId(allowanceId);
       if (!selection) return res.status(404).json({ error: "No selection linked to this allowance" });
+      if (!(await guardAllowanceEdit(res, allowanceId))) return;
       await syncSelectionCostingToAllowance(selection.id);
       res.json({ ok: true });
     } catch (error: any) {
@@ -36421,6 +38781,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const permission = permById.get(rp.permissionId);
         if (permission?.key === "financial.budget_labour") {
           const allowedActions = Array.isArray(rp.allowedActions) ? (rp.allowedActions as string[]) : [];
+          // Limited to some cost categories = hours only, never allowance money.
+          if ((rp as any).viewScope === COST_CATEGORY_SCOPE) return false;
           if (allowedActions.includes("view")) return true;
         }
       }
@@ -36428,6 +38790,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // fall through to false — a permission-check failure must not widen access
     }
     return false;
+  }
+
+  /**
+   * The cost categories this user's labour hours are limited to, or null for
+   * all of them (admins, unlimited grants). See shared/labourHoursScope.ts.
+   * A lookup failure limits to nothing rather than widening to everything.
+   */
+  async function labourHoursScopeFor(user: any): Promise<string[] | null> {
+    if (!user?.roleId) return null;
+    try {
+      const role = user.companyId ? await storage.getUserRole(user.roleId, user.companyId) : undefined;
+      if (role && isAdminRole(role)) return null;
+      const [rolePermissions, allPermissions] = await Promise.all([
+        storage.getRolePermissions(user.roleId),
+        storage.getPermissions(),
+      ]);
+      const keyById = new Map(allPermissions.map((p) => [p.id, p.key]));
+      return labourHoursCategoryScope(
+        rolePermissions.map((rp: any) => ({
+          key: keyById.get(rp.permissionId) ?? "",
+          allowedActions: rp.allowedActions,
+          viewScope: rp.viewScope,
+          viewableRoleIds: rp.viewableRoleIds,
+        })),
+      );
+    } catch (err) {
+      console.error("[labourHoursScopeFor] failed:", err);
+      return [];
+    }
+  }
+
+  /** Drop the labour-hours rows the user's role can't see (by cost category). */
+  async function scopeLabourHoursRows<T extends { costCodeId?: string | null }>(user: any, rows: T[]): Promise<T[]> {
+    const categoryIds = await labourHoursScopeFor(user);
+    if (categoryIds === null) return rows;
+    const codes = user?.companyId ? await storage.getCostCodes(user.companyId) : [];
+    const categoryOf = new Map(codes.map((c: any) => [c.id, c.categoryId ?? null] as const));
+    return filterLabourHoursRows(rows, categoryIds, categoryOf);
   }
 
   async function enrichTimesheetsWithCostCodes(timesheets: any[]) {
@@ -36450,6 +38850,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       return enriched;
     });
+  }
+
+  // ── Pay on timesheets (what is stripped: server/timesheetPay.ts) ──────────
+  async function canViewTimesheetRates(user: any): Promise<boolean> {
+    if (!user?.id) return false;
+    return storage.canUserViewTimesheetRates(user.id);
+  }
+
+  /** Pay on ONE timesheet: the rates permission, and the person is in view scope. */
+  async function canViewPayOf(user: any, timesheet: any): Promise<boolean> {
+    if (!(await canViewTimesheetRates(user))) return false;
+    return (await filterTimesheetsByViewScope([timesheet], user)).length > 0;
+  }
+
+  /**
+   * The response to a timesheet write. Your own comes back as saved; someone
+   * else's (an approver's edit, say) only shows pay to those who may see it.
+   */
+  async function timesheetForCaller(user: any, timesheet: any): Promise<any> {
+    if (user?.id && timesheet?.userId === user.id) return timesheet;
+    return (await canViewTimesheetRates(user)) ? timesheet : stripTimesheetPay(timesheet);
+  }
+
+  /**
+   * ?context= names the money document being built from these timesheets.
+   * Only a role allowed to work on that document keeps the totals for it.
+   */
+  async function canPriceLabourFor(context: unknown, user: any): Promise<boolean> {
+    if (context === "allowance") return userCanManageAllowances(user);
+    if (user?.userCategory !== "team") return false;
+    if (context === "variation") return userHasPermission(user, "projects.variations", "view");
+    if (context === "invoice") return userHasPermission(user, "projects.invoices", "view");
+    return false;
+  }
+
+  /**
+   * Cost codes of the estimate lines (work items) some timesheets were logged
+   * against — one query. Only ids of the company's own cost codes: a line
+   * holding a bare code string counts as uncategorised, as it does in the
+   * labour hours budget (storage.recalculateLabourHoursBudget).
+   */
+  async function loadWorkItemCostCodes(timesheets: any[], companyId: string | null | undefined): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(timesheets
+      .filter((ts) => !ts.costCodeId && ts.workItemId)
+      .map((ts) => ts.workItemId as string)));
+    if (ids.length === 0 || !companyId) return new Map();
+    const rows = await db.select({ id: schema.estimateItems.id, costCodeId: schema.costCodes.id })
+      .from(schema.estimateItems)
+      .innerJoin(schema.costCodes, eq(schema.costCodes.id, schema.estimateItems.costCode))
+      .where(and(inArray(schema.estimateItems.id, ids), eq(schema.costCodes.companyId, companyId)));
+    return new Map(rows.map((r: any) => [r.id, r.costCodeId] as const));
   }
 
   // Timesheet routes
@@ -36478,19 +38929,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // exist that can never be allocated. Bypass the per-user view scope for
       // users allowed to manage financials; rate stripping below still applies.
       const isAllowanceContext = req.query.context === "allowance";
+      const pricesLabour = await canPriceLabourFor(req.query.context, req.user);
       let filtered: any[];
-      if (isAllowanceContext && (await userCanManageAllowances(req.user))) {
+      if (isAllowanceContext && pricesLabour) {
         filtered = timesheets;
       } else {
         filtered = await filterTimesheetsByViewScope(timesheets, req.user);
       }
       let enriched: any[] = await enrichTimesheetsWithCostCodes(filtered);
-      // Strip confidential pay-rate fields exactly like /api/timesheets does
-      if (req.user) {
-        const canViewRates = await storage.canUserViewTimesheetRates(req.user.id);
-        if (!canViewRates) {
-          enriched = enriched.map(({ hourlyRate, totalCost, costPerHour, ...rest }: any) => rest);
-        }
+      // The cost code each entry's hours count under in the labour hours budget,
+      // so an hours-only user needn't be sent the priced estimate to work it out.
+      const workItemCostCode = await loadWorkItemCostCodes(enriched, (req.user as any)?.companyId);
+      enriched = enriched.map((ts) => ({ ...ts, resolvedCostCodeId: resolveTimesheetCostCodeId(ts, workItemCostCode) }));
+      // Strip confidential pay fields exactly like /api/timesheets does
+      if (!(await canViewTimesheetRates(req.user))) {
+        enriched = enriched.map(pricesLabour ? stripTimesheetRateOnly : stripTimesheetPay);
       }
       res.json(enriched);
     } catch (error: any) {
@@ -36531,12 +38984,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         filtered = await filterTimesheetsByViewScope(timesheets, req.user);
       }
       let enriched: any[] = await enrichTimesheetsWithCostCodes(filtered);
-      // Strip confidential pay-rate fields for users without timesheets.rates view permission
-      if (req.user) {
-        const canViewRates = await storage.canUserViewTimesheetRates(req.user.id);
-        if (!canViewRates) {
-          enriched = enriched.map(({ hourlyRate, totalCost, costPerHour, ...rest }: any) => rest);
-        }
+      // Strip confidential pay fields for users without timesheets.rates view permission
+      if (!(await canViewTimesheetRates(req.user))) {
+        enriched = enriched.map(stripTimesheetPay);
       }
       res.json(enriched);
     } catch (error: any) {
@@ -36878,10 +39328,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .from(schema.costCodes).where(eq(schema.costCodes.id, costCodeId)).limit(1);
         if (!cc || cc.companyId !== (req.user as any).companyId) return res.status(400).json({ error: "Invalid cost code" });
       }
+      // A repeat of a clock-in that already landed gets that timesheet back.
+      // Before anything else: it may have been clocked out, or someone may have
+      // clocked in again, since.
+      const requestedId = requestRecordId("clock-in", user.id, req.body?.clientRequestId);
+      const made = requestedId ? await storage.getTimesheet(requestedId) : undefined;
+      if (made && made.userId === user.id) return res.json({ ...made, replayed: true });
       // When the button was pressed (the phone may send this later from its
       // offline queue). See server/clockTime.ts.
       const at = resolveClockTime(req.body?.clientTime);
-      const timesheet = await storage.clockIn(resolvedProjectId, user.id, costCodeId, at);
+      let timesheet;
+      try {
+        timesheet = await storage.clockIn(resolvedProjectId, user.id, costCodeId, at, requestedId ?? undefined);
+      } catch (err) {
+        const raced = requestedId && isIdClash(err, "timesheets") ? await storage.getTimesheet(requestedId) : undefined;
+        if (!raced || raced.userId !== user.id) throw err;
+        return res.json({ ...raced, replayed: true });
+      }
       res.status(201).json(timesheet);
     } catch (error) {
       if (error instanceof StaleClientTimeError) return res.status(400).json({ error: error.message });
@@ -36925,19 +39388,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const timesheet = await getOwnedTimesheet(req, res, req.params.id);
       if (!timesheet) return;
-      // Strip confidential pay-rate fields for non-admin users
-      let result: any = timesheet;
-      if (req.user) {
-        const u = req.user as any;
-        const dbU = u?.dbUser || u;
-        const roleName = (dbU?.roleName || dbU?.role?.name || '').toLowerCase();
-        const isAdminLike = roleName.includes('admin') || roleName.includes('owner') || roleName.includes('general manager');
-        if (!isAdminLike) {
-          const { hourlyRate, totalCost, costPerHour, ...rest } = result;
-          result = rest;
-        }
-      }
-      res.json(result);
+      res.json((await canViewPayOf(req.user, timesheet)) ? timesheet : stripTimesheetPay(timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to get timesheet",
@@ -36971,6 +39422,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const body = { ...req.body };
       for (const field of TIMESHEET_PROTECTED_FIELDS) delete body[field];
+      // The phone repeats clientRequestId when it retries: a repeat gets the
+      // entry it already made.
+      const requestedId = requestRecordId("timesheet", (req.user as any)?.id, body.clientRequestId);
+      delete body.clientRequestId;
+      delete body.id;
+      const madeByRequest = async () => (requestedId ? storage.getTimesheet(requestedId) : undefined);
+      const made = await madeByRequest();
+      if (made) return res.json({ ...(await timesheetForCaller(req.user, made)), replayed: true });
+      if (requestedId) body.id = requestedId;
       if (body.date) {
         const normalised = await normaliseTimesheetDate(body.date, (req.user as any)?.companyId);
         if (!normalised) {
@@ -37013,7 +39473,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       // hourly_rate is NOT NULL in DB — treat missing/empty as 0 rather than null
       if (body.hourlyRate === "" || body.hourlyRate === null || body.hourlyRate === undefined) body.hourlyRate = "0";
-      const timesheet = await storage.createTimesheet(body);
+      let timesheet;
+      try {
+        timesheet = await storage.createTimesheet(body);
+      } catch (err) {
+        const raced = isIdClash(err, "timesheets") ? await madeByRequest() : undefined;
+        if (!raced) throw err;
+        return res.json({ ...(await timesheetForCaller(req.user, raced)), replayed: true });
+      }
 
       const actorId = reqDbUser?.id || reqUser?.id;
       const companyId = reqDbUser?.companyId || reqUser?.companyId;
@@ -37024,7 +39491,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await notifyTimesheetSubmitted({ timesheet, actorUserId: actorId, companyId, actorName });
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to create timesheet",
@@ -37341,7 +39808,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!timesheet) {
         return res.status(404).json({ error: "Timesheet not found" });
       }
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to update timesheet",
@@ -37461,7 +39928,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to approve timesheet",
@@ -37522,7 +39989,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error("Failed to create rejection notification:", notifError);
       }
 
-      res.json(timesheet);
+      res.json(await timesheetForCaller(req.user, timesheet));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to reject timesheet",
@@ -37538,7 +40005,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const timesheet = await getOwnedTimesheet(req, res, req.params.timesheetId);
       if (!timesheet) return;
       const costCodes = await storage.getTimesheetCostCodes(req.params.timesheetId);
-      res.json(costCodes);
+      res.json((await canViewPayOf(req.user, timesheet)) ? costCodes : costCodes.map(stripSplitPay));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to get timesheet cost codes",
@@ -37555,7 +40022,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...req.body,
         timesheetId: req.params.timesheetId
       });
-      res.json(costCode);
+      // Split writes answer without pay: callers only use the ids and codes.
+      res.json(stripSplitPay(costCode));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to create timesheet cost code",
@@ -37582,7 +40050,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         total: Number(s.total ?? 0),
       }));
       const result = await storage.replaceTimesheetCostCodes(req.params.timesheetId, sanitised as any);
-      res.json(result);
+      res.json(result.map(stripSplitPay));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to replace timesheet cost codes",
@@ -37602,7 +40070,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!costCode) {
         return res.status(404).json({ error: "Timesheet cost code not found" });
       }
-      res.json(costCode);
+      res.json(stripSplitPay(costCode));
     } catch (error: any) {
       res.status(500).json({
         error: "Failed to update timesheet cost code",
@@ -37637,7 +40105,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const timesheet = await getOwnedTimesheet(req, res, req.params.timesheetId);
       if (!timesheet) return;
       const allowances = await storage.getTimesheetAllowances(req.params.timesheetId);
-      res.json(allowances);
+      const showPay = (await canViewPayOf(req.user, timesheet)) || (await userCanManageAllowances(req.user));
+      res.json(showPay ? allowances : allowances.map(stripAllocationPay));
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch timesheet allowances" });
     }
@@ -37654,7 +40123,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (!(await getOwnedTimesheet(req, res, validationResult.data.timesheetId))) return;
+      if (!(await guardAllowanceEdit(res, validationResult.data.estimateItemId))) return;
       const allowance = await storage.createTimesheetAllowance(validationResult.data);
+      await reopenIfFinalised(validationResult.data.estimateItemId);
       res.status(201).json(allowance);
     } catch (error: any) {
       // Surface the underlying message. A bare "Failed to create..." hides the
@@ -37680,10 +40151,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Timesheet allowance not found" });
       }
       if (!(await getOwnedTimesheet(req, res, existingAllowance.timesheetId, "Timesheet allowance not found"))) return;
+      const tsMovingTo = validationResult.data.estimateItemId;
+      if (!(await guardAllowanceEdit(res, existingAllowance.estimateItemId))) return;
+      if (tsMovingTo && tsMovingTo !== existingAllowance.estimateItemId && !(await guardAllowanceEdit(res, tsMovingTo))) return;
       const allowance = await storage.updateTimesheetAllowance(req.params.id, validationResult.data);
       if (!allowance) {
         return res.status(404).json({ error: "Timesheet allowance not found" });
       }
+      await reopenIfFinalised(existingAllowance.estimateItemId);
+      if (tsMovingTo && tsMovingTo !== existingAllowance.estimateItemId) await reopenIfFinalised(tsMovingTo);
       res.json(allowance);
     } catch (error) {
       res.status(500).json({ error: "Failed to update timesheet allowance" });
@@ -37728,7 +40204,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           amount: timesheetTotalExGstCents(ts), // EX GST cents — labour carries no GST
         }));
 
+      if (rows.length > 0 && !(await guardAllowanceEdit(res, estimateItemId))) return;
       const created = await storage.createTimesheetAllowancesBulk(rows);
+      if (created.length > 0) await reopenIfFinalised(estimateItemId);
       res.json({
         allocated: created.length,
         skippedAlreadyAllocated: validSheets.length - rows.length,
@@ -37747,7 +40225,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Timesheet allowance not found" });
       }
       if (!(await getOwnedTimesheet(req, res, existingAllowance.timesheetId, "Timesheet allowance not found"))) return;
+      if (!(await guardAllowanceEdit(res, existingAllowance.estimateItemId))) return;
       await storage.deleteTimesheetAllowance(req.params.id);
+      await reopenIfFinalised(existingAllowance.estimateItemId);
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete timesheet allowance" });
@@ -37778,8 +40258,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Ownership: the target estimate item must belong to the caller's company.
       if (!(await getOwnedEstimateItem(req, res, validationResult.data.estimateItemId, "Estimate item not found"))) return;
+      if (!(await guardAllowanceEdit(res, validationResult.data.estimateItemId))) return;
 
       const item = await storage.createAllowanceItem(validationResult.data);
+      await reopenIfFinalised(validationResult.data.estimateItemId);
       res.status(201).json(item);
     } catch (error: any) {
       console.error("[allowance-items] create failed:", error?.message);
@@ -37802,10 +40284,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
+      if (!(await guardAllowanceEdit(res, (existing as any).estimateItemId))) return;
       const item = await storage.updateAllowanceItem(req.params.id, validationResult.data);
       if (!item) {
         return res.status(404).json({ error: "Allowance item not found" });
       }
+      await reopenIfFinalised((existing as any).estimateItemId);
       res.json(item);
     } catch (error) {
       res.status(500).json({ error: "Failed to update allowance item" });
@@ -37818,8 +40302,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existing = await storage.getAllowanceItemById(req.params.id);
       if (!existing) return res.status(404).json({ error: "Allowance item not found" });
       if (!(await getOwnedEstimateItem(req, res, (existing as any).estimateItemId, "Allowance item not found"))) return;
+      if (!(await guardAllowanceEdit(res, (existing as any).estimateItemId))) return;
 
       await storage.deleteAllowanceItem(req.params.id);
+      await reopenIfFinalised((existing as any).estimateItemId);
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete allowance item" });
@@ -38378,20 +40864,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
                       user.roleName?.toLowerCase()?.includes('general manager');
       
       if (!isAdmin) {
-        const userAccess = await storage.getUserProjectAccess(String(user.id));
+        const [userAccess, ownedProjects] = await Promise.all([
+          storage.getUserProjectAccess(String(user.id)),
+          storage.getProjects(String(user.id)),
+        ]);
         const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-        const allProjects = await storage.getProjects();
-        const ownedProjectIds = new Set(
-          allProjects.filter(p => p.ownerId === String(user.id)).map(p => p.id)
-        );
+        const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
         items = items.filter((item: any) =>
           accessibleProjectIds.has(item.projectId) || ownedProjectIds.has(item.projectId)
         );
       }
-      
+
       res.json(items);
     } catch (error: any) {
-      res.status(500).json({ 
+      res.status(500).json({
         error: "Failed to fetch all schedule items",
         details: error.message 
       });
@@ -39309,11 +41795,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Handle business assignee (company:xxx format)
       const createData = { ...validationResult.data } as any;
+
+      // Parent, dependencies, linked tasks and checklists must all be ours.
+      // The parent check matters most here: PATCH always had it, create never
+      // did, and a foreign parent then had its dates and progress rolled up
+      // from this item — and returned in the response.
+      const refError = await checkScheduleItemRefs(req, [{ scheduleId: createData.scheduleId, data: createData }]);
+      if (refError) return res.status(400).json({ error: refError });
+
       // "No colour" is null. An empty string reads as "has a colour" to any
       // `??` fallback and hid the assignee's colour behind it.
       if (createData.color === "") createData.color = null;
       if (createData.assignedToId && createData.assignedToId.startsWith('company:')) {
+        // Only the caller's own business can be the assignee. Any other id
+        // copied that company's name onto this item.
         const companyId = createData.assignedToId.replace('company:', '');
+        if (companyId !== (req.user as any)?.companyId) {
+          return res.status(400).json({ error: "Assignee not found" });
+        }
         const company = await storage.getCompany(companyId);
         if (company) {
           createData.assignedToName = company.nickname || company.name;
@@ -39333,7 +41832,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Copy contact's scheduleColor and name to assignedTo fields when assigning a contact
       if (createData.assignedToId && !createData.assignedToId.startsWith('company:')) {
         try {
-          const [contact] = await db.select().from(contacts).where(eq(contacts.id, createData.assignedToId)).limit(1);
+          // Company-scoped, like PATCH: unscoped, any company's contact name
+          // and colour were copied onto the item.
+          const [contact] = await db.select().from(contacts)
+            .where(and(eq(contacts.id, createData.assignedToId), eq(contacts.companyId, (req.user as any).companyId)))
+            .limit(1);
           if (contact) {
             createData.assignedToColor = contact.scheduleColor || null;
             createData.assignedToName = contact.company || contact.name || `${contact.firstName || ''} ${contact.lastName || ''}`.trim() || null;
@@ -39474,8 +41977,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       delete updateData.scheduleId;
       if (updateData.color === "") updateData.color = null;
       const wasCompanyAssigned = !!(updateData.assignedToId && updateData.assignedToId.startsWith('company:'));
+
+      // Parent, dependencies, linked tasks and checklists must all be ours
+      // (parent cycle + descendant checks stay below).
+      const refError = await checkScheduleItemRefs(req, [
+        { scheduleId: originalItem.scheduleId, selfId: req.params.id, data: updateData },
+      ]);
+      if (refError) return res.status(400).json({ error: refError });
+
       if (wasCompanyAssigned) {
+        // Only the caller's own business can be the assignee.
         const companyId = updateData.assignedToId.replace('company:', '');
+        if (companyId !== (req.user as any)?.companyId) {
+          return res.status(400).json({ error: "Assignee not found" });
+        }
         const company = await storage.getCompany(companyId);
         if (company) {
           updateData.assignedToName = company.nickname || company.name;
@@ -39578,7 +42093,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // moving the item still has to move the task.
       if (scheduleDatesChanged(originalItem as any, item as any) || updateData.taskLinkOffsets !== undefined) {
         try {
-          await reflowLinkedTasks(item as any, storage);
+          await reflowOwnedLinkedTasks(req, item as any);
         } catch (reflowError) {
           console.error("Failed to reflow tasks linked to schedule item:", reflowError);
         }
@@ -40086,6 +42601,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
+      // Dependencies, linked tasks and checklists — the same checks as PATCH,
+      // across the whole batch (so two rows can't form a cycle together).
+      const refError = await checkScheduleItemRefs(
+        req,
+        validatedItems
+          .filter((v) => originalItemsMap.has(v.id))
+          .map((v) => ({ scheduleId: originalItemsMap.get(v.id).scheduleId, selfId: v.id, data: v.updates })),
+      );
+      if (refError) return res.status(400).json({ error: refError });
+
       const updatedItems = await storage.bulkUpdateScheduleItems(validatedItems);
 
       // Same linked-task reflow as the single-item PATCH — the Gantt drives
@@ -40094,7 +42619,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const original = originalItemsMap.get(updated.id);
         if (original && scheduleDatesChanged(original, updated as any)) {
           try {
-            await reflowLinkedTasks(updated as any, storage);
+            await reflowOwnedLinkedTasks(req, updated as any);
           } catch (reflowError) {
             console.error("Failed to reflow tasks linked to schedule item:", reflowError);
           }
@@ -40779,27 +43304,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Item cannot depend on itself" });
       }
 
-      // Check for circular dependency chains using depth-first search
-      const wouldCreateCycle = (startId: string, targetId: string, visited = new Set<string>()): boolean => {
-        if (startId === targetId) return true;
-        if (visited.has(startId)) return false;
-        visited.add(startId);
-
-        const predDeps = (predecessor.dependencies as any[]) || [];
-        for (const dep of predDeps) {
-          if (wouldCreateCycle(dep.id, targetId, visited)) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      if (wouldCreateCycle(predecessorId, req.params.id)) {
-        return res.status(400).json({ error: "This would create a circular dependency" });
-      }
-
       const parsedLag = parseInt(lag) || 0;
       const updatedDependencies = [...dependencies, { id: predecessorId, type, lag: parsedLag }];
+
+      // Circular chains, followed all the way. The old check re-read the
+      // predecessor's own list at every level, so it only ever looked one
+      // step deep: A→B→C plus "A depends on C" was accepted.
+      const scheduleRows = await storage.getScheduleItems(item.scheduleId);
+      const withNewLink = buildDependencyGraph(
+        scheduleRows as any,
+        new Map([[String(req.params.id), updatedDependencies.map((d: any) => String(d.id))]]),
+      );
+      if (hasDependencyCycle(withNewLink) && !hasDependencyCycle(buildDependencyGraph(scheduleRows as any))) {
+        return res.status(400).json({ error: "This would create a circular dependency" });
+      }
       
       const updateData: any = { dependencies: updatedDependencies };
       
@@ -41104,15 +43622,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/activity-notes/:id", requireAuth, async (req, res) => {
     try {
+      // Ownership first, same chain as DELETE (note → item → schedule → company).
+      if (!(await getOwnedActivityNote(req, res, req.params.id))) return;
+
       // Check if user can edit (5-minute window)
       const canEdit = await storage.canEditActivityNote(req.params.id, req.user!.id);
       if (!canEdit) {
-        return res.status(403).json({ 
-          error: "Cannot edit note. Notes can only be edited within 5 minutes of creation by the author." 
+        return res.status(403).json({
+          error: "Cannot edit note. Notes can only be edited within 5 minutes of creation by the author."
         });
       }
 
-      const validationResult = insertActivityNoteSchema.partial().safeParse(req.body);
+      // Editing a note changes its words and mentions — nothing else. The full
+      // partial schema let the author move the note onto any schedule item
+      // (another company's included) or rewrite its author and type.
+      const validationResult = insertActivityNoteSchema
+        .pick({ content: true, mentionedUserIds: true })
+        .partial()
+        .strict()
+        .safeParse(req.body);
       if (!validationResult.success) {
         return res.status(400).json({ 
           error: "Validation failed", 
@@ -41664,6 +44192,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const category = req.query.category as string | undefined;
       const templates = await storage.getEstimateTemplates(user.companyId, category);
+      // ?summary=1: the "Load from template" picker needs names and counts,
+      // not every line — one template's lines can run to ~700 kB.
+      if (req.query.summary === "1") {
+        return res.json(templates.map(({ templateData, ...t }: any) => {
+          const lines = Array.isArray(templateData) ? templateData : [];
+          return {
+            ...t,
+            itemCount: lines.filter((i: any) => !i?.isGroup).length,
+            groupCount: lines.filter((i: any) => i?.isGroup).length,
+          };
+        }));
+      }
       res.json(templates);
     } catch (error: any) {
       res.status(500).json({ 
@@ -45944,7 +48484,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Gather project data
       const [project, tasks, rfis, rfqs, estimates] = await Promise.all([
         storage.getProject(projectId),
-        storage.getTasks(projectId),
+        storage.getTasks(projectId).then((rows) => rows.filter((t: any) => canSeeTask(user, t))),
         storage.getRFIs(user.companyId, projectId),
         storage.getRFQs(user.companyId, projectId),
         storage.getEstimates(projectId),
@@ -46765,21 +49305,13 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         }
       }
 
+      // Same rule as storage.getMainSchedule, which the items endpoint below
+      // uses: the two must agree, or a project lists with dates but no bars.
+      const schedulesByProject: Record<string, any[]> = {};
+      for (const s of scheduleRows) (schedulesByProject[s.projectId] ??= []).push(s);
       const scheduleMap = new Map<string, any>();
-      for (const s of scheduleRows) {
-        const existing = scheduleMap.get(s.projectId);
-        if (!existing) {
-          scheduleMap.set(s.projectId, s);
-          continue;
-        }
-        const existingHasItems = itemBoundsMap.has(existing.id);
-        const candidateHasItems = itemBoundsMap.has(s.id);
-        // Prefer schedule with items; then prefer online; then keep existing.
-        if (candidateHasItems && !existingHasItems) {
-          scheduleMap.set(s.projectId, s);
-        } else if (candidateHasItems === existingHasItems && s.isOnline && !existing.isOnline) {
-          scheduleMap.set(s.projectId, s);
-        }
+      for (const [pid, rows] of Object.entries(schedulesByProject)) {
+        scheduleMap.set(pid, pickSchedule(rows, id => itemBoundsMap.has(id)));
       }
 
       // Resolve milestone item dates
@@ -46937,7 +49469,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       if (!project) return res.status(404).json({ error: "Project not found" });
 
       // Find the schedule for this project
-      const [schedule] = await db.select().from(schedules).where(eq(schedules.projectId, projectId));
+      const schedule = await storage.getMainSchedule(projectId);
       if (!schedule) return res.json([]);
 
       // Fetch all schedule items ordered by startDate, joining contact type so the
@@ -47564,6 +50096,20 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
     return undefined;
   };
 
+  // The org's ACTIVE tax types, or null when Xero can't list them (then lines
+  // keep their own rate and Xero is the judge, as before).
+  const loadActiveSalesTaxTypes = async (connectionId: string): Promise<Set<string> | null> => {
+    try {
+      const taxRates = await xeroService.getTaxRates(connectionId);
+      if (!Array.isArray(taxRates) || taxRates.length === 0) return null;
+      return new Set(
+        taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType as string),
+      );
+    } catch {
+      return null;
+    }
+  };
+
   app.post("/api/xero/push-client-invoice", requireAuth, requireTeamPermission("projects.invoices", "edit"), async (req, res) => {
     try {
       const user = req.user as any;
@@ -47615,7 +50161,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then push to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -47688,6 +50239,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       // Xero rejects AUTHORISED invoices whose lines have no account code, so we
       // pre-flight this rather than let the push 400.
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      // The org's active sales rates (null when Xero can't list them). A line
+      // whose rate the org lacks falls back to the org's own GST-free / GST rate.
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -47704,7 +50258,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         description: l.description,
         quantity: 1,
         unitAmount: l.amountExCents / 100,
-        taxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+        taxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
         taxAmount: l.gstCents / 100,
         accountCode: l.accountCode || fallbackAccountCode || undefined,
         // A line's own tracking wins; otherwise it inherits the project's
@@ -47718,23 +50272,15 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
         })(),
       }));
 
-      try {
-        const taxRates = await xeroService.getTaxRates(connection.id);
-        if (Array.isArray(taxRates) && taxRates.length > 0) {
-          const valid = new Set(
-            taxRates.filter((tr: any) => !tr.Status || tr.Status === "ACTIVE").map((tr: any) => tr.TaxType),
-          );
-          const bad = xeroLineItems.find((li) => li.taxType && !valid.has(li.taxType));
-          if (bad) {
-            return res.status(422).json({
-              error: "INVALID_TAX_TYPE",
-              message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
-            });
-          }
+      // Only reachable if the org lacks even OUTPUT / every GST-free rate.
+      if (orgTaxTypes) {
+        const bad = xeroLineItems.find((li) => li.taxType && !orgTaxTypes.has(li.taxType));
+        if (bad) {
+          return res.status(422).json({
+            error: "INVALID_TAX_TYPE",
+            message: `Tax rate "${bad.taxType}" is not configured on this Xero organisation.`,
+          });
         }
-      } catch {
-        // If the rate list can't be fetched, let Xero be the judge rather than
-        // blocking a push that would have succeeded.
       }
 
       // Clear, actionable pre-flight errors (short enough for a toast) instead of
@@ -47824,7 +50370,12 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           message: "This invoice's line snapshot is invalid — open it, click Update, then sync to Xero again.",
         });
       }
-      const breakdown = parsedBreakdown.data;
+      // A blank $0 custom line (no name, no description) adds nothing and is
+      // never sent — it used to block the push with TaxType "NONE".
+      const breakdown = parsedBreakdown.data.filter((l) => !isBlankZeroLine(l));
+      if (breakdown.length === 0) {
+        return res.status(422).json({ error: "NO_LINES", message: "This invoice has no lines to send to Xero." });
+      }
       const snapshotTotalCents = breakdown.reduce((s, l) => s + l.amountIncCents, 0);
       if (snapshotTotalCents !== invoice.totalAmount) {
         return res.status(422).json({
@@ -47888,6 +50439,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       };
 
       const fallbackAccountCode = await resolveClientInvoiceFallbackAccount(connection.id, getSessionCompanyId(req));
+      const orgTaxTypes = await loadActiveSalesTaxTypes(connection.id);
 
       const lineTracking: any[] = [];
       if (projectXeroTrackingOptionId && connection.trackingCategory2Id) {
@@ -47914,7 +50466,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           Description: l.description,
           Quantity: 1,
           UnitAmount: l.amountExCents / 100,
-          TaxType: (l as any).taxType || (l.taxable ? "OUTPUT" : "NONE"),
+          TaxType: resolveSalesLineTaxType({ taxType: (l as any).taxType, taxable: l.taxable }, orgTaxTypes),
           TaxAmount: l.gstCents / 100,
           AccountCode: l.accountCode || fallbackAccountCode,
           ...(() => {
@@ -51154,10 +53706,8 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       const [invoiceRows, billRows, variationRows, timesheetRows] = await Promise.all([
         db.select().from(invoicesTbl).where(eq(invoicesTbl.projectId, projectId)),
         db.select().from(billsTbl).where(eq(billsTbl.projectId, projectId)),
-        // "Approved" for contract purposes means approved OR released — see
-        // isApprovedVariationStatus, the single definition every other surface
-        // uses. Filtering to "approved" alone silently dropped released
-        // variations from the contract + variations ceiling.
+        // Filtered below with isApprovedVariationStatus, the single definition
+        // of "approved" every surface uses.
         db
           .select()
           .from(variationsTbl)
@@ -51168,13 +53718,34 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           .where(and(eq(timesheetsTbl.projectId, projectId), eq(timesheetsTbl.status, "approved"))),
       ]);
 
-      const invoiceIds = invoiceRows.map((i: any) => i.id);
-      const paymentRows = invoiceIds.length
-        ? await db
-            .select()
-            .from(paymentsTbl)
-            .where(and(inArray(paymentsTbl.invoiceId, invoiceIds), eq(paymentsTbl.isVoided, false)))
-        : [];
+      // Money in = payments on invoices that weren't cancelled (register §5).
+      const invoiceIds = invoiceRows.filter((i: any) => i.status !== CANCELLED_INVOICE_STATUS).map((i: any) => i.id);
+      const billIds = billRows.map((b: any) => b.id);
+      const { loadProjectCost } = await import("./services/projectCostService");
+      const [paymentRows, billPaymentRows, projectCost] = await Promise.all([
+        invoiceIds.length
+          ? db
+              .select()
+              .from(paymentsTbl)
+              .where(and(inArray(paymentsTbl.invoiceId, invoiceIds), eq(paymentsTbl.isVoided, false)))
+          : Promise.resolve([] as any[]),
+        // Money actually paid to suppliers, on the day it was paid (Xero
+        // payments are mirrored into this table). Was: bills.paidAmount of
+        // status=paid bills only, dated by BILL date — part-paid bills never
+        // showed, and every payment landed in the month the bill was raised.
+        billIds.length
+          ? db
+              .select({ billId: schema.billPayments.billId, amount: schema.billPayments.amount, paymentDate: schema.billPayments.paymentDate })
+              .from(schema.billPayments)
+              .where(and(inArray(schema.billPayments.billId, billIds), eq(schema.billPayments.isVoided, false)))
+          : Promise.resolve([] as any[]),
+        // Cost to date exactly as the Budget page counts it (every bill status,
+        // ex GST, credits negative; labour excluding PO-costed timesheets).
+        loadProjectCost(projectId),
+      ]);
+      const billSignById = new Map<string, number>(
+        (billRows as any[]).map((b) => [b.id, b.billType === "credit" ? -1 : 1]),
+      );
 
       const now = new Date();
       let rangeStart: Date;
@@ -51203,6 +53774,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           if (r.dueDate) collected.push(new Date(r.dueDate));
         }
         for (const r of paymentRows as any[]) {
+          if (r.paymentDate) collected.push(new Date(r.paymentDate));
+        }
+        for (const r of billPaymentRows as any[]) {
           if (r.paymentDate) collected.push(new Date(r.paymentDate));
         }
         const valid = collected.filter((d) => !isNaN(d.getTime()));
@@ -51263,75 +53837,41 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       for (const p of paymentRows as any[]) {
         addToBucket(p.paymentDate, "moneyIn", Number(p.amount) || 0);
       }
+      for (const p of billPaymentRows as any[]) {
+        addToBucket(p.paymentDate, "moneyOut", (Number(p.amount) || 0) * (billSignById.get(p.billId) ?? 1));
+      }
       for (const b of billRows as any[]) {
-        if (b.status === "paid") {
-          addToBucket(b.billDate, "moneyOut", Number(b.paidAmount) || 0);
-        }
-        if (["awaiting_payment", "awaiting_approval", "needs_review"].includes(b.status)) {
+        // Every unpaid bill is money owed — drafts included, the same "every
+        // status" rule as cost. Credit notes are money back, never owed.
+        if (b.status !== "paid" && b.billType !== "credit") {
           const remaining = (Number(b.total) || 0) - (Number(b.paidAmount) || 0);
           if (remaining > 0) addToBucket(b.dueDate || b.billDate, "committedNotPaid", remaining);
         }
       }
+      // Owed by the client = the unpaid balance on every ISSUED invoice
+      // (shared/invoiceMetrics.ts). "approved" invoices used to be missed.
       for (const i of invoiceRows as any[]) {
-        if (["sent", "partial", "overdue"].includes(i.status)) {
-          const remaining = (Number(i.totalAmount) || 0) - (Number(i.paidAmount) || 0);
-          if (remaining > 0) addToBucket(i.dueDate || i.invoiceDate, "invoicedNotPaid", remaining);
-        }
+        if (!isIssuedInvoice(i.status)) continue;
+        const remaining = invoiceBalanceCents(i);
+        if (remaining > 0) addToBucket(i.dueDate || i.invoiceDate, "invoicedNotPaid", remaining);
       }
       // Approved timesheet labour is cash out too (wages, ex GST — no GST on
       // wages). Bucketed by the timesheet date as the closest cash proxy.
+      // Timesheets on a PO are paid through the subbie's bill, so they count $0
+      // here (timesheetLabourCents) — counting them too paid the subbie twice.
       for (const ts of timesheetRows as any[]) {
-        addToBucket((ts as any).date, "labourOut", timesheetTotalExGstCents(ts as any));
+        addToBucket((ts as any).date, "labourOut", timesheetLabourCents(ts as any));
       }
 
-      // The frozen contract sum wins outright on a contracted job — the ceiling
-      // is what the client agreed to pay, not what the estimate currently says.
-      const frozenCeiling = frozenContractTotalFrom(project as any);
-      let contractCeiling =
-        frozenCeiling?.incGstCents
-        || Number((project as any).contractPrice)
-        || Number((project as any).contractCost)
-        || 0;
-
-      // Fallback: when the project's contractPrice/contractCost isn't set,
-      // derive the ceiling from the selected estimate or any contract-status
-      // estimate. getEstimateSummary returns dollars so we convert ×100 to
-      // match the cents-denominated bill/invoice amounts used on the chart.
-      if (contractCeiling <= 0) {
-        try {
-          // Prefer the project's selected estimate (same source as Budget page).
-          const selectedEstId =
-            (project as any).selectedEstimateId as string | null | undefined;
-          let fallbackEstimateId: string | undefined = selectedEstId || undefined;
-
-          if (!fallbackEstimateId) {
-            const { estimates: estimatesTbl } = await import("@shared/schema");
-            const contractEstimateRows = await db
-              .select()
-              .from(estimatesTbl)
-              .where(and(eq(estimatesTbl.projectId, projectId), eq(estimatesTbl.status, "contract")))
-              .limit(1);
-            if (contractEstimateRows[0]) {
-              fallbackEstimateId = contractEstimateRows[0].id;
-            }
-          }
-
-          if (fallbackEstimateId) {
-            const summary = await storage.getEstimateSummary(fallbackEstimateId);
-            // summary.total is in dollars; convert to cents to match chart scale.
-            if (summary && Number(summary.total) > 0) {
-              contractCeiling = Math.round(Number(summary.total) * 100);
-            }
-          }
-        } catch (e) {
-          console.warn("[cash-flow] contract-estimate fallback failed:", e);
-        }
-      }
-      const approvedVarTotal = (variationRows as any[]).reduce(
-        (s, v) => (isApprovedVariationStatus(v.status) ? s + (Number(v.totalAmount) || 0) : s),
-        0,
-      );
-      const contractPlusVariationsCeiling = contractCeiling + approvedVarTotal;
+      // Ceiling = the contract, inc GST cents, exactly as /contract-metrics
+      // serves it: the frozen sum once contracted, else the contract estimate
+      // (status "contract"); $0 when there's no contract yet. Was: frozen, else
+      // the projects.contractPrice / contractCost caches, else the working
+      // (selected) estimate.
+      const { loadContractMetrics } = await import("./services/contractMetricsService");
+      const contractMetricsForChart = await loadContractMetrics(project as any);
+      const contractCeiling = contractMetricsForChart.originalContractPriceIncGstCents;
+      const contractPlusVariationsCeiling = contractMetricsForChart.revisedContractPriceIncGstCents;
 
       const periods = Array.from(periodsMap.values()).sort(
         (a, b) => a.periodStart.getTime() - b.periodStart.getTime(),
@@ -51383,33 +53923,34 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       });
 
       const unpaidInvoices = (invoiceRows as any[])
-        .filter(
-          (i) =>
-            ["sent", "partial", "overdue"].includes(i.status) &&
-            (Number(i.paidAmount) || 0) < (Number(i.totalAmount) || 0),
-        )
+        .filter((i) => isIssuedInvoice(i.status) && invoiceBalanceCents(i) > 0)
         .map((i) => ({
           id: i.id,
           invoiceNumber: i.invoiceNumber,
           totalAmount: Number(i.totalAmount) || 0,
           paidAmount: Number(i.paidAmount) || 0,
+          balanceAmount: invoiceBalanceCents(i),
           status: i.status,
           dueDate: i.dueDate,
         }));
 
       const totalMoneyIn = (paymentRows as any[]).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const totalMoneyOut = (billRows as any[])
-        .filter((b) => b.status === "paid")
-        .reduce((s, b) => s + (Number(b.paidAmount) || 0), 0);
+      const totalMoneyOut = (billPaymentRows as any[]).reduce(
+        (s, p) => s + (Number(p.amount) || 0) * (billSignById.get(p.billId) ?? 1),
+        0,
+      );
       const totalLabour = (timesheetRows as any[]).reduce(
-        (s, ts) => s + timesheetTotalExGstCents(ts),
+        (s, ts) => s + timesheetLabourCents(ts),
         0,
       );
-      const totalInvoiced = (invoiceRows as any[]).reduce(
-        (s, i) => s + (Number(i.totalAmount) || 0),
-        0,
-      );
-      const totalBilled = (billRows as any[]).reduce((s, b) => s + (Number(b.total) || 0), 0);
+      // Profit to date, ALWAYS ex GST: invoices issued to the client (never
+      // drafts or cancelled) minus cost to date as the Budget page counts it.
+      // Was: every invoice inc GST (drafts + cancelled too) − every bill inc GST
+      // (credit notes ADDED) − labour including PO-costed subbie time.
+      const invoicedExGstCents = (invoiceRows as any[])
+        .filter((i) => ISSUED_INVOICE_STATUS_SET.has(i.status))
+        .reduce((s, i) => s + (Number(i.totalAmount) || 0) - (Number(i.gstAmount) || 0), 0);
+      const costToDateExGstCents = projectCost?.totals.spentCents ?? 0;
 
       res.json({
         periods: periodsOut,
@@ -51421,8 +53962,9 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
           totalMoneyOut,
           totalLabour,
           netPosition: totalMoneyIn - totalMoneyOut - totalLabour,
-          totalInvoiced,
-          totalBilled,
+          invoicedExGstCents,
+          costToDateExGstCents,
+          profitToDateExGstCents: invoicedExGstCents - costToDateExGstCents,
         },
       });
     } catch (err: any) {
@@ -52419,7 +54961,7 @@ Keep language casual and encouraging. Focus on what they can accomplish. Return 
       }
 
       // First open. Non-fatal — a failed stamp must not cost the client the page.
-      if (!item.portalViewedAt) {
+      if (!item.portalViewedAt && !isImpersonating(req)) {
         try {
           await storage.updateReviewItem(item.id, item.companyId, { portalViewedAt: new Date() } as any);
         } catch (_stampErr) { /* non-fatal */ }

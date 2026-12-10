@@ -21,43 +21,30 @@ import { formatCents } from "@shared/money";
 import { SENDABLE_STAGES, parseBackchargeDollars, type DefectTradeStatus } from "@shared/defectTrades";
 import type { DefectView } from "@shared/defects";
 import { invalidateDefectQueries } from "./defectStyles";
+import { useTradeContacts } from "./DefectResponsibleField";
 
 const NONE = "__none__";
 const when = (iso: string | null | undefined) => (iso ? format(new Date(iso), "d MMM, h:mma") : null);
 
-interface ContactOption { id: string; label: string; email: string | null }
-
-function useTradeContacts(): ContactOption[] {
-  const { data = [] } = useQuery<any[]>({ queryKey: ["/api/contacts"] });
-  return useMemo(
-    () => data
-      .filter((c) => c && c.id)
-      .map((c) => ({ id: c.id as string, label: (c.company?.trim() || c.name || "Unnamed") as string, email: (c.email ?? null) as string | null }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-    [data],
-  );
-}
-
 /**
- * "Send to trade" + the trade status line (Defects v2 stage 2). Lives in the
- * defect drawer. Sending moves an open defect to Sent; "Email now" sends the
- * trade their link straight away (urgent) — otherwise it goes in their 7am
- * digest.
+ * "Send to trade" + the trade status line (Defects v2 stage 2). Sits under
+ * "Who fixes it" in the drawer; the trade is picked there (`contactId` is the
+ * drawer's pick, saved or not). Sending moves an open defect to Sent and saves
+ * the pick; "Email now" sends the trade their link straight away (urgent) —
+ * otherwise it goes in their 7am digest.
  */
-export function DefectTradeSection({ defect, canEdit }: { defect: DefectView; canEdit: boolean }) {
+export function DefectTradeSection({ defect, canEdit, contactId }: { defect: DefectView; canEdit: boolean; contactId: string | null }) {
   const { toast } = useToast();
   const contacts = useTradeContacts();
   const { data: status } = useQuery<DefectTradeStatus>({
     queryKey: ["/api/defects", defect.id, "trade-status"],
     staleTime: 0,
   });
-  const [contactId, setContactId] = useState<string | null>(defect.assignedContactId);
   const urgent = defect.priority === "critical" || defect.priority === "high";
   const [emailNow, setEmailNow] = useState(urgent);
   useEffect(() => {
-    setContactId(defect.assignedContactId);
     setEmailNow(defect.priority === "critical" || defect.priority === "high");
-  }, [defect.id, defect.assignedContactId, defect.priority]);
+  }, [defect.id, defect.priority]);
 
   const refresh = () => {
     invalidateDefectQueries(queryClient);
@@ -96,8 +83,7 @@ export function DefectTradeSection({ defect, canEdit }: { defect: DefectView; ca
   const selected = contacts.find((c) => c.id === contactId);
 
   return (
-    <div className="space-y-2" data-testid="drawer-trade-section">
-      <Label className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">Trade</Label>
+    <div className="space-y-2 rounded-md border border-border p-2.5" data-testid="drawer-trade-section">
       {status?.sentToTradeAt ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground" data-testid="drawer-trade-status">
           <span className="inline-flex items-center gap-1"><Send className="h-3 w-3" />Sent {when(status.sentToTradeAt)}</span>
@@ -112,25 +98,18 @@ export function DefectTradeSection({ defect, canEdit }: { defect: DefectView; ca
           {status.link && !status.link.live && <span>Link turned off</span>}
         </div>
       ) : (
-        <div className="text-[11px] text-muted-foreground">Not sent to a trade yet.</div>
+        <div className="text-[11px] text-muted-foreground">
+          {contactId ? "Not sent to them yet." : "Pick the trade company above, then send it to them."}
+        </div>
+      )}
+      {contactId && defect.assignedContactId && contactId !== defect.assignedContactId && (
+        <div className="text-[11px] text-[hsl(var(--amber))]" data-testid="drawer-trade-switching">
+          Changing trade — send it to them (or save) to switch over from {defect.assignedContactName ?? "the old trade"}.
+        </div>
       )}
 
       {canEdit && (
-        <div className="rounded-md border border-border p-2.5 space-y-2">
-          <Select value={contactId ?? NONE} onValueChange={(v) => setContactId(v === NONE ? null : v)}>
-            <SelectTrigger className="h-8 text-xs" data-testid="drawer-trade-contact">
-              <SelectValue placeholder="Pick the trade" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>No trade</SelectItem>
-              {contactId && !contacts.some((c) => c.id === contactId) && (
-                <SelectItem value={contactId}>{defect.assignedContactName ?? "Current trade"}</SelectItem>
-              )}
-              {contacts.map((c) => (
-                <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="space-y-2">
           {selected && !selected.email && (
             <div className="text-[11px] text-[hsl(var(--coral))]">This contact has no email — copy the link and send it yourself.</div>
           )}

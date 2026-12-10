@@ -8,6 +8,10 @@ import { OAuth2Client } from 'google-auth-library';
 import * as signature from 'cookie-signature';
 import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
+import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
+import { guardSessionIdentity } from './sessionIdentityGuard';
+import * as Sentry from '@sentry/node';
+import { createIsAuthenticated, logSignedOut, type SignedOutEvent } from './authSession';
 
 const SALT_ROUNDS = 12;
 
@@ -35,6 +39,9 @@ export const sessionMiddleware = (() => {
     ttl: sessionTtl,
     tableName: 'sessions',
   });
+  // "View as client" changes who a session is; a request already in flight
+  // must not write the old identity back (see sessionIdentityGuard.ts).
+  guardSessionIdentity(sessionStore);
 
   return session({
     secret: sessionSecret,
@@ -77,6 +84,12 @@ export async function setupAuth(app: Express) {
   app.set('trust proxy', 1);
   app.use(mobileSessionMiddleware);
   app.use(sessionMiddleware);
+  // "View as client" is read-only: refuse every write while a staff admin is
+  // viewing as a client. Here, directly after the session, so it runs ahead
+  // of every route — the login routes below included. The 30-minute timeout
+  // runs first, so an expired view is ended before anything is decided.
+  app.use(impersonationExpiry);
+  app.use(impersonationReadOnlyGuard);
 
   const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
   const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
@@ -522,39 +535,36 @@ export async function setupAuth(app: Express) {
   });
 }
 
-// Middleware to check authentication
-export const isAuthenticated: RequestHandler = async (req, res, next) => {
-  const userId = (req.session as any).userId;
+// Middleware to check authentication. 401 only when there is genuinely no
+// signed-in user; a database error while looking them up answers 503 so the
+// clients retry instead of sending the user to the login page. See
+// server/authSession.ts.
+//
+// Every 401 is logged with its reason (see SignedOutReason), and all but
+// "no cookie at all" go to Sentry as one issue per reason, so a reported
+// sign-out can be traced to its cause. No-op in Sentry when SENTRY_DSN is unset.
+function reportSignedOut(event: SignedOutEvent): void {
+  logSignedOut(event);
+  if (event.reason === 'no_cookie') return;
+  Sentry.captureMessage(`Signed out: ${event.reason}`, {
+    // A browser sitting on the login page is "session_has_no_user" every time
+    // it loads; that is info, the rest point at a session that was lost.
+    level: event.reason === 'session_has_no_user' ? 'info' : 'warning',
+    fingerprint: ['signed-out', event.reason],
+    tags: {
+      signed_out_reason: event.reason,
+      signed_out_client: event.client,
+      signed_out_path: event.path,
+      signed_out_page: event.page ?? 'none',
+    },
+    ...(event.userId ? { user: { id: event.userId } } : {}),
+  });
+}
 
-  if (!userId) {
-    return res.status(401).json({ message: 'Unauthorized' });
-  }
-
-  try {
-    const user = await storage.getUser(userId);
-    if (!user) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    // Deactivated (revoked) accounts must not keep an authenticated session
-    // alive — mirrors the isActive check in middleware/auth.ts requireAuth.
-    if (!user.isActive) {
-      req.session.destroy(() => {});
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    // Attach user to request for use in routes
-    (req as any).user = user;
-    (req as any).userId = user.id;
-    (req as any).companyId = user.companyId;
-    (req as any).roleId = user.roleId;
-
-    next();
-  } catch (error) {
-    console.error('[Auth] Authentication check error:', error);
-    res.status(401).json({ message: 'Unauthorized' });
-  }
-};
+export const isAuthenticated: RequestHandler = createIsAuthenticated((id) => storage.getUser(id), {
+  sessionSecret: process.env.SESSION_SECRET,
+  onSignedOut: reportSignedOut,
+});
 
 // Helper to sanitize user for response (remove sensitive fields)
 function sanitizeUser(user: any) {

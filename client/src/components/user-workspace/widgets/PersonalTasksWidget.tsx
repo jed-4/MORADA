@@ -5,7 +5,8 @@ import { TaskRow, TaskCard } from "@/components/widgets/shared/TaskRow";
 import { useTaskToggle } from "@/hooks/useTaskToggle";
 import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
 import { useToast } from "@/hooks/use-toast";
-import { isTaskDone } from "@/components/widgets/shared/TaskRow";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { saveTask } from "@/lib/taskSaver";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -234,7 +235,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
   }, [widget.title, widget.config]);
 
   const { data: tasks = [], isLoading, isError, refetch } = useQuery<Task[]>({
-    queryKey: ["/api/tasks/my"],
+    queryKey: ["/api/tasks", "my"],
     enabled: !!userId,
   });
 
@@ -280,6 +281,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
   // Strikes the row through on the click and holds it briefly before the
   // filter below drops it, instead of waiting on the server round trip.
   const { toggleTask, isLingering } = useTaskToggle();
+  const { isDone } = useTaskDone();
   const { statusOptions, getStatusInfo } = useTaskStatusOptions();
   const { toast } = useToast();
   /** The company's task statuses in their set order — the status board's columns. */
@@ -293,25 +295,11 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
   // Board by status: drag a card to another column to change its status.
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const TASK_CACHES = [["/api/tasks/my"], ["/api/tasks"]] as const;
   const moveTaskToStatus = async (task: Task, status: string) => {
     if (task.status === status) return;
-    // Into a "done" column: the same path as ticking it, so it lingers struck
-    // through for a moment instead of vanishing under the cursor.
-    if (isTaskDone(status) && !isTaskDone(task.status)) {
-      toggleTask(task);
-      return;
-    }
-    const snapshots = TASK_CACHES.map((key) => [key, queryClient.getQueryData<unknown>(key)] as const);
-    for (const key of TASK_CACHES) {
-      queryClient.setQueryData<unknown>(key, (old: unknown) =>
-        Array.isArray(old) ? old.map((t: any) => (t?.id === task.id ? { ...t, status } : t)) : old,
-      );
-    }
     try {
-      await apiRequest(`/api/tasks/${task.id}`, "PATCH", { status });
+      await saveTask(task.id, { status });
     } catch (e: any) {
-      snapshots.forEach(([key, data]) => queryClient.setQueryData<unknown>(key, data));
       toast({ title: "Couldn't move the task", description: e?.message || "Please try again", variant: "destructive" });
     }
   };
@@ -331,7 +319,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
 
     if (!showCompleted) {
       result = result.filter(
-        t => (t.status !== 'done' && t.status !== 'complete') || isLingering(t.id),
+        t => !isDone(t.status) || isLingering(t.id),
       );
     }
 
@@ -387,13 +375,13 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
     }
 
     return result.slice(0, maxTasks);
-  }, [tasks, activeFilter, showCompleted, projectFilter, maxTasks, today, isLingering, sortBy, sortDir, projectMap, businessLabel]);
+  }, [tasks, activeFilter, showCompleted, projectFilter, maxTasks, today, isLingering, isDone, sortBy, sortDir, projectMap, businessLabel]);
 
   const filterCounts = useMemo(() => {
     let base = tasks;
     if (!showCompleted) {
       base = base.filter(
-        t => (t.status !== 'done' && t.status !== 'complete') || isLingering(t.id),
+        t => !isDone(t.status) || isLingering(t.id),
       );
     }
     if (projectFilter === 'business') {
@@ -490,7 +478,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
       // completed tasks are shown (or something is lingering in one).
       for (const opt of orderedStatuses as any[]) {
         if (groups.has(opt.key)) continue;
-        if (isTaskDone(opt.key) && !showCompleted) continue;
+        if (isDone(opt.key) && !showCompleted) continue;
         groups.set(opt.key, { label: opt.name, tasks: [], color: opt.color || undefined });
       }
       const rank = new Map((orderedStatuses as any[]).map((o, i) => [o.key, i]));

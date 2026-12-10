@@ -1,17 +1,20 @@
 import { Text, View, StyleSheet } from "@react-pdf/renderer";
 import type { ProposalSection, Estimate, EstimateGroup, EstimateItem } from "@shared/schema";
-import { computeEstimateSummary, round2 } from "@shared/pricing";
+import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2 } from "@shared/pricing";
 import {
   allowanceLineAmounts,
   clientLineAmounts,
   collectHiddenGroupIds,
   lineAppearsOnProposal,
 } from "@shared/proposalTotals";
+import { computeClientLineValues } from "@shared/hiddenMargin";
+import { centsToDollars } from "@shared/money";
+import { groupAssemblyComponents, isAssemblyLine, rollUpAssemblyLine } from "@shared/assemblies";
 import { RichTextBlocks, SectionIntro } from "./RichTextBlocks";
 import { tintOnWhite } from "@/components/pdf/shared/pdfColor";
 import { PdfLineTable, type PdfTableColumn, type PdfTableGroup } from "@/components/pdf/shared/PdfLineTable";
 import { PdfTotalsCard } from "@/components/pdf/shared/PdfPrimitives";
-import { PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
+import { PDF_ACCENTS, PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { pdfHasText, pdfPlainText } from "@/components/pdf/shared/pdfText";
 import { resolveSectionTextStyle, type SectionTextStyle } from "../sectionTextStyle";
@@ -273,6 +276,18 @@ export function EstimateSection({
     const kind = String((item as { allowance?: string }).allowance ?? "None");
     return ALLOWANCE_TYPES.has(kind) ? kind : null;
   };
+  /**
+   * "Included" / "Excluded" as a chip, when no Amount column is printing it.
+   *
+   * The word used to exist only inside an amount cell, so on a layout with the
+   * amount columns off the builder's choice reached the client nowhere at all.
+   */
+  const isStatedLine = (item: EstimateItem) =>
+    item.shownAs === "included" || item.shownAs === "excluded";
+  const shownAsLabel = (item: EstimateItem): "Included" | "Excluded" | null => {
+    if (toggles.amountExTax || toggles.amountIncTax || !isStatedLine(item)) return null;
+    return item.shownAs === "included" ? "Included" : "Excluded";
+  };
   const formatQuantity = (qty: number) => qty.toFixed(2).replace(/\.?0+$/, "");
 
   // The stored priceIncTax is the PRE-margin line amount (line markup only).
@@ -296,8 +311,65 @@ export function EstimateSection({
     clientLineAmounts(item, { projectMarkupPercent: 0, taxRate: taxRatePct }).incTax;
   // What a line is worth to the client. "Shown As" changes only the printed
   // cell (see amountCell) — the money is the estimate's, whatever it says.
-  const lineIncTaxClient = (item: EstimateItem) => clientLineAmounts(item, amountOpts).incTax;
-  const lineExTaxClient = (item: EstimateItem) => clientLineAmounts(item, amountOpts).exTax;
+  //
+  // Hidden margin on allowances (shared/hiddenMargin.ts): when the estimate's
+  // switch is on, margin-hiding lines (PC/PS by default) print at cost + GST —
+  // the same figure as the Allowances table — and their margin is spread over
+  // the other lines, so the margin can't be backed out by comparing the two.
+  // The parts still sum to the estimate's own total to the cent.
+  const hiddenMargin = computeClientLineValues(allItems, groups, {
+    hideAllowanceMargin: estimate?.hideAllowanceMargin,
+    roundRedistributedGroups: estimate?.roundRedistributedGroups,
+    projectMarkupPercent: estimate?.projectMarkupPercent,
+    taxRate: taxRatePct,
+    estimateId: estimate?.id,
+  });
+  const lineIncTaxClient = (item: EstimateItem) => {
+    const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
+    return v ? centsToDollars(v.incTaxCents) : clientLineAmounts(item, amountOpts).incTax;
+  };
+  const lineExTaxClient = (item: EstimateItem) => {
+    const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
+    return v ? centsToDollars(v.exTaxCents) : clientLineAmounts(item, amountOpts).exTax;
+  };
+
+  /* Assemblies (shared/assemblies.ts). An assembly line carries no money of its
+     own — its components do, and they are usually hidden from the client. So
+     what a ROW prints is the components' total, while every SUM below keeps
+     using the plain per-line figures, where the assembly line is 0 and each
+     component counts once. Using the display figure in a subtotal would count
+     the assembly twice. */
+  const assemblyComponents = groupAssemblyComponents(allItems);
+  const rowAmount = (item: EstimateItem, perLine: (i: EstimateItem) => number): number =>
+    isAssemblyLine(item)
+      ? rollUpAssemblyLine(item.quantity, assemblyComponents.get(item.id) ?? [], perLine).amount
+      : perLine(item);
+  const rowExTaxClient = (item: EstimateItem) => rowAmount(item, lineExTaxClient);
+  const rowIncTaxClient = (item: EstimateItem) => rowAmount(item, lineIncTaxClient);
+  /**
+   * An assembly row's unit cost: what its components cost per assembly unit.
+   * The Unit columns print a line's COST rate (a plain line shows its
+   * unitCostExTax, before markup and margin), so the assembly row does the
+   * same — the components' builder cost over the assembly quantity — rather
+   * than a client rate that would mean something different in the same column.
+   */
+  const assemblyCostRate = (item: EstimateItem, incTax: boolean): number => {
+    const qty = Number(item.quantity) || 0;
+    if (qty <= 0) return 0;
+    const cost = (assemblyComponents.get(item.id) ?? []).reduce((sum, c) => {
+      const p = computeEstimateItemPrice({
+        unitCostExTax: c.unitCostExTax,
+        unitCostIncTax: (c as { unitCostIncTax?: number | null }).unitCostIncTax,
+        quantity: c.quantity,
+        markupPercent: 0,
+        projectMarkupPercent: 0,
+        taxRate: taxRatePct,
+        wastagePercent: (c as { wastagePercent?: number | null }).wastagePercent,
+      });
+      return sum + (incTax ? p.builderCostIncTax : p.builderCost);
+    }, 0);
+    return round2(cost / qty);
+  };
 
   /**
    * What goes in an amount cell. "Included" and "Excluded" say in words what a
@@ -390,7 +462,12 @@ export function EstimateSection({
     },
     itemCell: {
       flexDirection: "row",
-      alignItems: "center",
+      alignItems: "flex-start",
+    },
+    // Takes the slack, so the chips after it sit at the cell's right edge and a
+    // long name wraps beside them instead of pushing them off the page.
+    itemName: {
+      flex: 1,
     },
     allowancePricing: {
       marginTop: 2,
@@ -415,6 +492,21 @@ export function EstimateSection({
       color: resolvedColor,
       backgroundColor: tintOnWhite(resolvedColor, "1f"),
       borderRadius: 2,
+    },
+    statusTag: {
+      marginLeft: 5,
+      paddingHorizontal: 3,
+      paddingVertical: 1,
+      fontSize: 7,
+      borderRadius: 2,
+    },
+    includedTag: {
+      color: "#3F7D5C",
+      backgroundColor: PDF_ACCENTS.positiveWash,
+    },
+    excludedTag: {
+      color: "#8C4636",
+      backgroundColor: PDF_ACCENTS.negativeWash,
     },
     textRight: {
       textAlign: "right",
@@ -456,31 +548,39 @@ export function EstimateSection({
   const columns: Array<PdfTableColumn<EstimateItem>> = [];
   if (toggles.quantity)
     columns.push({ key: "qty", label: "Qty", width: 34, align: "right",
-      value: (i) => formatQuantity(i.quantity) });
+      // The quantity ordered (measured + wastage), so Qty × Unit is the amount.
+      value: (i) => formatQuantity(orderQuantity(i.quantity, (i as { wastagePercent?: number | null }).wastagePercent)) });
   if (toggles.unit)
     columns.push({ key: "unit", label: "Unit", width: 32, align: "left",
       value: (i) => i.unitType || "" });
   if (toggles.unitCostExTax)
     columns.push({ key: "uex", label: "Unit (ex)", width: 56, align: "right",
-      value: (i) => money(i.unitCostExTax) });
+      value: (i) => money(isAssemblyLine(i) ? assemblyCostRate(i, false) : i.unitCostExTax) });
   if (toggles.unitCostIncTax)
     columns.push({ key: "uinc", label: "Unit (inc)", width: 56, align: "right",
       value: (i) => {
+        if (isAssemblyLine(i)) return money(assemblyCostRate(i, true));
         const tax = Math.round(i.unitCostExTax * (estimate.taxRate || 10)) / 100;
         return money(Math.round((i.unitCostExTax + tax) * 100) / 100);
       } });
   if (toggles.markup)
     columns.push({ key: "mkup", label: "Markup %", width: 38, align: "right",
-      value: (i) => `${i.markupPercent ?? 0}%` });
+      value: (i) =>
+        isAssemblyLine(i) || (hiddenMargin.active && hiddenMargin.lines.get(i.id)?.hidesMargin)
+          ? "" // a hidden-margin line prints at cost: its markup is not the client's business
+          : `${i.markupPercent ?? 0}%` });
   if (toggles.amountExTax)
     columns.push({ key: "aex", label: "Amount (ex)", width: 60, align: "right",
-      value: (i) => amountCell(i, lineExTaxClient(i)) });
+      value: (i) => amountCell(i, rowExTaxClient(i)) });
   if (toggles.amountIncTax)
     columns.push({ key: "ainc", label: "Amount (inc)", width: 64, align: "right",
-      value: (i) => amountCell(i, lineIncTaxClient(i)) });
+      value: (i) => amountCell(i, rowIncTaxClient(i)) });
 
   const visibleItems = (rows: EstimateItem[]) =>
-    rows.filter((i) => toggles.showZeroLines || preMarginIncTax(i) !== 0);
+    // A line marked Included or Excluded is a statement to the client, and an
+    // excluded one is usually $0 — dropping it as an empty row would lose the
+    // only place the document says so.
+    rows.filter((i) => toggles.showZeroLines || isStatedLine(i) || rowAmount(i, preMarginIncTax) !== 0);
 
   const groupTotal = (groupId: string): string => {
     const { incTax, exTax } = calculateGroupSubtotals(collectGroupMoneyItems(groupId));
@@ -587,12 +687,20 @@ export function EstimateSection({
 
   const renderRowText = (item: EstimateItem) => {
     const pricing = allowancePricingLine(item);
+    const status = shownAsLabel(item);
     return (
       <View>
         <View style={styles.itemCell}>
-          <Text>{item.name || "Untitled"}</Text>
+          <Text style={styles.itemName}>{item.name || "Untitled"}</Text>
           {toggles.showAllowanceType && allowanceLabel(item) ? (
             <Text style={styles.allowanceTag}>{allowanceLabel(item)}</Text>
+          ) : null}
+          {status ? (
+            <Text
+              style={[styles.statusTag, status === "Included" ? styles.includedTag : styles.excludedTag]}
+            >
+              {status}
+            </Text>
           ) : null}
         </View>
         {toggles.description && pdfHasText(item.description) ? (

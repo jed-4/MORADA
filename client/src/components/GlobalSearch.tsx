@@ -93,7 +93,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
   const quickNavItems = [
     { name: "Dashboard", icon: Home, path: "/" },
     { name: "Projects", icon: Folder, path: "/business/projects" },
-    { name: "Contacts", icon: Users, path: "/business/contacts" },
+    { name: "Contacts", icon: Users, path: "/contacts" },
     { name: "Tasks", icon: CheckSquare, path: "/business/tasks" },
     { name: "Calendar", icon: Calendar, path: "/business/calendar" },
     { name: "Estimates", icon: FileText, path: "/business/estimates" },
@@ -183,7 +183,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               {filteredContacts.map((contact) => (
                 <CommandItem
                   key={contact.id}
-                  onSelect={() => handleSelect(`/business/contacts?id=${contact.id}`)}
+                  onSelect={() => handleSelect(`/contacts?id=${contact.id}`)}
                   data-testid={`search-contact-${contact.id}`}
                 >
                   <Users className="h-4 w-4 mr-2 text-muted-foreground" />

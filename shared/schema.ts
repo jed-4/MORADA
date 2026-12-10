@@ -642,7 +642,9 @@ export const notes: any = pgTable("notes", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  companyTypeIdx: index("notes_company_id_type_idx").on(t.companyId, t.type),
+}));
 
 export const insertNoteSchema = createInsertSchema(notes).omit({
   id: true,
@@ -1073,6 +1075,14 @@ export const projects = pgTable("projects", {
   contractedTotalIncGstCents: integer("contracted_total_inc_gst_cents"),
   contractedAt: timestamp("contracted_at"),
   contractedEstimateId: varchar("contracted_estimate_id"), // Audit: which revision was signed
+  // ── Construction stage + lead fields (migration 0156) ───────────────────
+  // constructionStage = KEY of an option in the company's
+  // "project.construction_stage" Field Settings list. NULL = no stage set.
+  constructionStage: text("construction_stage"),
+  leadSource: text("lead_source"),
+  leadLastContactAt: timestamp("lead_last_contact_at"),
+  leadOutcome: text("lead_outcome"), // 'won' | 'lost' | null (open)
+  leadLostReason: text("lead_lost_reason"),
   percentComplete: integer("percent_complete").notNull().default(0), // Construction completion % (0-100); used by OH predictor for remaining revenue
   
   // Google Drive integration
@@ -1088,6 +1098,10 @@ export const projects = pgTable("projects", {
   tradesPortalToken: varchar("trades_portal_token").unique(), // UUID for /portal/project/:token/trades, generated lazily
   // Defects stage 3 (migration 0135): client logins see the handover list.
   shareHandoverWithClient: boolean("share_handover_with_client").notNull().default(false),
+  // Defects PR 3 (migration 0152): how much of Defects a client login gets on
+  // this job — 'none' (default, the tab is hidden), 'view' (defects set
+  // Visible to client; mark their own done) or 'report' (view + report issues).
+  clientDefectAccess: text("client_defect_access").notNull().default("none"),
   // Site board (migration 0138): which selection details the public site QR
   // page shows. Null = the defaults in shared/siteBoard.ts.
   siteSelectionFields: jsonb("site_selection_fields").$type<SiteSelectionFields>(),
@@ -1115,6 +1129,9 @@ export const insertProjectSchema = createInsertSchema(projects).omit({
   color: z.string().default("#A890D4"),
   icon: z.string().default("Building2"),
   projectSubStatus: z.string().min(1, "Status is required"), // Required - must select a status
+  // 0156 — lead fields. Dates come over JSON as ISO strings.
+  leadOutcome: z.enum(["won", "lost"]).nullable().optional(),
+  leadLastContactAt: z.coerce.date().nullable().optional(),
 });
 
 export type InsertProject = z.infer<typeof insertProjectSchema>;
@@ -1183,6 +1200,12 @@ export const estimates = pgTable("estimates", {
   isLocked: boolean("is_locked").notNull().default(false),
   projectMarkupPercent: doublePrecision("project_markup_percent").default(0), // Percentage (10 = 10%, 7.5 = 7.5%)
   taxRate: integer("tax_rate").default(10), // GST percentage (10 = 10%). Integer is fine — Australian GST is fixed at 10%.
+  // Hidden margin on allowances (0154, shared/hiddenMargin.ts). On: margin-hiding
+  // lines show the client cost + GST and their margin is spread over the other
+  // groups. Changes the CLIENT split only — never the total.
+  hideAllowanceMargin: boolean("hide_allowance_margin").notNull().default(false),
+  // Round each group that takes redistributed margin to a whole dollar.
+  roundRedistributedGroups: boolean("round_redistributed_groups").notNull().default(false),
   notes: text("notes"),
   ownerId: varchar("owner_id").references(() => users.id),
   ownerName: text("owner_name"),
@@ -1194,7 +1217,9 @@ export const estimates = pgTable("estimates", {
   contractedById: varchar("contracted_by_id").references(() => users.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectIdx: index("estimates_project_id_idx").on(t.projectId),
+}));
 
 export const insertEstimateSchema = createInsertSchema(estimates).omit({
   id: true,
@@ -1241,6 +1266,29 @@ export const estimateItems = pgTable("estimate_items", {
   // book moved" — never "someone edited this on purpose". Renaming the line, or
   // changing qty/wastage/markup, all keep the link.
   priceListItemId: varchar("price_list_item_id").references(() => priceListItems.id, { onDelete: "set null" }),
+  // Assemblies (migration 0142) — see shared/assemblies.ts.
+  // On the ASSEMBLY LINE: which Library assembly it came from, and that
+  // assembly's version at the time. The line carries no cost of its own
+  // (unitCostExTax 0); its money is its components'.
+  assemblyId: varchar("assembly_id").references((): any => assemblies.id, { onDelete: "set null" }),
+  assemblyVersion: integer("assembly_version"),
+  // On a COMPONENT line (a sub-item of an assembly line): how its quantity
+  // follows the assembly line's. Null mode = not an assembly component.
+  assemblyComponentId: varchar("assembly_component_id").references((): any => assemblyComponents.id, { onDelete: "set null" }),
+  assemblyQtyMode: text("assembly_qty_mode"), // "per_unit" | "fixed" | "formula"
+  assemblyQtyFactor: doublePrecision("assembly_qty_factor"),
+  // Mode "formula" (migration 0144): the recipe over the assembly line's named
+  // inputs, by KEY — `{input:qty} * {input:t} * 1.05`. Never a take-off ref.
+  assemblyQtyFormula: text("assembly_qty_formula"),
+  // On the ASSEMBLY LINE (0144): what its own quantity is called ("Area") and
+  // its other named inputs with this job's values — AssemblyInputValue[],
+  // snapshotted from the Library so a Library edit never reprices a job. An
+  // input's `formula` is a take-off link that decides its value.
+  assemblyQtyLabel: text("assembly_qty_label"),
+  assemblyInputs: jsonb("assembly_inputs").$type<Array<{ key: string; label: string; unit?: string | null; defaultValue: number; value: number; formula?: string | null }>>(),
+  // True once someone typed this component's quantity by hand: it stops
+  // following the assembly line until reset.
+  assemblyQtyOverridden: boolean("assembly_qty_overridden").notNull().default(false),
   // taxAmount and priceIncTax are a denormalised cache of the line price.
   // They are populated ONLY by computeEstimateItemPrice in shared/pricing.ts.
   // Never compute or write these inline — always go through that function.
@@ -1252,12 +1300,20 @@ export const estimateItems = pgTable("estimate_items", {
   requestForQuote: boolean("request_for_quote").notNull().default(false),
   isSelection: boolean("is_selection").notNull().default(false), // Can link to Selections section
   proposalVisible: boolean("proposal_visible").notNull().default(true), // Show/hide in proposal (renamed from visibleInProposal)
+  // Hidden margin (0154): null = default (hide on PC/PS lines), true/false = override.
+  hideMargin: boolean("hide_margin"),
   shownAs: text("shown_as"), // Proposal display mode: 'empty' | 'price' | 'included' | 'excluded' (null = price) — NOT a display name
   trackLabourHours: boolean("track_labour_hours").notNull().default(false), // Include in labour hours budget tracking
   order: integer("order").notNull().default(0), // For sorting within groups
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_items_estimate_id_idx").on(t.estimateId),
+  parentItemIdx: index("estimate_items_parent_item_id_idx").on(t.parentItemId),
+  groupIdx: index("estimate_items_group_id_idx").on(t.groupId),
+  costCategoryIdx: index("estimate_items_cost_category_id_idx").on(t.costCategoryId),
+  assemblyIdx: index("estimate_items_assembly_id_idx").on(t.assemblyId),
+}));
 
 export const insertEstimateItemSchema = createInsertSchema(estimateItems).omit({
   id: true,
@@ -1272,6 +1328,18 @@ export const insertEstimateItemSchema = createInsertSchema(estimateItems).omit({
   shownAs: z.string().optional().nullable(),
   wastagePercent: z.number().default(0),
   priceListItemId: z.string().optional().nullable(),
+  assemblyId: z.string().optional().nullable(),
+  assemblyVersion: z.number().int().optional().nullable(),
+  assemblyComponentId: z.string().optional().nullable(),
+  assemblyQtyMode: z.enum(["per_unit", "fixed", "formula"]).optional().nullable(),
+  assemblyQtyFactor: z.number().optional().nullable(),
+  assemblyQtyFormula: z.string().optional().nullable(),
+  assemblyQtyLabel: z.string().optional().nullable(),
+  assemblyInputs: z.array(z.object({
+    key: z.string(), label: z.string(), unit: z.string().nullable().optional(),
+    defaultValue: z.number(), value: z.number(), formula: z.string().nullable().optional(),
+  })).optional().nullable(),
+  assemblyQtyOverridden: z.boolean().optional(),
 });
 
 export type InsertEstimateItem = z.infer<typeof insertEstimateItemSchema>;
@@ -1293,10 +1361,15 @@ export const estimateGroups = pgTable("estimate_groups", {
   // descendants too; that tree walk lives in shared/proposalTotals.ts so the
   // printed document and the total at the bottom resolve it identically.
   proposalVisible: boolean("proposal_visible").notNull().default(true),
+  // Hidden margin (0154): false = this group takes none of the margin moved off
+  // allowances ("selected groups" = untick the ones that shouldn't).
+  receivesMargin: boolean("receives_margin").notNull().default(true),
   status: text("status").notNull().default("not_started"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_groups_estimate_id_idx").on(t.estimateId),
+}));
 
 export const ESTIMATE_GROUP_STATUSES = ["not_started", "in_progress", "complete"] as const;
 export type EstimateGroupStatus = typeof ESTIMATE_GROUP_STATUSES[number];
@@ -1380,6 +1453,10 @@ export const companySettings = pgTable("company_settings", {
   // System settings
   taxRate: numeric("tax_rate", { precision: 5, scale: 2 }).notNull().default("10.00"), // Tax rate as percentage (e.g., 10.00 for 10%)
   defaultBuilderMarginPercent: doublePrecision("default_builder_margin_percent").notNull().default(0), // Company default builder's margin (project markup %) seeded onto new estimates
+  // Company default Global Markup % seeded onto new variations (0155). Null =
+  // no default (a new variation starts blank, as before). Separate from the
+  // builder's margin: contracts often charge variations at their own rate.
+  defaultVariationMarkupPercent: doublePrecision("default_variation_markup_percent"),
 
   // Calendar & week settings
   weekStartDay: integer("week_start_day").notNull().default(1), // 0 = Sunday, 1 = Monday (default)
@@ -1508,6 +1585,9 @@ export const companySettings = pgTable("company_settings", {
   // — mirrors billDefaultXeroAccount. NB: the older systemConfiguration copy of
   // this field was mislocated (global, and never persisted via /api/company-settings).
   clientInvoiceDefaultXeroAccount: text("client_invoice_default_xero_account"),
+  // Xero sales TaxType new client-invoice lines start on (OUTPUT, EXEMPTOUTPUT…).
+  // Null = OUTPUT ("GST on Income"). Migration 0151.
+  clientInvoiceDefaultXeroTaxType: text("client_invoice_default_xero_tax_type"),
 
   documentStyle: text("document_style").notNull().default("style1"),
 
@@ -1839,7 +1919,12 @@ export const selections = pgTable("selections", {
   room: text("room"), // "Kitchen"
   description: text("description"),
   selectionType: text("selection_type").notNull().default("selection"), // "selection" or "design" - selections are project-specific, design are standard options
-  status: text("status").notNull().default("draft"), // "draft" | "pending" | "approved" | "selected"
+  // draft | open | pending_client | pending_builder | approved. Moved ONLY by
+  // server/services/selectionSignoff.ts; rules in shared/selectionSignoff.ts.
+  status: text("status").notNull().default("draft"),
+  // not_ordered | ordered | on_site | installed (migration 0148). Team only, and
+  // written only by the same service.
+  procurementStatus: text("procurement_status").notNull().default("not_ordered"),
   deadline: timestamp("deadline"),
   allowance: integer("allowance"), // Budget allowance in cents
   // "PC" | "PS" | null. Mirrors selection_templates.allowance_type so /apply is
@@ -1857,8 +1942,9 @@ export const selections = pgTable("selections", {
   clientCanAddOption: boolean("client_can_add_option").notNull().default(false),
   estimateItemId: varchar("estimate_item_id").references(() => estimateItems.id, { onDelete: "set null" }), // Source estimate item if created via "Create Selection" in estimate
   purchaseOrderId: varchar("purchase_order_id").references(() => purchaseOrders.id, { onDelete: "set null" }), // Set when converted to a PO
-  orderedAt: timestamp("ordered_at"), // Set when status becomes "ordered"
-  receivedAt: timestamp("received_at"), // Set when status becomes "received"
+  orderedAt: timestamp("ordered_at"),
+  receivedAt: timestamp("received_at"), // Arrived on site
+  installedAt: timestamp("installed_at"),
   createdBy: varchar("created_by").references(() => users.id),
   portalToken: varchar("portal_token").unique(), // UUID used for /portal/selections/:token, generated lazily
   portalSentAt: timestamp("portal_sent_at"), // when portal link was last sent to client
@@ -1866,12 +1952,37 @@ export const selections = pgTable("selections", {
   // On the project's public site QR page (migration 0138). On by default so
   // codes already up on site keep showing what they showed.
   showOnSite: boolean("show_on_site").notNull().default(true),
+  // The two live sign-offs (migration 0145). Plain ids, not foreign keys: the
+  // option table is declared below, and a signed option can't be deleted.
+  clientSignedOptionId: varchar("client_signed_option_id"),
+  clientSignedAt: timestamp("client_signed_at"),
+  clientSignedBy: text("client_signed_by"),
+  teamSignedOptionId: varchar("team_signed_option_id"),
+  teamSignedAt: timestamp("team_signed_at"),
+  teamSignedBy: text("team_signed_by"),
+  // The client has asked to change an option they signed. Cleared when the team
+  // accepts (back to open) or declines; the history keeps both.
+  changeRequestedAt: timestamp("change_requested_at"),
+  changeRequestedBy: text("change_requested_by"),
+  changeRequestReason: text("change_request_reason"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+// Sign-offs are written by the sign-off service, never from a request body.
 export const insertSelectionSchema = createInsertSchema(selections).omit({
   id: true,
+  procurementStatus: true,
+  installedAt: true,
+  clientSignedOptionId: true,
+  clientSignedAt: true,
+  clientSignedBy: true,
+  teamSignedOptionId: true,
+  teamSignedAt: true,
+  teamSignedBy: true,
+  changeRequestedAt: true,
+  changeRequestedBy: true,
+  changeRequestReason: true,
   createdAt: true,
   updatedAt: true,
 });
@@ -1971,6 +2082,29 @@ export const insertClientSelectionSchema = createInsertSchema(clientSelections).
 
 export type InsertClientSelection = z.infer<typeof insertClientSelectionSchema>;
 export type ClientSelection = typeof clientSelections.$inferSelect;
+
+// The permanent history of a selection (migration 0145). Append-only: a database
+// trigger refuses UPDATE, and nothing in the app edits a row. Ids are plain so a
+// deleted option or user doesn't rewrite what happened; names are snapshots.
+export const selectionEvents = pgTable("selection_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  selectionId: varchar("selection_id").notNull(),
+  type: text("type").notNull(),
+  side: text("side").notNull(), // "client" | "team" | "system"
+  via: text("via").notNull(), // "portal" | "link" | "app" | "on_behalf" | "migration"
+  actorId: varchar("actor_id"),
+  actorName: text("actor_name"),
+  optionId: varchar("option_id"),
+  optionName: text("option_name"),
+  priceCents: integer("price_cents"), // client price, inc GST. Never a cost.
+  note: text("note"),
+  changes: jsonb("changes"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({
+  selectionIdx: index("selection_events_selection_id_idx").on(t.selectionId, t.createdAt),
+}));
+export type SelectionEvent = typeof selectionEvents.$inferSelect;
 
 // Selection Comments (conversation thread on a selection, visible to team + client portal)
 export const selectionComments = pgTable("selection_comments", {
@@ -2963,6 +3097,14 @@ export const variationItems = pgTable("variation_items", {
   markupPercent: integer("markup_percent"), // Item-level markup % (null = 0%)
   costCode: text("cost_code"), // Free-text cost code label
   showInPdf: boolean("show_in_pdf").notNull().default(true), // Whether this line appears in client PDF/portal
+  // The allowance (PC/PS estimate item) an "allowance" line was imported from.
+  // Null for cost lines and for allowance lines written before 0143. An
+  // allowance may sit on at most one non-rejected variation.
+  sourceEstimateItemId: varchar("source_estimate_item_id").references(() => estimateItems.id, { onDelete: "set null" }),
+  // Allowance lines: whether the variation's global markup applies to this
+  // adjustment (overrun charged with margin / deduction credited with margin).
+  // Ignored for cost lines, which always take it. Pre-0143 rows were set false.
+  applyGlobalMarkup: boolean("apply_global_markup").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -2980,6 +3122,8 @@ export const insertVariationItemSchema = createInsertSchema(variationItems).omit
   unitCostExTax: z.number().default(0),
   markupPercent: z.number().optional().nullable(),
   showInPdf: z.boolean().default(true),
+  sourceEstimateItemId: z.string().optional().nullable(),
+  applyGlobalMarkup: z.boolean().optional(),
 });
 
 export type InsertVariationItem = z.infer<typeof insertVariationItemSchema>;
@@ -3216,6 +3360,8 @@ export const clientInvoiceItems = pgTable("client_invoice_items", {
   unit: text("unit"), // e.g. "hr", "m2", "unit"
   costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   xeroAccountCode: text("xero_account_code"),
+  // The line's own Xero sales TaxType. Null = decided by `taxable`. Migration 0151.
+  xeroTaxType: text("xero_tax_type"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -4441,7 +4587,9 @@ export const schedules = pgTable("schedules", {
   editSnapshot: json("edit_snapshot"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  projectIdx: index("schedules_project_id_idx").on(t.projectId),
+}));
 
 export const insertScheduleSchema = createInsertSchema(schedules).omit({
   id: true,
@@ -4572,7 +4720,10 @@ export const scheduleItems = pgTable("schedule_items", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  scheduleIdx: index("schedule_items_schedule_id_idx").on(t.scheduleId),
+  parentItemIdx: index("schedule_items_parent_item_id_idx").on(t.parentItemId),
+}));
 
 export const insertScheduleItemSchema = createInsertSchema(scheduleItems).omit({
   id: true,
@@ -5264,6 +5415,17 @@ export const defects = pgTable("defects", {
   backchargeCostCodeId: varchar("backcharge_cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
   backchargedBy: varchar("backcharged_by").references(() => users.id, { onDelete: "set null" }),
   backchargedByName: text("backcharged_by_name"),
+
+  // ── Who fixes it (migration 0149). 'team' | 'trade' | 'client' | null.
+  // 'trade' → assignedContactId; 'team' → optionally responsibleUserId.
+  responsible: text("responsible"),
+  responsibleUserId: varchar("responsible_user_id").references(() => users.id, { onDelete: "set null" }),
+  responsibleUserName: text("responsible_user_name"),
+
+  // ── Client portal (migration 0150). Shown to client logins only when
+  // clientVisible; forced on while raisedByClient or responsible = 'client'.
+  clientVisible: boolean("client_visible").notNull().default(false),
+  raisedByClient: boolean("raised_by_client").notNull().default(false),
 }, (table) => ({
   tradeContactIdx: index("defects_trade_contact_idx").on(table.projectId, table.assignedContactId, table.stage),
   companyProjectStageIdx: index("defects_company_project_stage_idx").on(table.companyId, table.projectId, table.stage),
@@ -6922,6 +7084,7 @@ export const purchaseOrders = pgTable("purchase_orders", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
+  sourceEstimateIdx: index("purchase_orders_source_estimate_id_idx").on(table.sourceEstimateId),
   companyIdx: index("purchase_orders_company_idx").on(table.companyId),
   projectIdx: index("purchase_orders_project_idx").on(table.projectId),
   statusIdx: index("purchase_orders_status_idx").on(table.status),
@@ -6985,7 +7148,9 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  purchaseOrderIdx: index("purchase_order_items_purchase_order_id_idx").on(t.purchaseOrderId),
+}));
 
 export const insertPurchaseOrderItemSchema = createInsertSchema(purchaseOrderItems).omit({
   id: true,
@@ -7946,6 +8111,100 @@ export const insertPriceListItemSchema = createInsertSchema(priceListItems).omit
 export type InsertPriceListItem = z.infer<typeof insertPriceListItemSchema>;
 export type PriceListItem = typeof priceListItems.$inferSelect;
 
+// ── Assemblies (migration 0142) ───────────────────────────────────────────────
+// A company-level recipe: one estimate line ("Slab Pour", per m²) that drops in
+// with its components as sub-items. Each component is either PER UNIT of the
+// assembly (0.105 m³ of concrete per m² of slab) or FIXED (1 pump hire), so
+// changing the assembly line's quantity rescales the lot. See shared/assemblies.ts.
+//
+// Money here is CENTS ex GST, like the price list. Estimates are DOLLARS — the
+// conversion happens once, in shared/assemblies.ts, never at a call site.
+export const assemblies = pgTable("assemblies", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description"),
+  // The assembly's own unit — what "per unit" means for its components.
+  unitType: text("unit_type").notNull().default("m2"),
+  // Default cost code for components that don't carry their own.
+  costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
+  isArchived: boolean("is_archived").notNull().default(false),
+  // Named inputs (0144). The assembly's own quantity is the first input; this
+  // is what it is called ("Area"). `inputs` are the others — Thickness, Edge —
+  // as AssemblyInputDef[] (shared/assemblies.ts), each with a default.
+  quantityLabel: text("quantity_label"),
+  inputs: jsonb("inputs").$type<Array<{ key: string; label: string; unit?: string | null; defaultValue: number }>>().notNull().default(sql`'[]'::jsonb`),
+  // Bumped on every save of the assembly or its components. An estimate line
+  // remembers the version it was built from, so drift can be detected later.
+  version: integer("version").notNull().default(1),
+  createdBy: varchar("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("assemblies_company_idx").on(table.companyId),
+}));
+
+export const assemblyComponents = pgTable("assembly_components", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  assemblyId: varchar("assembly_id").notNull().references(() => assemblies.id, { onDelete: "cascade" }),
+  order: integer("order").notNull().default(0),
+  name: text("name").notNull(),
+  type: text("type").notNull().default("Material"), // same vocabulary as estimate_items.type
+  priceListItemId: varchar("price_list_item_id").references(() => priceListItems.id, { onDelete: "set null" }),
+  unitType: text("unit_type").notNull().default("each"),
+  unitCostCents: integer("unit_cost_cents").notNull().default(0), // ex GST
+  // "per_unit": quantity = assembly quantity × qtyFactor.
+  // "fixed":    quantity = qtyFactor, whatever the assembly quantity.
+  // "formula":  quantity = qtyFormula over the named inputs (0144).
+  qtyMode: text("qty_mode").notNull().default("per_unit"),
+  qtyFactor: doublePrecision("qty_factor").notNull().default(1),
+  qtyFormula: text("qty_formula"),
+  wastagePercent: integer("wastage_percent").notNull().default(0),
+  markupPercent: doublePrecision("markup_percent"),
+  costCodeId: varchar("cost_code_id").references(() => costCodes.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  assemblyIdx: index("assembly_components_assembly_idx").on(table.assemblyId),
+}));
+
+export const assemblyComponentInputSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().trim().min(1, "Every component needs a name"),
+  type: z.string().default("Material"),
+  priceListItemId: z.string().nullable().optional(),
+  unitType: z.string().trim().min(1).default("each"),
+  unitCostCents: z.number().int("Cost must be whole cents").min(0).default(0),
+  qtyMode: z.enum(["per_unit", "fixed", "formula"]).default("per_unit"),
+  qtyFactor: z.number().min(0).default(1),
+  qtyFormula: z.string().nullable().optional(),
+  wastagePercent: z.number().int().min(0).max(1000).default(0),
+  markupPercent: z.number().nullable().optional(),
+  costCodeId: z.string().nullable().optional(),
+});
+
+export const assemblyInputSchema = z.object({
+  name: z.string().trim().min(1, "Name is required"),
+  description: z.string().nullable().optional(),
+  unitType: z.string().trim().min(1).default("m2"),
+  costCodeId: z.string().nullable().optional(),
+  isArchived: z.boolean().optional(),
+  quantityLabel: z.string().trim().max(40).nullable().optional(),
+  inputs: z.array(z.object({
+    key: z.string().min(1).max(40),
+    label: z.string().trim().min(1, "Every input needs a name").max(40),
+    unit: z.string().trim().max(20).nullable().optional(),
+    defaultValue: z.number(),
+  })).max(12).optional(),
+  components: z.array(assemblyComponentInputSchema).optional(),
+});
+
+export type Assembly = typeof assemblies.$inferSelect;
+export type AssemblyComponent = typeof assemblyComponents.$inferSelect;
+export type AssemblyComponentInput = z.infer<typeof assemblyComponentInputSchema>;
+export type AssemblyInput = z.infer<typeof assemblyInputSchema>;
+export type AssemblyWithComponents = Assembly & { components: AssemblyComponent[] };
+
 // Bill Line Item to Price List Item link (for AI review tracking)
 // This tracks which bill line items have been reviewed and linked to price list
 export const billLineItemSkus = pgTable("bill_line_item_skus", {
@@ -8196,7 +8455,9 @@ export const estimateEnotes = pgTable("estimate_enotes", {
   revisitReason: text("revisit_reason"),
   isCustom: boolean("is_custom").notNull().default(false),
   status: text("status"),
-});
+}, (t) => ({
+  estimateIdx: index("estimate_enotes_estimate_id_idx").on(t.estimateId),
+}));
 
 export const insertEstimateEnoteSchema = createInsertSchema(estimateEnotes).omit({ id: true });
 export type InsertEstimateEnote = z.infer<typeof insertEstimateEnoteSchema>;
@@ -9243,6 +9504,10 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
   pageId: varchar("page_id").notNull().references(() => takeoffPlanPages.id, { onDelete: "cascade" }),
   projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
   companyId: varchar("company_id").notNull().references(() => companies.id),
+  // The estimate this measurement prices. Each estimate — and each revision —
+  // has its own take-off; the plans and pages stay shared at job level. NULL
+  // only for a job's take-off made before it had any estimate. Migration 0153.
+  estimateId: varchar("estimate_id").references((): AnyPgColumn => estimates.id, { onDelete: "cascade" }),
   categoryId: varchar("category_id").references(() => takeoffCategories.id),
   name: text("name").notNull(),
   measurementType: text("measurement_type").notNull(),
@@ -9250,9 +9515,9 @@ export const takeoffMeasurements = pgTable("takeoff_measurements", {
   geometry: json("geometry").notNull().default([]),
   quantity: doublePrecision("quantity").notNull().default(0),
   unit: text("unit").notNull().default("m²"),
-  // Wall height in MILLIMETRES for a linear item measured as a run (wall
-  // linings, tiles): length x height = m². Null means no height, so the item
-  // stays in lm. See migration 0087.
+  // Height in MILLIMETRES of a vertical wall ("wall"): length x height = m².
+  // Rows from before that type existed are "linear" with a height, and are
+  // read as walls (shared/takeoffTypes). See migration 0087.
   heightMm: doublePrecision("height_mm"),
   multiplier: doublePrecision("multiplier").notNull().default(1),
   wastePercent: doublePrecision("waste_percent").notNull().default(0),

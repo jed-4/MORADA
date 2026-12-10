@@ -2157,7 +2157,7 @@ export class XeroService {
    * Bank account list comes from /Accounts?where=Type=="BANK"; balances are
    * derived from the BankSummary report. Used by /api/kpis/cash-xero.
    */
-  async getBankAccountBalances(connectionId: string): Promise<Array<{
+  async getBankAccountBalances(connectionId: string, asOf?: string): Promise<Array<{
     accountId: string;
     name: string;
     code?: string;
@@ -2174,8 +2174,9 @@ export class XeroService {
       Accept: "application/json",
     };
     // Balance as at today in Sydney — left unset, Xero reports to the end of
-    // the current month, which counts future-dated transactions.
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date());
+    // the current month, which counts future-dated transactions. `asOf`
+    // (YYYY-MM-DD) reads the closing balance on an earlier day instead.
+    const today = asOf ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date());
     const [accountsResponse, summaryResponse] = await Promise.all([
       fetch(`${XERO_API_BASE}/Accounts?where=Type=="BANK"`, { headers }),
       fetch(`${XERO_API_BASE}/Reports/BankSummary?fromDate=${today}&toDate=${today}`, { headers }),

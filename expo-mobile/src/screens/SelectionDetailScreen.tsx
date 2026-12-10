@@ -40,7 +40,7 @@ import { Sheet, type SheetRef } from '../components/ui/Sheet';
 import { SkeletonList } from '../components/ui/Skeleton';
 import {
   Card, CommentComposer, DetailHeader, EmptyState, GroupHeader, ListRow, PropertyRow, SecondaryActionBar, SmartImage,
-  StatusDot, Thumb,
+  FilterChips, StatusDot, Thumb,
 } from '../components/kit';
 import { haptic } from '../lib/haptics';
 import { useToast } from '../components/ui/Toast';
@@ -58,7 +58,10 @@ import {
   firstImage,
   getChosenOption,
   specLine,
+  getProcurement,
   getSelectionState,
+  PROCUREMENT_LABEL,
+  PROCUREMENT_STATUSES,
   isSettled,
   prettifySpecKey,
   type OptionAttachment,
@@ -129,6 +132,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   const [viewerPhotos, setViewerPhotos] = useState<OptionAttachment[]>([]);
   const [commentText, setCommentText] = useState('');
   const [sendingComment, setSendingComment] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   // Spec sheets for the chosen product — what a trade on site actually needs.
   const [openDoc, setOpenDoc] = useState<ViewableDocument | null>(null);
@@ -219,7 +223,10 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
   }, [load]);
 
   const state = selection ? getSelectionState(selection) : 'open';
+  // A draft is opened on the web first; a client change request is answered there.
+  const canSign = canApprove && selection?.status !== 'draft' && !selection?.changeRequestedAt;
   const settled = isSettled(state);
+  const procurement = selection ? getProcurement(selection) : null;
   const chosen = selection ? getChosenOption(selection) : undefined;
 
   const photos = useMemo(
@@ -259,11 +266,13 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
     setViewerIndex(index);
   };
 
-  /** Approving an option makes it THE choice and locks it — same as the web. */
+  /** The team's approval. It locks once the client approves the same option. */
   const approve = (option: SelectionOption) => {
     Alert.alert(
       'Approve this option?',
-      `${option.name} becomes the approved choice for ${selection?.name ?? 'this selection'} and is locked in.`,
+      selection?.clientSignedOptionId === option.id
+        ? `The client has approved ${option.name} too, so this locks it in.`
+        : `${option.name} then waits for the client to approve it.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -271,9 +280,10 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
           onPress: async () => {
             setApprovingId(option.id);
             try {
-              await apiRequest(`/api/selection-options/${option.id}/approve`, 'PATCH');
+              const res = await apiRequest(`/api/selection-options/${option.id}/approve`, 'PATCH', {});
+              const result = await res.json();
               haptic.success();
-              toast.success('Approved');
+              toast.success(result?.approved === false ? 'Approved, waiting on the client' : 'Approved');
               await load();
             } catch (err: any) {
               toast.error(err?.message || 'Could not approve it.');
@@ -282,6 +292,33 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
             }
           },
         },
+      ],
+    );
+  };
+
+  /** Team only: ordered, on site, installed. */
+  const setProcurement = async (status: (typeof PROCUREMENT_STATUSES)[number]) => {
+    setSavingOrder(true);
+    try {
+      await apiRequest(`/api/selections/${selectionId}/procurement`, 'PATCH', { status });
+      haptic.success();
+      toast.success(PROCUREMENT_LABEL[status]);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update it.');
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const chooseProcurement = (status: (typeof PROCUREMENT_STATUSES)[number]) => {
+    if (status !== 'not_ordered' || !selection?.purchaseOrderId) return setProcurement(status);
+    Alert.alert(
+      'Set back to Not ordered?',
+      'This unlinks the purchase order from this selection. The purchase order itself isn’t changed or cancelled.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Not ordered', onPress: () => setProcurement(status) },
       ],
     );
   };
@@ -625,8 +662,23 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
           );
         })()}
 
+        {/* Team only, once both sides have approved: where the order is up to. */}
+        {procurement && canEdit && (
+          <View style={{ opacity: savingOrder ? metrics.disabledOpacity : 1 }}>
+            <FilterChips
+              chips={PROCUREMENT_STATUSES.map((s) => ({ key: s, label: PROCUREMENT_LABEL[s] }))}
+              value={procurement}
+              onChange={(s) => {
+                if (savingOrder || s === procurement) return;
+                haptic.select();
+                chooseProcurement(s);
+              }}
+            />
+          </View>
+        )}
+
         {/* A client's pick waiting on sign-off: approve it from site. */}
-        {chosen && !chosen.approvedAt && canApprove && (
+        {chosen && !chosen.approvedAt && canSign && selection.teamSignedOptionId !== chosen.id && (
           <Pressable
             onPress={() => approve(chosen)}
             disabled={approvingId !== null}
@@ -671,7 +723,7 @@ export default function SelectionDetailScreen({ navigation, route, embedded = fa
                     title={option.name}
                     subtitle={[specLine(option), optionPrice !== null ? formatMoney(optionPrice) : null].filter(Boolean).join(' · ') || undefined}
                     trailing={
-                      canApprove ? (
+                      canSign ? (
                         <Pressable onPress={() => approve(option)} disabled={approvingId !== null} hitSlop={metrics.hitSlop} accessibilityRole="button" accessibilityLabel={`Approve ${option.name}`}>
                           {approvingId === option.id ? (
                             <ActivityIndicator size="small" color={c.accent} />

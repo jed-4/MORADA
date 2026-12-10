@@ -1,8 +1,16 @@
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { ROLE_ACCENT, type SectionRole } from "@/components/detail/DocumentSection";
+import { StatusBadge } from "@/components/StatusBadge";
+import { effectiveInvoiceStatus } from "@/lib/invoiceStatus";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import { InvoiceDocumentView, type InvoiceDocumentLine } from "@/components/invoices/InvoiceDocumentView";
 import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDialog";
+import { invoiceBalanceCents } from "@shared/invoiceMetrics";
+import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
+import { billSubtotalCostExGstCents } from "@shared/billTotals";
 import { EmptyState } from "@/components/EmptyState";
 import { usePermission } from "@/hooks/use-permission";
 import { useParams, useLocation } from "wouter";
@@ -112,6 +120,13 @@ import { useAuth } from "@/hooks/use-auth";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { logActivity } from "@/lib/activityLogger";
+import {
+  FALLBACK_SALES_TAX_RATES,
+  GST_BEARING_SALES_TAX_TYPES,
+  isBlankZeroLine,
+  pickGstFreeSalesTaxType,
+  resolveSalesLineTaxType,
+} from "@shared/xeroSalesTax";
 import type {
   ClientInvoice,
   ClientInvoiceItem,
@@ -131,6 +146,10 @@ import {
   remainingClaimPercent as remainingLineClaimPercent,
   isFullyClaimedElsewhere,
 } from "@shared/invoiceClaims";
+
+const INVOICE_STATUS_LABEL: Record<string, string> = {
+  draft: "Draft", approved: "Approved", sent: "Sent", partial: "Partial", paid: "Paid", overdue: "Overdue",
+};
 
 const GST_RATE = 0.1;
 
@@ -280,6 +299,8 @@ type CustomLine = {
   unit?: string;
   costCodeId?: string | null;
   xeroAccountCode?: string | null;
+  /** Xero sales TaxType. Null on lines saved before 0151 — `taxable` decides. */
+  xeroTaxType?: string | null;
 };
 
 // ─── Contract claim row ───────────────────────────────────────────────────────
@@ -398,7 +419,7 @@ function ClientInvoiceDetailInner() {
     tracking?: Record<string, string>;
   };
   // Only a GST-bearing sales rate adds 10%; every other rate is 0%.
-  const GST_BEARING_TAX_TYPES = new Set(["OUTPUT", "OUTPUT2"]);
+  const GST_BEARING_TAX_TYPES = GST_BEARING_SALES_TAX_TYPES;
   const [lineXeroOverrides, setLineXeroOverrides] = useState<Record<string, LineXeroOverride>>({});
   const [modalBillIds, setModalBillIds] = useState<string[]>([]);
   const [modalTimesheetIds, setModalTimesheetIds] = useState<string[]>([]);
@@ -433,7 +454,7 @@ function ClientInvoiceDetailInner() {
     queryKey: ["/api/company"],
   });
 
-  const { data: companySettings } = useQuery<{ termsAndConditions?: string; termsTemplates?: Array<{ id: string; name: string; content: string }>; companyName?: string; address?: string; clientInvoiceDefaultXeroAccount?: string | null; brandColor?: string; documentStyle?: string; logoUrl?: string; paymentDetails?: string | null }>({
+  const { data: companySettings } = useQuery<{ termsAndConditions?: string; termsTemplates?: Array<{ id: string; name: string; content: string }>; companyName?: string; address?: string; clientInvoiceDefaultXeroAccount?: string | null; clientInvoiceDefaultXeroTaxType?: string | null; brandColor?: string; documentStyle?: string; logoUrl?: string; paymentDetails?: string | null }>({
     queryKey: ["/api/company-settings"],
   });
   const logoUrl = companySettings?.logoUrl
@@ -449,6 +470,17 @@ function ClientInvoiceDetailInner() {
     queryKey: ["/api/xero/tax-rates"],
     enabled: !!xeroStatus?.connected,
   });
+  // The rates the Tax dropdowns offer: the org's own, else the two every AU org has.
+  const taxRateOptions = xeroTaxRates.length > 0 ? xeroTaxRates : FALLBACK_SALES_TAX_RATES;
+  const orgTaxTypes = xeroTaxRates.length > 0 ? xeroTaxRates.map((r) => r.taxType) : null;
+  // Any rate (saved, legacy "NONE", company default) mapped onto one this org
+  // actually has, keeping its GST / no-GST meaning — so a dropdown never shows
+  // blank and the snapshot never carries a rate Xero will reject.
+  const validTaxType = (t: string) =>
+    resolveSalesLineTaxType({ taxType: t, taxable: GST_BEARING_TAX_TYPES.has(t) }, orgTaxTypes);
+  // What a line starts on: the company default (Settings → Xero), else GST on Income.
+  const defaultLineTaxType = validTaxType(companySettings?.clientInvoiceDefaultXeroTaxType || "OUTPUT");
+  const gstFreeTaxType = pickGstFreeSalesTaxType(orgTaxTypes);
 
   const { data: xeroTrackingCategories = [] } = useQuery<Array<{
     trackingCategoryId: string;
@@ -593,7 +625,8 @@ function ClientInvoiceDetailInner() {
   });
 
   const { data: projectTimesheets = [], isLoading: timesheetsLoading } = useQuery<any[]>({
-    queryKey: [`/api/projects/${selectedProjectId}/timesheets`],
+    // context: labour is priced into this claim, so it needs the totals.
+    queryKey: [`/api/projects/${selectedProjectId}/timesheets?context=invoice`],
     enabled: !!selectedProjectId && invoiceType === "cost_plus",
   });
 
@@ -722,6 +755,7 @@ function ClientInvoiceDetailInner() {
           unit: (item as any).unit || "unit",
           costCodeId: (item as any).costCodeId || null,
           xeroAccountCode: (item as any).xeroAccountCode || null,
+          xeroTaxType: (item as any).xeroTaxType || null,
         }))
       );
     }
@@ -853,13 +887,10 @@ function ClientInvoiceDetailInner() {
   // revised here would double-count approved variations on the invoice.
   // Surfaces that need the revised total (Project Total panel, project header)
   // call /api/projects/:id/contract-metrics or use useProjectMetrics.
-  // Progress claims are only available once the project's selected estimate is
-  // marked as Contract — a draft/approved estimate isn't a contract yet, so
-  // there is nothing to claim against.
-  const selectedProjectEstimate = estimates.find(
-    (e: any) => e.id === (currentProject as any)?.selectedEstimateId
-  );
-  const hasContractEstimate = (selectedProjectEstimate as any)?.status === "contract";
+  // Progress claims are only available once the project HAS a contract
+  // estimate (status "contract") — there is nothing to claim against before
+  // that. Was: only when the SELECTED estimate happened to be the contract.
+  const hasContractEstimate = !!findContractEstimate(estimates as any[]);
 
   // Contract price for claims:
   // - DRAFT invoices read the LIVE original contract price (computed from the
@@ -871,9 +902,9 @@ function ClientInvoiceDetailInner() {
     if (invoice && invoice.status !== "draft" && invoice.lockedContractPrice != null) {
       return invoice.lockedContractPrice;
     }
-    return (contractMetrics?.originalContractPriceIncGstCents
-      ?? (currentProject as any)?.contractPrice
-      ?? null);
+    // No contract estimate = no contract price (Jed, 2026-12-07). Was: fell
+    // back to projects.contractPrice, the working estimate's cached total.
+    return contractMetrics?.originalContractPriceIncGstCents ?? null;
   };
 
   // True when the live contract price has drifted from what this (sent)
@@ -1011,7 +1042,7 @@ function ClientInvoiceDetailInner() {
     getSelectedAllowanceItems().reduce((sum, item) => sum + getAllowanceClaimCents(item), 0);
 
   const calculateBillsTotal = () =>
-    getSelectedBills().reduce((sum, b) => sum + b.total, 0);
+    getSelectedBills().reduce((sum, b) => sum + billSubtotalCostExGstCents(b), 0);
 
   const calculateLabourTotal = () =>
     getSelectedTimesheets().reduce((sum, t: any) => sum + Math.round(Number(t.total) * 100), 0);
@@ -1125,8 +1156,18 @@ function ClientInvoiceDetailInner() {
   // Lines charge GST unless explicitly marked otherwise. Marking a line GST-free
   // does not gross it up: the line's own amount is what the client pays, and the
   // GST inside it comes off the invoice total (same as custom lines already do).
+  // A line with no rate of its own starts on the company default.
+  const taxTypeForKey = (key: string) => {
+    const o = lineXeroOverrides[key] ?? {};
+    if (o.taxType) return validTaxType(o.taxType);
+    return o.taxable === false ? gstFreeTaxType : defaultLineTaxType;
+  };
   const taxTypeFor = (source: BreakdownLine["source"], id?: string) =>
-    overrideFor(source, id).taxType ?? (overrideFor(source, id).taxable === false ? "NONE" : "OUTPUT");
+    taxTypeForKey(lineAccountKey(source, id));
+  // Custom lines keep their rate on their own row. Rows saved before 0151 have
+  // only the GST flag, which decides between GST on Income and GST-free.
+  const customTaxType = (line: CustomLine) =>
+    line.xeroTaxType ? validTaxType(line.xeroTaxType) : line.taxable ? "OUTPUT" : gstFreeTaxType;
   const taxableFor = (source: BreakdownLine["source"], id?: string) =>
     GST_BEARING_TAX_TYPES.has(taxTypeFor(source, id));
   // Resolved tracking for a line: its own overrides, else the project's option
@@ -1152,12 +1193,17 @@ function ClientInvoiceDetailInner() {
                 ...l,
                 ...(patch.account !== undefined ? { xeroAccountCode: patch.account } : {}),
                 ...(patch.taxable !== undefined ? { taxable: patch.taxable } : {}),
+                // The rate decides the GST, so the flag follows it.
+                ...(patch.taxType !== undefined
+                  ? { xeroTaxType: patch.taxType, taxable: GST_BEARING_TAX_TYPES.has(patch.taxType) }
+                  : {}),
               }
             : l,
         ),
       );
-      // A custom line still needs somewhere to keep its tracking.
+      // A custom line still needs somewhere to keep its tracking — only that.
       if (patch.tracking === undefined) return;
+      patch = { tracking: patch.tracking };
     }
     setLineXeroOverrides((prev) => {
       const next: LineXeroOverride = { ...(prev[key] ?? {}), ...patch };
@@ -1255,7 +1301,9 @@ function ClientInvoiceDetailInner() {
         });
       }
       for (const bill of getSelectedBills()) {
-        const ex = bill.total;
+        // At cost, EX GST: bill.total already includes the supplier's GST, and
+        // the client's GST is added below — using it here charged GST twice.
+        const ex = billSubtotalCostExGstCents(bill);
         const billTaxable = taxableFor("bill", bill.id);
         const gst = gstOnEx(ex, billTaxable);
         const supplierName = (bill as any).supplierName as string | undefined;
@@ -1307,12 +1355,18 @@ function ClientInvoiceDetailInner() {
     // display, footer, PDF, and Xero all derive from these same cents).
     customLines.forEach((line, customIndex) => {
       const ex = Math.round(line.totalPrice * 100);
-      const gst = gstOnEx(ex, line.taxable);
+      // A blank $0 row (nothing typed yet) adds nothing — it never reaches the
+      // invoice snapshot, the PDF or Xero.
+      if (isBlankZeroLine({ source: "custom", description: line.description, label: line.name, amountExCents: ex, amountIncCents: ex })) return;
+      const taxType = customTaxType(line);
+      const taxable = GST_BEARING_TAX_TYPES.has(taxType);
+      const gst = gstOnEx(ex, taxable);
       lines.push({
         source: "custom",
         description: line.name || line.description || "Custom Item",
-        amountExCents: ex, gstCents: gst, amountIncCents: ex + gst, taxable: line.taxable,
+        amountExCents: ex, gstCents: gst, amountIncCents: ex + gst, taxable,
         accountCode: line.xeroAccountCode || null,
+        taxType,
         tracking: trackingForKey(`custom#${customIndex}`),
         accountKey: `custom#${customIndex}`,
         label: line.name || line.description || "Custom Item",
@@ -1469,9 +1523,21 @@ function ClientInvoiceDetailInner() {
       columnConfig: columnConfig,
       showAmountsIncTax: showAmountsIncTax,
       contractClaimRows: contractClaimRows,
-      lineXeroOverrides: lineXeroOverrides,
+      lineXeroOverrides: withSavedTaxTypes(lineBreakdown),
       sendToXero: sendToXero,
     };
+  };
+
+  // Each saved line keeps the rate it was saved with. Without this, changing
+  // the company default later would quietly re-rate (and re-split the GST of)
+  // every invoice still open for editing.
+  const withSavedTaxTypes = (lineBreakdown: BreakdownLine[]) => {
+    const out: Record<string, LineXeroOverride> = { ...lineXeroOverrides };
+    for (const l of lineBreakdown) {
+      if (!l.accountKey || l.accountKey.startsWith("custom#") || !l.taxType) continue;
+      if (!out[l.accountKey]?.taxType) out[l.accountKey] = { ...(out[l.accountKey] ?? {}), taxType: l.taxType };
+    }
+    return out;
   };
 
   const openXeroLinkModal = (error: any, retryFn: () => Promise<void>) => {
@@ -1494,7 +1560,9 @@ function ClientInvoiceDetailInner() {
       description: item.description,
       quantity: item.quantity,
       unitPrice: Math.round(item.unitPrice * 100),
-      taxable: item.taxable,
+      // The rate and the GST flag are saved together so they can't disagree.
+      taxable: GST_BEARING_TAX_TYPES.has(customTaxType(item)),
+      xeroTaxType: customTaxType(item),
       sortOrder: i,
       unit: item.unit || null,
       costCodeId: item.costCodeId || null,
@@ -1528,6 +1596,9 @@ function ClientInvoiceDetailInner() {
   const invalidateProjectClaimQueries = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/invoice-variations/by-project"] });
     queryClient.invalidateQueries({ queryKey: ["/api/invoice-allowances/by-project"] });
+    // Allowance pages read where each allowance is used (it locks them).
+    queryClient.invalidateQueries({ queryKey: ["/api/projects", selectedProjectId, "allowances"] });
+    queryClient.invalidateQueries({ queryKey: [`/api/projects/${selectedProjectId}/allowances`] });
   };
 
   const createMutation = useMutation({
@@ -1705,7 +1776,7 @@ function ClientInvoiceDetailInner() {
 
       // Clamp to the outstanding balance — an overpayment is almost always a
       // typo, and it would flip the invoice to "paid" with a negative residual.
-      const outstandingCents = Math.max(0, (invoice?.totalAmount || 0) - (invoice?.paidAmount || 0));
+      const outstandingCents = Math.max(0, invoice ? invoiceBalanceCents(invoice) : 0);
       if (paymentData.amount > outstandingCents) {
         throw new Error(`Payment is more than the outstanding balance (${formatCurrency(outstandingCents / 100)})`);
       }
@@ -1839,7 +1910,8 @@ function ClientInvoiceDetailInner() {
         quantity: 1,
         unitPrice: 0,
         totalPrice: 0,
-        taxable: true,
+        taxable: GST_BEARING_TAX_TYPES.has(defaultLineTaxType),
+        xeroTaxType: defaultLineTaxType,
         sortOrder: customLines.length,
         unit: "unit",
         costCodeId: null,
@@ -2203,15 +2275,15 @@ function ClientInvoiceDetailInner() {
   })();
 
   const xeroTaxControl = (key: string) => {
-    const current = lineXeroOverrides[key]?.taxType
-      ?? (lineXeroOverrides[key]?.taxable === false ? "NONE" : "OUTPUT");
+    // Custom lines keep their rate on their own row; the rest in the overrides map.
+    const custom = key.startsWith("custom#") ? customLines[Number(key.slice("custom#".length))] : undefined;
+    const current = custom ? customTaxType(custom) : taxTypeForKey(key);
     // Fall back to the two rates every AU org has when Xero isn't reachable,
     // so the column is still usable rather than a free-text guess.
-    const rates = xeroTaxRates.length > 0
-      ? xeroTaxRates
-      : [{ taxType: "OUTPUT", name: "GST on Income" }, { taxType: "NONE", name: "No GST" }];
+    const rates = taxRateOptions;
     return (
-      <Select value={current} onValueChange={(v) => setXeroByKey(key, { taxType: v })}>
+      // Radix emits "" for a value it can't match — never save that as a rate.
+      <Select value={current} onValueChange={(v) => v && setXeroByKey(key, { taxType: v })}>
         <SelectTrigger className={XERO_CELL_CLS} data-testid={`select-tax-${key}`}>
           <SelectValue />
         </SelectTrigger>
@@ -2396,10 +2468,28 @@ function ClientInvoiceDetailInner() {
   // Section header bar shared by every sub-section: accent dot, label, and a
   // right-hand slot for the section total, its action, or a collapse chevron.
   // One bar so the sections can't drift apart the way the grids had.
+  // Same vocabulary as DocumentSection on the other detail pages: a role
+  // tick, a 16px heading for a card's title, and the 11px label for a
+  // sub-section inside it. This page keeps two levels (card → sub-sections)
+  // because the invoice really is grouped that way.
+  const sectionTick = (role: SectionRole, big = false) => (
+    <span
+      className={cn("w-1 rounded-sm flex-shrink-0", big ? "h-5" : "h-4")}
+      style={{ background: ROLE_ACCENT[role] }}
+      aria-hidden
+    />
+  );
+  const subLabel = (label: string, role: SectionRole) => (
+    <span className="flex items-center gap-2.5 min-w-0">
+      {sectionTick(role)}
+      <span className="doc-section-label truncate">{label}</span>
+    </span>
+  );
   const sectionHeader = (opts: {
     label: string;
     /** "card" titles a whole card; "section" titles a band inside one. */
     variant?: "card" | "section";
+    role?: SectionRole;
     right?: ReactNode;
     icon?: ReactNode;
     onToggle?: () => void;
@@ -2408,22 +2498,16 @@ function ClientInvoiceDetailInner() {
   }) => (
     <div
       className={cn(
-        "flex items-center justify-between px-3 gap-2 border-b border-border/50",
-        opts.variant === "card" ? "h-9 bg-card" : "h-8 bg-muted/40",
-        opts.onToggle && "cursor-pointer",
+        "flex items-center justify-between px-3.5 gap-2 bg-card",
+        opts.variant === "card" ? "h-[50px]" : "h-10 border-b border-border/60",
+        opts.onToggle && "cursor-pointer hover-elevate",
       )}
       onClick={opts.onToggle}
       data-testid={opts.testId}
     >
-      <div className="flex items-center gap-2 min-w-0">
-        <span
-          className={cn(
-            "truncate",
-            opts.variant === "card"
-              ? "text-xs font-semibold text-foreground uppercase tracking-wide"
-              : "text-xs font-medium text-muted-foreground",
-          )}
-        >
+      <div className="flex items-center gap-2.5 min-w-0">
+        {sectionTick(opts.role ?? "meta", opts.variant === "card")}
+        <span className={cn("truncate", opts.variant === "card" ? "doc-section-heading" : "doc-section-label")}>
           {opts.label}
         </span>
         {opts.icon}
@@ -2497,45 +2581,176 @@ function ClientInvoiceDetailInner() {
     <div className="flex flex-col h-full" data-testid="page-client-invoice-detail">
       <Form {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col h-full">
-          {/* Unified header card */}
-          <div className="mx-3 mt-3 rounded-lg border border-border bg-card flex-shrink-0 overflow-hidden">
+          {/* Shared detail frame: header and cards share one 1280px column. */}
+          <DetailFrame
+            data-testid="client-invoice-frame"
+            header={
+              <DocumentHeader
+                onBack={handleCancel}
+                title={isEditMode ? form.watch("invoiceNumber") || "Invoice" : "New invoice"}
+                status={isEditMode && invoice?.status ? (
+                  <StatusBadge
+                    status={effectiveInvoiceStatus(invoice as any)}
+                    label={INVOICE_STATUS_LABEL[effectiveInvoiceStatus(invoice as any)]}
+                  />
+                ) : undefined}
+                context={[form.watch("name"), currentProject?.name].filter(Boolean).join(" · ") || null}
+                strip={[
+                  { label: "Total", value: formatCurrency(total) },
+                  { label: "Paid", value: formatCurrency(paid), className: paid ? "text-sage" : "text-muted-foreground/60" },
+                  ...(form.watch("dueDate") ? [{ label: "Due date", value: format(form.watch("dueDate") as Date, "d MMM yyyy") }] : []),
+                ]}
+                headline={{
+                  label: "Amount due",
+                  value: formatCurrency(due),
+                  className: due <= 0 ? "text-sage" : undefined,
+                }}
+                data-testid="header-client-invoice"
+                actions={
+                  <>
+                {/* Share with the client — what puts this claim into their
+                    payment schedule before it is sent. The figure freezes on
+                    the press; editing afterwards never moves it, which is the
+                    whole point. Gated on Send, like issuing: telling a client a
+                    number is the same kind of commitment. */}
+                {isEditMode && invoice && !isClaimIssued(invoice as any) && canSendInvoices && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => shareWithClientMutation.mutate(!isClaimShared(invoice as any))}
+                        disabled={shareWithClientMutation.isPending}
+                        className={cn(
+                          "h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1",
+                          isClaimShared(invoice as any)
+                            ? "text-status-info border-status-info/30"
+                            : "text-muted-foreground",
+                        )}
+                        data-testid="button-share-with-client"
+                      >
+                        {shareWithClientMutation.isPending ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : isClaimShared(invoice as any) ? (
+                          <Eye className="w-3 h-3" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
+                        <span>{isClaimShared(invoice as any) ? "Shared" : "Share with client"}</span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {isClaimShared(invoice as any)
+                        ? `The client sees ${formatCurrency(((invoice as any).clientSharedAmountCents ?? 0) / 100)} in their payment schedule. Editing this claim won't change what they see.`
+                        : "Put this claim in the client's payment schedule, at today's amount."}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
 
-            {/* Row 1 — Title & Actions */}
-            <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2"
-                  data-testid="button-back"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 text-muted-foreground" />
-                </button>
-                <h2 className="text-sm font-semibold" data-testid="text-page-title">
-                  {isViewOnly ? "Invoice" : isEditMode ? "Edit Invoice" : "Create Invoice"}
-                </h2>
-              </div>
+                {isEditMode && invoice?.status === "draft" && canSendInvoices && !awaitingApproval && (
+                  <button
+                    type="button"
+                    onClick={() => sendInvoiceMutation.mutate()}
+                    disabled={sendInvoiceMutation.isPending}
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1"
+                    data-testid="button-send-invoice"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>Send Invoice</span>
+                  </button>
+                )}
 
-              <div className="flex items-center gap-1.5">
-                {/* Email stays inline — for an invoice, sending it is a primary
-                    act, not an occasional one. Preview/PDF/sync/duplicate/delete
-                    move into the overflow menu, matching PurchaseOrderDetail. */}
                 {isEditMode && !awaitingApproval && (
                   <button
                     type="button"
                     onClick={handleOpenInvoiceSendModal}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap hover-elevate active-elevate-2 flex items-center gap-1"
                     data-testid="button-email-invoice"
                   >
                     <Mail className="w-3 h-3" />
                     <span>Email</span>
                   </button>
                 )}
+                {/* Xero Sync toggle — shown in both create and edit mode; disabled when Xero not connected */}
+                <Tooltip>
+                    <TooltipTrigger asChild>
+                      <div className={cn(
+                        "relative flex items-center gap-1.5 px-2 h-7 border rounded-md text-xs",
+                        xeroStatus?.connected
+                          ? "text-status-info border-status-info/30"
+                          : "text-muted-foreground border-border opacity-60 cursor-not-allowed"
+                      )}>
+                        <Switch
+                          id="sendToXero"
+                          checked={sendToXero}
+                          onCheckedChange={xeroStatus?.connected ? setSendToXero : undefined}
+                          disabled={!xeroStatus?.connected}
+                          className="scale-75 data-[state=checked]:bg-status-info"
+                          data-testid="toggle-send-to-xero"
+                        />
+                        <label htmlFor="sendToXero" className={cn("select-none whitespace-nowrap flex items-center gap-1", xeroStatus?.connected ? "cursor-pointer" : "cursor-not-allowed")}>
+                          <SiXero className="w-3 h-3" />
+                          Sync to Xero
+                        </label>
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {!xeroStatus?.connected
+                        ? "Connect Xero in Settings to enable automatic sync"
+                        : sendToXero
+                        ? "Invoice will auto-sync to Xero on save"
+                        : "Enable to auto-push this invoice to Xero on save"}
+                    </TooltipContent>
+                  </Tooltip>
+
+                {/* Synced badge with Xero invoice number */}
+                {isEditMode && invoice?.xeroInvoiceId && (
+                  <span className="text-data text-status-success flex items-center gap-1 px-2 h-7 border border-sage/40 rounded-md bg-sage-light" data-testid="badge-synced-to-xero">
+                    <SiXero className="w-3 h-3" />
+                    {invoice.xeroInvoiceNumber ? `#${invoice.xeroInvoiceNumber}` : "Synced"}
+                  </span>
+                )}
+
+                {/* Approve — distinct from saving. Saving records what the
+                    invoice says; approving authorises it in Xero, which makes it
+                    a live receivable and locks the contract price it claims
+                    against. Shown until the invoice has been approved. */}
+                {isEditMode && xeroStatus?.connected && !invoice?.xeroInvoiceId && (
+                  <button
+                    type="button"
+                    onClick={handlePushToXero}
+                    disabled={xeroPushing}
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1"
+                    data-testid="button-approve-invoice"
+                  >
+                    {xeroPushing ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                    <span>Approve</span>
+                  </button>
+                )}
+
+                {/* Approved but not yet sent — the two are separate in Xero
+                    (AUTHORISED vs SentToContact) and now separate here too. */}
+                {isEditMode && invoice?.status === "approved" && (
+                  <span
+                    className="text-data text-status-info flex items-center gap-1 px-2 h-7 border border-status-info/30 rounded-md"
+                    data-testid="badge-approved"
+                  >
+                    <Check className="w-3 h-3" />
+                    Approved
+                  </span>
+                )}
+                  </>
+                }
+                primaryAction={
+                  <>
                 {isViewOnly && (invoice?.paidAmount ?? 0) > 0 ? (
                   // Paid or part-paid: locked, as in Xero. The server refuses a
                   // save that moves the total, number or date (INVOICE_HAS_PAYMENTS).
                   <span
-                    className="h-6 px-2 text-xs border rounded-md text-muted-foreground flex items-center gap-1"
+                    className="h-7 px-2.5 text-xs border rounded-md text-muted-foreground flex items-center gap-1"
                     title="A payment is recorded on this invoice. Remove the payment to edit it."
                     data-testid="text-invoice-paid-locked"
                   >
@@ -2552,7 +2767,7 @@ function ClientInvoiceDetailInner() {
                       e.preventDefault();
                       setEditUnlocked(true);
                     }}
-                    className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
+                    className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
                     data-testid="button-edit-invoice"
                   >
                     <Pencil className="w-3 h-3" />
@@ -2563,7 +2778,7 @@ function ClientInvoiceDetailInner() {
                   key="save"
                   type="submit"
                   disabled={createMutation.isPending || updateMutation.isPending}
-                  className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
+                  className="h-7 px-2.5 text-xs border rounded-md whitespace-nowrap bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
                   data-testid="button-save-invoice"
                 >
                   {(createMutation.isPending || updateMutation.isPending) ? (
@@ -2580,7 +2795,7 @@ function ClientInvoiceDetailInner() {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
+                        className="h-7 w-7 flex items-center justify-center rounded-md hover-elevate active-elevate-2 text-muted-foreground"
                         data-testid="button-invoice-actions"
                       >
                         <MoreVertical className="w-3.5 h-3.5" />
@@ -2633,185 +2848,11 @@ function ClientInvoiceDetailInner() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
-              </div>
-            </div>
-
-            {/* Row 2 — Lilac summary strip */}
-            <div className="bg-primary/10 flex items-center justify-between px-4 py-2 gap-6">
-              <div className="flex items-center gap-5 text-xs">
-                <div className="flex items-center gap-1.5" data-testid="header-summary-total">
-                  <span className="text-muted-foreground">Total</span>
-                  <span className="font-semibold">{formatCurrency(total)}</span>
-                </div>
-                <div className="w-px h-3.5 bg-primary/40" />
-                <div className="flex items-center gap-1.5" data-testid="header-summary-paid">
-                  <span className="text-muted-foreground">Paid</span>
-                  <span className="font-semibold text-sage">{formatCurrency(paid)}</span>
-                </div>
-                <div className="w-px h-3.5 bg-primary/40" />
-                <div className="flex items-center gap-1.5" data-testid="header-summary-due">
-                  <span className="text-muted-foreground">Due</span>
-                  <span className={cn(
-                    "font-semibold",
-                    due <= 0
-                      ? "text-sage"
-                      : paid > 0
-                      ? "text-amber"
-                      : "text-coral"
-                  )}>{formatCurrency(due)}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {/* Share with the client — what puts this claim into their
-                    payment schedule before it is sent. The figure freezes on
-                    the press; editing afterwards never moves it, which is the
-                    whole point. Gated on Send, like issuing: telling a client a
-                    number is the same kind of commitment. */}
-                {isEditMode && invoice && !isClaimIssued(invoice as any) && canSendInvoices && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => shareWithClientMutation.mutate(!isClaimShared(invoice as any))}
-                        disabled={shareWithClientMutation.isPending}
-                        className={cn(
-                          "h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1",
-                          isClaimShared(invoice as any)
-                            ? "text-status-info border-status-info/30"
-                            : "text-muted-foreground",
-                        )}
-                        data-testid="button-share-with-client"
-                      >
-                        {shareWithClientMutation.isPending ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : isClaimShared(invoice as any) ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3" />
-                        )}
-                        <span>{isClaimShared(invoice as any) ? "Shared" : "Share with client"}</span>
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {isClaimShared(invoice as any)
-                        ? `The client sees ${formatCurrency(((invoice as any).clientSharedAmountCents ?? 0) / 100)} in their payment schedule. Editing this claim won't change what they see.`
-                        : "Put this claim in the client's payment schedule, at today's amount."}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-
-                {isEditMode && invoice?.status === "draft" && canSendInvoices && !awaitingApproval && (
-                  <button
-                    type="button"
-                    onClick={() => sendInvoiceMutation.mutate()}
-                    disabled={sendInvoiceMutation.isPending}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                    data-testid="button-send-invoice"
-                  >
-                    <Send className="w-3 h-3" />
-                    <span>Send Invoice</span>
-                  </button>
-                )}
-
-                {/* Xero Sync toggle — shown in both create and edit mode; disabled when Xero not connected */}
-                <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div className={cn(
-                        "relative flex items-center gap-1.5 px-2 h-6 border rounded-md text-xs",
-                        xeroStatus?.connected
-                          ? "text-status-info border-status-info/30"
-                          : "text-muted-foreground border-border opacity-60 cursor-not-allowed"
-                      )}>
-                        <Switch
-                          id="sendToXero"
-                          checked={sendToXero}
-                          onCheckedChange={xeroStatus?.connected ? setSendToXero : undefined}
-                          disabled={!xeroStatus?.connected}
-                          className="scale-75 data-[state=checked]:bg-status-info"
-                          data-testid="toggle-send-to-xero"
-                        />
-                        <label htmlFor="sendToXero" className={cn("select-none whitespace-nowrap flex items-center gap-1", xeroStatus?.connected ? "cursor-pointer" : "cursor-not-allowed")}>
-                          <SiXero className="w-3 h-3" />
-                          Sync to Xero
-                        </label>
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {!xeroStatus?.connected
-                        ? "Connect Xero in Settings to enable automatic sync"
-                        : sendToXero
-                        ? "Invoice will auto-sync to Xero on save"
-                        : "Enable to auto-push this invoice to Xero on save"}
-                    </TooltipContent>
-                  </Tooltip>
-
-                {/* Synced badge with Xero invoice number */}
-                {isEditMode && invoice?.xeroInvoiceId && (
-                  <span className="text-data text-status-success flex items-center gap-1 px-1.5 h-6 border border-sage/40 rounded-md bg-sage-light" data-testid="badge-synced-to-xero">
-                    <SiXero className="w-3 h-3" />
-                    {invoice.xeroInvoiceNumber ? `#${invoice.xeroInvoiceNumber}` : "Synced"}
-                  </span>
-                )}
-
-                {/* Sync from Xero button — shown when xeroInvoiceId is set */}
-                {isEditMode && invoice?.xeroInvoiceId && xeroStatus?.connected && (
-                  <button
-                    type="button"
-                    onClick={() => pullFromXeroMutation.mutate()}
-                    disabled={pullFromXeroMutation.isPending}
-                    className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1 text-muted-foreground"
-                    data-testid="button-sync-from-xero"
-                  >
-                    {pullFromXeroMutation.isPending ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3 h-3" />
-                    )}
-                    <span>Sync from Xero</span>
-                  </button>
-                )}
-
-                {/* Approve — distinct from saving. Saving records what the
-                    invoice says; approving authorises it in Xero, which makes it
-                    a live receivable and locks the contract price it claims
-                    against. Shown until the invoice has been approved. */}
-                {isEditMode && xeroStatus?.connected && !invoice?.xeroInvoiceId && (
-                  <button
-                    type="button"
-                    onClick={handlePushToXero}
-                    disabled={xeroPushing}
-                    className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1"
-                    data-testid="button-approve-invoice"
-                  >
-                    {xeroPushing ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Check className="w-3 h-3" />
-                    )}
-                    <span>Approve</span>
-                  </button>
-                )}
-
-                {/* Approved but not yet sent — the two are separate in Xero
-                    (AUTHORISED vs SentToContact) and now separate here too. */}
-                {isEditMode && invoice?.status === "approved" && (
-                  <span
-                    className="text-data text-status-info flex items-center gap-1 px-1.5 h-6 border border-status-info/30 rounded-md"
-                    data-testid="badge-approved"
-                  >
-                    <Check className="w-3 h-3" />
-                    Approved
-                  </span>
-                )}
-              </div>
-            </div>
-
-          </div>{/* end unified header card */}
-
-          {/* Main Content */}
-          <div className="flex-1 overflow-auto">
-            <div className="max-w-4xl mx-auto px-3 py-3 space-y-3">
+                  </>
+                }
+              />
+            }
+          >
 
                 {/* The claim has moved away from what the client was told.
                     Deliberately a builder-only banner: the client is NOT shown
@@ -2892,10 +2933,10 @@ function ClientInvoiceDetailInner() {
                 ) : (
                 <fieldset className="contents" data-testid="fieldset-invoice-content">
                 {/* Card 1 — Invoice Info */}
-                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                <div className="rounded-[10px] border border-border bg-card overflow-hidden">
 
                   {/* Section header */}
-                  {sectionHeader({ label: "Invoice Info", variant: "card" })}
+                  {sectionHeader({ label: "Invoice info", variant: "card", role: "manual" })}
 
                   {/* Invoice Name + Number + Dates, with the recipient alongside —
                       an invoice header is "who" and "which invoice" read together,
@@ -3212,11 +3253,11 @@ function ClientInvoiceDetailInner() {
                   {/* Introduction — closes out the invoice header, collapsed by default */}
                   <div className="border-t border-border/50">
                     <div
-                      className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                      className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                       onClick={() => setIntroCollapsed((v) => !v)}
                     >
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium">Introduction</span>
+                        {subLabel("Introduction", "client")}
                       </div>
                       {introCollapsed ? (
                         <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -3252,10 +3293,11 @@ function ClientInvoiceDetailInner() {
 
 
                 {/* Card 2 — Financials */}
-                <div className="rounded-lg border border-border bg-card overflow-hidden">
+                <div className="rounded-[10px] border border-border bg-card overflow-hidden">
                   {sectionHeader({
                     label: "Financials",
                     variant: "card",
+                    role: "client",
                     // The one thing the removed Xero panel did that a row can't:
                     // set a field down every line at once. Tucked behind a
                     // popover so it costs a single icon when unused.
@@ -3292,15 +3334,12 @@ function ClientInvoiceDetailInner() {
                           </div>
                           <div className="space-y-1.5">
                             <label className="text-[9px] uppercase tracking-wide font-semibold text-muted-foreground">Tax</label>
-                            <Select onValueChange={(v) => setXeroForAll({ taxType: v })}>
+                            <Select onValueChange={(v) => v && setXeroForAll({ taxType: v })}>
                               <SelectTrigger className="w-full h-7 text-[11px]" data-testid="select-all-lines-tax">
                                 <SelectValue placeholder="Select rate…" />
                               </SelectTrigger>
                               <SelectContent>
-                                {(xeroTaxRates.length > 0
-                                  ? xeroTaxRates
-                                  : [{ taxType: "OUTPUT", name: "GST on Income" }, { taxType: "NONE", name: "No GST" }]
-                                ).map((r) => (
+                                {taxRateOptions.map((r) => (
                                   <SelectItem key={r.taxType} value={r.taxType}>{r.name}</SelectItem>
                                 ))}
                               </SelectContent>
@@ -3332,9 +3371,9 @@ function ClientInvoiceDetailInner() {
                   <>
                     {/* Contract Price sub-section */}
                     <div data-testid="section-contract-price">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Contract Price</span>
+                          {subLabel("Contract price", "client")}
                           {!!getEffectiveContractPrice() && (
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -3597,6 +3636,7 @@ function ClientInvoiceDetailInner() {
                     <div className="border-t border-border/50" data-testid="section-variations">
                       {sectionHeader({
                         label: "Variations",
+                        role: "client",
                         right: (
                           <>
                             {selectedVariationIds.length > 0 && (
@@ -3681,6 +3721,7 @@ function ClientInvoiceDetailInner() {
                     <div className="border-t border-border/50" data-testid="section-allowances">
                       {sectionHeader({
                         label: "Allowances",
+                        role: "manual",
                         right: (
                           <>
                             {selectedAllowanceIds.length > 0 && (
@@ -3763,9 +3804,9 @@ function ClientInvoiceDetailInner() {
                   <>
                     {/* Labour sub-section */}
                     <div className="border-t border-border/50" data-testid="section-labour">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Labour</span>
+                          {subLabel("Labour", "labour")}
                           {selectedTimesheetIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateLabourTotal() / 100)}
@@ -3970,9 +4011,9 @@ function ClientInvoiceDetailInner() {
 
                     {/* Bills sub-section */}
                     <div className="border-t border-border/50" data-testid="section-bills">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Bills</span>
+                          {subLabel("Bills", "supplier")}
                           {selectedBillIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateBillsTotal() / 100)}
@@ -3999,7 +4040,7 @@ function ClientInvoiceDetailInner() {
                                 <TableHead>Supplier</TableHead>
                                 <TableHead>Date</TableHead>
                                 {xeroPostingHeads()}
-                                <TableHead className="text-right w-28">Total</TableHead>
+                                <TableHead className="text-right w-28">Cost ex GST</TableHead>
                                 <TableHead className="w-8 py-0" />
                               </TableRow>
                             </TableHeader>
@@ -4010,7 +4051,7 @@ function ClientInvoiceDetailInner() {
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).supplierName || "—"}</TableCell>
                                   <TableCell className="text-table text-muted-foreground py-1">{(b as any).billDate ? format(new Date((b as any).billDate), "d MMM yyyy") : "—"}</TableCell>
                                   {xeroPostingCells(lineAccountKey("bill", b.id))}
-                                  <TableCell className="text-right text-table font-medium py-1">{formatCurrency(b.total / 100)}</TableCell>
+                                  <TableCell className="text-right text-table font-medium py-1">{formatCurrency(billSubtotalCostExGstCents(b) / 100)}</TableCell>
                                   <TableCell className="py-1 w-8">
                                     <button type="button" onClick={() => setSelectedBillIds(prev => prev.filter(id => id !== b.id))} className="text-muted-foreground hover:text-destructive">
                                       <X className="w-3.5 h-3.5" />
@@ -4026,9 +4067,9 @@ function ClientInvoiceDetailInner() {
 
                     {/* Selections sub-section */}
                     <div className="border-t border-border/50" data-testid="section-selections">
-                      <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                      <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">Selections</span>
+                          {subLabel("Selections", "client")}
                           {selectedSelectionOptionIds.length > 0 && (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {formatCurrency(calculateSelectionsTotal() / 100)}
@@ -4086,9 +4127,9 @@ function ClientInvoiceDetailInner() {
 
                 {/* Custom Lines sub-section */}
                 <div className="border-t border-border/50" data-testid="section-custom-lines">
-                  <div className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 bg-muted/40">
+                  <div className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 bg-card">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Custom Lines</span>
+                      {subLabel("Custom lines", "manual")}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Popover open={customLineColPickerOpen} onOpenChange={setCustomLineColPickerOpen}>
@@ -4212,16 +4253,10 @@ function ClientInvoiceDetailInner() {
                             ),
                           });
                           if (isColVisible("tax")) cols.push({
-                            key: "taxable", header: "Tax", width: 112, truncate: false,
-                            cell: (line, index) => (
-                              <button
-                                type="button"
-                                onClick={() => updateCustomLine(index, "taxable", !line.taxable)}
-                                className="text-table text-muted-foreground hover:text-foreground whitespace-nowrap"
-                              >
-                                {line.taxable ? "GST on income" : "No Tax"}
-                              </button>
-                            ),
+                            // Same Tax dropdown as every other line. This used to be a
+                            // bare text toggle that one stray click turned to "No Tax".
+                            key: "taxable", header: "Tax", width: 128, truncate: false,
+                            cell: (_line, index) => xeroTaxControl(`custom#${index}`),
                           });
                           if (isColVisible("account")) cols.push({
                             key: "account", header: "Account", width: 128, truncate: false,
@@ -4232,11 +4267,11 @@ function ClientInvoiceDetailInner() {
                           if (isColVisible("amountExTax"))
                             cols.push({ key: "amountExTax", header: "Ex Tax", align: "right", width: 96, cell: (line) => formatCurrency(line.totalPrice) });
                           if (isColVisible("amountTax"))
-                            cols.push({ key: "amountTax", header: "Tax $", align: "right", width: 80, cell: (line) => formatCurrency(line.taxable ? line.totalPrice * GST_RATE : 0) });
+                            cols.push({ key: "amountTax", header: "Tax $", align: "right", width: 80, cell: (line) => formatCurrency(GST_BEARING_TAX_TYPES.has(customTaxType(line)) ? line.totalPrice * GST_RATE : 0) });
                           if (isColVisible("amountIncTax"))
                             cols.push({
                               key: "amountIncTax", header: "Inc Tax", align: "right", width: 96, className: "font-medium",
-                              cell: (line) => formatCurrency(line.totalPrice + (line.taxable ? line.totalPrice * GST_RATE : 0)),
+                              cell: (line) => formatCurrency(line.totalPrice + (GST_BEARING_TAX_TYPES.has(customTaxType(line)) ? line.totalPrice * GST_RATE : 0)),
                             });
                           return cols;
                         })()}
@@ -4457,9 +4492,11 @@ function ClientInvoiceDetailInner() {
                 {/* Payments — money, so it sits with the financials, not adrift
                    at the bottom of the page. */}
                 {isEditMode && (
-                  <div className="rounded-lg border border-border bg-card overflow-hidden" data-testid="section-payments-history">
+                  <div className="rounded-[10px] border border-border bg-card overflow-hidden" data-testid="section-payments-history">
                     {sectionHeader({
                       label: `Payments (${payments.length})`,
+                      variant: "card",
+                      role: "meta",
                       right: (
                         <button
                           type="button"
@@ -4529,16 +4566,16 @@ function ClientInvoiceDetailInner() {
 
               {/* ── Act 3: Presentation — everything that shapes how the invoice
                    reads to the client. All collapsible, all closed by default. ── */}
-              <div className="rounded-lg border border-border bg-card overflow-hidden">
+              <div className="rounded-[10px] border border-border bg-card overflow-hidden">
                 <fieldset disabled={isViewOnly} className="contents" data-testid="fieldset-invoice-presentation">
                 {/* Closing Text sub-section */}
                 <div>
                   <div
-                    className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                    className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                     onClick={() => setClosingCollapsed((v) => !v)}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Closing Text</span>
+                      {subLabel("Closing text", "client")}
                     </div>
                     {closingCollapsed ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -4573,11 +4610,11 @@ function ClientInvoiceDetailInner() {
                 {/* Terms & Conditions sub-section */}
                 <div className="border-t border-border/50">
                   <div
-                    className="h-8 flex items-center justify-between px-3 gap-2 border-b border-border/50 cursor-pointer bg-muted/40"
+                    className="h-10 flex items-center justify-between px-3.5 gap-2 border-b border-border/60 cursor-pointer hover-elevate bg-card"
                     onClick={() => setTermsCollapsed((v) => !v)}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium">Terms &amp; Conditions</span>
+                      {subLabel("Terms & conditions", "client")}
                     </div>
                     {termsCollapsed ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -4663,10 +4700,7 @@ function ClientInvoiceDetailInner() {
                   )}
                 </div>
               </div>{/* end Act 3: Presentation */}
-
-
-            </div>
-          </div>
+          </DetailFrame>
 
           {/* Footer for sent/partial */}
           {isEditMode && (invoice?.status === "sent" || invoice?.status === "partial") && (
@@ -5469,7 +5503,7 @@ function ClientInvoiceDetailInner() {
                 control={paymentForm.control}
                 name="amount"
                 render={({ field }) => {
-                  const outstandingCents = Math.max(0, (invoice?.totalAmount || 0) - (invoice?.paidAmount || 0));
+                  const outstandingCents = Math.max(0, invoice ? invoiceBalanceCents(invoice) : 0);
                   return (
                     <FormItem>
                       <FormLabel>Amount (AUD)*</FormLabel>

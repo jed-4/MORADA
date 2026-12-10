@@ -180,6 +180,8 @@ export interface ClientSelection {
   name: string;
   status: string;
   deadline?: string | null;
+  changeRequestedAt?: string | null;
+  /** For a client, `isSelectedByClient` means the option THEY approved. */
   options?: Array<{ approvedAt?: string | null; isSelectedByClient?: boolean | null }>;
 }
 
@@ -239,14 +241,17 @@ export function buildSelectionGallery<T extends ClientSelection & { room?: strin
 }
 
 /**
- * Whether the client can still pick: nothing confirmed by the builder, and
- * the builder hasn't switched "client can change" off. The server enforces
- * the same (isSelectionLockedForClient) and refuses otherwise.
+ * Whether the client can still approve an option: they haven't approved one
+ * yet and nothing is confirmed. After that they ask for a change. The server
+ * enforces the same (shared/selectionSignoff.ts).
  */
-export function canClientChoose(
-  s: ClientSelection & { clientCanChange?: boolean | null },
-): boolean {
-  return selectionStatus(s).tone !== 'done' && s.clientCanChange !== false;
+export function canClientChoose(s: ClientSelection): boolean {
+  return selectionStatus(s).tone === 'waiting';
+}
+
+/** They approved one, or it's confirmed, and it hasn't been ordered. */
+export function canClientAskForChange(s: ClientSelection): boolean {
+  return selectionStatus(s).tone !== 'waiting' && !['ordered', 'received'].includes(s.status);
 }
 
 export interface ClientInvoice {
@@ -279,11 +284,20 @@ export function groupInvoices(invoices: ClientInvoice[], today: Date = new Date(
   ].filter((g) => g.data.length > 0);
 }
 
-/** What's left to pay across every claim, cents. */
+/**
+ * What's left to pay across every issued claim, cents. Same rule as the web
+ * (shared/invoiceMetrics.ts invoiceBalanceCents — mobile can't import @shared):
+ * the stored balance, else total − paid; drafts and cancelled never count.
+ * Was: total for any non-paid claim with no balance, so a part-paid legacy
+ * claim read its full amount.
+ */
 export const outstandingBalance = (invoices: ClientInvoice[]) =>
   invoices
-    .filter((i) => i.status !== 'paid')
-    .reduce((sum, i) => sum + (i.balanceAmount ?? i.totalAmount ?? 0), 0);
+    .filter((i) => i.status !== 'paid' && i.status !== 'draft' && i.status !== 'cancelled')
+    .reduce((sum, i) => {
+      const balance = i.balanceAmount ?? (i.totalAmount ?? 0) - (i.paidAmount ?? 0);
+      return sum + Math.max(0, balance);
+    }, 0);
 
 export function invoiceStatus(inv: ClientInvoice, today: Date = new Date()): ClientStatus {
   if (inv.status === 'paid') return { label: 'Paid', tone: 'done' };
@@ -436,4 +450,20 @@ export function resolveClientNotificationTarget(
     return { screen: 'ClientInvoiceDetail', params: { invoiceId: id } };
   }
   return { screen: 'ClientRoot' };
+}
+
+/**
+ * What the options list shows. Until the selection is confirmed everything is
+ * shown; after that the options that weren't picked are put away, unless the
+ * person asks otherwise (`choice`). Display only.
+ */
+export function splitOtherOptions<T extends { id: string; approvedAt?: string | null }>(
+  options: T[],
+  pickedId: string | null | undefined,
+  choice: boolean | null,
+): { visible: T[]; otherCount: number; show: boolean } {
+  const picked = options.filter((o) => o.id === pickedId);
+  const otherCount = picked.length > 0 ? options.length - picked.length : 0;
+  const show = choice ?? !options.some((o) => o.approvedAt);
+  return { visible: otherCount > 0 && !show ? picked : options, otherCount, show };
 }

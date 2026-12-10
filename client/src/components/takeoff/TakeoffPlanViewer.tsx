@@ -11,11 +11,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import {
   ArrowLeft, Hand, MousePointer2, Ruler,
   ZoomIn, ZoomOut, Maximize2, RotateCw, Loader2,
-  Type, Cloud, Brush, Trash2, X, Plus, AlertTriangle,
+  Type, Cloud, Brush, Trash2, X, Plus, AlertTriangle, Scissors,
 } from "lucide-react";
 import type {
   TakeoffPlan, TakeoffPlanPage, TakeoffMeasurement, TakeoffCategory, TakeoffMarkup,
 } from "@shared/schema";
+import { isLineTakeoffType, takeoffMarksSurvive, takeoffTypeLabel } from "@shared/takeoffTypes";
 import TakeoffDrawingCanvas, { type DrawMode } from "./TakeoffDrawingCanvas";
 import TakeoffScaleModal from "./TakeoffScaleModal";
 import TakeoffMeasurementFormModal, {
@@ -29,9 +30,12 @@ import TakeoffColorPicker, { MARKUP_COLORS } from "./TakeoffColorPicker";
 import {
   computeQuantity, defaultUnitForType, pixelsToFractions,
   pointInPolygon, distanceToPolyline,
-  normalizeEntries, entriesForPage, totalQuantity, unitForLinear,
+  normalizeEntries, entriesForPage, totalQuantity,
+  unitForType, polygonSelfIntersects, canDeduct,
   type Point, type Shape,
 } from "./useTakeoffGeometry";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey } from "./takeoffScope";
+import { useHealWallTotals } from "./useHealWallTotals";
 
 interface Props {
   plan: TakeoffPlan;
@@ -41,6 +45,9 @@ interface Props {
 }
 
 const STANDARD_SCALES = [10, 20, 50, 100, 200];
+
+/** The canvas tool that draws a type: a wall is traced with the line tool. */
+const drawModeFor = (type: string): DrawMode => (isLineTakeoffType(type) ? "linear" : (type as DrawMode));
 
 export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClose }: Props) {
   const { toast } = useToast();
@@ -152,6 +159,35 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   const [createOpen, setCreateOpen] = useState(false);
   const [editingMeasurement, setEditingMeasurement] = useState<TakeoffMeasurement | null>(null);
   const [activeMeasurementId, setActiveMeasurementId] = useState<string | null>(null);
+  /**
+   * Scissors: what's traced next is cut OUT of the active item (a window out
+   * of a wall) rather than added to it. Off again whenever the item changes,
+   * so a deduction is never drawn on the wrong thing by accident.
+   */
+  const [deductForId, setDeductForId] = useState<string | null>(null);
+  const deducting = !!activeMeasurementId && deductForId === activeMeasurementId;
+  /** A wall opening's height; the last one used is the likeliest next one. */
+  const [openingHeightMm, setOpeningHeightMm] = useState<number>(() => {
+    const saved = Number(typeof localStorage !== "undefined" ? localStorage.getItem("takeoff-opening-height-mm") : NaN);
+    return saved > 0 ? saved : 1200;
+  });
+  useEffect(() => {
+    try { localStorage.setItem("takeoff-opening-height-mm", String(openingHeightMm)); } catch { /* private mode */ }
+  }, [openingHeightMm]);
+  /**
+   * How strongly the plan PDF shows, 15–100%. Fading the drawing makes the
+   * take-off marks stand out; the marks themselves never fade. Remembered per
+   * browser, like the opening height above.
+   */
+  const [planOpacity, setPlanOpacity] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("takeoff-plan-opacity"));
+      return saved >= 15 && saved <= 100 ? saved : 100;
+    } catch { return 100; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("takeoff-plan-opacity", String(planOpacity)); } catch { /* private mode */ }
+  }, [planOpacity]);
   const [scaleModalOpen, setScaleModalOpen] = useState(false);
   const [calibrationPxLength, setCalibrationPxLength] = useState(0);
   const [loadTemplateOpen, setLoadTemplateOpen] = useState(false);
@@ -236,8 +272,12 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   // All measurements across this plan — used to figure out which pages are
   // "active" (have a scale set or any measurement on them) so we can show
   // them as tabs automatically.
-  const allMeasurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
+  // This estimate's measurements only: each estimate has its own take-off.
+  const { estimateId, locked: scopeLocked } = useTakeoffScope();
+  const allMeasurementsKey = scopedMeasurementsKey(projectId, estimateId);
   const { data: allMeasurements = [] } = useQuery<TakeoffMeasurement[]>({ queryKey: allMeasurementsKey });
+  // A wall saved without its height applied is put right on sight.
+  useHealWallTotals(projectId, allMeasurements, scopeLocked);
   const planMeasurements = useMemo(
     () => allMeasurements.filter((m) => m.planId === plan.id),
     [allMeasurements, plan.id],
@@ -286,7 +326,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   const { data: categories = [] } = useQuery<TakeoffCategory[]>({ queryKey: categoriesKey });
 
   const pageMeasurementsKey = currentPageData
-    ? ["/api/projects", projectId, "takeoff/pages", currentPageData.id, "measurements"]
+    ? scopedPageMeasurementsKey(projectId, currentPageData.id, estimateId)
     : null;
   // Measurements are read plan-wide (planMeasurements). This query is still
   // registered so the per-page cache is warm and invalidations below land
@@ -319,7 +359,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
 
   const createMeasurement = useMutation({
     mutationFn: async (data: Partial<TakeoffMeasurement>) =>
-      apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", data),
+      // Drawn onto the estimate whose take-off is open.
+      apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", { ...data, estimateId }),
     onSuccess: () => {
       if (pageMeasurementsKey) queryClient.invalidateQueries({ queryKey: pageMeasurementsKey });
       queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/measurements"] });
@@ -509,6 +550,13 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
          on being an area and drawing as a filled polygon. Which is the shape
          of the complaint: lineal metres rendering as an infilled square. */
       const nextType = data.measurementType ?? editingMeasurement.measurementType;
+      /* Switching between Area and Linear/Vertical wall is allowed after
+         drawing (the form says so and warns first), but the marks were measured
+         as the OLD type and can't be re-read as the new one — a polygon's area
+         is not a length. They are cleared, and the item is redrawn. Linear and
+         Vertical wall are both lengths, so swapping those keeps the marks. */
+      const clearsMarks = !takeoffMarksSurvive(editingMeasurement.measurementType, nextType);
+      const keptEntries = clearsMarks ? [] : entries;
       await updateMeasurement.mutateAsync({
         id: editingMeasurement.id,
         data: {
@@ -516,23 +564,22 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
           categoryId: data.categoryId,
           color: data.color,
           measurementType: nextType,
+          ...(clearsMarks && entries.length > 0 ? { geometry: [] as any } : {}),
           multiplier: data.multiplier,
           wastePercent: data.wastePercent,
           heightMm: data.heightMm,
           quantity: totalQuantity(
-            entries,
+            keptEntries,
             nextType,
             data.heightMm,
           ),
-          /* A height on a linear item wins, the same rule finishGeometry
-             already persists when you draw: giving a run a wall height turns
-             it into an area, and the quantity above is recomputed as m². The
-             edit path kept whatever the form held — normally "lm" — so adding
-             a height through Edit left the figure in m² labelled lm. */
-          unit:
-            nextType === "linear"
-              ? unitForLinear(data.heightMm, data.unit === "__blank__" ? "" : data.unit)
-              : data.unit === "__blank__" ? "" : data.unit,
+          // Always a unit that fits the type, so a type change can never
+          // again leave an area labelled "lm" (or the reverse).
+          unit: unitForType(
+            nextType,
+            data.unit === "__blank__" ? "" : data.unit,
+            data.heightMm,
+          ),
           fillPattern: data.fillPattern,
           lineType: data.lineType,
           lineSize: data.lineSize,
@@ -540,7 +587,11 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       });
       setEditingMeasurement(null);
       setCreateOpen(false);
-      setStatusMessage(`Updated ${data.name}`);
+      setStatusMessage(
+        clearsMarks && entries.length > 0
+          ? `${data.name} is now ${takeoffTypeLabel(nextType)} — its old marks were cleared, so draw it again`
+          : `Updated ${data.name}`,
+      );
       return;
     }
 
@@ -555,7 +606,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       planId: plan.id, pageId: page.id, categoryId: data.categoryId,
       name: data.name, measurementType: data.measurementType, color: data.color,
       geometry: [] as any, quantity: 0, heightMm: data.heightMm,
-      unit: unitToSave,
+      unit: unitForType(data.measurementType, unitToSave, data.heightMm),
       multiplier: data.multiplier, wastePercent: data.wastePercent,
       fillPattern: data.fillPattern,
       lineType: data.lineType,
@@ -568,7 +619,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
     }
     setMarkupMode(null);
     setActiveMeasurementId(created.id);
-    setDrawMode(data.measurementType as DrawMode);
+    setDrawMode(drawModeFor(data.measurementType));
     setStatusMessage(
       data.measurementType === "count"
         ? `Drawing ${data.name} — click to drop markers, click another row or tool to finish`
@@ -624,6 +675,8 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   };
 
   const handleActivateMeasurement = (m: TakeoffMeasurement) => {
+    // Picking an item (or putting it down) always starts in "add" mode.
+    setDeductForId(null);
     if (m.measurementType === "manual") {
       toast({ title: "Manual measurements aren't drawn", description: "Edit the quantity directly on the row." });
       return;
@@ -641,7 +694,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
     setMarkupMode(null);
     setSelection(null);
     setActiveMeasurementId(m.id);
-    setDrawMode(m.measurementType as DrawMode);
+    setDrawMode(drawModeFor(m.measurementType));
     setStatusMessage(
       m.measurementType === "count"
         ? `Drawing ${m.name} — click to drop markers, click another row or tool to finish`
@@ -651,13 +704,11 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
 
   /**
    * The unit an item reports once it has been measured. A user-chosen unit
-   * (ft², "pcs") is kept; a height on a linear item wins, because it has
-   * turned a run into an area.
+   * (ft², "pcs") is kept as long as it fits the type.
    */
   const unitFor = (m: TakeoffMeasurement, type: MeasurementType): string => {
     const heightMm = (m as { heightMm?: number | null }).heightMm ?? null;
-    if (type === "linear") return unitForLinear(heightMm, m.unit || "lm");
-    return m.unit || defaultUnitForType(type);
+    return unitForType(type, m.unit || defaultUnitForType(type), heightMm);
   };
 
   const finishGeometry = async (geometryPx: Point[], type: MeasurementType) => {
@@ -687,7 +738,12 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       const { quantity: shapeQty } = computeQuantity(
         [points], type, page, finalRenderWidth, finalRenderHeight, pageWidthMm,
       );
-      nextEntries = [...entries, { pageId: page.id, points, qty: shapeQty }];
+      const shape: Shape = { pageId: page.id, points, qty: shapeQty };
+      if (deducting && canDeduct(type)) {
+        shape.deduct = true;
+        if (type === "wall" && openingHeightMm > 0) shape.heightMm = openingHeightMm;
+      }
+      nextEntries = [...entries, shape];
     }
 
     await updateMeasurement.mutateAsync({
@@ -702,9 +758,23 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       // Stay in count mode for more clicks.
       return;
     }
+    // An area outline that crosses itself measures close to nothing — its
+    // halves cancel — and is nearly always a line clicked on an Area item.
+    // Say so now, rather than let "0.04" go into a quote.
+    if (type === "area" && polygonSelfIntersects(geometryPx)) {
+      toast({
+        title: "That outline crosses itself",
+        description: `So its area is wrong (it came to ${
+          nextEntries[nextEntries.length - 1]?.qty ?? 0
+        } m²). Click AROUND the area, not along it. If ${target.name} is a length, edit it and set Type to Linear.`,
+        variant: "destructive",
+      });
+    }
     // For area/linear: keep the row active so the user can immediately add another sub-shape.
     setStatusMessage(
-      `Added shape to ${target.name} — keep drawing or click another row / tool to finish`,
+      deducting
+        ? `Cut an opening out of ${target.name} — trace the next one, or click the scissors to go back to adding`
+        : `Added shape to ${target.name} — keep drawing or click another row / tool to finish`,
     );
   };
 
@@ -743,7 +813,10 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       const m = planMeasurements[i];
       if (!m.isVisible) continue;
       const all = normalizeEntries(m.geometry, m.pageId);
-      for (let index = 0; index < all.length; index++) {
+      // Openings first: a window sits inside the wall it's cut from, and a
+      // click on it means the window. Indexes stay the stored ones.
+      const order = all.map((_, i) => i).sort((a, b) => Number(!!all[b].deduct) - Number(!!all[a].deduct));
+      for (const index of order) {
         const entry = all[index];
         if (entry.pageId !== pageId) continue;
         if (m.measurementType === "count") {
@@ -755,7 +828,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         }
         const pts = entry.points.map((pp) => ({ x: pp.x * finalRenderWidth, y: pp.y * finalRenderHeight }));
         if (m.measurementType === "area" && pts.length >= 3 && pointInPolygon(p, pts)) return { measurement: m, index };
-        if (m.measurementType === "linear" && pts.length >= 2 && distanceToPolyline(p, pts) <= tolerance) return { measurement: m, index };
+        if (isLineTakeoffType(m.measurementType) && pts.length >= 2 && distanceToPolyline(p, pts) <= tolerance) return { measurement: m, index };
       }
     }
     return null;
@@ -795,6 +868,36 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
   }, [isScaled, currentPageData]);
 
   const selectedMeasurement = selection ? planMeasurements.find((m) => m.id === selection.id) ?? null : null;
+
+  /**
+   * The scissors. With an item being drawn they flip it between adding and
+   * cutting out. With a mark selected (Select tool) they start cutting out of
+   * that mark's item.
+   */
+  const toggleDeduct = () => {
+    const target = activeMeasurement ?? selectedMeasurement;
+    if (!target || !canDeduct(target.measurementType)) {
+      toast({
+        title: "Pick what to cut out of first",
+        description: "Click an area, linear or wall item in the list (or one of its marks), then the scissors, then trace the opening.",
+      });
+      return;
+    }
+    if (!activeMeasurement) {
+      handleActivateMeasurement(target);
+      setSelection(null);
+      setDeductForId(target.id);
+      setStatusMessage(`Cutting openings out of ${target.name} — trace each one, double-click to finish`);
+      return;
+    }
+    const next = !deducting;
+    setDeductForId(next ? activeMeasurement.id : null);
+    setStatusMessage(
+      next
+        ? `Cutting openings out of ${target.name} — trace each one, double-click to finish`
+        : `Drawing ${target.name} — click to add points, double-click to finish`,
+    );
+  };
 
   const setMeasureMode = (mode: DrawMode) => {
     setMarkupMode(null);
@@ -933,13 +1036,42 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         )}
       </div>
 
-      <div className="h-11 flex items-center gap-1 px-3 border-b border-border bg-background">
+      {/* Wraps rather than overflowing: with the brush settings open the
+          tools no longer fit one row on a laptop, and the zoom buttons used
+          to spill over the measurement panel. */}
+      <div className="min-h-11 py-1 flex flex-wrap items-center gap-1 px-3 border-b border-border bg-background">
         <ToolBtn active={drawMode === "select" && !markupMode} onClick={() => setMeasureMode("select")} label="Select" testId="tool-select">
           <MousePointer2 className="h-4 w-4" />
         </ToolBtn>
         <ToolBtn active={drawMode === "pan"} onClick={() => setMeasureMode("pan")} label="Pan" testId="tool-pan">
           <Hand className="h-4 w-4" />
         </ToolBtn>
+        <ToolBtn
+          active={deducting}
+          onClick={toggleDeduct}
+          label={deducting
+            ? "Cutting out — click to go back to adding"
+            : "Deduct — cut an opening (window, door, void) out of the item"}
+          testId="tool-deduct"
+        >
+          <Scissors className={`h-4 w-4 ${deducting ? "text-destructive" : ""}`} />
+        </ToolBtn>
+        {deducting && activeMeasurement?.measurementType === "wall" && (
+          <label className="flex items-center gap-1.5 text-xs pl-1" data-testid="opening-height-control">
+            <span className="text-muted-foreground whitespace-nowrap">Opening height</span>
+            <Input
+              type="number"
+              min={1}
+              step={50}
+              value={openingHeightMm || ""}
+              onChange={(e) => setOpeningHeightMm(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+              className="h-7 w-20 text-xs tabular-nums"
+              aria-label="Opening height in millimetres"
+              data-testid="input-opening-height"
+            />
+            <span className="text-muted-foreground">mm</span>
+          </label>
+        )}
         <Divider />
         <ToolBtn active={markupMode === "dimension"} onClick={() => setMarkup("dimension")} label="Dimension" testId="tool-dim">
           <Ruler className="h-4 w-4" />
@@ -969,7 +1101,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={1}
                 value={brushSize}
                 onChange={(e) => setBrushSize(parseInt(e.target.value, 10))}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush size"
                 data-testid="input-brush-size"
               />
@@ -984,7 +1116,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 step={5}
                 value={Math.round(brushOpacity * 100)}
                 onChange={(e) => setBrushOpacity(parseInt(e.target.value, 10) / 100)}
-                className="w-20"
+                className="w-20 accent-[hsl(var(--primary))]"
                 aria-label="Brush opacity"
                 data-testid="input-brush-opacity"
               />
@@ -1041,6 +1173,33 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
           </PopoverContent>
         </Popover>
         <div className="flex-1" />
+        <div
+          className="flex items-center gap-1.5 text-xs mr-1"
+          data-testid="plan-fade-control"
+          title="Fade the plan so the take-off marks stand out"
+        >
+          <button
+            type="button"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => setPlanOpacity(100)}
+            title="Show the plan at full strength"
+            data-testid="button-plan-fade-reset"
+          >
+            Plan
+          </button>
+          <input
+            type="range"
+            min={15}
+            max={100}
+            step={5}
+            value={planOpacity}
+            onChange={(e) => setPlanOpacity(parseInt(e.target.value, 10))}
+            className="w-20 accent-[hsl(var(--primary))]"
+            aria-label="Plan visibility"
+            data-testid="input-plan-opacity"
+          />
+          <span className="tabular-nums w-9 text-right">{planOpacity}%</span>
+        </div>
         <Button size="icon" variant="ghost" onClick={() => zoomAround(zoom - 0.25)} data-testid="button-zoom-out" title="Zoom out — or hold ⌘ and scroll">
           <ZoomOut className="h-4 w-4" />
         </Button>
@@ -1200,6 +1359,9 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 </div>
               }
             >
+              {/* Only the PDF fades — the drawing and mark-up canvases are
+                  siblings outside this wrapper, so they stay at full strength. */}
+              <div style={{ opacity: planOpacity / 100 }} data-testid="plan-page-fade">
               <Page
                 pageNumber={currentPage}
                 width={finalRenderWidth}
@@ -1239,6 +1401,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                   setPageDims({ width: page.width, height: page.height })
                 }
               />
+              </div>
             </Document>
             {pageDims && (
               <>
@@ -1252,10 +1415,12 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                   selectedLineType={(activeMeasurement?.lineType as LineType) || "solid"}
                   selectedLineSize={activeMeasurement?.lineSize ?? 2}
                   measurements={planMeasurements}
+                  deducting={deducting}
                   pageId={currentPageData?.id ?? null}
                   highlightedId={highlightedId}
                   onAreaComplete={(pts) => finishGeometry(pts, "area")}
-                  onLinearComplete={(pts) => finishGeometry(pts, "linear")}
+                  onLinearComplete={(pts) =>
+                    finishGeometry(pts, activeMeasurement?.measurementType === "wall" ? "wall" : "linear")}
                   onCountClick={async (p) => {
                     if (!activeMeasurement) return;
                     await finishGeometry([p], "count");
@@ -1376,7 +1541,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
         <span data-testid="status-message">{statusMessage}</span>
         {activeMeasurement && (
           <span className="ml-3 opacity-80">
-            Drawing: <span className="font-medium">{activeMeasurement.name}</span> ({activeMeasurement.measurementType})
+            Drawing: <span className="font-medium">{activeMeasurement.name}</span> ({takeoffTypeLabel(activeMeasurement.measurementType)})
           </span>
         )}
         {markupMode && (

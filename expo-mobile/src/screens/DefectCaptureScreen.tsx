@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -41,6 +41,7 @@ import {
   readDefectRefs,
   type DefectRefs,
   type JobStage,
+  type Responsible,
 } from '../lib/defects';
 
 type Props = {
@@ -54,6 +55,9 @@ interface StickyFields {
   location: string;
   trade: string | null;
   jobStage: JobStage;
+  responsible: Responsible | null;
+  assignedContactId: string | null;
+  assignedContactName: string | null;
   ownerUserId: string | null;
   ownerName: string | null;
 }
@@ -63,6 +67,9 @@ const DEFAULT_STICKY: StickyFields = {
   location: '',
   trade: null,
   jobStage: 'construction',
+  responsible: null,
+  assignedContactId: null,
+  assignedContactName: null,
   ownerUserId: null,
   ownerName: null,
 };
@@ -82,10 +89,13 @@ const MAX_PHOTOS = 6;
  * next defect, and are remembered per project for the next walkthrough.
  */
 export default function DefectCaptureScreen({ navigation, route }: Props) {
-  const { projectId, projectName, projectColor, sharedUris } = (route.params ?? {}) as {
+  const { projectId, projectName, projectColor, sharedUris, startLocationId, startLocation } = (route.params ?? {}) as {
     projectId: string;
     projectName?: string;
     projectColor?: string | null;
+    /** "+" on a room in the list: start the walkthrough in that room. */
+    startLocationId?: string;
+    startLocation?: string;
     /** Photos shared into Morada (#44): start with these instead of the camera. */
     sharedUris?: string[];
   };
@@ -97,7 +107,14 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
   const { markupPhoto, markupElement } = usePhotoMarkup();
   const canMarkup = useMemo(() => isPhotoMarkupAvailable(), []);
 
-  const [sticky, setSticky] = usePersistedState<StickyFields>(`defects:sticky:${projectId}`, DEFAULT_STICKY);
+  const [sticky, setSticky, stickyReady] = usePersistedState<StickyFields>(`defects:sticky:${projectId}`, DEFAULT_STICKY);
+  // Apply the starting room once the remembered fields have loaded (or they'd overwrite it).
+  const appliedStart = useRef(false);
+  useEffect(() => {
+    if (!stickyReady || appliedStart.current || !startLocationId) return;
+    appliedStart.current = true;
+    setSticky((prev) => ({ ...prev, locationId: startLocationId, location: startLocation ?? prev.location }));
+  }, [stickyReady, startLocationId, startLocation, setSticky]);
   const [refs, setRefs] = useState<DefectRefs>({ locations: [], trades: [], users: [] });
   const [photos, setPhotos] = useState<string[]>([]);
   const [title, setTitle] = useState('');
@@ -211,7 +228,15 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
     );
   });
 
-  const fields: DefectFieldValues = { ...sticky, dueDate, dueDateSet };
+  // Sticky fields saved by an older build have no "who fixes it" keys.
+  const fields: DefectFieldValues = {
+    ...sticky,
+    responsible: sticky.responsible ?? null,
+    assignedContactId: sticky.assignedContactId ?? null,
+    assignedContactName: sticky.assignedContactName ?? null,
+    dueDate,
+    dueDateSet,
+  };
   const changeFields = (patch: Partial<DefectFieldValues>) => {
     const { dueDate: d, dueDateSet: ds, ...rest } = patch;
     if (Object.keys(rest).length) setSticky((prev) => ({ ...prev, ...rest }));
@@ -243,6 +268,8 @@ export default function DefectCaptureScreen({ navigation, route }: Props) {
           trade: sticky.trade || undefined,
           location: sticky.location || undefined,
           locationId: sticky.locationId || undefined,
+          ...(sticky.responsible ? { responsible: sticky.responsible } : {}),
+          ...(sticky.responsible === 'trade' && sticky.assignedContactId ? { assignedContactId: sticky.assignedContactId } : {}),
           ownerUserId: sticky.ownerUserId || undefined,
           ownerName: sticky.ownerName || undefined,
           dueDate,

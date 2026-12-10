@@ -8,6 +8,7 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useProject } from "@/contexts/ProjectContext";
 import { useClientPortal } from "@/hooks/use-client-portal";
 import { cn } from "@/lib/utils";
+import { PROCUREMENT_LABEL, PROCUREMENT_STATUSES, type ProcurementStatus } from "@shared/selectionSignoff";
 import { DndContext, closestCenter, DragEndEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -94,6 +95,7 @@ import { format, differenceInCalendarDays } from "date-fns";
 import {
   type DerivedStatus,
   getDerivedStatus,
+  getProcurement,
   getSelectedOption,
   getActualCents,
   formatMoneyCents,
@@ -106,8 +108,11 @@ import {
   type SelectionColumnVisibility,
 } from "@/components/selections/SelectionRow";
 import { SelectionCard } from "@/components/selections/SelectionCard";
+import { isRestricted } from "@/components/selections/selectionHelpers";
+import { Checkbox } from "@/components/ui/checkbox";
 import { SiteQrDialog } from "@/components/selections/SiteQrDialog";
 import { SelectionDrawer } from "@/components/selections/SelectionDrawer";
+import { signoffError } from "@/components/selections/SelectionSignoffPanel";
 
 // ───────────────────────────────────────────────────────────────────────
 // Helpers
@@ -150,11 +155,13 @@ function StatCard({ value, label, variant, active = false, onClick, testId }: St
 // Main page
 // ───────────────────────────────────────────────────────────────────────
 
+type StatusTab = "all" | DerivedStatus | ProcurementStatus;
+
 export default function Selections() {
   const { exportPdf, isExporting: isExportingPdf } = useSelectionPdfExport();
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("");
-  const [statusTab, setStatusTab] = useState<"all" | DerivedStatus>("all");
+  const [statusTab, setStatusTab] = useState<StatusTab>("all");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [showCreatePOModal, setShowCreatePOModal] = useState(false);
   const [createPOSupplierId, setCreatePOSupplierId] = useState<string>("");
@@ -213,6 +220,7 @@ export default function Selections() {
   }, [columnWidths]);
   const gridTemplate = [
     "16px",
+    "20px",
     "64px",
     "minmax(200px,1fr)",
     visibleColumns.category ? `${columnWidths.category}px` : null,
@@ -422,46 +430,67 @@ export default function Selections() {
   });
 
   const selectOptionMutation = useMutation({
-    mutationFn: async ({ selectionId, optionId }: { selectionId: string; optionId: string }) => {
-      const sel = selectionsWithOptions.find((s) => s.id === selectionId);
-      if (!sel) throw new Error("Selection not found");
-
-      // Clear any previously selected option(s)
-      const previouslySelected = sel.options.filter((o) => o.isSelectedByClient && o.id !== optionId);
-      await Promise.all(
-        previouslySelected.map((o) =>
-          apiRequest(`/api/selection-options/${o.id}`, "PATCH", { isSelectedByClient: false }),
-        ),
-      );
-
-      // Set the chosen one
-      await apiRequest(`/api/selection-options/${optionId}`, "PATCH", { isSelectedByClient: true });
-
-      // Bump status from draft → pending so it shows as Submitted
-      if (sel.status === "draft") {
-        await apiRequest(`/api/selections/${selectionId}`, "PATCH", { status: "pending" });
-      }
-    },
-    onSuccess: () => {
+    mutationFn: async ({ optionId }: { selectionId: string; optionId: string }) =>
+      apiRequest(`/api/selection-options/${optionId}/approve`, "PATCH", {}),
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
+      toast({ title: data?.approved ? "Approved by both sides" : "Approved, waiting on the client" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update selection.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Couldn't approve", description: signoffError(err, "Please try again."), variant: "destructive" });
     },
   });
 
+  // Open the ticked drafts to the client.
+  const openMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((id) => apiRequest(`/api/selections/${id}/open`, "POST", {})));
+      return { opened: results.filter((r) => r.status === "fulfilled").length, total: ids.length };
+    },
+    onSuccess: ({ opened, total }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
+      setCheckedIds(new Set());
+      toast(opened === total
+        ? { title: `${opened} opened to the client` }
+        : { title: `${opened} of ${total} opened`, description: "Some couldn't be opened. Check your permission and try again.", variant: "destructive" as const });
+    },
+  });
+  // Move the ticked, approved selections along: ordered, on site, installed.
+  const procurementMutation = useMutation({
+    mutationFn: async ({ ids, status }: { ids: string[]; status: ProcurementStatus }) => {
+      const results = await Promise.allSettled(ids.map((id) => apiRequest(`/api/selections/${id}/procurement`, "PATCH", { status })));
+      return { moved: results.filter((r) => r.status === "fulfilled").length, total: ids.length, status };
+    },
+    onSuccess: ({ moved, total, status }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
+      setCheckedIds(new Set());
+      toast(moved === total
+        ? { title: `${moved} set to ${PROCUREMENT_LABEL[status]}` }
+        : { title: `${moved} of ${total} set to ${PROCUREMENT_LABEL[status]}`, description: "Some couldn't be changed. Check your permission, and for change requests waiting on you.", variant: "destructive" as const });
+    },
+  });
+  // Only what is approved by both sides can be ordered.
+  const checkedApproved = selectionsWithOptions
+    .filter((s) => checkedIds.has(s.id) && getProcurement(s) === "not_ordered" && !s.purchaseOrderId && !s.changeRequestedAt).map((s) => s.id);
+  const checkedFinalised = selectionsWithOptions.filter((s) => checkedIds.has(s.id) && getProcurement(s)).map((s) => s.id);
+  const checkedDrafts = selectionsWithOptions.filter((s) => checkedIds.has(s.id) && s.status === "draft").map((s) => s.id);
+
   // Computed stats (across the unfiltered set so they're stable)
   const stats = useMemo(() => {
-    let open = 0, submitted = 0, approved = 0, overdue = 0, ordered = 0;
+    let draft = 0, open = 0, pendingClient = 0, pendingBuilder = 0, approved = 0, overdue = 0;
+    const procurement: Record<ProcurementStatus, number> = { not_ordered: 0, ordered: 0, on_site: 0, installed: 0 };
     let totalAllowance = 0, totalActual = 0, pendingAmount = 0;
     let openCount = 0;
     selectionsWithOptions.forEach((sel) => {
       const d = getDerivedStatus(sel);
       if (d === "open") { open++; openCount++; }
-      if (d === "submitted") submitted++;
+      if (d === "draft") draft++;
+      if (d === "pending_client") pendingClient++;
+      if (d === "pending_builder") pendingBuilder++;
       if (d === "approved") approved++;
       if (d === "overdue") overdue++;
-      if (d === "ordered" || d === "received") ordered++;
+      const p = getProcurement(sel);
+      if (p) procurement[p]++;
       if (sel.allowance) totalAllowance += sel.allowance;
       const a = getActualCents(sel);
       if (a !== null) totalActual += a;
@@ -469,11 +498,13 @@ export default function Selections() {
     });
     return {
       total: selectionsWithOptions.length,
+      draft,
       open,
-      submitted,
+      pendingClient,
+      pendingBuilder,
       approved,
       overdue,
-      ordered,
+      procurement,
       totalAllowance,
       totalActual,
       variance: totalActual - totalAllowance,
@@ -490,12 +521,7 @@ export default function Selections() {
       : selectionsWithOptions;
     return ordered.filter((sel) => {
       const d = getDerivedStatus(sel);
-      // "ordered" tab shows both ordered + received
-      if (statusTab === "ordered") {
-        if (d !== "ordered" && d !== "received") return false;
-      } else if (statusTab !== "all" && statusTab !== d) {
-        return false;
-      }
+      if (statusTab !== "all" && statusTab !== d && statusTab !== getProcurement(sel)) return false;
       if (categoryFilter && sel.category !== categoryFilter) return false;
       if (searchTerm) {
         const t = searchTerm.toLowerCase();
@@ -513,7 +539,7 @@ export default function Selections() {
 
   // Header sort — applied on top of the manual drag order when active
   const STATUS_SORT_ORDER: Record<DerivedStatus, number> = {
-    overdue: 0, open: 1, submitted: 2, approved: 3, ordered: 4, received: 5,
+    overdue: 0, pending_builder: 1, pending_client: 2, open: 3, draft: 4, approved: 5,
   };
   const sorted = useMemo(() => {
     if (!sortBy) return filtered;
@@ -523,12 +549,15 @@ export default function Selections() {
         case "name": return sel.name.toLowerCase();
         case "category": return (sel.category ?? "").toLowerCase();
         case "location": return (sel.room ?? "").toLowerCase();
-        case "status": return STATUS_SORT_ORDER[getDerivedStatus(sel)];
+        case "status": {
+          const p = getProcurement(sel);
+          return STATUS_SORT_ORDER[getDerivedStatus(sel)] + (p ? PROCUREMENT_STATUSES.indexOf(p) : 0);
+        }
         case "budget": return getActualCents(sel) ?? sel.allowance ?? -1;
         case "due": {
           // Decided items sort last; missing deadlines just before them
           const d = getDerivedStatus(sel);
-          if (d === "approved" || d === "ordered" || d === "received") return Number.MAX_SAFE_INTEGER;
+          if (d === "approved") return Number.MAX_SAFE_INTEGER;
           return sel.deadline ? new Date(sel.deadline).getTime() : Number.MAX_SAFE_INTEGER - 1;
         }
       }
@@ -591,14 +620,14 @@ export default function Selections() {
       });
     },
     onSuccess: (result: any) => {
-      toast({ title: `PO ${result.poNumber} created`, description: `${result.count} item(s) added to purchase order.` });
+      toast({ title: `PO ${result.purchaseOrder?.poNumber ?? ""} created`, description: `${result.updatedSelections?.length ?? 0} item(s) added to purchase order.` });
       setCheckedIds(new Set());
       setShowCreatePOModal(false);
       setCreatePOSupplierId("");
       queryClient.invalidateQueries({ queryKey: ["/api/selections/with-options", projectId] });
       queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
-      if (result.purchaseOrderId) {
-        setLocation(`/projects/${projectId}/purchase-orders/${result.purchaseOrderId}`);
+      if (result.purchaseOrder?.id) {
+        setLocation(`/projects/${projectId}/purchase-orders/${result.purchaseOrder?.id}`);
       }
     },
     onError: (err: any) => {
@@ -672,13 +701,15 @@ export default function Selections() {
   }
 
   // Status tab definition
-  const tabs: { key: "all" | DerivedStatus; label: string; count: number }[] = [
+  const tabs: { key: StatusTab; label: string; count: number }[] = [
     { key: "all", label: "All", count: stats.total },
+    { key: "draft", label: "Draft", count: stats.draft },
     { key: "open", label: "Open", count: stats.open },
-    { key: "submitted", label: "Submitted", count: stats.submitted },
+    { key: "pending_client", label: "Pending client", count: stats.pendingClient },
+    { key: "pending_builder", label: "Pending builder", count: stats.pendingBuilder },
     { key: "approved", label: "Approved", count: stats.approved },
     { key: "overdue", label: "Overdue", count: stats.overdue },
-    { key: "ordered", label: "Ordered", count: stats.ordered },
+    ...PROCUREMENT_STATUSES.map((p) => ({ key: p, label: PROCUREMENT_LABEL[p], count: stats.procurement[p] })),
   ];
 
   const varianceMeta = formatVarianceCents(stats.variance);
@@ -716,12 +747,20 @@ export default function Selections() {
               testId="stat-open"
             />
             <StatCard
-              value={stats.submitted}
-              label="Submitted"
+              value={stats.pendingClient}
+              label="Pending client"
+              variant="default"
+              active={statusTab === "pending_client"}
+              onClick={() => setStatusTab("pending_client")}
+              testId="stat-pending-client"
+            />
+            <StatCard
+              value={stats.pendingBuilder}
+              label="Pending builder"
               variant="amber"
-              active={statusTab === "submitted"}
-              onClick={() => setStatusTab("submitted")}
-              testId="stat-submitted"
+              active={statusTab === "pending_builder"}
+              onClick={() => setStatusTab("pending_builder")}
+              testId="stat-pending-builder"
             />
             <StatCard
               value={stats.approved}
@@ -740,7 +779,7 @@ export default function Selections() {
               testId="stat-overdue"
             />
             <StatCard
-              value={stats.ordered}
+              value={stats.procurement.ordered}
               label="Ordered"
               variant="primary"
               active={statusTab === "ordered"}
@@ -1111,6 +1150,15 @@ export default function Selections() {
               style={{ gridTemplateColumns: gridTemplate }}
             >
               <div></div>
+              <div className="flex items-center justify-center">
+                <Checkbox
+                  checked={sorted.length > 0 && sorted.every((s) => isRestricted(s) || checkedIds.has(s.id))}
+                  onCheckedChange={(v) => setCheckedIds(v === true
+                    ? new Set(sorted.filter((s) => !isRestricted(s)).map((s) => s.id)) : new Set())}
+                  aria-label="Select all shown"
+                  data-testid="checkbox-all-selections"
+                />
+              </div>
               <div></div>
               {headerCell("Selection", "name")}
               {visibleColumns.category && headerCell("Category", "category", "category")}
@@ -1201,6 +1249,7 @@ export default function Selections() {
                             onDelete={handleDelete}
                             onDuplicate={handleDuplicate}
                             isChecked={checkedIds.has(sel.id)}
+                    onCheck={handleCheck}
                             projectId={projectId!}
                             isDraggable={isDraggable}
                           />
@@ -1244,6 +1293,7 @@ export default function Selections() {
                     onDelete={handleDelete}
                     onDuplicate={handleDuplicate}
                     isChecked={checkedIds.has(sel.id)}
+                    onCheck={handleCheck}
                     projectId={projectId!}
                     isDraggable={isDraggable}
                   />
@@ -1271,14 +1321,44 @@ export default function Selections() {
               <X className="w-3.5 h-3.5 mr-1" />
               Clear
             </Button>
-            <Button
-              size="sm"
-              onClick={() => setShowCreatePOModal(true)}
-              data-testid="button-create-po"
-            >
-              <ShoppingCart className="w-3.5 h-3.5 mr-1" />
-              Convert to PO
-            </Button>
+            {checkedDrafts.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={openMutation.isPending}
+                onClick={() => openMutation.mutate(checkedDrafts)}
+                data-testid="button-bulk-open"
+              >
+                Open {checkedDrafts.length} to client
+              </Button>
+            )}
+            {checkedFinalised.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm" disabled={procurementMutation.isPending} data-testid="button-bulk-procurement">
+                    Set {checkedFinalised.length} approved to…
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {/* Back to Not ordered lets go of a purchase order, so that's done one at a time. */}
+                  {PROCUREMENT_STATUSES.filter((p) => p !== "not_ordered").map((p) => (
+                    <DropdownMenuItem key={p} onClick={() => procurementMutation.mutate({ ids: checkedFinalised, status: p })} data-testid={`bulk-procurement-${p}`}>
+                      {PROCUREMENT_LABEL[p]}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {checkedApproved.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => setShowCreatePOModal(true)}
+                data-testid="button-create-po"
+              >
+                <ShoppingCart className="w-3.5 h-3.5 mr-1" />
+                Convert {checkedApproved.length} to PO
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -1309,7 +1389,7 @@ export default function Selections() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <p className="text-sm text-muted-foreground">
-              {checkedIds.size} approved selection{checkedIds.size !== 1 ? "s" : ""} will be converted into a new Purchase Order.
+              {checkedApproved.length} approved selection{checkedApproved.length !== 1 ? "s" : ""} will be converted into a new Purchase Order.
               Each selection's chosen option becomes a line item.
             </p>
             <div className="space-y-2">
@@ -1329,7 +1409,7 @@ export default function Selections() {
               </Select>
             </div>
             <div className="rounded-md border border-border bg-muted/20 px-3 py-2 space-y-1 max-h-40 overflow-y-auto">
-              {[...checkedIds].map((id) => {
+              {checkedApproved.map((id) => {
                 const sel = selectionsWithOptions.find((s) => s.id === id);
                 const opt = sel?.options?.find((o) => o.isSelectedByClient);
                 return sel ? (
@@ -1350,7 +1430,7 @@ export default function Selections() {
               Cancel
             </Button>
             <Button
-              onClick={() => createPOMutation.mutate({ selectionIds: [...checkedIds], supplierId: createPOSupplierId === "none" ? "" : createPOSupplierId })}
+              onClick={() => createPOMutation.mutate({ selectionIds: checkedApproved, supplierId: createPOSupplierId === "none" ? "" : createPOSupplierId })}
               disabled={createPOMutation.isPending}
               data-testid="button-confirm-create-po"
             >

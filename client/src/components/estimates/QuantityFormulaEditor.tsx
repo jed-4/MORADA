@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Calculator, Ruler, Search, X } from "lucide-react";
 import type { TakeoffMeasurement, TakeoffCategory } from "@shared/schema";
 import { isPlainNumber } from "@shared/quantityFormula";
+import { placeTakeoffRef } from "@shared/takeoffPicks";
 
 /**
  * The quantity cell, when a quantity can come from the take-off.
@@ -37,6 +38,8 @@ export interface QuantityPreview {
   text: string;
   /** Why it cannot be worked out, if it cannot. */
   error?: string;
+  /** Shown in place of "= text" — a template has no figure to show yet. */
+  label?: string;
 }
 
 interface Props {
@@ -52,6 +55,12 @@ interface Props {
   onPick: (name: string, id: string) => void;
   onAddInTakeoff?: () => void;
   testId: string;
+  /**
+   * "template": the list is the company's take-off TEMPLATE items — names with
+   * nothing measured — so it shows units, not quantities, and a name typed by
+   * hand is fine (it links when an item of that name is measured).
+   */
+  variant?: "estimate" | "template";
 }
 
 const UNCAT = "__uncat__";
@@ -68,6 +77,7 @@ export default function QuantityFormulaEditor({
   onPick,
   onAddInTakeoff,
   testId,
+  variant = "estimate",
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -214,50 +224,23 @@ export default function QuantityFormulaEditor({
     if (pickerOpen) searchRef.current?.focus();
   }, [pickerOpen]);
 
-  /**
-   * Put the chosen item into the cell.
-   *
-   * Three cases, because "append" is only right for one of them. Typing `{`
-   * means replace from the brace. A cell holding nothing or a bare number —
-   * which is every cell that has never had a formula, since quantity defaults
-   * to 1 — means the number is a placeholder, not something to build on:
-   * appending there gave `1{Wall linings}`, which is not a valid expression.
-   * Anything else is a part-written expression, so the reference goes on the end.
-   */
+  /** Put the chosen item into the cell — see placeTakeoffRef for where. */
   const insert = (m: TakeoffMeasurement) => {
     onPick(m.name, m.id);
-    const ref = `{${m.name}}`;
     const el = inputRef.current;
-    const start = el?.selectionStart ?? value.length;
-
-    // A half-typed `{wal` is a search, not text to keep: the reference replaces
-    // it, from the brace up to the caret.
-    const open = value.lastIndexOf("{", Math.max(0, start - 1));
-    const inBrace = open >= 0 && !value.slice(open, start).includes("}");
-
-    if (inBrace) {
-      const caret = open + ref.length;
-      onChange(value.slice(0, open) + ref + value.slice(start));
-      requestAnimationFrame(() => {
-        const again = inputRef.current;
-        if (!again) return;
-        again.focus();
-        again.setSelectionRange(caret, caret);
-      });
-    } else if (!value.trim() || isPlainNumber(value)) {
-      // A bare number — almost always the untouched default of 1 — is a
-      // placeholder rather than something to build on; appending to it gave
-      // `1{Wall linings}`, which is not an expression.
-      onChange(ref);
-      requestAnimationFrame(() => {
-        const again = inputRef.current;
-        if (!again) return;
-        again.focus();
-        again.setSelectionRange(ref.length, ref.length);
-      });
-    } else {
-      insertAtCaret(ref);
-    }
+    const placed = placeTakeoffRef(
+      value,
+      el?.selectionStart ?? value.length,
+      el?.selectionEnd ?? value.length,
+      m.name,
+    );
+    onChange(placed.value);
+    requestAnimationFrame(() => {
+      const again = inputRef.current;
+      if (!again) return;
+      again.focus();
+      again.setSelectionRange(placed.caret, placed.caret);
+    });
     closePicker();
   };
 
@@ -366,7 +349,7 @@ export default function QuantityFormulaEditor({
       {/* The cell keeps the value visible underneath while the card is open, so
           the row does not appear to empty itself as you type. */}
       <span className="pointer-events-none truncate text-sm text-muted-foreground" aria-hidden="true">
-        {preview.text || (preview.error ? "—" : value)}
+        {preview.label || preview.text || (preview.error ? "—" : value)}
       </span>
 
       {createPortal(
@@ -381,7 +364,7 @@ export default function QuantityFormulaEditor({
         >
       {/* What the expression comes to, or why it cannot be worked out. A plain
           number says nothing — repeating "12" back beside "12" is noise. */}
-      {(preview.text || preview.error) && (
+      {(preview.text || preview.error || preview.label) && (
         <span
           className={`flex-shrink-0 rounded-sm px-1.5 py-0.5 text-xs tabular-nums whitespace-nowrap ${
             preview.error
@@ -391,7 +374,7 @@ export default function QuantityFormulaEditor({
           title={preview.error}
           data-testid={`${testId}-preview`}
         >
-          {preview.error ? "—" : `= ${preview.text}`}
+          {preview.error ? "—" : preview.label ?? `= ${preview.text}`}
         </span>
       )}
 
@@ -534,7 +517,9 @@ export default function QuantityFormulaEditor({
           {grouped.length === 0 ? (
             <div className="px-3 py-4 text-sm text-muted-foreground">
               {measurements.length === 0
-                ? "Nothing measured on this project yet."
+                ? variant === "template"
+                  ? "No take-off templates yet. You can still type {Item name}."
+                  : "Nothing measured on this project yet."
                 : `Nothing matches “${query.trim()}”.`}
             </div>
           ) : (
@@ -564,7 +549,7 @@ export default function QuantityFormulaEditor({
                     />
                     <span className="flex-1 truncate">{m.name}</span>
                     <span className="tabular-nums text-muted-foreground">
-                      {Math.round((m.quantity ?? 0) * 100) / 100} {m.unit}
+                      {variant === "template" ? m.unit : `${Math.round((m.quantity ?? 0) * 100) / 100} ${m.unit}`}
                     </span>
                   </button>
                   );
@@ -572,6 +557,7 @@ export default function QuantityFormulaEditor({
               </div>
             ))
           )}
+          {onAddInTakeoff && (
           <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border bg-popover px-3 py-2">
             <button
               type="button"
@@ -582,6 +568,7 @@ export default function QuantityFormulaEditor({
               <Ruler className="h-4 w-4" /> Add in take-off
             </button>
           </div>
+          )}
         </div>,
         document.body,
       )}

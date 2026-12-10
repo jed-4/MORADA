@@ -12,6 +12,7 @@
  * grid container when an editor closes).
  */
 import React from "react";
+import type { DropPosition, DropTarget } from "./estimateDragTypes";
 import { useSortable } from "@dnd-kit/sortable";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,12 +41,14 @@ import {
 } from "@/components/ui/select";
 import {
   MoreVertical, Plus, Edit, Copy, FileText, Trash2, Palette, ExternalLink,
-  ChevronRight, ChevronDown, Eye, Tag, ShoppingCart, GripVertical, Ruler,
+  ChevronRight, ChevronDown, Eye, Tag, ShoppingCart, GripVertical, Ruler, Boxes, RotateCcw, RefreshCw,
 } from "lucide-react";
 import { PriceListItemPicker } from "@/components/estimates/PriceListItemPicker";
 import QuantityFormulaEditor from "@/components/estimates/QuantityFormulaEditor";
-import { formulaToDisplay } from "@shared/quantityFormula";
-import { isFixedPriceLine, isLumpSumLine } from "@shared/pricing";
+import { extractNameRefs, formulaToDisplay, normaliseTakeoffName } from "@shared/quantityFormula";
+import { isFixedPriceLine, isLumpSumLine, orderQuantity } from "@shared/pricing";
+import { isAssemblyComponentLine, isAssemblyLine, recipeToDisplay, type AssemblyInputValue } from "@shared/assemblies";
+import { AssemblyInputsPopover } from "@/components/estimates/AssemblyInputsPopover";
 import type {
   EstimateItem,
   CostCode,
@@ -64,7 +67,7 @@ export interface SortableRowProps {
   className?: string;
   isDraggable?: boolean;
   gridTemplate: string;
-  dropIndicator?: 'above' | 'below' | null;
+  dropIndicator?: DropPosition | null;
   activeDragId?: string | null;
   onDoubleClick?: () => void;
 }
@@ -268,6 +271,8 @@ export interface EstimateGridCtx {
   /** Shared caret placement for every cell editor — see EstimateDetail. */
   handleEditorFocus: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
   handlePriceListSelect: (item: EstimateItem, picked: any) => void;
+  /** A Library assembly was picked in a line's name cell: the line becomes it. */
+  handleAssemblySelect?: (item: EstimateItem, assembly: any) => void;
 
   // data
   estimate: any;
@@ -287,17 +292,34 @@ export interface EstimateGridCtx {
   estimateItemStatusCategory: FieldCategoryWithOptions | undefined;
   estimateItemUnitCategory: FieldCategoryWithOptions | undefined;
 
+  /**
+   * Hidden margin on allowances: per-line client split, or null when the
+   * estimate's switch is off (or nothing moves). Estimate only.
+   */
+  hiddenMargin?: Map<string, { redistributedIncTaxCents: number; hidesMargin: boolean; receivesMargin: boolean }> | null;
+
   // derived helpers
   calculatePricingValues: (item: EstimateItem) => any;
   formatCurrency: (amount: number) => string;
   getSubItems: (itemId: string) => EstimateItem[];
+  /** Save a line + its sub-items as a new Library assembly (phase 5). Estimate only. */
+  handleSaveAsAssembly?: (item: EstimateItem) => void;
+  /** Lines out of date with the price list or the Library (phase 4): id → why. */
+  driftByItem?: Map<string, string>;
+  /** Open the "Updates available" review at this line. */
+  onOpenDrift?: (itemId: string) => void;
+  /** A line by id — an assembly component reads its recipe's input names off its parent. */
+  getItem?: (itemId: string) => EstimateItem | undefined;
 
   // selection / collapse / drag
   selectedItems: Set<string>;
   handleToggleSelection: (id: string) => void;
   collapsedItems: Set<string>;
   handleToggleItemCollapse: (id: string) => void;
-  dropTarget: { id: string; position: 'above' | 'below' } | null;
+  // Widened to the shared DropTarget: 'inside' is only ever produced for a
+  // GROUP drag, and the row renderers compare against 'above'/'below', so it
+  // reaches here as "no indicator" rather than needing a branch of its own.
+  dropTarget: DropTarget | null;
   activeId: string | null;
 
   // take-off backed quantities (optional: the template grid has no take-off)
@@ -310,7 +332,12 @@ export interface EstimateGridCtx {
     preview: (text: string) => { text: string; error?: string };
     /** Remember which item a picked name came from. */
     onPick: (name: string, id: string) => void;
-    onAddInTakeoff: () => void;
+    onAddInTakeoff?: () => void;
+    /**
+     * "template": the list is take-off TEMPLATE items and a formula names its
+     * items rather than linking them — there is no project to link into yet.
+     */
+    mode?: "estimate" | "template";
   };
 
   // actions
@@ -329,8 +356,14 @@ export interface EstimateGridCtx {
 }
 
 
+/** Money cells an assembly line rolls up from its components instead of pricing itself. */
+const ASSEMBLY_ROLLUP_COLUMNS = new Set([
+  'unitCostExTax', 'unitCostIncTax', 'builderCost', 'builderCostIncTax', 'markup',
+  'markupDollarAmount', 'clientPriceExTax', 'clientTax', 'clientPriceIncTax', 'wastage',
+]);
+
 export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, columnId: string) {
-  const { editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell, estimate, calculatePricingValues, costCodes, costCategories, updateItemMutation, costCodeMutation, handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, getSubItems, collapsedItems, handleToggleItemCollapse, priceListItemMap, poLinkMap, toast, estimateItemStatusCategory, estimateItemUnitCategory, formatCurrency, takeoff } = ctx;
+  const { editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell, estimate, calculatePricingValues, costCodes, costCategories, updateItemMutation, costCodeMutation, handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, handleAssemblySelect, getSubItems, getItem, driftByItem, onOpenDrift, collapsedItems, handleToggleItemCollapse, priceListItemMap, poLinkMap, toast, estimateItemStatusCategory, estimateItemUnitCategory, formatCurrency, takeoff } = ctx;
     // The name is edited as the field "name" but lives in the column "item",
     // so both checks below match on the field the column actually edits.
     const cursorField = columnId === 'item' ? 'name' : columnId;
@@ -364,6 +397,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const NUMERIC_COLUMNS = new Set([
       'quantity', 'unitCostExTax', 'unitCostIncTax', 'builderCost', 'builderCostIncTax',
       'markup', 'markupDollarAmount', 'clientPriceExTax', 'clientTax', 'clientPriceIncTax',
+      'redistributedMargin',
     ]);
     // The status chip sits in a narrow column and reads better centred under
     // its heading than pinned to the left edge.
@@ -380,6 +414,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const DERIVED_COLUMNS = new Set([
       'builderCost', 'builderCostIncTax',
       'clientTax', 'markupDollarAmount', 'clientPriceExTax', 'clientPriceIncTax',
+      'redistributedMargin',
     ]);
     // Where entering stops and pricing begins. One hairline gives the eye a
     // landmark instead of sixteen columns of equal weight.
@@ -394,6 +429,42 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const cellActive = cellHighlight;
     // Editable cell hover: layout-neutral bottom-border underline (border-b space pre-reserved)
     const cellEditable = !isLocked ? "border-b border-transparent hover:border-primary/30 transition-colors cursor-pointer" : "";
+
+    // An assembly line has no money of its own (shared/assemblies.ts): every
+    // money cell shows what its components add up to, read-only. Its quantity,
+    // unit and name stay editable — the quantity rescales the components.
+    if (isAssemblyLine(item) && ASSEMBLY_ROLLUP_COLUMNS.has(columnId)) {
+      const parts = getSubItems(item.id).map((c) => calculatePricingValues(c));
+      const sum = (k: string) => parts.reduce((s, p) => s + (Number(p?.[k]) || 0), 0);
+      const qty = Number(item.quantity) || 0;
+      const perUnit = (n: number) => (qty > 0 ? n / qty : 0);
+      const value: string = (() => {
+        switch (columnId) {
+          case 'unitCostExTax': return qty > 0 ? formatCurrency(perUnit(sum('builderCost'))) : '—';
+          case 'unitCostIncTax': return qty > 0 ? formatCurrency(perUnit(sum('builderCostIncTax'))) : '—';
+          case 'builderCost': return formatCurrency(sum('builderCost'));
+          case 'builderCostIncTax': return formatCurrency(sum('builderCostIncTax'));
+          case 'markupDollarAmount': return formatCurrency(sum('clientPriceExTax') - sum('builderCost'));
+          case 'clientPriceExTax': return formatCurrency(sum('clientPriceExTax'));
+          case 'clientTax': return formatCurrency(sum('clientTax'));
+          case 'clientPriceIncTax': return formatCurrency(sum('clientPriceIncTax'));
+          default: return '—'; // markup %, wastage: each component has its own
+        }
+      })();
+      const isRate = columnId === 'unitCostExTax' || columnId === 'unitCostIncTax';
+      return (
+        <div
+          className={`${cellBase} text-muted-foreground`}
+          role="gridcell"
+          title={isRate
+            ? `What the components work out to per ${item.unitType || 'unit'}. Edit the components to change it.`
+            : "The sum of this assembly's components. Edit the components to change it."}
+          data-testid={`cell-${columnId}-${item.id}`}
+        >
+          <span className={columnId === 'clientPriceIncTax' ? 'text-foreground font-medium' : ''}>{value}</span>
+        </div>
+      );
+    }
 
     switch (columnId) {
       case 'costCode':
@@ -551,6 +622,11 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 value={editingValue}
                 onChange={setEditingValue}
                 onSelect={(picked) => handlePriceListSelect(item, picked)}
+                // Only a plain top-level line can become an assembly: not a
+                // sub-item, not one that already has sub-items, not an assembly.
+                onSelectAssembly={handleAssemblySelect && !isSubItem && !hasSubItems && !isAssemblyLine(item)
+                  ? (assembly) => handleAssemblySelect(item, assembly)
+                  : undefined}
                 onCommit={() => handleCellSave(item, 'name')}
                 onCancel={handleCellCancel}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'name')}
@@ -603,6 +679,36 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
               >
                 {item.name}
               </span>
+              {isAssemblyLine(item) && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Boxes className="w-3 h-3 text-primary flex-shrink-0" data-testid={`marker-assembly-${item.id}`} />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <p className="text-xs">Assembly — {subItems.length} components. Change the quantity and they rescale.</p>
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              {driftByItem?.has(item.id) && (
+                <button
+                  className="flex-shrink-0 text-amber hover:text-foreground"
+                  title={driftByItem.get(item.id)}
+                  onClick={(e) => { e.stopPropagation(); onOpenDrift?.(item.id); }}
+                  data-testid={`marker-drift-${item.id}`}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              )}
+              {isAssemblyLine(item) && Array.isArray((item as any).assemblyInputs) && (item as any).assemblyInputs.length > 0 && (
+                <AssemblyInputsPopover
+                  itemId={item.id}
+                  inputs={(item as any).assemblyInputs as AssemblyInputValue[]}
+                  locked={isLocked}
+                  mode={takeoff?.mode === "template" ? "template" : "estimate"}
+                  measurements={(takeoff?.measurements ?? []).map((m: any) => ({ id: m.id, name: m.name, quantity: m.quantity, unit: m.unit }))}
+                  onSave={(edits) => updateItemMutation.mutate({ itemId: item.id, data: { assemblyInputs: edits } as any })}
+                />
+              )}
               {/* Priced from the catalogue. Sits in the same slot as the PO marker
                   and reads the same way: a quiet icon, the detail in the tooltip.
                   It disappears the moment someone edits the unit cost, which is the
@@ -645,21 +751,24 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
       
       case 'description':
         return (
-          <div 
-            className={cellBase}
+          <div
+            className={`${cellBase} ${!isLocked ? 'cursor-pointer' : ''}`}
             role="gridcell"
             data-testid={`cell-description-${item.id}`}
+            // On the CELL, not the text inside it. The text div collapses to
+            // 1px tall when there is no description yet, so a line without
+            // one had nothing you could actually click to start one.
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!isLocked) {
+                handleCellEdit(item, 'description');
+              }
+            }}
           >
             <HoverCard openDelay={200}>
               <HoverCardTrigger asChild>
-                <div 
-                  className={`truncate w-full min-w-0 ${!isLocked ? 'cursor-pointer border-b border-transparent hover:border-primary/30 transition-colors' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!isLocked) {
-                      handleCellEdit(item, 'description');
-                    }
-                  }}
+                <div
+                  className={`truncate w-full min-w-0 ${!isLocked ? 'border-b border-transparent hover:border-primary/30 transition-colors' : ''}`}
                   dangerouslySetInnerHTML={{ 
                     __html: item.description || '' 
                   }}
@@ -860,6 +969,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   preview={takeoff.preview(String(editingValue ?? ""))}
                   onPick={takeoff.onPick}
                   onAddInTakeoff={takeoff.onAddInTakeoff}
+                  variant={takeoff.mode}
                   testId={`input-edit-quantity-${item.id}`}
                 />
               ) : (
@@ -881,15 +991,43 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
             </div>
           );
         }
-        // Show the BASE quantity (not wastage-adjusted) so it's unambiguous
-        // which number is the real qty. Wastage's effect is shown as a ring on
-        // the Builder Cost cell instead (see the builderCost case).
+        // The quantity ORDERED: measured + wastage (13.42 + 10% = 14.76), so
+        // Qty × rate is the builder cost and the waste is visible where tiles
+        // and the like are ordered from. The cell still EDITS the measured
+        // quantity; the tooltip shows both.
         const baseQuantity = item.quantity;
         const wastage = (item as any).wastagePercent || 0;
+        const fmtQty = (n: number) => n.toFixed(2).replace(/\.?0+$/, '');
+        const shownQuantity = orderQuantity(baseQuantity, wastage);
+        const wasteNote = wastage > 0
+          ? `${fmtQty(Number(baseQuantity) || 0)} measured + ${wastage}% waste = ${fmtQty(shownQuantity)}`
+          : '';
         // A quantity that came off the plan says so, and says what from.
         const formula = (item as any).quantityFormula as string | null | undefined;
         const formulaWords = formula && takeoff ? formulaToDisplay(formula, takeoff.names) : null;
         const formulaBroken = !!formulaWords && formulaWords.includes("{deleted item}");
+        // Names still in braces: on a template that is the design (it links on
+        // load); on an estimate it is a line waiting for its take-off item.
+        const waitingFor = formula ? extractNameRefs(formula) : [];
+        const onTemplate = takeoff?.mode === "template";
+        const isWaiting = !onTemplate && waitingFor.length > 0;
+        const ambiguousNames = isWaiting && takeoff
+          ? waitingFor.filter((n) => {
+              const key = normaliseTakeoffName(n);
+              return takeoff.measurements.filter((m) => normaliseTakeoffName(m.name) === key).length > 1;
+            })
+          : [];
+        const formulaTitle = !formulaWords
+          ? ""
+          : onTemplate
+            ? `${formulaWords} — the quantity comes from the take-off once this template is loaded into an estimate`
+            : isWaiting
+              ? `Waiting for take-off: ${waitingFor.join(", ")}. ${
+                  ambiguousNames.length
+                    ? `More than one take-off item is called ${ambiguousNames.map((n) => `"${n}"`).join(", ")} — click to pick one.`
+                    : "This line links itself as soon as an item with that name is measured."
+                }`
+              : `${formulaWords}${formulaBroken ? " — a take-off item in this formula was deleted, so this is the last figure it gave" : " — from the take-off"}`;
 
         return (
           <div
@@ -899,8 +1037,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
               isLocked
                 ? ''
                 : formulaWords
-                  ? `${formulaWords}${formulaBroken ? " — a take-off item in this formula was deleted, so this is the last figure it gave" : " — from the take-off"}`
-                  : `Click to edit${wastage > 0 ? ` (builder cost includes +${wastage}% waste)` : ''}`
+                  ? `${formulaTitle}${wasteNote ? `. ${wasteNote}` : ''}`
+                  : `Click to edit the measured quantity${wasteNote ? ` (${wasteNote})` : ''}`
             }
             onClick={(e) => {
               e.stopPropagation();
@@ -931,14 +1069,69 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 {(Number(item.quantity) || 0) === 0 ? "0 — priced" : "—"}
               </span>
             ) : null}
+            {isAssemblyComponentLine(item) && (
+              (item as any).assemblyQtyOverridden ? (
+                <button
+                  className="flex items-center gap-0.5 text-[10px] text-amber hover:text-foreground flex-shrink-0"
+                  title="Typed by hand, so it no longer follows the assembly. Click to follow it again."
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!isLocked) updateItemMutation.mutate({ itemId: item.id, data: { assemblyQtyOverridden: false } as any });
+                  }}
+                  data-testid={`button-reset-assembly-qty-${item.id}`}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              ) : (
+                (item as any).assemblyQtyMode === 'formula' ? (() => {
+                  const parent = item.parentItemId ? getItem?.(item.parentItemId) : undefined;
+                  const recipe = recipeToDisplay((item as any).assemblyQtyFormula, {
+                    mainLabel: (parent as any)?.assemblyQtyLabel,
+                    inputs: ((parent as any)?.assemblyInputs as AssemblyInputValue[] | undefined) ?? [],
+                  });
+                  return (
+                    <span
+                      className="text-[10px] text-muted-foreground flex-shrink-0 italic"
+                      title={`${recipe} — worked out from the assembly's inputs. Type a number to set it by hand.`}
+                      data-testid={`assembly-qty-rule-${item.id}`}
+                    >
+                      ƒ
+                    </span>
+                  );
+                })() : (
+                <span
+                  className="text-[10px] text-muted-foreground flex-shrink-0"
+                  title={(item as any).assemblyQtyMode === 'fixed'
+                    ? 'Fixed — the same whatever the assembly quantity'
+                    : 'Follows the assembly quantity. Type a number to set it by hand.'}
+                  data-testid={`assembly-qty-rule-${item.id}`}
+                >
+                  {(item as any).assemblyQtyMode === 'fixed' ? 'fixed' : `×${Number((item as any).assemblyQtyFactor ?? 0)}`}
+                </span>
+                )
+              )
+            )}
             {formulaWords && (
               <Ruler
-                className={`h-3 w-3 flex-shrink-0 ${formulaBroken ? "text-destructive" : "text-muted-foreground"}`}
-                data-testid={`quantity-from-takeoff-${item.id}`}
+                className={`h-3 w-3 flex-shrink-0 ${
+                  formulaBroken ? "text-destructive" : isWaiting ? "text-amber" : onTemplate ? "text-primary" : "text-muted-foreground"
+                }`}
+                data-testid={isWaiting ? `quantity-waiting-takeoff-${item.id}` : `quantity-from-takeoff-${item.id}`}
               />
             )}
-            {isLumpSumLine(item.unitCostExTax, item.priceIncTax) && !formulaWords ? null : (
-              <span>{baseQuantity.toFixed(2).replace(/\.?0+$/, '')}</span>
+            {onTemplate && formulaWords ? (
+              <span className="truncate text-xs text-muted-foreground" data-testid={`quantity-takeoff-names-${item.id}`}>
+                {waitingFor.join(", ")}
+              </span>
+            ) : isLumpSumLine(item.unitCostExTax, item.priceIncTax) && !formulaWords ? null : (
+              /* The Waste column beside it says the %, so a dotted underline
+                 is enough here — a "+10%" tag pushed the number out of view. */
+              <span
+                className={wastage > 0 ? "underline decoration-dotted decoration-amber underline-offset-2" : undefined}
+                data-testid={wastage > 0 ? `quantity-waste-${item.id}` : undefined}
+              >
+                {fmtQty(shownQuantity)}
+              </span>
             )}
           </div>
         );
@@ -1247,6 +1440,25 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           </div>
         );
       
+      case 'redistributedMargin': {
+        const v = ctx.hiddenMargin?.get(item.id);
+        const cents = v?.redistributedIncTaxCents ?? 0;
+        const title = !ctx.hiddenMargin
+          ? "Hidden margin on allowances is off for this estimate."
+          : v?.hidesMargin
+            ? "Margin taken off this line: the client sees it at cost + GST."
+            : v?.receivesMargin
+              ? "Margin moved onto this line from the allowances, as the client sees it."
+              : "This line takes no redistributed margin.";
+        return (
+          <div className={cellBase} role="gridcell" title={title} data-testid={`cell-redistributedMargin-${item.id}`}>
+            {!ctx.hiddenMargin || cents === 0
+              ? "—"
+              : <span className={cents < 0 ? "text-coral" : ""}>{cents > 0 ? "+" : "−"}{formatCurrency(Math.abs(cents) / 100)}</span>}
+          </div>
+        );
+      }
+
       case 'notes':
         return (
           <div className={`${cellBase} justify-center`} role="gridcell" data-testid={`cell-notes-${item.id}`}>
@@ -1325,7 +1537,7 @@ export function renderEstimateItemWithSubItems(
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
 ) {
-  const { getSubItems, collapsedItems, estimate, columns, editingCell, selectedItems, dropTarget, activeId, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
+  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, dropTarget, activeId, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
   const renderCell = (cellItem: EstimateItem, columnId: string) => renderEstimateCell(ctx, cellItem, columnId);
     const subItems = getSubItems(item.id);
     const isCollapsed = collapsedItems.has(item.id);
@@ -1433,6 +1645,18 @@ export function renderEstimateItemWithSubItems(
                 <Plus className="w-4 h-4 mr-2" />
                 Add Sub-Item
               </DropdownMenuItem>
+              {/* A line with sub-items that isn't a Library assembly yet — e.g. one
+                  imported from Buildern — can become one. */}
+              {handleSaveAsAssembly && !item.parentItemId && !isAssemblyLine(item) && getSubItems(item.id).length > 0 && (
+                <DropdownMenuItem
+                  onClick={() => handleSaveAsAssembly(item)}
+                  data-testid={`button-save-as-assembly-${item.id}`}
+                  disabled={estimate?.isLocked}
+                >
+                  <Boxes className="w-4 h-4 mr-2" />
+                  Save as assembly
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem 
                 onClick={() => {
                   setEditingItemId(item.id);
@@ -1613,4 +1837,199 @@ export function renderEstimateItemWithSubItems(
     }
     
     return rows;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Memoised rows                                                             */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Wrap the grid context so every function on it is a STABLE wrapper that
+ * calls the latest version. A row that skips a render (see EstimateItemRows)
+ * keeps the click/key handlers from its last render; through this proxy those
+ * handlers still reach the current state instead of a stale closure.
+ *
+ * Plain values are read live at render time. A row only renders when its own
+ * slice or `shared` changed, so any value a row draws from must be in `shared`.
+ */
+export function useStableGridCtx(ctx: EstimateGridCtx): EstimateGridCtx {
+  const ref = React.useRef(ctx);
+  ref.current = ctx;
+  const proxy = React.useMemo(() => {
+    const fns = new Map<PropertyKey, (...a: any[]) => any>();
+    return new Proxy({} as EstimateGridCtx, {
+      get(_t, key) {
+        const v = (ref.current as any)[key];
+        if (typeof v !== "function") return v;
+        let f = fns.get(key);
+        if (!f) {
+          f = (...a: any[]) => (ref.current as any)[key](...a);
+          fns.set(key, f);
+        }
+        return f;
+      },
+    });
+  }, []);
+  return proxy;
+}
+
+export interface EstimateItemRowsProps {
+  ctx: EstimateGridCtx;
+  item: EstimateItem;
+  subItems: EstimateItem[];
+  groupContext?: { isInGroup?: boolean; isLastInGroup?: boolean };
+  gridTemplate?: string;
+  visibleCols?: ColumnConfig[];
+  rowIndex: number;
+  /**
+   * Everything (besides the props above) a row draws from, compared by
+   * identity: estimate, columns, lookup maps, drag state… Change one and every
+   * row redraws, which is correct — they all show it.
+   */
+  shared: readonly unknown[];
+  // Per-row state, passed whole and narrowed to this row in the comparator.
+  editingCell: EstimateGridCtx["editingCell"];
+  activeCell: EstimateGridCtx["activeCell"];
+  editingValue: string;
+  selectedItems: Set<string>;
+  collapsedItems: Set<string>;
+  dropTarget: DropTarget | null;
+}
+
+const sameArray = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+function rowsPropsEqual(p: EstimateItemRowsProps, n: EstimateItemRowsProps): boolean {
+  if (p.item !== n.item || p.rowIndex !== n.rowIndex || p.gridTemplate !== n.gridTemplate) return false;
+  if (!sameArray(p.subItems, n.subItems)) return false;
+  if (!sameArray(p.visibleCols, n.visibleCols)) return false;
+  if (!sameArray(p.shared, n.shared)) return false;
+  if (p.groupContext?.isInGroup !== n.groupContext?.isInGroup) return false;
+  if (p.groupContext?.isLastInGroup !== n.groupContext?.isLastInGroup) return false;
+
+  const ids = [n.item.id, ...n.subItems.map((s) => s.id)];
+  const mine = (id: string | undefined | null) => !!id && ids.includes(id);
+
+  // Cell cursor + open editor: only the rows it leaves or lands on redraw.
+  if (p.editingCell !== n.editingCell && (mine(p.editingCell?.itemId) || mine(n.editingCell?.itemId))) {
+    if (p.editingCell?.itemId !== n.editingCell?.itemId || p.editingCell?.field !== n.editingCell?.field) return false;
+  }
+  if (mine(n.editingCell?.itemId) && p.editingValue !== n.editingValue) return false;
+  if (p.activeCell !== n.activeCell && (mine(p.activeCell?.itemId) || mine(n.activeCell?.itemId))) {
+    if (p.activeCell?.itemId !== n.activeCell?.itemId || p.activeCell?.field !== n.activeCell?.field) return false;
+  }
+
+  if (p.selectedItems !== n.selectedItems) {
+    for (const id of ids) if (p.selectedItems.has(id) !== n.selectedItems.has(id)) return false;
+  }
+  if (p.collapsedItems !== n.collapsedItems && p.collapsedItems.has(n.item.id) !== n.collapsedItems.has(n.item.id)) {
+    return false;
+  }
+  if (p.dropTarget !== n.dropTarget) {
+    const before = mine(p.dropTarget?.id) ? `${p.dropTarget!.id}:${p.dropTarget!.position}` : "";
+    const after = mine(n.dropTarget?.id) ? `${n.dropTarget!.id}:${n.dropTarget!.position}` : "";
+    if (before !== after) return false;
+  }
+  return true;
+}
+
+/**
+ * One line and its sub-items. Memoised so a keystroke, a click or a selection
+ * redraws only the rows it touches — not all 600 on a large estimate. The
+ * output is identical to renderEstimateItemWithSubItems; only WHEN it runs
+ * changes.
+ */
+export const EstimateItemRows = React.memo(function EstimateItemRows(props: EstimateItemRowsProps) {
+  const ids = [props.item.id, ...props.subItems.map((s) => s.id)];
+  const hot = ids.includes(props.editingCell?.itemId ?? "") || ids.includes(props.activeCell?.itemId ?? "");
+  const shownSubItems = props.collapsedItems.has(props.item.id) ? 0 : props.subItems.length;
+  return (
+    <LazyRows rowCount={1 + shownSubItems} forceMount={hot}>
+      {renderEstimateItemWithSubItems(props.ctx, props.item, props.groupContext, props.gridTemplate, props.visibleCols, props.rowIndex)}
+    </LazyRows>
+  );
+}, rowsPropsEqual);
+
+/* ------------------------------------------------------------------------ */
+/* Off-screen rows                                                           */
+/* ------------------------------------------------------------------------ */
+
+type Watcher = { observe: (el: Element, onNear: () => void) => () => void };
+
+/**
+ * Provided by the grid's scroll container. Without it (template grid, tests)
+ * LazyRows renders straight away, so the behaviour is opt-in.
+ */
+export const GridScrollRootContext = React.createContext<Watcher | null>(null);
+
+/** Scroll box not attached yet: hold everything back until it is. */
+const PENDING_WATCHER: Watcher = { observe: () => () => {} };
+/** No IntersectionObserver (very old browser): build every row. */
+const IMMEDIATE_WATCHER: Watcher = { observe: (_el, onNear) => { onNear(); return () => {}; } };
+
+/** One IntersectionObserver for the whole grid, rooted at its scroll box. */
+export function useGridScrollWatcher(root: HTMLElement | null): Watcher {
+  return React.useMemo(() => {
+    if (!root) return PENDING_WATCHER;
+    if (typeof IntersectionObserver === "undefined") return IMMEDIATE_WATCHER;
+    const callbacks = new Map<Element, () => void>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          const cb = callbacks.get(e.target);
+          if (cb) {
+            callbacks.delete(e.target);
+            io.unobserve(e.target);
+            cb();
+          }
+        }
+      },
+      // About two screens of rows above and below are built ahead of the scroll,
+      // so arrow keys and normal scrolling never meet an empty slot.
+      { root, rootMargin: "1500px 0px 1500px 0px" },
+    );
+    return {
+      observe(el, onNear) {
+        callbacks.set(el, onNear);
+        io.observe(el);
+        return () => {
+          callbacks.delete(el);
+          io.unobserve(el);
+        };
+      },
+    };
+  }, [root]);
+}
+
+/** Matches h-9 rows; only sizes the stand-in, real rows measure themselves. */
+const ROW_PX = 36;
+
+/**
+ * Builds its rows only once they come within ~two screens of view, then keeps
+ * them. Until then it holds their space with an empty block, so the scrollbar
+ * and everything below stay put. `forceMount` builds immediately — used when
+ * the cell cursor or an editor lands in these rows.
+ */
+export function LazyRows({ rowCount, forceMount, children }: { rowCount: number; forceMount?: boolean; children: React.ReactNode }) {
+  const watcher = React.useContext(GridScrollRootContext);
+  const [near, setNear] = React.useState(!watcher);
+  const holder = React.useRef<HTMLDivElement | null>(null);
+  const mounted = near || !!forceMount;
+
+  React.useEffect(() => {
+    if (mounted || !watcher || !holder.current) return;
+    return watcher.observe(holder.current, () => setNear(true));
+  }, [mounted, watcher]);
+
+  React.useEffect(() => {
+    if (forceMount) setNear(true);
+  }, [forceMount]);
+
+  if (mounted) return <>{children}</>;
+  return <div ref={holder} aria-hidden style={{ height: rowCount * ROW_PX }} />;
 }

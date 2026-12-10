@@ -91,7 +91,15 @@ export function initializeSocketManager(httpServer: HttpServer, sessionMiddlewar
       if (!session || !session.userId) {
         return next(new Error("Authentication required - no valid session"));
       }
-      
+
+      // "View as client" is read-only and invisible. A socket would mark
+      // channels read (mark_read), show the client as online, and — through
+      // viewing_channel — suppress the real client's message pushes. Refuse
+      // it; the portal still loads over HTTP, just without live updates.
+      if (session.impersonation) {
+        return next(new Error("Live updates are off while viewing as a client"));
+      }
+
       const user = await storage.getUser(session.userId);
       if (!user || !user.companyId) {
         return next(new Error("User not found or has no company"));
@@ -265,7 +273,9 @@ export function getIO(): SocketIOServer | null {
 export function emitTaskCreated(companyId: string, task: Task, createdByUserId: string) {
   if (!io) return;
   io.to(`company:${companyId}`).emit("task:created", {
-    task,
+    // Only that it changed, never what it says: this reaches the whole company,
+    // private tasks included. Clients refetch what they may see.
+    task: { id: task.id },
     createdBy: createdByUserId,
     timestamp: new Date().toISOString()
   });
@@ -274,7 +284,9 @@ export function emitTaskCreated(companyId: string, task: Task, createdByUserId: 
 export function emitTaskUpdated(companyId: string, task: Task, updatedByUserId: string) {
   if (!io) return;
   io.to(`company:${companyId}`).emit("task:updated", {
-    task,
+    // Only that it changed, never what it says: this reaches the whole company,
+    // private tasks included. Clients refetch what they may see.
+    task: { id: task.id },
     updatedBy: updatedByUserId,
     timestamp: new Date().toISOString()
   });

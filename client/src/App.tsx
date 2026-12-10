@@ -1,5 +1,5 @@
 import { Switch, Route } from "wouter";
-import { queryClient } from "./lib/queryClient";
+import { queryClient, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { DashboardTheme } from "@shared/schema";
 import { Toaster } from "@/components/ui/toaster";
@@ -10,6 +10,7 @@ import { ProjectProvider } from "@/contexts/ProjectContext";
 import Header from "@/components/Header";
 import { DemoDataBanner } from "@/components/DemoDataBanner";
 import { WelcomeEmailBanner } from "@/components/WelcomeEmailBanner";
+import { ImpersonationBanner, impersonationOf, VIEW_AS_CLIENT_COLOUR } from "@/components/ImpersonationBanner";
 import { SidebarNav } from "@/components/SidebarNav";
 import { ClientRouteGuard } from "@/components/ClientRouteGuard";
 import { useState, useEffect, lazy, Suspense } from "react";
@@ -18,6 +19,7 @@ import { useLocation, Redirect } from "wouter";
 import { SocketProvider, TaskEventsListener } from "@/lib/socket";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { GlobalMessageNotifier } from "@/components/global-message-notifier";
+import { PortalError, PortalLoading } from "@/components/portal/PortalStateBoundary";
 import { PlanGate } from "@/components/billing/PlanGate";
 import * as Sentry from "@sentry/react";
 import { hideCrispChat, identifyCrispUser, resetCrispSession } from "@/lib/crisp";
@@ -61,6 +63,8 @@ const ScopeTemplateDetail = lazy(() => import("@/pages/ScopeTemplateDetail"));
 const ScheduleTemplates = lazy(() => import("@/pages/ScheduleTemplates"));
 const ScheduleTemplateDetail = lazy(() => import("@/pages/ScheduleTemplateDetail"));
 const EstimateTemplates = lazy(() => import("@/pages/EstimateTemplates"));
+const Assemblies = lazy(() => import("@/pages/Assemblies"));
+const AssemblyDetail = lazy(() => import("@/pages/AssemblyDetail"));
 const EstimateTemplateDetail = lazy(() => import("@/pages/EstimateTemplateDetail"));
 const SelectionTemplates = lazy(() => import("@/pages/SelectionTemplates"));
 const SelectionTemplateDetail = lazy(() => import("@/pages/SelectionTemplateDetail"));
@@ -115,6 +119,7 @@ const NotFound = lazy(() => import("@/pages/not-found"));
 const SuggestionsReview = lazy(() => import("@/pages/SuggestionsReview"));
 const PrivacyPolicy = lazy(() => import("@/pages/PrivacyPolicy"));
 const TermsOfService = lazy(() => import("@/pages/TermsOfService"));
+const Support = lazy(() => import("@/pages/Support"));
 const LandingPage = lazy(() => import("@/pages/landing"));
 const OnboardingPage = lazy(() => import("@/pages/onboarding"));
 const AcceptInvitation = lazy(() => import("@/pages/AcceptInvitation"));
@@ -160,14 +165,7 @@ function Router() {
       <Route path="/accept-invite/:token" component={AcceptInvitation} />
       <Route path="/privacy" component={PrivacyPolicy} />
       <Route path="/terms" component={TermsOfService} />
-      <Route path="/portal/rfq/:token" component={RFQPortal} />
-      <Route path="/portal/po/:token" component={POPortal} />
-      <Route path="/portal/variation/:token" component={VariationPortal} />
-      <Route path="/portal/proposal/:id" component={ProposalPortal} />
-      <Route path="/portal/selections/:token" component={SelectionPortal} />
-      <Route path="/portal/reviews/:token" component={ReviewPortal} />
-      <Route path="/portal/project/:token/trades" component={TradesPortal} />
-      <Route path="/portal/defects/:token" component={DefectsTradePortal} />
+      <Route path="/support" component={Support} />
       
       <Route path="/">
         {() => {
@@ -355,6 +353,8 @@ function Router() {
       <Route path="/proposal-templates/:templateId" component={ProposalTemplateDetail} />
       <Route path="/estimate-templates" component={EstimateTemplates} />
       <Route path="/estimate-templates/:templateId" component={EstimateTemplateDetail} />
+      <Route path="/assemblies" component={Assemblies} />
+      <Route path="/assemblies/:id" component={AssemblyDetail} />
       <Route path="/selection-templates" component={SelectionTemplates} />
       <Route path="/selection-templates/:templateId" component={SelectionTemplateDetail} />
       <Route path="/po-templates" component={POTemplates} />
@@ -401,6 +401,30 @@ function Router() {
   );
 }
 
+/**
+ * Token links sent to people outside the app: the site QR, quotes, variations,
+ * proposals and so on. They render on their own, with no sign-in check and no
+ * app frame, so staff and clients who happen to be signed in see exactly what
+ * everyone else sees. Each page's own token is what grants access.
+ */
+function PublicPortalRoutes() {
+  return (
+    <Suspense fallback={<PortalLoading />}>
+      <Switch>
+        <Route path="/portal/rfq/:token" component={RFQPortal} />
+        <Route path="/portal/po/:token" component={POPortal} />
+        <Route path="/portal/variation/:token" component={VariationPortal} />
+        <Route path="/portal/proposal/:id" component={ProposalPortal} />
+        <Route path="/portal/selections/:token" component={SelectionPortal} />
+        <Route path="/portal/reviews/:token" component={ReviewPortal} />
+        <Route path="/portal/project/:token/trades" component={TradesPortal} />
+        <Route path="/portal/defects/:token" component={DefectsTradePortal} />
+        <Route>{() => <PortalError />}</Route>
+      </Switch>
+    </Suspense>
+  );
+}
+
 function UnauthenticatedRoutes() {
   // Handle public routes for unauthenticated users
   return (
@@ -409,15 +433,8 @@ function UnauthenticatedRoutes() {
         <Route path="/auth" component={AuthPage} />
         <Route path="/privacy" component={PrivacyPolicy} />
         <Route path="/terms" component={TermsOfService} />
+        <Route path="/support" component={Support} />
         <Route path="/accept-invite/:token" component={AcceptInvitation} />
-        <Route path="/portal/rfq/:token" component={RFQPortal} />
-      <Route path="/portal/po/:token" component={POPortal} />
-        <Route path="/portal/variation/:token" component={VariationPortal} />
-        <Route path="/portal/proposal/:id" component={ProposalPortal} />
-        <Route path="/portal/selections/:token" component={SelectionPortal} />
-        <Route path="/portal/reviews/:token" component={ReviewPortal} />
-        <Route path="/portal/project/:token/trades" component={TradesPortal} />
-        <Route path="/portal/defects/:token" component={DefectsTradePortal} />
         <Route path="/" component={AuthPage} />
         <Route component={AuthPage} />
       </Switch>
@@ -426,13 +443,17 @@ function UnauthenticatedRoutes() {
 }
 
 function AuthWrapper() {
-  const { user, isLoading, isAuthenticated } = useAuth();
+  const { user, isLoading, isAuthenticated, isAuthCheckUnavailable, retryAuthCheck } = useAuth();
   const [location, navigate] = useLocation();
   const { resolvedTheme } = useTheme();
   
   // Fetch user's dashboard theme for page background color
   const { data: userTheme } = useQuery<DashboardTheme | null>({
-    queryKey: ["/api/dashboard-themes/user"],
+    // Colours only (?lite=1): the full theme carries the dashboard's background
+    // image, ~450 kB, and this runs on every page load. The key stays under
+    // "/api/dashboard-themes/user" so saving a theme still refreshes it.
+    queryKey: ["/api/dashboard-themes/user", "lite"],
+    queryFn: () => apiRequest("/api/dashboard-themes/user?lite=1", "GET"),
     // Themes are a team feature; a client session is refused the route.
     enabled: isAuthenticated && !!user?.companyId && (user as any)?.userCategory !== "client",
   });
@@ -442,7 +463,7 @@ function AuthWrapper() {
   useEffect(() => {
     if (!import.meta.env.VITE_SENTRY_DSN) return;
     if (user) {
-      Sentry.setUser({ id: user.id, email: user.email ?? undefined });
+      Sentry.setUser({ id: user.id }); // ID only: no email
       Sentry.setTag("company_id", user.companyId ?? undefined);
       Sentry.setTag("company", user.companyNickname ?? undefined);
     } else {
@@ -493,6 +514,30 @@ function AuthWrapper() {
     companyId: user?.companyId,
     hasCompanyId: !!user?.companyId,
   };
+
+  // The sign-in check couldn't be completed (server or network down) and we
+  // have no cached user. That is NOT a sign-out — the session is probably
+  // fine — so offer a retry rather than the login page.
+  if (isAuthCheckUnavailable) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+        <div className="text-center max-w-sm" data-testid="auth-check-unavailable">
+          <p className="font-medium mb-2">Can't reach Morada right now</p>
+          <p className="text-muted-foreground text-sm mb-4">
+            This is usually a brief connection or server hiccup. Try again in a moment.
+          </p>
+          <button
+            type="button"
+            onClick={() => retryAuthCheck()}
+            className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+            data-testid="button-retry-auth-check"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Show login/signup/landing pages if not authenticated
   if (!isAuthenticated) {
@@ -565,6 +610,9 @@ function AuthWrapper() {
   
   const bgColor = getPageBackgroundColor();
   const pageBackgroundStyle = bgColor ? { backgroundColor: bgColor } : {};
+  // A staff admin viewing the portal as a client gets a coloured frame round
+  // the whole app, on top of the bar (ImpersonationBanner).
+  const viewingAsClient = !!impersonationOf(user);
 
   return (
     <TooltipProvider>
@@ -576,7 +624,11 @@ function AuthWrapper() {
           <SidebarProvider style={style as React.CSSProperties}>
           <div 
             className="flex flex-col h-screen w-full bg-[hsl(var(--page-background))] px-2 pb-2 gap-0"
-            style={pageBackgroundStyle}
+            style={
+              viewingAsClient
+                ? { ...pageBackgroundStyle, boxShadow: `inset 0 0 0 4px ${VIEW_AS_CLIENT_COLOUR}` }
+                : pageBackgroundStyle
+            }
           >
             {DEBUG_MODE && (
               <div style={{
@@ -594,6 +646,10 @@ function AuthWrapper() {
                 <strong>✅ SHOWING DASHBOARD</strong> | User: {debugInfo.email} | CompanyId: {debugInfo.companyId}
               </div>
             )}
+            {/* Staff admin viewing the portal as a client (read-only): the bar
+                sits above everything, and the frame is drawn on this div. */}
+            <ImpersonationBanner />
+
             {/* Header in its own floating bar */}
             <Header />
 
@@ -641,12 +697,17 @@ function BfcacheRefresher() {
   return null;
 }
 
+function AppRoutes() {
+  const [location] = useLocation();
+  return location.startsWith("/portal/") ? <PublicPortalRoutes /> : <AuthWrapper />;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <BfcacheRefresher />
-        <AuthWrapper />
+        <AppRoutes />
         <Toaster />
       </ThemeProvider>
     </QueryClientProvider>

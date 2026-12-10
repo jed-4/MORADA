@@ -20,6 +20,7 @@ import { TaskDetailModal } from "@/components/TaskDetailModal";
 import TaskEditModal from "@/components/TaskEditModal";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
 import { useAuth } from "@/hooks/use-auth";
 
 interface UserCalendarDialogProps {
@@ -52,7 +53,7 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
   });
 
   const { data: userTasks = [], isLoading: isLoadingTasks } = useQuery<Task[]>({
-    queryKey: ["/api/tasks/user"],
+    queryKey: ["/api/tasks", "user"],
     enabled: open,
   });
 
@@ -93,8 +94,7 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
   const statusOptions = statusCategory?.options || [];
-  const completedOption = statusCategory?.options.find(opt => opt.isCompleted);
-  const defaultOption = statusCategory?.options.find(opt => opt.isDefault);
+  const { isDone, setDone } = useTaskDone();
 
   useEffect(() => {
     if (isGoogleCalendarError && open) {
@@ -106,16 +106,6 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
     }
   }, [isGoogleCalendarError, open, toast]);
 
-  const updateTaskMutation = useMutation({
-    mutationFn: async ({ taskId, status }: { taskId: string; status: string }) => {
-      return await apiRequest(`/api/tasks/${taskId}`, "PATCH", { status });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks/user"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-    },
-  });
-
   const rescheduleTaskMutation = useMutation({
     mutationFn: async ({ taskId, dueDate, startTime }: { taskId: string; dueDate: string; startTime?: string }) => {
       const payload: any = { dueDate };
@@ -123,7 +113,6 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
       return await apiRequest(`/api/tasks/${taskId}`, "PATCH", payload);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks/user"] });
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
     },
   });
@@ -140,7 +129,7 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
       })
       .map(task => {
         const project = projects.find(p => p.id === task.projectId);
-        const isCompleted = task.status === completedOption?.key || task.status === "done" || task.status === "completed";
+        const isCompleted = isDone(task.status);
         
         return {
           id: task.id,
@@ -185,14 +174,11 @@ export function UserCalendarDialog({ open, onOpenChange }: UserCalendarDialogPro
     }
 
     return allEvents;
-  }, [userTasks, projects, completedOption, googleCalendarEvents, companySettings?.brandColor, filters, taskTemplates]);
+  }, [userTasks, projects, isDone, googleCalendarEvents, companySettings?.brandColor, filters, taskTemplates]);
 
   const handleEventComplete = (eventId: string, completed: boolean) => {
     if (eventId.startsWith('google-')) return;
-    const newStatus = completed 
-      ? (completedOption?.key || "done") 
-      : (defaultOption?.key || "todo");
-    updateTaskMutation.mutate({ taskId: eventId, status: newStatus });
+    void setDone(eventId, completed);
   };
 
   const handleEventReschedule = (eventId: string, newDate: Date, eventType: CalendarEvent["type"], newTime?: string) => {

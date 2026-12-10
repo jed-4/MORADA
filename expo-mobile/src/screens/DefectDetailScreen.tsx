@@ -25,7 +25,7 @@ import { metrics, radii, size, space, tabular, type, useColors } from '../theme'
 import { Camera, ChevronLeft, CircleAlert, Eye, EyeOff, Pencil, Send } from 'lucide-react-native';
 import {
   ButtonRow, Card, CommentComposer, EmptyState, FieldHint, FieldLabel, ModalSheet, PhotoTile, PrimaryButton, PropertyRow,
-  SecondaryButton, StatusDot, TextButton, TextField,
+  SecondaryButton, StatusDot, TextButton, TextField, ToggleRow,
 } from '../components/kit';
 import { haptic } from '../lib/haptics';
 import { usePermission } from '../lib/usePermission';
@@ -53,6 +53,8 @@ import {
   mentionSuggestions,
   sendDefectToTrade,
   tradeStatusLine,
+  responsibleText,
+  clientVisibilityForced,
   userName,
   TRANSITIONS,
   defectRef,
@@ -327,6 +329,23 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
     }
   };
 
+  // "Visible to client": saved straight away, like watching.
+  const toggleClientVisible = async (visible: boolean) => {
+    if (!defect) return;
+    haptic.select();
+    const optimistic = { ...defect, clientVisible: visible };
+    setDefect(optimistic);
+    try {
+      await apiRequest(`/api/defects/${defect.id}`, 'PATCH', { clientVisible: visible });
+      onChanged?.(optimistic);
+      toast.success(visible ? 'The client can see this defect' : 'Hidden from the client');
+    } catch (e: any) {
+      setDefect(defect);
+      haptic.error();
+      toast.error(e?.status ? e.message : "Couldn't change it — check your signal.");
+    }
+  };
+
   const addPhoto = async () => {
     if (!defect) return;
     const uri = await capturePhoto();
@@ -507,12 +526,10 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
   const dueOverdue = !!defect.overdue && defect.stage !== 'closed';
   const fieldRows: { label: string; value: string; tone?: string }[] = [
     { label: 'Location', value: defect.location || '' },
-    {
-      label: 'Trade',
-      value: [defect.assignedContactName, defect.trade ? tradeNames[defect.trade] ?? defect.trade : null].filter(Boolean).join(' · '),
-    },
+    { label: 'Fixing it', value: responsibleText(defect) },
+    { label: 'Trade type', value: defect.trade ? tradeNames[defect.trade] ?? defect.trade : '' },
     { label: 'Job stage', value: JOB_STAGE_LABEL[defect.jobStage] ?? defect.jobStage ?? '' },
-    { label: 'Owner', value: defect.ownerName || '' },
+    { label: 'Checked by', value: defect.ownerName || '' },
     { label: 'Due', value: fmtDate(defect.dueDate) + (dueOverdue ? ' · overdue' : ''), tone: dueOverdue ? k.danger : undefined },
     { label: 'Raised', value: [fmtDate(defect.dateIdentified || defect.createdAt), defect.createdByName].filter(Boolean).join(' · ') },
     ...(defect.closedAt ? [{ label: 'Closed', value: [fmtDate(defect.closedAt), defect.closedByName].filter(Boolean).join(' · ') }] : []),
@@ -643,6 +660,23 @@ export default function DefectDetailScreen({ navigation, route, embedded = false
               <Text style={[type.body, styles.flex, { color: r.tone ?? k.text }]}>{r.value}</Text>
             </PropertyRow>
           ))}
+        </Card>
+
+        {/* Saved straight away, like watching. */}
+        <Card>
+          <ToggleRow
+            label="Client can see"
+            helper={
+              defect.raisedByClient
+                ? 'They reported it'
+                : clientVisibilityForced(defect)
+                  ? "They're fixing it"
+                  : 'Room, photos and status — never the trade or comments'
+            }
+            value={clientVisibilityForced(defect) || !!defect.clientVisible}
+            disabled={!canEdit || clientVisibilityForced(defect)}
+            onValueChange={toggleClientVisible}
+          />
         </Card>
 
         {defect.description ? (

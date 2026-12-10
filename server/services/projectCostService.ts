@@ -13,7 +13,9 @@ import { db } from "../db";
 import type { CommittedPo } from "@shared/cashflow/jobCosts";
 import * as schema from "@shared/schema";
 import {
+  BUDGET_VARIATION_STATUSES,
   allocateLabourCents,
+  isPoCostedTimesheet,
   computeProjectCost,
   variationLineCostCents,
   variationRowKeyResolver,
@@ -82,7 +84,7 @@ export async function loadProjectCost(
         })
         .from(schema.variationItems)
         .innerJoin(schema.variations, eq(schema.variationItems.variationId, schema.variations.id))
-        .where(and(eq(schema.variations.projectId, projectId), eq(schema.variations.status, "approved"))),
+        .where(and(eq(schema.variations.projectId, projectId), inArray(schema.variations.status, BUDGET_VARIATION_STATUSES as string[]))),
       exec
         .select({
           id: schema.bills.id,
@@ -108,6 +110,7 @@ export async function loadProjectCost(
           total: schema.timesheets.total,
           costCodeId: schema.timesheets.costCodeId,
           workItemId: schema.timesheets.workItemId,
+          poStatus: schema.timesheets.poStatus,
         })
         .from(schema.timesheets)
         .where(approvedTs),
@@ -131,7 +134,8 @@ export async function loadProjectCost(
 
   // Timesheets logged against an estimate line, with no cost code of their own.
   const workItemIds = Array.from(new Set(
-    (timesheets as { costCodeId: string | null; workItemId: string | null }[])
+    (timesheets as { costCodeId: string | null; workItemId: string | null; poStatus: string | null }[])
+      .filter((t) => !isPoCostedTimesheet(t))
       .filter((t) => !t.costCodeId && t.workItemId)
       .map((t) => t.workItemId as string),
   ));
@@ -184,7 +188,7 @@ export async function loadVariationLinesForRow(projectId: string, companyId: str
     })
       .from(schema.variationItems)
       .innerJoin(schema.variations, eq(schema.variationItems.variationId, schema.variations.id))
-      .where(and(eq(schema.variations.projectId, projectId), eq(schema.variations.status, "approved")))
+      .where(and(eq(schema.variations.projectId, projectId), inArray(schema.variations.status, BUDGET_VARIATION_STATUSES as string[])))
       .orderBy(schema.variations.variationNumber, schema.variationItems.sortOrder),
   ]);
   const keyOf = variationRowKeyResolver(costCodes);
@@ -308,27 +312,10 @@ export interface PossibleDoubleCount {
  */
 export async function loadRevisedContractExCents(projectId: string): Promise<number | null> {
   const { storage } = await import("../storage");
-  const { computeContractMetrics, frozenContractTotalFrom } = await import("@shared/projectMetrics");
+  const { loadContractMetrics } = await import("./contractMetricsService");
   const project: any = await storage.getProject(projectId);
   if (!project) return null;
-  const [items, variations, estimate] = await Promise.all([
-    project.selectedEstimateId ? storage.getEstimateItems(project.selectedEstimateId) : Promise.resolve([]),
-    storage.getVariations(projectId),
-    project.selectedEstimateId ? storage.getEstimate(project.selectedEstimateId) : Promise.resolve(null),
-  ]);
-  const metrics = computeContractMetrics(
-    (items as any[]).map((i) => ({
-      priceIncTax: i.priceIncTax, taxAmount: i.taxAmount, unitCostExTax: i.unitCostExTax,
-      quantity: i.quantity, markupPercent: i.markupPercent,
-    })),
-    (variations as any[]).map((v) => ({
-      status: v.status ?? null, subtotal: v.subtotal ?? null, totalAmount: v.totalAmount ?? v.totalIncTax ?? null,
-    })),
-    (estimate as any)?.projectMarkupPercent ?? 0,
-    (estimate as any)?.taxRate ?? 10,
-    frozenContractTotalFrom(project),
-  );
-  return metrics.revisedContractPriceExGstCents;
+  return (await loadContractMetrics(project)).revisedContractPriceExGstCents;
 }
 
 /**

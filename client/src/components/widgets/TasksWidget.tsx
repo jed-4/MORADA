@@ -22,6 +22,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useState, useEffect, useMemo } from "react";
 import { cn } from "@/lib/utils";
+import { useTaskDone } from "@/hooks/useTaskDone";
 
 type FilterPriority = "all" | string;
 type SortBy = "dueDate" | "priority" | "title" | "status";
@@ -58,23 +59,19 @@ const DUE_BUCKETS = [
   { key: "none", label: "No due date", color: null },
 ] as const;
 
-function isDone(status: string | null | undefined): boolean {
-  return status === "done" || status === "complete";
-}
-
 function startOfToday(): Date {
   const d = new Date();
   d.setHours(0, 0, 0, 0);
   return d;
 }
 
-function dueBucketKey(task: Task): string {
+function dueBucketKey(task: Task, done: boolean): string {
   if (!task.dueDate) return "none";
   const due = new Date(task.dueDate as unknown as string);
   due.setHours(0, 0, 0, 0);
   const today = startOfToday();
   const diffDays = Math.round((due.getTime() - today.getTime()) / 86400000);
-  if (diffDays < 0) return isDone(task.status) ? "later" : "overdue";
+  if (diffDays < 0) return done ? "later" : "overdue";
   if (diffDays === 0) return "today";
   if (diffDays === 1) return "tomorrow";
   if (diffDays <= 7) return "week";
@@ -112,6 +109,7 @@ interface TaskRowProps {
 }
 
 function TaskRow({ task, statusColor, onToggle, onClick }: TaskRowProps) {
+  const { isDone } = useTaskDone();
   const completed = isDone(task.status);
   const { label: dueDateLabel, isOverdue } = formatDueDate(task.dueDate);
   const priorityDot = task.priority ? PRIORITY_DOT_CLASSES[task.priority] : null;
@@ -197,6 +195,7 @@ interface BoardCardProps {
 }
 
 function BoardCard({ task, onToggle, onClick }: BoardCardProps) {
+  const { isDone } = useTaskDone();
   const completed = isDone(task.status);
   const { label: dueDateLabel, isOverdue } = formatDueDate(task.dueDate);
 
@@ -344,29 +343,8 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/tasks"] }); setSelectedTaskId(null); },
   });
 
-  // Optimistic complete-toggle: flip immediately, roll back on error. The DB is
-  // ~400ms away, so waiting for the round trip makes the checkbox feel broken.
-  const toggleTaskMutation = useMutation({
-    mutationFn: async (task: Task) => {
-      const newStatus = isDone(task.status) ? "todo" : "done";
-      return apiRequest(`/api/tasks/${task.id}`, "PATCH", { status: newStatus });
-    },
-    onMutate: async (task: Task) => {
-      const key = ["/api/tasks", currentProject?.id];
-      await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<Task[]>(key);
-      queryClient.setQueryData<Task[]>(key, old =>
-        (old || []).map(t =>
-          t.id === task.id ? { ...t, status: isDone(task.status) ? "todo" : "done" } : t,
-        ),
-      );
-      return { previous, key };
-    },
-    onError: (_err, _task, ctx) => {
-      if (ctx?.previous) queryClient.setQueryData(ctx.key, ctx.previous);
-    },
-    onSettled: () => { queryClient.invalidateQueries({ queryKey: ["/api/tasks"] }); },
-  });
+  const { isDone, setDone } = useTaskDone();
+  const toggleTask = (task: Task) => void setDone(task.id, !isDone(task.status));
 
   const processedTasks = useMemo(() => {
     let tasks = [...allTasks];
@@ -444,7 +422,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
   const visibleTasks = useMemo(() => {
     if (showCompleted) return processedTasks;
     return processedTasks.filter(t => !isDone(t.status));
-  }, [processedTasks, showCompleted]);
+  }, [processedTasks, showCompleted, isDone]);
 
   const cappedTasks = useMemo(() => visibleTasks.slice(0, maxItems), [visibleTasks, maxItems]);
   const hasMore = visibleTasks.length > maxItems;
@@ -496,14 +474,14 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
         key: b.key,
         label: b.label,
         color: b.color,
-        tasks: source.filter(t => dueBucketKey(t) === b.key),
+        tasks: source.filter(t => dueBucketKey(t, isDone(t.status)) === b.key),
       }));
     }
 
     // Assignee columns are derived from tasks, so empty ones can't exist anyway
     if (viewMode === "board") return sections;
     return sections.filter(s => s.tasks.length > 0);
-  }, [cappedTasks, visibleTasks, viewMode, groupBy, statusOptions, priorityOptions]);
+  }, [cappedTasks, visibleTasks, viewMode, groupBy, statusOptions, priorityOptions, isDone]);
 
   // Week view: Monday-start week (AU), offset by weekOffset weeks
   const weekDays = useMemo(() => {
@@ -938,7 +916,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
                       <BoardCard
                         key={task.id}
                         task={task}
-                        onToggle={t => toggleTaskMutation.mutate(t)}
+                        onToggle={t => toggleTask(t)}
                         onClick={id => setSelectedTaskId(id)}
                       />
                     ))}
@@ -993,7 +971,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
                           <BoardCard
                             key={task.id}
                             task={task}
-                            onToggle={t => toggleTaskMutation.mutate(t)}
+                            onToggle={t => toggleTask(t)}
                             onClick={id => setSelectedTaskId(id)}
                           />
                         ))}
@@ -1041,7 +1019,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
                           <TaskRow
                             key={task.id}
                             task={task}
-                            onToggle={t => toggleTaskMutation.mutate(t)}
+                            onToggle={t => toggleTask(t)}
                             onClick={id => setSelectedTaskId(id)}
                           />
                         ))}
@@ -1058,7 +1036,7 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
                   key={task.id}
                   task={task}
                   statusColor={statusColorByKey[task.status ?? ""] || null}
-                  onToggle={t => toggleTaskMutation.mutate(t)}
+                  onToggle={t => toggleTask(t)}
                   onClick={id => setSelectedTaskId(id)}
                 />
               ))}

@@ -29,6 +29,8 @@ import { ClientEmpty, ClientHeader, ClientLoading, ClientOfflineNote, ClientStat
 export type ClientSelectionRow = Selection & {
   clientCanChange?: boolean | null;
   clientCanAddOption?: boolean | null;
+  /** Why the team said no to their last request, while that still stands. */
+  changeDeclinedReason?: string | null;
 };
 
 const FILTERS: Array<{ key: SelectionFilter; label: string }> = [

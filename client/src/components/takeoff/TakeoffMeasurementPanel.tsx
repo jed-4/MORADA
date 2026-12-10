@@ -26,6 +26,7 @@ import {
   GripVertical,
   BookmarkPlus,
   FolderDown,
+  Scissors,
 } from "lucide-react";
 import {
   DndContext,
@@ -44,11 +45,17 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { TakeoffMeasurement, TakeoffCategory, TakeoffPlan } from "@shared/schema";
 import TakeoffColorPicker from "./TakeoffColorPicker";
-import { normalizeEntries } from "./useTakeoffGeometry";
+import { normalizeEntries, unitForType } from "./useTakeoffGeometry";
+import { takeoffTypeLabel } from "@shared/takeoffTypes";
+
+/** The unit a row shows: its own if it fits what the item measures, else the honest one. */
+const shownUnit = (m: TakeoffMeasurement) =>
+  unitForType(m.measurementType, m.unit, (m as { heightMm?: number | null }).heightMm ?? null);
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useTakeoffScope, usageKey as scopedUsageKey } from "./takeoffScope";
 
 interface Props {
   projectId: string;
@@ -115,7 +122,8 @@ export default function TakeoffMeasurementPanel({
   /* Estimate lines can be built on a measurement, so deleting one is not a
      private act. This is what the row's "used by" note and the delete warning
      are made of. */
-  const usageKey = ["/api/projects", projectId, "takeoff/measurement-usage"];
+  const { estimateId } = useTakeoffScope();
+  const usageKey = scopedUsageKey(projectId, estimateId);
   const { data: usage = [] } = useQuery<
     Array<{ measurementId: string; items: Array<{ itemId: string; itemName: string; estimateName: string }> }>
   >({
@@ -127,6 +135,7 @@ export default function TakeoffMeasurementPanel({
     [usage],
   );
 
+  // Prefix: covers every estimate's list (the scope is the key's last part).
   const measurementsKey = ["/api/projects", projectId, "takeoff/measurements"];
   const pageMeasurementsKeyPrefix = ["/api/projects", projectId, "takeoff/pages"];
   const categoriesKey = ["/api/projects", projectId, "takeoff/categories"];
@@ -849,7 +858,7 @@ function SortableRow({
           ? <ChevronDown className="h-3.5 w-3.5" />
           : <ChevronRight className="h-3.5 w-3.5" />}
       </button>
-      <span title={`${m.measurementType} measurement`} className="flex-shrink-0 flex items-center">
+      <span title={`${takeoffTypeLabel(m.measurementType)} measurement`} className="flex-shrink-0 flex items-center">
         <TakeoffColorPicker color={m.color} onChange={onColor} testId={`color-${m.id}`} />
       </span>
       <div className="flex-1 min-w-0">
@@ -893,6 +902,19 @@ function SortableRow({
             on the expander, which names each page anyway. */}
         <div className="text-[10px] text-muted-foreground flex items-center gap-1.5 whitespace-nowrap overflow-hidden">
           {heightMm ? <span>{heightMm / 1000} m high</span> : null}
+          {/* A wall loaded from a template without a height reads 0 m² until
+              it has one, however much is drawn. */}
+          {m.measurementType === "wall" && !heightMm && (
+            <button
+              type="button"
+              className="text-destructive underline underline-offset-2"
+              onClick={(e) => { e.stopPropagation(); onEdit?.(); }}
+              onPointerDown={(e) => e.stopPropagation()}
+              data-testid={`button-set-height-${m.id}`}
+            >
+              Set height
+            </button>
+          )}
           {pageNumbers.length > 0 && (
             <span
               className={onThisPage ? "text-foreground/70" : ""}
@@ -952,7 +974,7 @@ function SortableRow({
           data-testid={`qty-${m.id}`}
         >
           {Math.round((m.quantity ?? 0) * 100) / 100}
-          <span className="text-xs text-muted-foreground ml-1">{m.unit}</span>
+          <span className="text-xs text-muted-foreground ml-1">{shownUnit(m)}</span>
         </div>
       )}
       <Button
@@ -1008,12 +1030,19 @@ function SortableRow({
           const page = mark.pageId ? pageNumberById?.get(mark.pageId) : undefined;
           const picked =
             highlightedShape?.measurementId === m.id && highlightedShape?.index === mark.index;
+          const qtyText = `${Math.round((mark.qty ?? 0) * 100) / 100} ${
+            m.measurementType === "wall" ? "lm" : shownUnit(m)
+          }`;
           const amount =
             m.measurementType === "count"
               ? `${mark.points.length} marker${mark.points.length === 1 ? "" : "s"}`
-              : `${Math.round((mark.qty ?? 0) * 100) / 100} ${
-                  m.measurementType === "linear" && heightMm ? "lm" : m.unit
-                }`;
+              : mark.deduct
+                // An opening: what comes off. A wall one says the height it
+                // came off at, since it isn't the wall's.
+                ? `− ${qtyText}${m.measurementType === "wall"
+                    ? ` × ${mark.heightMm ?? heightMm ?? 0} mm`
+                    : ""}`
+                : qtyText;
           return (
             <div
               key={mark.index}
@@ -1022,13 +1051,20 @@ function SortableRow({
               onMouseLeave={() => onHighlightShape?.(null)}
               onClick={(e) => { e.stopPropagation(); onShowShape?.(mark.index); }}
               onPointerDown={(e) => e.stopPropagation()}
-              title={page ? `Mark ${mark.index + 1} on page ${page}` : `Mark ${mark.index + 1}`}
+              title={`${mark.deduct ? "Opening" : "Mark"} ${mark.index + 1}${page ? ` on page ${page}` : ""}`}
               data-testid={`mark-${m.id}-${mark.index}`}
             >
               <span className="text-muted-foreground w-12 flex-shrink-0">
                 {page ? `Page ${page}` : "—"}
               </span>
-              <span className="flex-1 tabular-nums">{amount}</span>
+              <span
+                className={`flex-1 tabular-nums flex items-center gap-1 ${mark.deduct ? "text-destructive" : ""}`}
+                title={mark.deduct ? "Opening — taken off this item's total" : undefined}
+                data-deduct={mark.deduct ? "true" : undefined}
+              >
+                {mark.deduct && <Scissors className="h-3 w-3 flex-shrink-0" aria-label="Deduction" />}
+                {amount}
+              </span>
               {onDeleteShape && (
                 <button
                   type="button"
@@ -1051,7 +1087,7 @@ function SortableRow({
             {heightMm ? ` × ${heightMm / 1000} m high` : ""}
           </span>
           <span className="tabular-nums font-medium">
-            {Math.round((m.quantity ?? 0) * 100) / 100} {m.unit}
+            {Math.round((m.quantity ?? 0) * 100) / 100} {shownUnit(m)}
           </span>
         </div>
       </div>

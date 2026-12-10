@@ -11,10 +11,12 @@ import {
   JOB_STAGE_LABEL,
   addLocationPath,
   defaultDueDate,
+  responsibleText,
   sortLocations,
   userName,
   type DefectRefs,
   type JobStage,
+  type Responsible,
 } from '../../lib/defects';
 import { PickerSheet, type PickerOption } from './PickerSheet';
 
@@ -25,6 +27,11 @@ export interface DefectFieldValues {
   location: string;
   trade: string | null;
   jobStage: JobStage;
+  /** Who fixes it. A trade means assignedContactId (null = not picked yet). */
+  responsible: Responsible | null;
+  assignedContactId: string | null;
+  assignedContactName: string | null;
+  /** Shown as "Checked by". */
   ownerUserId: string | null;
   ownerName: string | null;
   /** YYYY-MM-DD */
@@ -36,7 +43,10 @@ export interface DefectFieldValues {
 /** Option value prefix for a location typed with no signal: kept as text only. */
 const TEXT_ONLY = 'text:';
 
-type PickerKey ='location' | 'trade' | 'jobStage' | 'owner' | null;
+type PickerKey = 'location' | 'responsible' | 'trade' | 'jobStage' | 'owner' | null;
+
+/** Picker value for a trade company in the "Fixing it" list. */
+const CONTACT = 'c:';
 
 interface Props {
   projectId: string;
@@ -78,13 +88,29 @@ export function DefectFieldRows({ projectId, value, onChange, refs, onRefsChange
     [refs.users],
   );
 
+  const responsibleOptions: PickerOption[] = useMemo(
+    () => [
+      { value: 'team', label: 'Our team', hint: 'Our own crew fixes it' },
+      { value: 'client', label: 'Client', hint: 'The client sorts it out' },
+      ...(refs.contacts ?? []).map((c) => ({
+        value: `${CONTACT}${c.id}`,
+        label: c.label,
+        hint: c.contactType === 'trade' ? c.email ?? 'Trade' : c.contactType === 'supplier' ? 'Supplier' : c.email ?? undefined,
+      })),
+    ],
+    [refs.contacts],
+  );
+  const responsibleSelected =
+    value.responsible === 'trade' ? (value.assignedContactId ? `${CONTACT}${value.assignedContactId}` : null) : value.responsible;
+
   const tradeName = refs.trades.find((t) => t.key === value.trade)?.name ?? value.trade ?? '';
 
   const rows: { key: Exclude<PickerKey, null>; icon: keyof typeof Ionicons.glyphMap; label: string; text: string }[] = [
     { key: 'location', icon: 'location-outline', label: 'Location', text: value.location },
-    { key: 'trade', icon: 'construct-outline', label: 'Trade', text: tradeName },
+    { key: 'responsible', icon: 'hammer-outline', label: 'Fixing it', text: responsibleText(value) },
+    { key: 'trade', icon: 'construct-outline', label: 'Trade type', text: tradeName },
     { key: 'jobStage', icon: 'flag-outline', label: 'Job stage', text: JOB_STAGE_LABEL[value.jobStage] },
-    { key: 'owner', icon: 'person-outline', label: 'Owner', text: value.ownerName || '' },
+    { key: 'owner', icon: 'person-outline', label: 'Checked by', text: value.ownerName || '' },
   ];
 
   const addLocation = async (text: string): Promise<PickerOption> => {
@@ -171,8 +197,26 @@ export function DefectFieldRows({ projectId, value, onChange, refs, onRefsChange
         onClose={() => setPicker(null)}
       />
       <PickerSheet
+        visible={picker === 'responsible'}
+        title="Who fixes it?"
+        options={responsibleOptions}
+        selected={responsibleSelected}
+        allowNone
+        noneLabel="Not set"
+        onSelect={(o) => {
+          if (!o) onChange({ responsible: null, assignedContactId: null, assignedContactName: null });
+          else if (o.value.startsWith(CONTACT)) {
+            onChange({ responsible: 'trade', assignedContactId: o.value.slice(CONTACT.length), assignedContactName: o.label });
+          } else {
+            onChange({ responsible: o.value as Responsible, assignedContactId: null, assignedContactName: null });
+          }
+          setPicker(null);
+        }}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
         visible={picker === 'trade'}
-        title="Trade"
+        title="Trade type"
         options={tradeOptions}
         selected={value.trade}
         allowNone
@@ -199,11 +243,11 @@ export function DefectFieldRows({ projectId, value, onChange, refs, onRefsChange
       />
       <PickerSheet
         visible={picker === 'owner'}
-        title="Owner"
+        title="Checked by"
         options={ownerOptions}
         selected={value.ownerUserId}
         allowNone
-        noneLabel="No owner"
+        noneLabel="No one yet"
         onSelect={(o) => {
           onChange({ ownerUserId: o?.value ?? null, ownerName: o?.label ?? null });
           setPicker(null);

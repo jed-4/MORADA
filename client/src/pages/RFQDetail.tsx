@@ -79,6 +79,7 @@ import { dollarsToCents, formatCents, incGstFromEx } from "@shared/money";
 import { useToast } from "@/hooks/use-toast";
 import { StatusBadge } from "@/components/StatusBadge";
 import { CostCodeSelect } from "@/components/CostCodeSelect";
+import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 import { RfqRecipientsPanel } from "@/components/rfq/RfqRecipientsPanel";
@@ -627,7 +628,11 @@ export default function RFQDetail() {
   return (
     <div className="flex h-full flex-col" data-testid="page-rfq-detail">
       {/* ── Header ── same document header as the PO and variation pages. */}
-      <div className="mx-3 mt-3 flex-shrink-0">
+      {/* Shared detail frame: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="rfq-frame"
+        header={
+          <>
         <DocumentHeader
           backTo="/rfqs"
           projectId={rfq.projectId}
@@ -697,11 +702,9 @@ export default function RFQDetail() {
             </button>
           }
         />
-      </div>
-
-      {/* ── Body ── */}
-      <div className="flex-1 overflow-auto">
-        <div className="max-w-6xl mx-auto px-3 py-3 space-y-3">
+          </>
+        }
+      >
           {/* ── The request ── */}
           <DocumentCard>
             <DocumentSection title="Details" role="manual" collapsible={false} data-testid="section-rfq-info">
@@ -1224,8 +1227,7 @@ export default function RFQDetail() {
               </DocumentSection>
             </DocumentCard>
           )}
-        </div>
-      </div>
+      </DetailFrame>
 
       {/* Add Item Dialog */}
       <Dialog open={showAddItemDialog} onOpenChange={(o) => (o ? setShowAddItemDialog(true) : closeItemDialog())}>

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense, type ReactNode } from "react";
+import { ProjectJobStageControls } from "@/components/ProjectJobStageControls";
 import { usePermission } from "@/hooks/use-permission";
 import { useToolbarVisible } from "@/hooks/useToolbarVisible";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,8 +51,9 @@ const Minutes = lazy(() => import("@/pages/Minutes"));
 // builder's working screens with the buttons hidden — see client/src/pages/client.
 const ClientSchedule = lazy(() => import("@/pages/client/ClientSchedule"));
 const ClientAllowances = lazy(() => import("@/pages/client/ClientAllowances"));
+const ClientOverview = lazy(() => import("@/pages/client/ClientOverview"));
 const ClientSiteDiary = lazy(() => import("@/pages/client/ClientSiteDiary"));
-const ClientHandover = lazy(() => import("@/pages/client/ClientHandover"));
+const ClientDefectsTab = lazy(() => import("@/pages/client/ClientDefectsTab"));
 const ClientSelections = lazy(() => import("@/pages/client/ClientSelections"));
 const ClientSelectionDetail = lazy(() => import("@/pages/client/ClientSelectionDetail"));
 const ClientVariations = lazy(() => import("@/pages/client/ClientVariations"));
@@ -239,7 +241,7 @@ export default function CustomizableProjectOverview() {
     // Contract money is the builder's; refused for a client session. Each
     // `!isClient` below is the same: a request clientAccessGate refuses, fired
     // on every project page a client opened.
-    enabled: !!currentProject?.id && !!currentProject?.selectedEstimateId && !isClient,
+    enabled: !!currentProject?.id && !isClient,
   });
 
   // Resolve the project's client contact so the header chip can open the
@@ -1061,8 +1063,8 @@ export default function CustomizableProjectOverview() {
       case "allowances":
         return isClient ? <ClientAllowances /> : <Allowances />;
       case "defects":
-        // Clients get the read-only handover list (Defects v2 stage 3).
-        return isClient ? <ClientHandover /> : <Defects embedded />;
+        // Clients: defects shown to them + the handover list (when shared).
+        return isClient ? <ClientDefectsTab /> : <Defects embedded />;
       case "purchase-orders":
         return <PurchaseOrders embedded />;
       case "variations": {
@@ -1097,6 +1099,9 @@ export default function CustomizableProjectOverview() {
         return <ProjectChecklists />;
       case "minutes":
         return <Minutes embedded />;
+      case "overview":
+        // The client's own overview; the team's widget dashboard renders below.
+        return isClient ? <ClientOverview /> : null;
       default:
         return null; // overview renders inline below
     }
@@ -1104,7 +1109,8 @@ export default function CustomizableProjectOverview() {
 
   // Check if we're on the overview tab (renders the widget dashboard)
   // Never for clients: the overview is the builder's widget dashboard (cash
-  // flow, budget vs actual, margins) and has no permission key of its own.
+  // flow, budget vs actual, margins). Clients get ClientOverview instead,
+  // through renderTabContent.
   const isOverviewTab = activeTab === "overview" && !isClient;
 
   const isAdminOrOwner = user?.role === "owner" || user?.role === "admin";
@@ -1330,6 +1336,7 @@ export default function CustomizableProjectOverview() {
             >
               {phaseDisplayName}
             </Badge>
+            {!isClient && <ProjectJobStageControls project={currentProject} />}
           </div>
 
           {/* Right: View | + | Settings (Scope-style) */}

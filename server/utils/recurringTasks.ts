@@ -388,3 +388,134 @@ export function getTemplateSyncFields(
 
   return syncFields;
 }
+
+/** Marks a task as the next in line from another; referenceId is that task. */
+export const RECURRING_FROM_REFERENCE = "recurring_from";
+
+const day = (d: Date | string) => format(new Date(d), "yyyy-MM-dd");
+
+/** The date the next instance of a repeating task falls on, or null if it ends. */
+export function nextStandardDueDate(task: any): Date | null {
+  if (!task.isRecurring || !task.recurringType || !task.dueDate) return null;
+  const due = new Date(task.dueDate);
+  let next: Date;
+
+  switch (task.recurringType) {
+    case "daily":
+      next = addDays(due, 1);
+      while (
+        (next.getDay() === 6 && !task.includeSaturday) ||
+        (next.getDay() === 0 && !task.includeSunday)
+      ) {
+        next = addDays(next, 1);
+      }
+      break;
+    case "weekly": {
+      const days: number[] = Array.isArray(task.recurringDays) ? task.recurringDays : [];
+      next = addDays(due, 7);
+      for (let i = 1; i <= 7; i++) {
+        const candidate = addDays(due, i);
+        if (days.includes(candidate.getDay())) {
+          next = candidate;
+          break;
+        }
+      }
+      break;
+    }
+    case "monthly": {
+      next = addMonths(due, 1); // 31 Jan → 28 Feb, not 3 Mar
+      const anchor = monthlyAnchor(task);
+      if (anchor > next.getDate()) next.setDate(Math.min(anchor, getDaysInMonth(next)));
+      break;
+    }
+    default:
+      return null;
+  }
+
+  // Compared as days: the end date is the last day it may fall on.
+  if (task.recurringEndDate && day(next) > day(task.recurringEndDate)) return null;
+  return next;
+}
+
+/**
+ * The day of the month a monthly task belongs on. A task on the 31st sits on
+ * the 28th in February and has to find its way back, so the day is carried in
+ * recurringDays. It only counts when the due date is a month's last day —
+ * otherwise the due date was chosen and is the answer.
+ */
+function monthlyAnchor(task: any): number {
+  const due = new Date(task.dueDate);
+  const own = due.getDate();
+  if (own !== getDaysInMonth(due)) return own;
+  const carried = Number(Array.isArray(task.recurringDays) ? task.recurringDays[0] : NaN);
+  return Number.isInteger(carried) && carried > own && carried <= 31 ? carried : own;
+}
+
+/** Everything the next instance takes from the one just finished. */
+export function nextStandardTask(task: any, dueDate: Date, openStatus: string): Record<string, any> {
+  return {
+    title: task.title,
+    content: task.content || "",
+    contentHtml: task.contentHtml ?? undefined,
+    author: "System",
+    ownerId: task.ownerId ?? undefined,
+    ownerName: task.ownerName ?? undefined,
+    type: "task",
+    priority: task.priority,
+    status: openStatus,
+    assigneeId: task.assigneeId,
+    assigneeName: task.assigneeName,
+    assigneeIds: task.assigneeIds ?? [],
+    assigneeNames: task.assigneeNames ?? [],
+    dueDate,
+    startTime: task.startTime,
+    endTime: task.endTime,
+    tags: task.tags || [],
+    labels: task.labels || [],
+    category: task.category,
+    color: task.color,
+    checklist: (Array.isArray(task.checklist) ? task.checklist : []).map((item: any) => ({
+      ...item,
+      id: crypto.randomUUID(),
+      completed: false,
+    })),
+    isPrivate: !!task.isPrivate,
+    projectId: task.projectId,
+    companyId: task.companyId,
+    isRecurring: true,
+    recurringType: task.recurringType,
+    recurringDays: task.recurringType === "monthly" ? [monthlyAnchor(task)] : task.recurringDays,
+    includeSaturday: task.includeSaturday,
+    includeSunday: task.includeSunday,
+    recurringStartDate: task.recurringStartDate,
+    recurringEndDate: task.recurringEndDate,
+    taskContextType: task.taskContextType,
+    taskContextId: task.taskContextId,
+    scope: task.scope,
+    referenceType: RECURRING_FROM_REFERENCE,
+    referenceId: task.id,
+  };
+}
+
+/**
+ * Has the next instance of `task` been made already? By the link it carries.
+ * It used to be title + date across the whole company, so two people's "Weekly
+ * check" counted as one and only the first got its next.
+ */
+export function alreadyHasNext(task: any, dueDate: Date, others: any[]): boolean {
+  return others.some((t) => {
+    if (t.referenceType === RECURRING_FROM_REFERENCE) return t.referenceId === task.id;
+    // Made before the link existed: the same task for the same person and job.
+    return (
+      t.author === "System" &&
+      !t.referenceType &&
+      !!t.dueDate &&
+      t.id !== task.id &&
+      t.title === task.title &&
+      t.recurringType === task.recurringType &&
+      day(t.dueDate) === day(dueDate) &&
+      (t.projectId ?? null) === (task.projectId ?? null) &&
+      (t.assigneeId ?? null) === (task.assigneeId ?? null)
+    );
+  });
+}

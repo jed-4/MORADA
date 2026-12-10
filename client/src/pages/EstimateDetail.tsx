@@ -1,7 +1,7 @@
 import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useCallback, useState, useEffect, useMemo, useRef } from "react";
+import { useCallback, useDeferredValue, useState, useEffect, useMemo, useRef } from "react";
 import { defaultStatusKey } from "@/lib/statusChip";
 import { useCommitOnDismiss } from "@/hooks/useCommitOnDismiss";
 
@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import {
-  formulaToDisplay, displayToFormula, evaluateQuantityFormula, isPlainNumber,
+  formulaToDisplay, evaluateQuantityFormula, isPlainNumber,
 } from "@shared/quantityFormula";
 import { ToastAction } from "@/components/ui/toast";
 import { useAuth } from "@/hooks/use-auth";
@@ -89,7 +89,7 @@ import {
   ExternalLink,
   Archive
 } from "lucide-react";
-import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory } from "@shared/schema";
+import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary } from "@shared/pricing";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -99,18 +99,37 @@ import { ImportEstimateItemsDialog } from "@/components/estimates/ImportEstimate
 import { exportEstimateRows, downloadBlankImportTemplate, type EstimateExportRow } from "@/lib/estimateSpreadsheet";
 import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
-import { CatalogSidebar } from "@/components/estimates/CatalogSidebar";
+import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
+import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
+import { detailProgress } from "@shared/detailTick";
+import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
+import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
+import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
+import { DriftReviewDialog } from "@/components/estimates/DriftReviewDialog";
+import { HiddenMarginDialog } from "@/components/estimates/HiddenMarginDialog";
+import { computeClientLineValues } from "@shared/hiddenMargin";
 import { EstimateBreadcrumb } from "@/components/estimates/EstimateBreadcrumb";
+import { NEST_ZONE_BOTTOM, NEST_ZONE_TOP, descendantsOf, hiddenGroupIds, pickItemDropTarget, planGroupDrop, type DropTarget } from "@/components/estimates/estimateDragTypes";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
+import { EstimateGridHeader } from "@/components/estimates/EstimateGridHeader";
+import { startDragGhost } from "@/components/estimates/estimateDragGhost";
+import { ESTIMATE_DEFAULT_COLUMNS, EstimateColumnsPicker, useColumnResize } from "@/components/estimates/estimateColumns";
+import { EstimateSelectionBar } from "@/components/estimates/EstimateSelectionBar";
+import { linesForApply } from "@/components/estimates/templateGroupTree";
+import { templateLoadedToast } from "@/components/estimates/templateLoadedToast";
+import { startTakeoffPicks, recordTakeoffPick, takeoffTextToFormula, type TakeoffPicks } from "@shared/takeoffPicks";
 import {
-  renderEstimateItemWithSubItems,
+  EstimateItemRows,
+  useStableGridCtx,
+  useGridScrollWatcher,
+  GridScrollRootContext,
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
 import { useUndoStack } from "@/hooks/useUndoStack";
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
-import { Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase } from "lucide-react";
+import { Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { formatCents } from "@shared/money";
 import { EmptyState } from "@/components/EmptyState";
@@ -179,6 +198,7 @@ import { EstimateChecklistPopover } from "@/components/estimates/EstimateCheckli
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
+import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
 
 interface EstimateDetailParams {
   id?: string;
@@ -205,66 +225,9 @@ interface EstimateDetailParams {
 const LOCKED_EDIT_HINT =
   "This estimate is a contract, so its scope and prices are fixed. Raise a variation to change the work.";
 
-const DEFAULT_COLUMNS: ColumnConfig[] = [
-  // Item leads. The leftmost column is the most valuable space on the row and
-  // it was holding a cost code that is often blank; the thing that identifies
-  // the line belongs there.
-  { id: 'item', label: 'Item', visible: true, widthPx: 200 },
-  { id: 'costCode', label: 'Cost Code', visible: true, widthPx: 90 },
-  { id: 'type', label: 'Type', visible: true, widthPx: 80 },
-  { id: 'description', label: 'Description', visible: true, widthPx: 160 },
-  { id: 'status', label: 'Status', visible: true, widthPx: 85 },
-  { id: 'proposalVisible', label: 'Proposal', visible: true, widthPx: 70 },
-  { id: 'shownAs', label: 'Shown As', visible: true, widthPx: 85 },
-  { id: 'allowance', label: 'Allowance', visible: true, widthPx: 70 },
-  { id: 'quantity', label: 'Qty', visible: true, widthPx: 60 },
-  { id: 'wastage', label: 'Waste', visible: true, widthPx: 55 },
-  { id: 'unitType', label: 'Unit', visible: true, widthPx: 55 },
-  { id: 'unitCostExTax', label: 'Unit Cost ex', visible: true, widthPx: 90 },
-  { id: 'unitCostIncTax', label: 'Unit Cost inc', visible: false, widthPx: 85 },
-  { id: 'builderCost', label: 'Builder Cost', visible: false, widthPx: 100 },
-  { id: 'builderCostIncTax', label: 'Builder Inc', visible: false, widthPx: 95 },
-  { id: 'markup', label: 'Markup', visible: true, widthPx: 65 },
-  { id: 'markupDollarAmount', label: 'Markup $', visible: false, widthPx: 90 },
-  { id: 'clientPriceExTax', label: 'Amount', visible: true, widthPx: 90 },
-  { id: 'clientTax', label: 'Tax', visible: false, widthPx: 70 },
-  { id: 'clientPriceIncTax', label: 'Amount Inc', visible: true, widthPx: 95 },
-  { id: 'notes', label: 'Notes', visible: true, widthPx: 60 },
-];
-
-// Draggable row in the column visibility/order picker popover.
-function ColumnReorderItem({ column, onToggle }: { column: ColumnConfig; onToggle: (id: string) => void }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: column.id });
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className="flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-muted"
-      data-testid={`column-reorder-${column.id}`}
-    >
-      <button
-        {...attributes}
-        {...listeners}
-        className="flex-shrink-0 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing"
-        title="Drag to reorder"
-        aria-label={`Reorder ${column.label} column`}
-      >
-        <GripVertical className="h-4 w-4" />
-      </button>
-      <Checkbox
-        checked={column.visible}
-        onCheckedChange={() => onToggle(column.id)}
-        className="flex-shrink-0"
-      />
-      <span className="truncate text-sm flex-1">{column.label}</span>
-    </div>
-  );
-}
+// The column list, picker and resizing are shared with the template page:
+// components/estimates/estimateColumns.tsx.
+const DEFAULT_COLUMNS = ESTIMATE_DEFAULT_COLUMNS;
 
 // Sortable Row Component for drag & drop - CSS Grid based
 // Uses a wrapper to maintain height during drag and prevent layout collapse
@@ -341,6 +304,11 @@ interface SortableGroupProps {
   children: (dragHandleProps: { attributes: any; listeners: any }) => React.ReactNode;
   className?: string;
 }
+
+// One shared "nothing yet" list. `data: x = []` makes a NEW array on every
+// render while a query is loading or disabled, which reads as "changed" to
+// every memo downstream — the grid rows included.
+const EMPTY_LIST: never[] = [];
 
 const SortableGroup = React.memo(({ id, children, className }: SortableGroupProps) => {
   const {
@@ -443,10 +411,32 @@ export default function EstimateDetail() {
   // Inline editing state
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
-  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>('estimate');
+  // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
+  // off page links here: each estimate and revision has its own).
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
+    () => (urlParams.get('tab') === 'takeoff' ? 'takeoff' : 'estimate'),
+  );
+  // The other tabs are built the first time they're opened, then kept (so
+  // switching back keeps their scroll and state). Building them hidden on
+  // every open cost a dozen extra requests, contacts and labour included.
+  const visitedTabsRef = useRef(new Set<string>());
+  visitedTabsRef.current.add(estimateTab);
+  /* Measuring on the Takeoff tab changes lines here on the server — a
+     re-measure re-prices them, a new item links lines that were waiting for
+     it — and this page's queries never go stale on their own. Coming back to
+     the estimate is when to look again. */
+  const lastTabRef = useRef(estimateTab);
+  useEffect(() => {
+    const cameFrom = lastTabRef.current;
+    lastTabRef.current = estimateTab;
+    if (estimateTab !== 'estimate' || cameFrom !== 'takeoff' || !effectiveEstimateId) return;
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+  }, [estimateTab, effectiveEstimateId]);
   const [editingName, setEditingName] = useState("");
   const [isEditingMarkup, setIsEditingMarkup] = useState(false);
   const [editingMarkup, setEditingMarkup] = useState("");
+  const [isHiddenMarginOpen, setIsHiddenMarginOpen] = useState(false);
   
   // Add item modal state
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
@@ -626,7 +616,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch estimate items
-  const { data: items = [], isLoading: itemsLoading } = useQuery<EstimateItem[]>({
+  const { data: items = EMPTY_LIST, isLoading: itemsLoading } = useQuery<EstimateItem[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "items"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -639,14 +629,14 @@ export default function EstimateDetail() {
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
-  /* Take-off measurements are project-wide, so any estimate or revision in the
-     project can build a quantity on them. Read-only here: the numbers are the
-     take-off's, and this page only references them. */
-  const { data: takeoffMeasurements = [] } = useQuery<TakeoffMeasurement[]>({
-    queryKey: ["/api/projects", projectId, "takeoff/measurements"],
-    enabled: !!projectId,
+  /* This estimate's own take-off measurements: each estimate and revision has
+     its own (migration 0153), so a line can only follow those. Read-only here:
+     the numbers are the take-off's, and this page only references them. */
+  const { data: takeoffMeasurements = EMPTY_LIST } = useQuery<TakeoffMeasurement[]>({
+    queryKey: takeoffMeasurementsKey(projectId ?? "", effectiveEstimateId ?? null),
+    enabled: !!projectId && !!effectiveEstimateId && !isNewEstimate,
   });
-  const { data: takeoffCategories = [] } = useQuery<TakeoffCategory[]>({
+  const { data: takeoffCategories = EMPTY_LIST } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
     enabled: !!projectId,
   });
@@ -660,8 +650,9 @@ export default function EstimateDetail() {
   const takeoffByName = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const m of takeoffMeasurements) {
-      if (!map.has(m.name)) map.set(m.name, []);
-      map.get(m.name)!.push(m.id);
+      const name = m.name.trim();
+      if (!map.has(name)) map.set(name, []);
+      map.get(name)!.push(m.id);
     }
     return map;
   }, [takeoffMeasurements]);
@@ -670,8 +661,12 @@ export default function EstimateDetail() {
     [takeoffMeasurements],
   );
   /* Which item a name was picked from, so two measurements sharing a name still
-     resolve to the one that was actually chosen from the list. */
-  const pickedTakeoffRef = useRef<Map<string, string>>(new Map());
+     resolve to the one that was actually chosen from the list. Reset for every
+     edit (handleCellEdit): a pick on one line must not decide another's. */
+  const takeoffPicksRef = useRef<TakeoffPicks>(startTakeoffPicks(null, new Map()));
+  // Re-picking a name can leave the cell's text as it was; the preview still
+  // has to be worked out again.
+  const [, bumpTakeoffPicks] = useState(0);
 
   const quantityPreview = useCallback(
     (text: string): { text: string; error?: string } => {
@@ -680,7 +675,7 @@ export default function EstimateDetail() {
       // Mid-reference — "{Wall ti" — is not an error, it is someone typing.
       const lastOpen = trimmed.lastIndexOf("{");
       if (lastOpen >= 0 && !trimmed.slice(lastOpen).includes("}")) return { text: "" };
-      const converted = displayToFormula(trimmed, takeoffByName, pickedTakeoffRef.current);
+      const converted = takeoffTextToFormula(trimmed, takeoffByName, takeoffPicksRef.current);
       if (!converted.ok) return { text: "", error: converted.error };
       const result = evaluateQuantityFormula(converted.formula, takeoffQuantities);
       return result.ok
@@ -696,7 +691,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch project selections to detect which estimate items already have a linked selection
-  const { data: projectSelections = [] } = useQuery<Selection[]>({
+  const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
     queryKey: ["/api/selections", projectId],
     queryFn: () => fetch(`/api/selections?projectId=${projectId}`, { credentials: "include" }).then(r => r.json()),
     enabled: !!projectId && !isNewEstimate,
@@ -733,7 +728,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch estimate groups
-  const { data: groups = [], isLoading: groupsLoading } = useQuery<EstimateGroup[]>({
+  const { data: groups = EMPTY_LIST, isLoading: groupsLoading } = useQuery<EstimateGroup[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "groups"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -750,6 +745,8 @@ export default function EstimateDetail() {
     queryFn: () => fetch(`/api/estimates/${effectiveEstimateId}/enotes`, { credentials: "include" }).then(r => r.json()),
     enabled: estimateTab === 'enotes' && !!effectiveEstimateId && !isNewEstimate,
   });
+  /** Not-required rows are in neither number. */
+  const detailStats = useMemo(() => detailProgress(Array.isArray(enotesStats) ? enotesStats : []), [enotesStats]);
 
   const getRevLabel = (v: number) => "Rev " + String.fromCharCode(64 + v);
   const latestRevisionNumber = estimateVersions.reduce(
@@ -764,7 +761,7 @@ export default function EstimateDetail() {
     poNumber: string;
     poStatus: string;
   }
-  const { data: poLinks = [] } = useQuery<POLink[]>({
+  const { data: poLinks = EMPTY_LIST } = useQuery<POLink[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "po-links"],
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
@@ -786,7 +783,7 @@ export default function EstimateDetail() {
     () => Array.from(new Set(items.map(i => i.priceListItemId).filter(Boolean) as string[])).sort(),
     [items],
   );
-  const { data: linkedPriceListItems = [] } = useQuery<PriceListLookupItem[]>({
+  const { data: linkedPriceListItems = EMPTY_LIST } = useQuery<PriceListLookupItem[]>({
     queryKey: ["/api/price-list/items/by-ids", linkedPriceListIds.join(",")],
     queryFn: async () => {
       const res = await fetch(
@@ -802,6 +799,81 @@ export default function EstimateDetail() {
     () => new Map(linkedPriceListItems.map(i => [i.id, i])),
     [linkedPriceListItems],
   );
+
+  // Drift (phase 4): linked lines whose catalogue price moved, and assembly
+  // lines whose Library recipe has a newer version. The key carries a
+  // signature of the lines so an edit re-checks; staleTime 0 so coming back
+  // from the price list or the Library re-checks too. Nothing to check — no
+  // linked lines — means no request.
+  const driftSignature = useMemo(() => {
+    if (!items.some(i => i.priceListItemId || (i as any).assemblyId)) return "";
+    let latest = "";
+    for (const i of items) {
+      const t = String((i as any).updatedAt ?? "");
+      if (t > latest) latest = t;
+    }
+    return `${items.length}:${latest}`;
+  }, [items]);
+  const { data: drift } = useQuery<{ prices: PriceDrift[]; assemblies: AssemblyDrift[] }>({
+    queryKey: ["/api/estimates", effectiveEstimateId, "drift", driftSignature],
+    queryFn: async () => {
+      const res = await fetch(`/api/estimates/${effectiveEstimateId}/drift`, { credentials: "include" });
+      if (!res.ok) return { prices: [], assemblies: [] };
+      return res.json();
+    },
+    enabled: !!effectiveEstimateId && !!driftSignature,
+    staleTime: 0,
+  });
+  const driftByItem = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of drift?.prices ?? []) {
+      map.set(p.itemId, `The price list now says ${formatCents(p.afterCents, { alwaysShowDecimals: true })} (this line has ${formatCents(p.beforeCents, { alwaysShowDecimals: true })}). Click to review.`);
+    }
+    for (const a of drift?.assemblies ?? []) {
+      map.set(a.itemId, `This assembly changed in the Library (version ${a.fromVersion ?? "?"} → ${a.toVersion}). Click to review.`);
+    }
+    return map;
+  }, [drift]);
+  const driftCount = (drift?.prices.length ?? 0) + (drift?.assemblies.length ?? 0);
+
+  // A line + its sub-items → a new Library assembly, linked (phase 5).
+  const saveAsAssemblyMutation = useMutation({
+    mutationFn: (itemId: string) =>
+      apiRequest(`/api/estimate-items/${itemId}/save-as-assembly`, "POST", {}) as Promise<{ name: string; components: unknown[] }>,
+    onSuccess: (a) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/assemblies"] });
+      toast({
+        title: `Saved "${a.name}" to your Library`,
+        description: `${a.components.length} components, each per unit of this line. Change any to fixed or a recipe in Templates → Assemblies.`,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Couldn't save as an assembly", description: e.message, variant: "destructive" }),
+  });
+  const [driftOpen, setDriftOpen] = useState(false);
+  const [driftFocus, setDriftFocus] = useState<string | null>(null);
+  const applyDriftMutation = useMutation({
+    mutationFn: (choice: { priceItemIds: string[]; assemblyLineIds: string[] }) =>
+      apiRequest(`/api/estimates/${effectiveEstimateId}/drift/apply`, "POST", choice) as Promise<{ prices: number; assemblies: number; keptReferenced: string[] }>,
+    onSuccess: (r) => {
+      setDriftOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "drift"] });
+      const parts = [
+        r.assemblies ? `${r.assemblies} assembl${r.assemblies === 1 ? "y" : "ies"}` : "",
+        r.prices ? `${r.prices} price${r.prices === 1 ? "" : "s"}` : "",
+      ].filter(Boolean);
+      toast({
+        title: parts.length ? `Updated ${parts.join(" and ")}` : "Nothing to update",
+        description: r.keptReferenced.length
+          ? `Kept ${r.keptReferenced.join(", ")} — a purchase order or proposal points at ${r.keptReferenced.length === 1 ? "it" : "them"}, so ${r.keptReferenced.length === 1 ? "it stays" : "they stay"} as a line of ${r.keptReferenced.length === 1 ? "its" : "their"} own.`
+          : undefined,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Couldn't update", description: e.message, variant: "destructive" }),
+  });
 
   // Fetch estimate item status field category options
   const { data: estimateItemStatusCategory } = useQuery<FieldCategoryWithOptions>({
@@ -819,31 +891,39 @@ export default function EstimateDetail() {
   });
 
   // Fetch cost codes
-  const { data: costCodes = [], isLoading: isLoadingCostCodes } = useQuery<CostCode[]>({
+  const { data: costCodes = EMPTY_LIST, isLoading: isLoadingCostCodes } = useQuery<CostCode[]>({
     queryKey: ["/api/cost-codes"],
   });
 
   // Fetch cost categories
-  const { data: costCategories = [] } = useQuery<CostCategory[]>({
+  const { data: costCategories = EMPTY_LIST } = useQuery<CostCategory[]>({
     queryKey: ["/api/cost-categories"],
   });
 
   // Fetch estimate templates (for "Load from template" picker)
-  const { data: estimateTemplates = [] } = useQuery<EstimateTemplate[]>({
-    queryKey: ["/api/estimate-templates"],
+  // Names and counts only, and only once the picker opens. The chosen
+  // template's lines are fetched when it's applied.
+  type TemplateSummary = Omit<EstimateTemplate, "templateData"> & { itemCount: number; groupCount: number };
+  const { data: estimateTemplates = EMPTY_LIST, isLoading: templatesLoading } = useQuery<TemplateSummary[]>({
+    queryKey: ["/api/estimate-templates?summary=1"],
+    enabled: isTemplatePickerOpen,
+    staleTime: 0,
   });
 
   // Apply estimate template mutation
   const applyTemplateMutation = useMutation({
     mutationFn: async (templateId: string) => {
-      const template = estimateTemplates.find(t => t.id === templateId);
+      const template: EstimateTemplate | null = await apiRequest(`/api/estimate-templates/${templateId}`, "GET");
       if (!template) throw new Error("Template not found");
       const templateData = (template.templateData as any[]) || [];
-      const lineItems = templateData
-        .filter((item: any) => !item.isGroup)
-        .map((item: any) => ({
+      // Each line's group goes as a PATH ("Kitchen > Joinery"), which the
+      // import route turns into nested sections, so a template's subgroups
+      // arrive as subgroups instead of being flattened. Lines go in the
+      // template's own order: the route creates sections as it meets them.
+      const lineItems = linesForApply(templateData as any[])
+        .map(({ line: item, groupPath }: { line: any; groupPath: string }) => ({
           name: item.name,
-          group: item.groupName || item.parentGroupName || "",
+          group: groupPath || item.parentGroupName || "",
           description: item.description || "",
           unitType: item.unit || "ea",
           // The quantity the template shows, not 1. A template line with no
@@ -852,6 +932,10 @@ export default function EstimateDetail() {
           // every line at 1 (#8). An estimate line can't hold a blank quantity
           // (the column is NOT NULL), so blank lands as the 0 you saw.
           quantity: item.quantity ?? 0,
+          // By NAME — `{Wall tiles} * 1.1`. The server swaps each name for
+          // this project's take-off item of that name; one not measured yet
+          // leaves the line waiting at 0 until it is.
+          quantityFormula: item.quantityFormula || undefined,
           unitCostExTax: (item.unitPrice ?? 0) / 100, // template stores in cents
           markupPercent: item.markup ?? 0,
           allowance: item.allowance || "None",
@@ -862,6 +946,21 @@ export default function EstimateDetail() {
           // stored these applies as it always did: visible, shown as a price.
           proposalVisible: item.proposalVisible ?? true,
           shownAs: item.shownAs || "price",
+          // Assemblies: components arrive straight after their assembly line
+          // (linesForApply), flagged as sub-items so the route hangs them under
+          // it, with the link to the Library assembly. The server checks every
+          // id belongs to this company before keeping it.
+          isSubItem: !!item.parentItemId,
+          assemblyId: item.assemblyId || undefined,
+          assemblyVersion: item.assemblyVersion ?? undefined,
+          assemblyComponentId: item.assemblyComponentId || undefined,
+          assemblyQtyMode: item.assemblyQtyMode || undefined,
+          assemblyQtyFactor: item.assemblyQtyFactor ?? undefined,
+          assemblyQtyOverridden: item.assemblyQtyOverridden ?? undefined,
+          // Named inputs (phase 3): the line's values, take-off links by NAME.
+          assemblyQtyFormula: item.assemblyQtyFormula || undefined,
+          assemblyQtyLabel: item.assemblyQtyLabel || undefined,
+          assemblyInputs: Array.isArray(item.assemblyInputs) ? item.assemblyInputs : undefined,
         }));
       if (lineItems.length === 0) throw new Error("This template has no line items to import.");
       // The template's group rows carry what a line can't: the group's
@@ -879,13 +978,13 @@ export default function EstimateDetail() {
         groups: groupDetails,
       });
     },
-    onSuccess: () => {
+    onSuccess: (result: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
       setIsTemplatePickerOpen(false);
       setTemplateSearch("");
-      toast({ title: "Template loaded", description: "Groups and items have been imported from the template." });
+      toast(templateLoadedToast(result?.takeoff));
     },
     onError: (error: any) => {
       toast({ title: "Failed to load template", description: error.message, variant: "destructive" });
@@ -909,23 +1008,31 @@ export default function EstimateDetail() {
   const [filterType, setFilterType] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  // The box updates on every key; the grid filters a beat behind, so typing
+  // never waits on hundreds of rows re-filtering.
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Track active drag item
   const [activeId, setActiveId] = useState<string | null>(null);
   
   // Track drop target and position for indicator line
-  const [dropTarget, setDropTarget] = useState<{ id: string; position: 'above' | 'below' } | null>(null);
-  const dropTargetRef = React.useRef<{ id: string; position: 'above' | 'below' } | null>(null);
-  const setDropTargetSync = (val: { id: string; position: 'above' | 'below' } | null) => {
+  // 'inside' is the nest gesture: the cursor is in the middle band of a group
+  // header rather than near one of its edges. Without it, nesting a group was
+  // unreachable — the old code decided nest-vs-reorder by comparing levels, so
+  // on an estimate whose groups are all top level (every estimate, until one
+  // subgroup exists) every target counted as "same level" and it always
+  // reordered.
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const dropTargetRef = React.useRef<DropTarget | null>(null);
+  const setDropTargetSync = (val: DropTarget | null) => {
     dropTargetRef.current = val;
     setDropTarget(val);
   };
 
   // Native DOM ghost refs — updated directly without React re-render for lag-free drag feedback
-  const nativeGhostRef = React.useRef<HTMLElement | null>(null);
-  const nativeGhostListenerRef = React.useRef<((e: PointerEvent) => void) | null>(null);
+  const stopGhostRef = React.useRef<(() => void) | null>(null);
   
-  // Catalog Sidebar state
+  // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   
   // Undo stack
@@ -1210,7 +1317,7 @@ export default function EstimateDetail() {
 
   // Mutation for reordering groups  
   const reorderGroupsMutation = useMutation({
-    mutationFn: async ({ groups }: { groups: { id: string; order: number }[] }) => {
+    mutationFn: async ({ groups }: { groups: { id: string; order: number; parentGroupId?: string | null }[] }) => {
       return apiRequest("/api/estimate-groups/reorder", "PATCH", { groups });
     },
     onMutate: async ({ groups }) => {
@@ -1232,18 +1339,20 @@ export default function EstimateDetail() {
         (old: any) => {
           if (!Array.isArray(old)) return old;
           
-          // Create a map of order changes
-          const orderMap = new Map(groups.map(u => [u.id, u.order]));
-          
-          // Update the groups with new orders
+          // Apply the whole payload, parent included. Applying only `order`
+          // left a nest invisible until the next refetch — and this mutation
+          // deliberately doesn't refetch on success — so the group sprang back
+          // to where it came from and the drag looked broken.
+          const updateMap = new Map(groups.map(u => [u.id, u]));
+
           return old.map(group => {
-            if (orderMap.has(group.id)) {
-              return {
-                ...group,
-                order: orderMap.get(group.id)
-              };
-            }
-            return group;
+            const update = updateMap.get(group.id);
+            if (!update) return group;
+            return {
+              ...group,
+              order: update.order,
+              ...('parentGroupId' in update ? { parentGroupId: update.parentGroupId ?? null } : {}),
+            };
           });
         }
       );
@@ -1391,9 +1500,7 @@ export default function EstimateDetail() {
     const sourceEl = activeIdStr.startsWith('group-')
       ? (document.querySelector(`[data-sortable-group-id="${activeIdStr.replace('group-', '')}"]`) as HTMLElement | null)
       : (document.querySelector(`[data-sortable-id="${activeIdStr}"]`) as HTMLElement | null);
-    const sourceRect = sourceEl?.getBoundingClientRect();
-
-    if (sourceRect) {
+    if (sourceEl) {
       let displayName = '';
       if (activeIdStr.startsWith('group-')) {
         const groupId = activeIdStr.replace('group-', '');
@@ -1401,57 +1508,15 @@ export default function EstimateDetail() {
       } else {
         displayName = items.find(i => i.id === activeIdStr)?.name || 'Item';
       }
-
-      const ghost = document.createElement('div');
-      Object.assign(ghost.style, {
-        position: 'fixed',
-        zIndex: '9999',
-        pointerEvents: 'none',
-        width: `${sourceRect.width}px`,
-        height: `${Math.round(sourceRect.height) || 32}px`,
-        top: `${sourceRect.top}px`,
-        left: `${sourceRect.left}px`,
-        display: 'flex',
-        alignItems: 'center',
-        padding: '0 12px',
-        // Tokens, not a baked lavender — the literal ignored dark mode.
-        background: 'hsl(var(--primary) / 0.25)',
-        borderLeft: '2px solid hsl(var(--primary))',
-        boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-        cursor: 'grabbing',
-        overflow: 'hidden',
-        fontSize: '12px',
-        // The theme tokens are bare HSL triplets: `var(--foreground)` on its
-        // own is not a valid colour, so this silently fell back to inherited.
-        color: 'hsl(var(--foreground))',
-        whiteSpace: 'nowrap',
-        textOverflow: 'ellipsis',
-      });
-      ghost.textContent = displayName;
-      document.body.appendChild(ghost);
-      nativeGhostRef.current = ghost;
-
-      const initialY = activatorEvent?.clientY ?? (sourceRect.top + sourceRect.height / 2);
-      const handlePointerMove = (e: PointerEvent) => {
-        if (!nativeGhostRef.current) return;
-        const deltaY = e.clientY - initialY;
-        nativeGhostRef.current.style.top = `${sourceRect.top + deltaY}px`;
-      };
-      window.addEventListener('pointermove', handlePointerMove, { passive: true });
-      nativeGhostListenerRef.current = handlePointerMove;
+      // Shared with the template page.
+      stopGhostRef.current = startDragGhost(sourceEl, displayName, activatorEvent?.clientY);
     }
   };
   
   // Helper: remove the native DOM ghost and its pointermove listener
   const removeNativeGhost = () => {
-    if (nativeGhostRef.current) {
-      document.body.removeChild(nativeGhostRef.current);
-      nativeGhostRef.current = null;
-    }
-    if (nativeGhostListenerRef.current) {
-      window.removeEventListener('pointermove', nativeGhostListenerRef.current);
-      nativeGhostListenerRef.current = null;
-    }
+    stopGhostRef.current?.();
+    stopGhostRef.current = null;
   };
 
   // Handle drag cancel - clear all drag state
@@ -1461,15 +1526,46 @@ export default function EstimateDetail() {
     removeNativeGhost();
   };
   
+  /**
+   * The pointer's live Y, tracked directly.
+   *
+   * The drag handlers used to reconstruct it as
+   * `activeRect.top + activeRect.height / 2 + delta.y`. That double-counts the
+   * movement: dnd-kit puts a `translateY(delta)` on the dragged element, and
+   * getBoundingClientRect() reports the TRANSFORMED box, so delta was already
+   * in `activeRect.top` before being added again. The drop landed about twice
+   * as far from the start as the cursor was — which is how a group dropped
+   * onto the section above it ended up nesting that section into ITSELF.
+   *
+   * Reading the pointer is also just the truth, and it is what the schedule
+   * list already does (currentMouseYRef in MoradaScheduleList).
+   */
+  const pointerYRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    const track = (e: PointerEvent) => { pointerYRef.current = e.clientY; };
+    document.addEventListener('pointermove', track, { passive: true });
+    // pointerup too: the release can land somewhere no pointermove reported,
+    // and the release is the position the drop actually means.
+    document.addEventListener('pointerup', track, { passive: true });
+    return () => {
+      document.removeEventListener('pointermove', track);
+      document.removeEventListener('pointerup', track);
+    };
+  }, []);
+
   // Handle drag move - track position for Google Sheets-style indicator
   // Uses cursor position to find the exact gap where the item will be inserted
   const handleDragMove = (event: any) => {
-    const { over, active, delta } = event;
-    
-    if (!over || !active) {
-      setDropTargetSync(null);
-      return;
-    }
+    const { active, delta } = event;
+
+    /* Keep the last good target when a frame can't resolve one.
+       dnd-kit reports `over: null` whenever its own collision detection finds
+       nothing under the cursor, and that happened on the LAST move of a drag
+       often enough to matter: the handler wiped the target, and the drop —
+       which reads that same ref — then had nothing to act on and silently did
+       nothing. It is also redundant now, because the target comes from the
+       cursor against measured rects, not from `over`. */
+    if (!active) return;
     
     const activeIdStr = String(active.id);
 
@@ -1479,42 +1575,68 @@ export default function EstimateDetail() {
       ? (document.querySelector(`[data-sortable-group-id="${activeIdStr.replace('group-', '')}"]`) as HTMLElement | null)
       : (document.querySelector(`[data-sortable-id="${activeIdStr}"]`) as HTMLElement | null);
     const activeInitialRect = activeEl?.getBoundingClientRect();
-    if (!activeInitialRect || !delta) {
-      setDropTargetSync(null);
-      return;
-    }
+    // Only needed for the keyboard fallback below; a missing rect is not a
+    // reason to forget where the drag was heading.
+    if (!activeInitialRect && pointerYRef.current === null) return;
 
-    // Calculate cursor position (center of dragged element + drag delta)
-    const cursorY = activeInitialRect.top + activeInitialRect.height / 2 + delta.y;
+    // The pointer itself, with the old reconstruction only as a fallback for
+    // the first move of a keyboard drag, where no pointer event has fired.
+    const cursorY = pointerYRef.current ?? (activeInitialRect!.top + activeInitialRect!.height / 2 + (delta?.y ?? 0));
 
-    // Handle group drag — show indicator between group cards
+    // Handle group drag — insertion line between groups, or nest into one
     if (activeIdStr.startsWith('group-')) {
-      const groupEls = document.querySelectorAll('[data-sortable-group-id]');
-      if (groupEls.length === 0) {
+      const draggedGroupId = activeIdStr.replace('group-', '');
+      // Measure HEADERS, not cards. A card's rect encloses everything nested
+      // inside it, so a subgroup's rect sits within its parent's and midpoints
+      // computed from cards put the insertion line in places that don't exist.
+      const headerEls = document.querySelectorAll('[data-group-header-id]');
+      if (headerEls.length === 0) {
         setDropTargetSync(null);
         return;
       }
-      const groupPositions: { id: string; top: number; bottom: number; midpoint: number }[] = [];
-      groupEls.forEach((el) => {
-        const gid = el.getAttribute('data-sortable-group-id');
-        if (!gid || `group-${gid}` === activeIdStr) return;
+      // A group cannot be dropped into itself or into its own descendants, so
+      // those stop being targets at all — an indicator the drop would refuse
+      // is worse than none.
+      const blocked = descendantsOf(groups, draggedGroupId);
+      blocked.add(draggedGroupId);
+      // ...and anything inside a collapsed section, which is clipped rather
+      // than removed and so still measures its full height.
+      for (const id of Array.from(hiddenGroupIds(groups))) blocked.add(id);
+
+      const headers: { id: string; top: number; height: number; midpoint: number }[] = [];
+      headerEls.forEach((el) => {
+        const gid = el.getAttribute('data-group-header-id');
+        if (!gid || blocked.has(gid)) return;
         const rect = el.getBoundingClientRect();
-        groupPositions.push({ id: `group-${gid}`, top: rect.top, bottom: rect.bottom, midpoint: rect.top + rect.height / 2 });
+        if (rect.height === 0) return; // collapsed out of view
+        headers.push({ id: `group-${gid}`, top: rect.top, height: rect.height, midpoint: rect.top + rect.height / 2 });
       });
-      if (groupPositions.length === 0) { setDropTargetSync(null); return; }
-      groupPositions.sort((a, b) => a.top - b.top);
-      if (cursorY < groupPositions[0].midpoint) {
-        setDropTargetSync({ id: groupPositions[0].id, position: 'above' });
+      if (headers.length === 0) { setDropTargetSync(null); return; }
+      headers.sort((a, b) => a.top - b.top);
+
+      // Nest wins when the cursor is in a header's middle band: it is the only
+      // gesture that expresses "into", and the edges still give reorder.
+      const nestOver = headers.find(h =>
+        cursorY >= h.top + h.height * NEST_ZONE_TOP &&
+        cursorY <= h.top + h.height * NEST_ZONE_BOTTOM
+      );
+      if (nestOver) {
+        setDropTargetSync({ id: nestOver.id, position: 'inside' });
         return;
       }
-      const lastGrp = groupPositions[groupPositions.length - 1];
-      if (cursorY > lastGrp.midpoint) {
-        setDropTargetSync({ id: lastGrp.id, position: 'below' });
+
+      if (cursorY < headers[0].midpoint) {
+        setDropTargetSync({ id: headers[0].id, position: 'above' });
         return;
       }
-      for (let i = 0; i < groupPositions.length; i++) {
-        const cur = groupPositions[i];
-        const nxt = groupPositions[i + 1];
+      const lastHeader = headers[headers.length - 1];
+      if (cursorY > lastHeader.midpoint) {
+        setDropTargetSync({ id: lastHeader.id, position: 'below' });
+        return;
+      }
+      for (let i = 0; i < headers.length; i++) {
+        const cur = headers[i];
+        const nxt = headers[i + 1];
         if (cursorY <= cur.midpoint) { setDropTargetSync({ id: cur.id, position: 'above' }); return; }
         if (!nxt || cursorY <= nxt.midpoint) { setDropTargetSync({ id: cur.id, position: 'below' }); return; }
       }
@@ -1522,69 +1644,26 @@ export default function EstimateDetail() {
       return;
     }
     
-    // --- Item drag: GROUP-AWARE drop-target detection ---
-    // Determine which group the cursor is currently over using each group
-    // card's full bounds — the [data-sortable-group-id] element wraps the group
-    // header AND all of that group's item rows. Nested subgroups appear after
-    // their parent in the DOM, so the LAST containing match is the innermost
-    // group. When no group contains the cursor it's the ungrouped area
-    // (targetGroupId = null). Only rows in that target group are considered, so
-    // a within-group drag stays in its group and only crosses into another
-    // group when the cursor actually enters that group's area — this is the fix
-    // for the accidental cross-group leak.
-    let targetGroupId: string | null = null;
+    // --- Item drag: shared with the template page (pickItemDropTarget). ---
+    // The innermost group card under the cursor is the target group; only its
+    // rows are candidates, so a drag stays in its group until the cursor
+    // actually enters another one. An empty group targets its header.
+    const measuredGroups: { id: string; top: number; bottom: number }[] = [];
     document.querySelectorAll('[data-sortable-group-id]').forEach((el) => {
       const gid = el.getAttribute('data-sortable-group-id');
       if (!gid) return;
       const rect = el.getBoundingClientRect();
-      if (cursorY >= rect.top && cursorY <= rect.bottom) targetGroupId = gid;
+      measuredGroups.push({ id: gid, top: rect.top, bottom: rect.bottom });
     });
-
-    const rowPositions: { id: string; top: number; bottom: number; midpoint: number }[] = [];
+    const groupOfItem = new Map(items.map((i) => [i.id, i.groupId ?? null]));
+    const measuredRows: { id: string; groupId: string | null; top: number; bottom: number }[] = [];
     document.querySelectorAll('[data-sortable-id]').forEach((row) => {
       const id = row.getAttribute('data-sortable-id');
-      if (!id || id === activeIdStr || id.startsWith('group-')) return;
-      const rowItem = items.find(i => i.id === id);
-      if (!rowItem) return;
-      if ((rowItem.groupId ?? null) !== targetGroupId) return; // only rows in the target group
+      if (!id || id.startsWith('group-') || !groupOfItem.has(id)) return;
       const rect = row.getBoundingClientRect();
-      rowPositions.push({ id, top: rect.top, bottom: rect.bottom, midpoint: rect.top + rect.height / 2 });
+      measuredRows.push({ id, groupId: groupOfItem.get(id) ?? null, top: rect.top, bottom: rect.bottom });
     });
-
-    // Empty target group → aim at the group header so the item drops into it.
-    if (rowPositions.length === 0) {
-      setDropTargetSync(targetGroupId ? { id: `group-${targetGroupId}`, position: 'below' } : null);
-      return;
-    }
-
-    // Sort by visual position (top to bottom)
-    rowPositions.sort((a, b) => a.top - b.top);
-
-    // Cursor above all rows of the target group → indicator above the first row.
-    if (cursorY < rowPositions[0].midpoint) {
-      setDropTargetSync({ id: rowPositions[0].id, position: 'above' });
-      return;
-    }
-    // Cursor below all rows → indicator below the last row.
-    const lastRow = rowPositions[rowPositions.length - 1];
-    if (cursorY > lastRow.midpoint) {
-      setDropTargetSync({ id: lastRow.id, position: 'below' });
-      return;
-    }
-    // Otherwise find the gap the cursor is in.
-    for (let i = 0; i < rowPositions.length; i++) {
-      const current = rowPositions[i];
-      const next = rowPositions[i + 1];
-      if (cursorY <= current.midpoint) {
-        setDropTargetSync({ id: current.id, position: 'above' });
-        return;
-      } else if (!next || cursorY <= next.midpoint) {
-        setDropTargetSync({ id: current.id, position: 'below' });
-        return;
-      }
-    }
-
-    setDropTargetSync(null);
+    setDropTargetSync(pickItemDropTarget(cursorY, activeIdStr, measuredGroups, measuredRows));
   };
 
   // Handle drag end for reordering items, groups, and cross-group moves
@@ -1627,80 +1706,27 @@ export default function EstimateDetail() {
         // Dragging a group onto another group
         const overGroupId = effectiveOverId.replace('group-', '');
         const overGroup = groups.find(g => g.id === overGroupId);
-        
-        if (!overGroup) {
+
+        if (!overGroup || draggedGroupId === overGroupId) {
           return;
         }
-        
-        // Prevent nesting a group into itself or its own descendants
-        if (draggedGroupId === overGroupId) {
-          return;
-        }
-        
-        // Check if overGroup is a descendant of draggedGroup (prevent circular nesting)
-        // Use a visited set to guard against missing or circular parentGroupId references
-        const visited = new Set<string>();
-        let checkGroup: typeof overGroup | undefined = overGroup;
-        while (checkGroup?.parentGroupId) {
-          if (visited.has(checkGroup.id)) break; // circular reference — stop walking
-          visited.add(checkGroup.id);
-          if (checkGroup.parentGroupId === draggedGroupId) {
-            return;
-          }
-          checkGroup = groups.find(g => g.id === checkGroup!.parentGroupId);
-        }
-        
-        
-        // Determine behavior: are they at the same level?
-        const sameLevelGroups = groups.filter(g => g.parentGroupId === draggedGroup.parentGroupId);
-        const isOverGroupSameLevel = sameLevelGroups.some(g => g.id === overGroupId);
-        
-        if (isOverGroupSameLevel) {
-          // Reorder at same level
-          const sortedSameLevelGroups = sameLevelGroups.sort((a, b) => (a.order || 0) - (b.order || 0));
-          
-          // Remove dragged group, find target in remaining list, then insert before/after
-          const withoutDragged = sortedSameLevelGroups.filter(g => g.id !== draggedGroupId);
-          const targetIdx = withoutDragged.findIndex(g => g.id === overGroupId);
-          if (targetIdx === -1) return;
-          const insertBefore = capturedDropTarget?.position === 'above';
-          const insertAt = insertBefore ? targetIdx : targetIdx + 1;
-          const reorderedGroups = [
-            ...withoutDragged.slice(0, insertAt),
-            draggedGroup,
-            ...withoutDragged.slice(insertAt)
-          ];
-          const updates = reorderedGroups.map((group, index) => ({
-            id: group.id,
-            order: index
-          }));
-          
-          reorderGroupsMutation.mutate({ groups: updates });
-        } else {
-          // Nest into the over group (make draggedGroup a subgroup of overGroup)
-          
-          // Get siblings left behind in the original level (need to reorder them)
-          const oldSiblings = sameLevelGroups.filter(g => g.id !== draggedGroupId);
-          const siblingUpdates = oldSiblings.map((group, index) => ({
-            id: group.id,
-            order: index
-          }));
-          
-          // Get siblings in the new parent
-          const newSiblings = groups.filter(g => g.parentGroupId === overGroupId);
-          const newOrder = newSiblings.length; // Add at end
-          
-          // Reorder old siblings first if any
-          if (siblingUpdates.length > 0) {
-            reorderGroupsMutation.mutate({ groups: siblingUpdates });
-          }
-          
-          // Then update the dragged group's parent and order
-          updateGroupMutation.mutate({
-            groupId: draggedGroupId,
-            updates: { parentGroupId: overGroupId, order: newOrder }
-          });
-        }
+
+        // planGroupDrop returns [] for a refused move — onto itself, or into
+        // its own subtree, which would make the totals recursion
+        // non-terminating. handleDragMove already declines to offer those as
+        // targets; this is the second line, for a stale ref.
+        const updates = planGroupDrop(
+          groups,
+          draggedGroupId,
+          overGroupId,
+          capturedDropTarget?.position ?? 'below',
+        );
+        if (updates.length === 0) return;
+
+        // One payload, not two mutations racing. The old nest path fired the
+        // old siblings' resequence and the group's own move separately, and
+        // the second could land first.
+        reorderGroupsMutation.mutate({ groups: updates });
       } else {
         // Dragging group onto an item - ignore this case
       }
@@ -1869,9 +1895,10 @@ export default function EstimateDetail() {
   const [filterGroup, setFilterGroup] = useState<string>('all');
 
   // Resizing state
-  const [resizingColumn, setResizingColumn] = useState<string | null>(null);
-  const [resizeStartX, setResizeStartX] = useState(0);
-  const [resizeStartWidth, setResizeStartWidth] = useState(0);
+  // Resizing is shared with the template page. Finishing a drag marks the
+  // layout as the user's, which the debounced save below picks up.
+  const markColumnsModified = React.useCallback(() => { hasUserModifiedRef.current = true; }, []);
+  const { resizingColumn, startResize: startColumnResize } = useColumnResize(setColumns, markColumnsModified);
 
   // Auto-save preferences when columns or filters change (after user modifies them)
   useEffect(() => {
@@ -2604,12 +2631,40 @@ export default function EstimateDetail() {
       const previousItems = queryClient.getQueryData<EstimateItem[]>(["/api/estimates", effectiveEstimateId, "items"]);
       
       // Keep dollar values as-is for optimistic update (cache stores dollars, same as API returns)
-      const optimisticData = { ...data };
+      const optimisticData: Record<string, any> = { ...data };
+      const before = previousItems?.find((i) => i.id === itemId);
+      // Named inputs arrive as [{ key, value, formula }]; the line keeps its
+      // snapshot's labels, so merge exactly as the server will.
+      if ((data as any).assemblyInputs !== undefined && isAssemblyLine(before)) {
+        optimisticData.assemblyInputs = mergeInputEdits((before as any).assemblyInputs, (data as any).assemblyInputs);
+      }
       
       // Optimistically update to the new value
       queryClient.setQueryData<EstimateItem[]>(
         ["/api/estimates", effectiveEstimateId, "items"],
-        (old) => old?.map(item => item.id === itemId ? { ...item, ...optimisticData } : item)
+        (old) => {
+          if (!old) return old;
+          const target = old.find(item => item.id === itemId);
+          const nextQty = (data as any).quantity;
+          // An assembly line's components follow its quantity. The server does
+          // the real rescale; this only shows it now instead of after the
+          // refetch (several seconds against Neon). Overridden ones stay put.
+          const qtyMoved = nextQty !== undefined && !Number.isNaN(Number(nextQty));
+          const rescale = isAssemblyLine(target) && (qtyMoved || optimisticData.assemblyInputs !== undefined);
+          const lineQty = qtyMoved ? Number(nextQty) : Number(target?.quantity) || 0;
+          const lineInputs = optimisticData.assemblyInputs ?? (target as any)?.assemblyInputs;
+          return old.map(item => {
+            if (item.id === itemId) return { ...item, ...optimisticData };
+            if (rescale && item.parentItemId === itemId && (item as any).assemblyQtyMode && !(item as any).assemblyQtyOverridden) {
+              const q = componentQuantityOf(
+                { mode: (item as any).assemblyQtyMode, factor: (item as any).assemblyQtyFactor, formula: (item as any).assemblyQtyFormula },
+                { quantity: lineQty, inputs: lineInputs },
+              );
+              return q === null ? item : { ...item, quantity: q };
+            }
+            return item;
+          });
+        }
       );
       
       // Return context with the previous value
@@ -2860,6 +2915,7 @@ export default function EstimateDetail() {
         // A take-off-backed quantity opens as its formula, in words — editing
         // the number it produced would only throw the link away.
         const formula = (item as any).quantityFormula as string | null | undefined;
+        takeoffPicksRef.current = startTakeoffPicks(formula, takeoffNames);
         if (formula) {
           setEditingValue(formulaToDisplay(formula, takeoffNames));
           break;
@@ -2933,7 +2989,16 @@ export default function EstimateDetail() {
     // server evaluates it again and stores both it and what it came to.
     if (field === 'quantity' && !isPlainNumber(String(editingValue ?? ""))) {
       const text = String(editingValue ?? "").trim();
-      const converted = displayToFormula(text, takeoffByName, pickedTakeoffRef.current);
+      // A line waiting for its take-off item opens as `{Wall tiles} * 1.1`,
+      // which can't be converted until that item exists. Left as it was, it is
+      // simply not an edit — unless an item was picked: choosing between two
+      // of the same name changes the link without changing a letter.
+      const currentFormula = (item as any).quantityFormula as string | null | undefined;
+      if (currentFormula && !takeoffPicksRef.current.touched && text === formulaToDisplay(currentFormula, takeoffNames).trim()) {
+        setEditingCell(null);
+        return;
+      }
+      const converted = takeoffTextToFormula(text, takeoffByName, takeoffPicksRef.current);
       if (!converted.ok) {
         toast({ title: "Can't read that quantity", description: converted.error, variant: "destructive" });
         return;
@@ -3103,6 +3168,40 @@ export default function EstimateDetail() {
       data: priceListItemToLineFields(picked, { allowedUnits: estimateUnitNames }) as Partial<InsertEstimateItem>,
     });
     toast(priceListSelectToast(picked, estimateUnitNames));
+  };
+
+  /**
+   * An assembly was picked from the name cell's typeahead: this line becomes the
+   * assembly line, where it sits, with the components dropped in under it. A
+   * quantity already on the line carries over (the server decides that).
+   */
+  const assemblyIntoLineMutation = useMutation({
+    mutationFn: ({ item, assembly }: { item: EstimateItem; assembly: AssemblyWithComponents }) =>
+      apiRequest(`/api/estimates/${effectiveEstimateId}/assemblies`, "POST", { assemblyId: assembly.id, intoItemId: item.id }),
+    // The round trip is a couple of seconds on Neon; show the picked name at once
+    // rather than the old one. Components appear when the refetch lands.
+    onMutate: ({ item, assembly }) => {
+      queryClient.setQueryData<EstimateItem[]>(["/api/estimates", effectiveEstimateId, "items"], (old) =>
+        old?.map((i) => i.id === item.id
+          ? { ...i, name: assembly.name, assemblyId: assembly.id, unitType: assembly.unitType, unitCostExTax: 0, priceIncTax: 0, priceListItemId: null }
+          : i));
+    },
+    onSuccess:(lines: unknown[], { assembly }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId] });
+      const n = Math.max(0, (lines?.length ?? 1) - 1);
+      toast({
+        title: `${assembly.name} added`,
+        description: `${n} component${n === 1 ? "" : "s"} under this line, hidden from the client. Change its quantity and they rescale.`,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Couldn't add the assembly", description: e.message, variant: "destructive" }),
+  });
+  const handleAssemblySelect = (item: EstimateItem, assembly: AssemblyWithComponents) => {
+    setEditingCell(null);
+    setEditingValue('');
+    assemblyIntoLineMutation.mutate({ item, assembly });
   };
 
   /** The units this estimate's own Field Settings list actually offers. */
@@ -3566,7 +3665,7 @@ export default function EstimateDetail() {
   // Only the IMPORTABLE fields, with headers the importer auto-detects, so an
   // exported estimate re-imports cleanly (unlike the CSV dump above, which
   // includes computed columns the importer can't take back).
-  const buildExportRows = (): EstimateExportRow[] => {
+  const buildExportRows = (assemblyNames: Map<string, string> = new Map()): EstimateExportRow[] => {
     /* The section's full path, root first.
        Writing only the section's own name lost the nesting: re-importing put
        every subsection back at the top level, silently flattening the estimate
@@ -3584,6 +3683,8 @@ export default function EstimateDetail() {
       return formatGroupPath(segments);
     };
 
+    const totals = sheetTotals(items as any[], (it) => calculatePricingValues(it as any).builderCost);
+
     const rowFor = (it: EstimateItem): EstimateExportRow => {
       const code = costCodes.find(c => c.id === it.costCode);
       return {
@@ -3593,7 +3694,8 @@ export default function EstimateDetail() {
         Description: it.description || '',
         Quantity: Number(it.quantity ?? 0),
         Unit: it.unitType || '',
-        'Unit Cost': Number(it.unitCostExTax ?? 0),
+        // Blank on an assembly line: its components carry the cost.
+        'Unit Cost': isAssemblyLine(it) ? '' : Number(it.unitCostExTax ?? 0),
         'Markup %': it.markupPercent ?? '',
         'Wastage %': it.wastagePercent ?? 0,
         'Cost Code': code ? `${code.code} - ${code.title}` : '',
@@ -3604,6 +3706,14 @@ export default function EstimateDetail() {
         // below is the whole encoding: a sub-item belongs to the nearest
         // preceding row without it.
         'Sub-item': it.parentItemId ? 'Yes' : '',
+        // Assemblies (shared/assemblySheet.ts): the LIBRARY assembly's name —
+        // the line may be renamed — its inputs, and each component's rule.
+        Assembly: (it as any).assemblyId ? assemblyNames.get((it as any).assemblyId) ?? it.name : '',
+        Inputs: (it as any).assemblyId ? formatInputs((it as any).assemblyInputs) : '',
+        'Qty Rule': it.parentItemId
+          ? formatQtyRule(it as any, items.find(p => p.id === it.parentItemId) as any)
+          : '',
+        [SHEET_TOTAL_HEADER]: totals.get(it.id) ?? '',
       };
     };
     // Parent items in order, each followed by its sub-items.
@@ -3614,7 +3724,13 @@ export default function EstimateDetail() {
 
   const handleExportEstimateXLSX = async () => {
     if (!estimate || !items) return;
-    const rows = buildExportRows();
+    // Library names for assembly lines, archived ones included.
+    let assemblyNames = new Map<string, string>();
+    if (items.some(i => (i as any).assemblyId)) {
+      const res = await fetch('/api/assemblies?includeArchived=true', { credentials: 'include' });
+      if (res.ok) assemblyNames = new Map(((await res.json()) as Array<{ id: string; name: string }>).map(a => [a.id, a.name]));
+    }
+    const rows = buildExportRows(assemblyNames);
     await exportEstimateRows(rows, { name: estimate.name, sheetName: 'Estimate' });
     toast({ title: 'Exported to Excel', description: `${rows.length} lines. Re-imports cleanly via Import Items.` });
   };
@@ -3705,8 +3821,17 @@ export default function EstimateDetail() {
 
   const submitEditItem = (data: z.infer<typeof addItemFormSchema>) => {
     if (!editingItemId) return;
+    // An assembly line has no money of its own and the server refuses any
+    // (applyAssemblyPatchRules). The dialog shows no cost fields for one; leave
+    // the form's copies of them out so a rename or new quantity always saves.
+    const payload: Record<string, any> = { ...data };
+    if (isAssemblyLine(items.find(i => i.id === editingItemId))) {
+      delete payload.unitCostExTax;
+      delete payload.unitCostIncTax;
+      delete payload.markupPercent;
+    }
     updateItemMutation.mutate(
-      { itemId: editingItemId, data },
+      { itemId: editingItemId, data: payload as typeof data },
       {
         onSuccess: () => {
           setIsEditDialogOpen(false);
@@ -3776,72 +3901,6 @@ export default function EstimateDetail() {
       }
     }
   }, [isAddGroupOpen, editingGroupId, groups, groupForm]);
-
-  // Column visibility toggle handler
-  const toggleColumn = (columnId: string) => {
-    hasUserModifiedRef.current = true;
-    setColumns(prev => prev.map(col => 
-      col.id === columnId ? { ...col, visible: !col.visible } : col
-    ));
-  };
-
-  // Column resize handlers
-  const handleResizeStart = (e: React.MouseEvent, columnId: string) => {
-    e.preventDefault();
-    const currentWidth = columns.find(col => col.id === columnId)?.widthPx || 100;
-    
-    setResizingColumn(columnId);
-    setResizeStartX(e.clientX);
-    setResizeStartWidth(currentWidth);
-    
-    // Prevent text selection during resize
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-  };
-
-  // Handle resize effect with per-column min/max constraints
-  React.useEffect(() => {
-    if (!resizingColumn) return;
-
-    // Define min/max constraints per column type
-    const getColumnConstraints = (columnId: string) => {
-      if (columnId === 'description' || columnId === 'item') {
-        return { min: 80, max: 600 };
-      }
-      return { min: 40, max: 400 };
-    };
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const diff = e.clientX - resizeStartX;
-      const { min, max } = getColumnConstraints(resizingColumn);
-      const newWidth = Math.min(max, Math.max(min, resizeStartWidth + diff));
-      
-      setColumns(prev => prev.map(col => {
-        if (col.id === resizingColumn) {
-          return { ...col, widthPx: newWidth };
-        }
-        return col;
-      }));
-    };
-
-    const handleMouseUp = () => {
-      // Mark as user modified and clear resizing state - this will trigger the database save via debounced useEffect
-      hasUserModifiedRef.current = true;
-      setResizingColumn(null);
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-    };
-
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-    };
-  }, [resizingColumn, resizeStartX, resizeStartWidth]);
 
   const formatCurrency = (amount: number) => {
     const isWholeNumber = amount % 1 === 0;
@@ -3975,8 +4034,8 @@ export default function EstimateDetail() {
       }
       
       // Search filter - search by name, description, or cost code
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const query = deferredSearchQuery.toLowerCase().trim();
         const nameMatch = item.name?.toLowerCase().includes(query);
         const descriptionMatch = item.description?.toLowerCase().includes(query);
         const costCodeMatch = item.costCode?.toLowerCase().includes(query);
@@ -3995,13 +4054,39 @@ export default function EstimateDetail() {
   };
 
   // Calculate group totals (memoized for performance)
+  // Hidden margin on allowances (shared/hiddenMargin.ts) — the same client
+  // split the proposal prints. Null when the switch is off or nothing moves.
+  const hiddenMarginLines = useMemo(() => {
+    if (!estimate?.hideAllowanceMargin) return null;
+    const v = computeClientLineValues(items as any, groups as any, {
+      hideAllowanceMargin: estimate.hideAllowanceMargin,
+      roundRedistributedGroups: estimate.roundRedistributedGroups,
+      projectMarkupPercent: estimate.projectMarkupPercent,
+      taxRate: estimate.taxRate,
+      estimateId: estimate.id,
+    });
+    return v.active ? v.lines : null;
+  }, [items, groups, estimate]);
+
   const groupTotalsMap = useMemo(() => {
-    const totalsMap: Record<string, ReturnType<typeof calculateGroupTotals>> = {};
+    const totalsMap: Record<string, ReturnType<typeof calculateGroupTotals> & { redistributedIncTax?: number | null }> = {};
+    // Net redistributed margin under a group, sub-groups included (cents).
+    const redistributedUnder = (groupId: string, seen = new Set<string>()): number => {
+      if (seen.has(groupId) || !hiddenMarginLines) return 0;
+      seen.add(groupId);
+      let c = 0;
+      for (const it of items) if (it.groupId === groupId) c += hiddenMarginLines.get(it.id)?.redistributedIncTaxCents ?? 0;
+      for (const g of groups) if (g.parentGroupId === groupId) c += redistributedUnder(g.id, seen);
+      return c;
+    };
     groups.forEach(group => {
-      totalsMap[group.id] = calculateGroupTotals(group.id, items, groups);
+      totalsMap[group.id] = {
+        ...calculateGroupTotals(group.id, items, groups),
+        redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
+      };
     });
     return totalsMap;
-  }, [items, groups]);
+  }, [items, groups, hiddenMarginLines]);
 
   // Auto-select group when adding item from group menu
   useEffect(() => {
@@ -4044,6 +4129,9 @@ export default function EstimateDetail() {
           unitCostExTax: item.unitCostExTax,
           unitCostIncTax: (item as any).unitCostIncTax ?? null,
           markupPercent: item.markupPercent || undefined,
+          // No field for it here, but the schema defaults a missing wastage to
+          // 0 — so saving any edit in this dialog wiped the line's wastage.
+          wastagePercent: item.wastagePercent ?? 0,
           groupId: item.groupId || undefined,
           costCode: item.costCode || '',
           costCategoryId: (item as any).costCategoryId || undefined,
@@ -4076,14 +4164,30 @@ export default function EstimateDetail() {
   }, [items]);
 
   // Helper function to get sub-items for a parent item
-  const getSubItems = (parentItemId: string): EstimateItem[] => {
-    const subItems = items.filter(item => item.parentItemId === parentItemId);
-    return subItems.sort((a, b) => {
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i] as const)), [items]);
+  const getItem = (itemId: string) => itemsById.get(itemId);
+
+  // Sub-items bucketed once per items change. getSubItems used to filter the
+  // whole list per call — once per row, several times a render — and returned
+  // a fresh array each time, which also defeated the row memo below.
+  const subItemsByParent = useMemo(() => {
+    const map = new Map<string, EstimateItem[]>();
+    for (const item of items) {
+      if (!item.parentItemId) continue;
+      const list = map.get(item.parentItemId);
+      if (list) list.push(item);
+      else map.set(item.parentItemId, [item]);
+    }
+    map.forEach((list) => list.sort((a, b) => {
       const orderDiff = (a.order || 0) - (b.order || 0);
       if (orderDiff !== 0) return orderDiff;
       return a.id.localeCompare(b.id); // Stable sort by ID when order is same
-    });
-  };
+    }));
+    return map;
+  }, [items]);
+  const NO_SUB_ITEMS = useMemo<EstimateItem[]>(() => [], []);
+  const getSubItems = (parentItemId: string): EstimateItem[] =>
+    subItemsByParent.get(parentItemId) ?? NO_SUB_ITEMS;
 
   // Toggle parent item collapse
   const handleToggleItemCollapse = (itemId: string) => {
@@ -4497,19 +4601,6 @@ export default function EstimateDetail() {
     });
   };
 
-  // Drag-to-reorder columns in the picker popover.
-  const handleColumnDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    hasUserModifiedRef.current = true;
-    setColumns(prev => {
-      const oldIndex = prev.findIndex(c => c.id === active.id);
-      const newIndex = prev.findIndex(c => c.id === over.id);
-      if (oldIndex < 0 || newIndex < 0) return prev;
-      return arrayMove(prev, oldIndex, newIndex);
-    });
-  };
-
   // Helper function to render an item row with its sub-items - CSS Grid based
   // Accepts optional visibleCols parameter to ensure consistency with header columns
 
@@ -4583,7 +4674,7 @@ export default function EstimateDetail() {
   const organizedView = useMemo(
     () => organizeItemsByGroups(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, groups, filterType, filterStatus, filterGroup, searchQuery],
+    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery],
   );
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
@@ -4592,8 +4683,12 @@ export default function EstimateDetail() {
   // listener whenever the container mounts (e.g. after switching to this tab).
   const scrollAutohideCleanup = React.useRef<(() => void) | null>(null);
   const gridEl = React.useRef<HTMLDivElement | null>(null);
+  // The scroll box as state, so off-screen rows can watch it (LazyRows).
+  const [gridScrollEl, setGridScrollEl] = useState<HTMLDivElement | null>(null);
+  const gridScrollWatcher = useGridScrollWatcher(gridScrollEl);
   const gridScrollRef = React.useCallback((el: HTMLDivElement | null) => {
     gridEl.current = el;
+    setGridScrollEl(el);
     if (scrollAutohideCleanup.current) {
       scrollAutohideCleanup.current();
       scrollAutohideCleanup.current = null;
@@ -4715,10 +4810,13 @@ export default function EstimateDetail() {
   // close over when they lived in this file.
   const gridCtx: EstimateGridCtx = {
     editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell,
-    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect,
+    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, handleAssemblySelect,
     estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
-    calculatePricingValues, formatCurrency, getSubItems,
+    calculatePricingValues, formatCurrency, getSubItems, getItem,
+    hiddenMargin: hiddenMarginLines,
+    driftByItem, onOpenDrift: (itemId: string) => { setDriftFocus(itemId); setDriftOpen(true); },
+    handleSaveAsAssembly: (item: EstimateItem) => saveAsAssemblyMutation.mutate(item.id),
     selectedItems, handleToggleSelection, collapsedItems, handleToggleItemCollapse,
     dropTarget, activeId,
     updateItemMutation, costCodeMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
@@ -4729,10 +4827,24 @@ export default function EstimateDetail() {
       categories: takeoffCategories,
       names: takeoffNames,
       preview: quantityPreview,
-      onPick: (name, id) => pickedTakeoffRef.current.set(name, id),
+      onPick: (name, id) => {
+        recordTakeoffPick(takeoffPicksRef.current, name, id);
+        bumpTakeoffPicks((n) => n + 1);
+      },
       onAddInTakeoff: () => setEstimateTab('takeoff'),
     },
   };
+
+  // Rows are memoised (EstimateItemRows): each one redraws only when its own
+  // line, its cursor/selection slice, or something in `rowShared` changes.
+  // Anything a cell DRAWS from must be listed here, or the row shows it stale.
+  const stableGridCtx = useStableGridCtx(gridCtx);
+  const rowShared = [
+    estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
+    selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
+    driftByItem, takeoffMeasurements, takeoffCategories, takeoffNames, quantityPreview,
+    activeId, createSelectionFromItemMutation.isPending,
+  ];
 
   const renderItemWithSubItems = (
     item: EstimateItem,
@@ -4740,7 +4852,25 @@ export default function EstimateDetail() {
     gridTemplate?: string,
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
-  ) => renderEstimateItemWithSubItems(gridCtx, item, groupContext, gridTemplate, visibleCols, rowIndex);
+  ) => (
+    <EstimateItemRows
+      key={item.id}
+      ctx={stableGridCtx}
+      item={item}
+      subItems={getSubItems(item.id)}
+      groupContext={groupContext}
+      gridTemplate={gridTemplate}
+      visibleCols={visibleCols}
+      rowIndex={rowIndex}
+      shared={rowShared}
+      editingCell={editingCell}
+      activeCell={activeCell}
+      editingValue={editingValue}
+      selectedItems={selectedItems}
+      collapsedItems={collapsedItems}
+      dropTarget={dropTarget}
+    />
+  );
 
 
   if (estimateLoading) {
@@ -5013,6 +5143,14 @@ export default function EstimateDetail() {
                 />
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">%</span>
               </div>
+              <button
+                className="flex items-center justify-between w-full px-2 h-8 mb-3 text-sm rounded-md border border-border hover-elevate active-elevate-2"
+                onClick={() => setIsHiddenMarginOpen(true)}
+                data-testid="button-hidden-margin"
+              >
+                <span>Hidden margin</span>
+                <span className="text-xs text-muted-foreground">{estimate?.hideAllowanceMargin ? "On" : "Off"}</span>
+              </button>
               <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Import / Export</p>
               <div className="flex flex-col gap-1 mb-3">
                 <button
@@ -5229,7 +5367,7 @@ export default function EstimateDetail() {
                   data-testid="button-open-catalog"
                 >
                   <Package className="w-3.5 h-3.5 text-muted-foreground" />
-                  Browse catalog
+                  Add assembly
                 </button>
                 <button
                   className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left"
@@ -5442,12 +5580,12 @@ export default function EstimateDetail() {
           <div className="flex-1" />
           {estimateTab === 'enotes' && enotesStats.length > 0 && (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
-              <span className="tabular-nums">{enotesStats.filter((r: any) => r.completed).length}/{enotesStats.length}</span>
+              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
               <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
                 <div className="bg-primary h-full rounded-full transition-all"
-                  style={{ width: `${(enotesStats.filter((r: any) => r.completed).length / enotesStats.length) * 100}%` }} />
+                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
               </div>
-              <span className="text-data">reviewed</span>
+              <span className="text-data">done</span>
             </div>
           )}
           {effectiveEstimateId && project?.id && (
@@ -5456,7 +5594,7 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {effectiveEstimateId && !isNewEstimate ? (
+          {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
             <EstimateEnotes estimateId={effectiveEstimateId} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to access Details.</div>
@@ -5464,7 +5602,7 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {project?.id ? (
+          {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
             <LabourEstimatePanel projectId={project.id} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
@@ -5472,8 +5610,9 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'takeoff' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {project?.id ? (
-            <Takeoff projectId={project.id} />
+          {!visitedTabsRef.current.has('takeoff') ? null : project?.id ? (
+            /* This estimate's own take-off (each estimate and revision has its own). */
+            <Takeoff projectId={project.id} estimateId={effectiveEstimateId ?? undefined} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
           )}
@@ -5528,6 +5667,38 @@ export default function EstimateDetail() {
                   )}
                 </div>
                 
+                {/* Updates available: catalogue prices or Library recipes moved on. */}
+                {driftCount > 0 && (
+                  <button
+                    className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
+                    onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
+                    title="Prices or assemblies in the Library have changed since these lines were priced"
+                    data-testid="button-drift-review"
+                  >
+                    <RefreshCw className="h-3 w-3 text-amber" />
+                    {driftCount} update{driftCount === 1 ? "" : "s"}
+                  </button>
+                )}
+                <DriftReviewDialog
+                  open={driftOpen}
+                  onOpenChange={setDriftOpen}
+                  prices={drift?.prices ?? []}
+                  assemblies={drift?.assemblies ?? []}
+                  onApply={(choice) => applyDriftMutation.mutate(choice)}
+                  pending={applyDriftMutation.isPending}
+                  locked={!!estimate?.isLocked}
+                  focusItemId={driftFocus}
+                />
+                {estimate && (
+                  <HiddenMarginDialog
+                    open={isHiddenMarginOpen}
+                    onOpenChange={setIsHiddenMarginOpen}
+                    estimate={estimate}
+                    items={items}
+                    groups={groups}
+                  />
+                )}
+
                 {/* Filters — one button + popover (Type / Status / Group) */}
                 {(() => {
                   const activeFilterCount =
@@ -5609,31 +5780,10 @@ export default function EstimateDetail() {
 
               {/* Right: Controls */}
               <div className="flex items-center gap-1.5">
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                      data-testid="button-column-visibility"
-                      title="Columns"
-                      aria-label="Columns"
-                    >
-                      <Columns3 className="w-3 h-3" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-64 p-2" data-testid="popover-columns">
-                    <div className="px-1.5 pt-1 text-sm font-semibold">Columns</div>
-                    <p className="px-1.5 pb-2 text-xs text-muted-foreground">Drag to reorder · toggle to show/hide.</p>
-                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleColumnDragEnd}>
-                      <SortableContext items={columns.map(c => c.id)} strategy={verticalListSortingStrategy}>
-                        <div className="max-h-80 overflow-y-auto space-y-0.5 pr-0.5">
-                          {columns.map((column) => (
-                            <ColumnReorderItem key={column.id} column={column} onToggle={toggleColumn} />
-                          ))}
-                        </div>
-                      </SortableContext>
-                    </DndContext>
-                  </PopoverContent>
-                </Popover>
+                <EstimateColumnsPicker
+                  columns={columns}
+                  onChange={(next) => { hasUserModifiedRef.current = true; setColumns(next); }}
+                />
 
                 <button
                   className="h-6 px-2 text-xs font-medium bg-card border border-border rounded-md text-foreground hover:bg-muted/50 transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -5664,6 +5814,7 @@ export default function EstimateDetail() {
           onKeyDown={handleGridKeyDown}
           data-testid="estimate-grid-scroll"
         >
+          <GridScrollRootContext.Provider value={gridScrollWatcher}>
           <div className="inline-block min-w-full">
             <div className="bg-background">
               {itemsLoading || groupsLoading ? (
@@ -5707,7 +5858,7 @@ export default function EstimateDetail() {
                         "data-testid": "button-load-template-empty",
                       },
                       {
-                        label: "Catalog",
+                        label: "Assembly",
                         onClick: () => setIsCatalogOpen(true),
                         icon: Package,
                         disabled: estimate?.isLocked,
@@ -5774,57 +5925,17 @@ export default function EstimateDetail() {
                       return (
                         <div style={{ minWidth: `${tableWidth}px` }}>
                         <SortableContext items={allSortableIds} strategy={verticalListSortingStrategy}>
-                          {/* CSS Grid Header */}
-                          <div 
-                            className="bg-card border-b border-border sticky top-0 z-30 pl-px"
-                            role="row"
-                            style={{ 
-                              display: 'grid', 
-                              gridTemplateColumns: gridTemplate,
-                              width: `${tableWidth}px`,
-                              minWidth: `${tableWidth}px`
-                            }}
-                          >
-                            {/* Checkbox column — pl-5 aligns with the handle-lane-shifted row checkboxes */}
-                            <div className="h-9 pl-5 pr-1 flex items-center" role="columnheader">
-                              <Checkbox
-                                checked={selectedItems.size > 0 && selectedItems.size === items.length}
-                                onCheckedChange={handleSelectAll}
-                                aria-label="Select all items"
-                                data-testid="checkbox-select-all"
-                                disabled={estimate?.isLocked}
-                              />
-                            </div>
-                            {/* Dynamic columns with resize handles */}
-                            {visibleCols.map((column, index) => (
-                              <div 
-                                key={column.id}
-                                role="columnheader"
-                                className={`h-9 px-2 flex items-center relative group/header${
-                                  ['status', 'shownAs', 'allowance', 'type'].includes(column.id) ? ' justify-center' : ''
-                                }`}
-                              >
-                                <span className="truncate text-[10px] font-medium text-muted-foreground uppercase tracking-wider">{column.label}</span>
-                                {/* Resize handle — hidden only on the last column */}
-                                {index < visibleCols.length - 1 && (
-                                  <div
-                                    className={`absolute right-0 top-0 h-full w-1 cursor-col-resize transition-all z-10 ${
-                                      resizingColumn === column.id 
-                                        ? 'opacity-100 bg-primary w-[3px]' 
-                                        : 'opacity-0 group-hover/header:opacity-100 hover:bg-primary bg-muted'
-                                    }`}
-                                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
-                                    onMouseDown={(e) => handleResizeStart(e, column.id)}
-                                    data-testid={`resize-handle-${column.id}`}
-                                  />
-                                )}
-                              </div>
-                            ))}
-                            {/* Actions column */}
-                            <div className="h-9 px-2 flex items-center justify-center border-l border-border/50" role="columnheader">
-                              <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Actions</span>
-                            </div>
-                          </div>
+                          {/* Column headings — shared with the template page */}
+                          <EstimateGridHeader
+                            visibleCols={visibleCols}
+                            gridTemplate={gridTemplate}
+                            tableWidth={tableWidth}
+                            allSelected={selectedItems.size > 0 && selectedItems.size === items.length}
+                            onSelectAll={handleSelectAll}
+                            selectAllDisabled={estimate?.isLocked}
+                            onResizeStart={(columnId, e) => startColumnResize(columnId, e, columns.find((c) => c.id === columnId)?.widthPx ?? 100)}
+                            resizingColumn={resizingColumn}
+                          />
                           
                           <div className="space-y-2 py-2">
                             {/* Ungrouped items - CSS Grid based */}
@@ -5905,6 +6016,7 @@ export default function EstimateDetail() {
               )}
             </div>{/* end table card */}
           </div>
+          </GridScrollRootContext.Provider>
         </div>
         </div>
       </div>
@@ -6776,7 +6888,16 @@ export default function EstimateDetail() {
                     />
                   </div>
 
-                  {/* Pricing Section */}
+                  {/* Pricing Section. An assembly line has none of its own: the
+                      fields used to be offered here and the save then failed. */}
+                  {isAssemblyLine(editingItem) ? (
+                  <div className="space-y-1.5" data-testid="edit-item-assembly-pricing">
+                    <h4 className="text-sm font-medium">Pricing</h4>
+                    <p className="text-sm text-muted-foreground">
+                      Priced by its components. To change the cost or markup, edit the components under this line.
+                    </p>
+                  </div>
+                  ) : (
                   <div className="space-y-4">
                     <h4 className="text-sm font-medium">Pricing</h4>
                     
@@ -6893,6 +7014,7 @@ export default function EstimateDetail() {
                       )}
                     />
                   </div>
+                  )}
 
 
                   <Separator className="my-4" />
@@ -7060,8 +7182,28 @@ export default function EstimateDetail() {
                     const markupRaw = editForm.watch("markupPercent");
                     const markup = markupRaw != null ? markupRaw : (editingItem?.markupPercent ?? estimate?.projectMarkupPercent ?? 0);
                     const taxRate = estimate?.taxRate ?? 10;
-                    const priced = computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                     const round2 = (n: number) => Math.round(n * 100) / 100;
+                    // An assembly line shows what its components come to at the
+                    // quantity in the form — the same rescale the save will do.
+                    const rollup = isAssemblyLine(editingItem)
+                      ? getSubItems(editingItem.id).map(c => {
+                          const a = c as any;
+                          const q = a.assemblyQtyMode && !a.assemblyQtyOverridden
+                            ? componentQuantityOf(
+                                { mode: a.assemblyQtyMode, factor: a.assemblyQtyFactor, formula: a.assemblyQtyFormula },
+                                { quantity: Number(qty) || 0, inputs: (editingItem as any).assemblyInputs },
+                              )
+                            : null;
+                          return calculatePricingValues(q === null ? c : { ...c, quantity: q });
+                        })
+                      : null;
+                    const priced = rollup
+                      ? {
+                          builderCost: round2(rollup.reduce((s, p) => s + p.builderCost, 0)),
+                          lineExTax: round2(rollup.reduce((s, p) => s + p.clientPriceExTax, 0)),
+                          lineIncTax: round2(rollup.reduce((s, p) => s + p.clientPriceIncTax, 0)),
+                        }
+                      : computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
                     const fmt = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
                     return (
                       <div className="border-t bg-muted/30 px-6 py-3 shrink-0">
@@ -7355,8 +7497,8 @@ export default function EstimateDetail() {
                 ))
                 .sort((a, b) => a.name.localeCompare(b.name))
                 .map(template => {
-                  const itemCount = ((template.templateData as any[]) || []).filter((i: any) => !i.isGroup).length;
-                  const groupCount = ((template.templateData as any[]) || []).filter((i: any) => i.isGroup).length;
+                  const itemCount = template.itemCount ?? 0;
+                  const groupCount = template.groupCount ?? 0;
                   // Applying is a long round trip for a big template, and the
                   // picker used to show nothing while it ran — the screen looked
                   // frozen (#17). The template being applied says so; the rest
@@ -7401,7 +7543,10 @@ export default function EstimateDetail() {
                     </button>
                   );
                 })}
-              {estimateTemplates.filter(t => !t.isArchived).length === 0 && (
+              {templatesLoading && (
+                <p className="text-sm text-muted-foreground text-center py-6">Loading templates…</p>
+              )}
+              {!templatesLoading && estimateTemplates.filter(t => !t.isArchived).length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-6">No estimate templates found.</p>
               )}
               {estimateTemplates.filter(t => !t.isArchived).length > 0 &&
@@ -7718,139 +7863,65 @@ export default function EstimateDetail() {
         estimateName={estimate?.name || ""}
       />
       
-      {/* Catalog Sidebar */}
-      <div className="fixed top-0 right-0 h-full z-50">
-        <CatalogSidebar
-          isOpen={isCatalogOpen}
-          onClose={() => setIsCatalogOpen(false)}
-          onAddAssembly={async (assemblyId) => {
-            if (!effectiveEstimateId) return;
-            
-            try {
-              // Mock assembly data - in production, fetch from API
-              const assemblyItems = {
-                'slab-pour': [
-                  { description: 'Concrete - 20 MPa', quantity: 12.5, unit: 'm³', rate: 185 },
-                  { description: 'Steel mesh - SL82', quantity: 125, unit: 'm²', rate: 8.50 },
-                  { description: 'Vapor barrier', quantity: 125, unit: 'm²', rate: 2.75 },
-                  { description: 'Labour - concrete pour', quantity: 8, unit: 'hr', rate: 85 },
-                ],
-                'framing': [
-                  { description: 'Pine framing timber - 90x45', quantity: 450, unit: 'lm', rate: 4.20 },
-                  { description: 'Steel fixing plates', quantity: 85, unit: 'ea', rate: 3.50 },
-                  { description: 'Galv bolts M12x100', quantity: 120, unit: 'ea', rate: 1.80 },
-                  { description: 'Labour - framing', quantity: 24, unit: 'hr', rate: 75 },
-                ],
-              };
-              
-              const items = assemblyItems[assemblyId as keyof typeof assemblyItems] || [];
-              
-              // Add each item to the estimate
-              for (const item of items) {
-                await apiRequest('/api/estimate-items', 'POST', {
-                  estimateId: effectiveEstimateId,
-                  description: item.description,
-                  quantity: item.quantity,
-                  unit: item.unit,
-                  rate: item.rate,
-                  amount: item.quantity * item.rate,
-                });
-              }
-              
-              // Refresh data
-              await queryClient.refetchQueries({ queryKey: ['/api/estimates', effectiveEstimateId, 'items'] });
-              await queryClient.refetchQueries({ queryKey: ['/api/estimates', effectiveEstimateId, 'summary'] });
-              
-              toast({
-                title: "Assembly Added",
-                description: `Added ${items.length} items from assembly to your estimate`,
-              });
-              
-              setIsCatalogOpen(false);
-            } catch (error: any) {
-              toast({
-                title: "Error",
-                description: error.message || "Failed to add assembly items",
-                variant: "destructive",
-              });
-            }
-          }}
+      {/* Assemblies: pick one from the Library and drop it in as one line with its components. */}
+      {effectiveEstimateId && !isNewEstimate && (
+        <AssemblyPickerDialog
+          open={isCatalogOpen}
+          onOpenChange={setIsCatalogOpen}
+          estimateId={effectiveEstimateId}
+          groups={groups}
         />
-      </div>
-      
-      {/* Floating Bulk Action Bar — centred narrow pill */}
-      {(selectedItems.size > 0 || selectedGroups.size > 0) && (
-        <div
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-background border rounded-lg shadow-lg flex items-center gap-2 px-2 py-1.5"
-          data-testid="bulk-action-bar"
-        >
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={handleClearSelection}
-            data-testid="button-clear-selection"
-            title="Clear selection"
-          >
-            <X className="w-4 h-4" />
-          </Button>
-          <span className="text-sm font-medium whitespace-nowrap">
-            {selectedItems.size > 0 && `${selectedItems.size} item${selectedItems.size !== 1 ? 's' : ''}`}
-            {selectedItems.size > 0 && selectedGroups.size > 0 && ', '}
-            {selectedGroups.size > 0 && `${selectedGroups.size} group${selectedGroups.size !== 1 ? 's' : ''}`}
-            {' selected'}
-          </span>
-          {selectedItems.size > 0 && effectiveEstimateId && (
-            <BulkEditDropdown
-              estimateId={effectiveEstimateId}
-              selectedItemIds={Array.from(selectedItems)}
-              groups={groups}
-              unitOptions={(estimateItemUnitCategory?.options as any) || []}
-              statusOptions={(estimateItemStatusCategory?.options as any) || []}
-              taxRate={Number(estimate?.taxRate ?? 10)}
-              // Not disabled on a contract any more: it drops to cost code
-              // only, which is the one field a locked estimate accepts.
-              lockedToCostCode={!!estimate?.isLocked}
-              onComplete={() => setSelectedItems(new Set())}
-            />
-          )}
-          {selectedItems.size > 0 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={estimate?.isLocked}
-                  data-testid="button-create-from-estimate"
-                >
-                  <Plus className="w-3 h-3 mr-1" />
-                  Create
-                  <ChevronDown className="w-3 h-3 ml-1" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="center" side="top">
-                <DropdownMenuItem onClick={() => setIsCreatePOOpen(true)}>
-                  <ShoppingCart className="w-3.5 h-3.5 mr-2" />
-                  Purchase Order
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)}>
-                  <Package className="w-3.5 h-3.5 mr-2" />
-                  RFQ
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setIsBulkDeleteDialogOpen(true)}
-            disabled={estimate?.isLocked}
-            data-testid="button-bulk-delete"
-            title="Delete selected"
-          >
-            <Trash2 className="w-4 h-4 text-destructive" />
-          </Button>
-        </div>
       )}
+      
+      {/* Floating bulk action pill — shared with the template page */}
+      <EstimateSelectionBar
+        itemCount={selectedItems.size}
+        groupCount={selectedGroups.size}
+        onClear={handleClearSelection}
+        onDelete={() => setIsBulkDeleteDialogOpen(true)}
+        deleteDisabled={estimate?.isLocked}
+      >
+        {selectedItems.size > 0 && effectiveEstimateId && (
+          <BulkEditDropdown
+            estimateId={effectiveEstimateId}
+            selectedItemIds={Array.from(selectedItems)}
+            groups={groups}
+            unitOptions={(estimateItemUnitCategory?.options as any) || []}
+            statusOptions={(estimateItemStatusCategory?.options as any) || []}
+            taxRate={Number(estimate?.taxRate ?? 10)}
+            // Not disabled on a contract any more: it drops to cost code
+            // only, which is the one field a locked estimate accepts.
+            lockedToCostCode={!!estimate?.isLocked}
+            onComplete={() => setSelectedItems(new Set())}
+          />
+        )}
+        {selectedItems.size > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={estimate?.isLocked}
+                data-testid="button-create-from-estimate"
+              >
+                <Plus className="w-3 h-3 mr-1" />
+                Create
+                <ChevronDown className="w-3 h-3 ml-1" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="center" side="top">
+              <DropdownMenuItem onClick={() => setIsCreatePOOpen(true)}>
+                <ShoppingCart className="w-3.5 h-3.5 mr-2" />
+                Purchase Order
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)}>
+                <Package className="w-3.5 h-3.5 mr-2" />
+                RFQ
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </EstimateSelectionBar>
 
       {/* Undo Toast */}
       {undoStack.showUndoToast && undoStack.lastAction && (

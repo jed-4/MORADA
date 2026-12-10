@@ -41,7 +41,16 @@ export function ProjectProvider({ children }: ProjectProviderProps) {
         const hasChanged = 
           updatedProject.currentSystemPhase !== currentProject.currentSystemPhase ||
           updatedProject.status !== currentProject.status ||
-          updatedProject.name !== currentProject.name;
+          updatedProject.name !== currentProject.name ||
+          // Client portal switches: a client's tabs follow them.
+          (updatedProject as any).clientDefectAccess !== (currentProject as any).clientDefectAccess ||
+          (updatedProject as any).shareHandoverWithClient !== (currentProject as any).shareHandoverWithClient ||
+          // Header stage chip + lead details (0156).
+          updatedProject.constructionStage !== currentProject.constructionStage ||
+          updatedProject.leadSource !== currentProject.leadSource ||
+          String(updatedProject.leadLastContactAt ?? "") !== String(currentProject.leadLastContactAt ?? "") ||
+          updatedProject.leadOutcome !== currentProject.leadOutcome ||
+          updatedProject.leadLostReason !== currentProject.leadLostReason;
         
         if (hasChanged) {
           setCurrentProject(updatedProject);

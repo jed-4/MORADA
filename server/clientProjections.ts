@@ -52,6 +52,10 @@ export function projectClientProject(project: any) {
     endDate: project.endDate ?? null,
     practicalCompletionDate: project.practicalCompletionDate ?? null,
     percentComplete: project.percentComplete ?? null,
+    // Per-job client portal switches: the shell hides the Defects tab when
+    // neither is on (the routes refuse on their own too).
+    clientDefectAccess: project.clientDefectAccess ?? "none",
+    shareHandoverWithClient: !!project.shareHandoverWithClient,
   };
 }
 

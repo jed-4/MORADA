@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { pdf } from "@react-pdf/renderer";
 import {
   Dialog,
@@ -11,7 +12,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Mail, Loader2 } from "lucide-react";
+import { Mail, Loader2, Send } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { VariationDocument } from "./pdf/VariationDocument";
@@ -89,9 +91,23 @@ export function SendVariationDialog({
   const [body, setBody] = useState(initialBody || "");
   const [attachPdf, setAttachPdf] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [mode, setMode] = useState<"email" | "portal">("email");
+  const portalOnly = mode === "portal";
+  const decided =
+    !["draft", "action", "pending"].includes(variation.status) || !!(variation as any).clientSignedDate;
+
+  const { data: portalClients, isError: portalClientsError } = useQuery<
+    Array<{ id: string; name: string; canSign: boolean }>
+  >({
+    queryKey: [`/api/variations/${variationId}/portal-clients`],
+    enabled: open && portalOnly,
+    // Someone may have been invited since it was last opened.
+    staleTime: 0,
+  });
 
   useEffect(() => {
     if (open) {
+      setMode("email");
       setTo(clientEmail || "");
       setSubject(initialSubject || "");
       setBody(initialBody || "");
@@ -100,7 +116,7 @@ export function SendVariationDialog({
   }, [open, clientEmail, initialSubject, initialBody]);
 
   const handleSend = async () => {
-    if (!to.trim()) return;
+    if (portalOnly ? decided : !to.trim()) return;
     setIsSending(true);
     try {
       let pdfBase64: string | undefined;
@@ -135,18 +151,24 @@ export function SendVariationDialog({
         pdfBase64 = btoa(binary);
       }
       await apiRequest(`/api/variations/${variationId}/send`, "POST", {
-        to,
-        subject,
-        body,
+        ...(portalOnly ? { portalOnly: true } : { to, subject, body }),
         pdfBase64,
         pdfFilename: `variation-${(variation as any).variationNumber || "export"}.pdf`,
       });
-      await queryClient.invalidateQueries({ queryKey: [`/api/variations/${variationId}`] });
+      // Keys differ in shape (single string and ["/api/variations", id, "sends"]),
+      // and the list shows the status too.
+      await queryClient.invalidateQueries({
+        predicate: (q) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("/api/variations"),
+      });
       onSuccess?.();
       onOpenChange(false);
-      toast({ title: "Email sent", description: `Variation sent to ${to}` });
+      toast(
+        portalOnly
+          ? { title: "Sent to the client portal", description: "No email was sent." }
+          : { title: "Email sent", description: `Variation sent to ${to}` },
+      );
     } catch (err: any) {
-      toast({ title: "Failed to send email", description: err?.message, variant: "destructive" });
+      toast({ title: portalOnly ? "Failed to send to the portal" : "Failed to send email", description: err?.payload?.error || err?.message, variant: "destructive" });
     } finally {
       setIsSending(false);
     }
@@ -158,10 +180,50 @@ export function SendVariationDialog({
         <DialogHeader>
           <DialogTitle>Send Variation to Client</DialogTitle>
           <DialogDescription>
-            Email the client a link to view and approve this variation online.
+            {portalOnly
+              ? "It appears in the client's portal, ready to approve. No email is sent."
+              : "Email the client a link to view and approve this variation online."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-1 rounded-md border p-1" role="radiogroup" aria-label="How to send it">
+            {([["email", "Email the client"], ["portal", "Client portal only"]] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={mode === value}
+                onClick={() => setMode(value)}
+                disabled={isSending}
+                className={cn(
+                  "h-7 rounded text-xs font-medium",
+                  mode === value ? "bg-primary text-white" : "text-muted-foreground hover-elevate",
+                )}
+                data-testid={`button-send-mode-${value}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {portalOnly ? (
+            <p className="text-sm text-muted-foreground" data-testid="text-portal-clients">
+              {decided ? (
+                "This variation has already been decided, so there is nothing for the client to approve."
+              ) : portalClientsError ? (
+                "Couldn't check who has portal access to this project."
+              ) : !portalClients ? (
+                "Checking who has portal access…"
+              ) : portalClients.length === 0 ? (
+                "No client can see variations in the portal for this project yet. You can still send it: it will be there once you give them access."
+              ) : (
+                <>
+                  {portalClients.map((c) => (c.canSign ? c.name : `${c.name} (can view, not approve)`)).join(", ")}{" "}
+                  will see it in their portal, with a notification there.
+                </>
+              )}
+            </p>
+          ) : (
+          <>
           <div>
             <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
               To
@@ -202,6 +264,8 @@ export function SendVariationDialog({
               data-testid="textarea-send-body"
             />
           </div>
+          </>
+          )}
           <div className="flex items-center gap-2">
             <input
               id="var-attach-pdf"
@@ -211,7 +275,7 @@ export function SendVariationDialog({
               className="h-3.5 w-3.5"
             />
             <label htmlFor="var-attach-pdf" className="text-sm text-muted-foreground">
-              Attach PDF copy
+              {portalOnly ? "Include a PDF copy they can download" : "Attach PDF copy"}
             </label>
           </div>
         </div>
@@ -226,7 +290,7 @@ export function SendVariationDialog({
           </Button>
           <Button
             onClick={handleSend}
-            disabled={!to.trim() || isSending}
+            disabled={isSending || (portalOnly ? decided : !to.trim())}
             data-testid="button-confirm-send"
           >
             {isSending ? (
@@ -236,8 +300,8 @@ export function SendVariationDialog({
               </>
             ) : (
               <>
-                <Mail className="mr-2 h-4 w-4" />
-                Send
+                {portalOnly ? <Send className="mr-2 h-4 w-4" /> : <Mail className="mr-2 h-4 w-4" />}
+                {portalOnly ? "Send to portal" : "Send"}
               </>
             )}
           </Button>

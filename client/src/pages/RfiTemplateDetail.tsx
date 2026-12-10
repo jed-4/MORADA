@@ -24,12 +24,13 @@ import {
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { 
-  ArrowLeft, 
   Settings,
   HelpCircle,
-  MessageSquare,
 } from "lucide-react";
 import type { RfiTemplate, TemplateCategory } from "@shared/schema";
+import { DetailFrame } from "@/components/detail/DetailFrame";
+import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
 
 const CASVA_LILAC = 'hsl(var(--primary))';
 
@@ -167,123 +168,130 @@ export default function RfiTemplateDetail() {
     );
   }
 
+  const btnQuiet =
+    "h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-card hover-elevate active-elevate-2";
+  const categoryBreadcrumb = getCategoryBreadcrumb(template.categoryId);
+
   return (
-    <div className="h-full flex flex-col">
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate("/rfi-templates")}
-            className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate"
-            data-testid="button-back"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <h2 className="text-sm font-semibold line-clamp-1" data-testid="text-template-name">
-            {template.name}
-          </h2>
-          {getCategoryBreadcrumb(template.categoryId) && (
-            <Badge variant="outline" className="text-xs">
-              {getCategoryBreadcrumb(template.categoryId)}
-            </Badge>
-          )}
-          {template.defaultPriority && (
-            <Badge variant="secondary" className="text-xs">
-              {getPriorityLabel(template.defaultPriority)}
-            </Badge>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            className="h-6 w-6 flex items-center justify-center rounded-md border hover-elevate"
-            onClick={() => setSettingsDialogOpen(true)}
-            data-testid="button-settings"
-          >
-            <Settings className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-4">
-        <div className="max-w-2xl mx-auto space-y-6">
-          <div className="border rounded-lg p-4 bg-card">
-            <div className="flex items-center gap-2 mb-3">
-              <MessageSquare className="h-4 w-4 text-muted-foreground" />
-              <h3 className="font-medium text-sm">Subject Template</h3>
-            </div>
-            <Textarea
-              value={template.subjectTemplate || ""}
-              onChange={(e) => updateMutation.mutate({ subjectTemplate: e.target.value })}
-              placeholder="Enter the default subject line for RFIs using this template..."
-              rows={2}
-              className="text-sm"
-              data-testid="input-subject-template"
-            />
-            <p className="text-xs text-muted-foreground mt-2">
-              This will be the default subject line when creating an RFI from this template.
-            </p>
-          </div>
-
-          <div className="border rounded-lg p-4 bg-card">
-            <div className="flex items-center gap-2 mb-3">
-              <HelpCircle className="h-4 w-4 text-muted-foreground" />
-              <h3 className="font-medium text-sm">Question Template</h3>
-            </div>
-            <Textarea
-              value={template.questionTemplate || ""}
-              onChange={(e) => updateMutation.mutate({ questionTemplate: e.target.value })}
-              placeholder="Enter the default question/content for RFIs using this template..."
-              rows={6}
-              className="text-sm"
-              data-testid="input-question-template"
-            />
-            <p className="text-xs text-muted-foreground mt-2">
-              This will be the default question/content when creating an RFI from this template.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="border rounded-lg p-4 bg-card">
-              <Label className="text-xs font-medium mb-2 block">Default Directed To</Label>
-              <Select
-                value={template.defaultDirectedToType || "none"}
-                onValueChange={(value) => updateMutation.mutate({ defaultDirectedToType: value === "none" ? null : value })}
+    <div className="flex h-full flex-col" data-testid="page-rfi-template-detail">
+      {/* Same frame as the other detail pages: header and cards share one 1280px column. */}
+      <DetailFrame
+        data-testid="rfi-template-frame"
+        header={
+          <DocumentHeader
+            onBack={() => navigate("/rfi-templates")}
+            title={template.name}
+            status={
+              (categoryBreadcrumb || template.defaultPriority) ? (
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {categoryBreadcrumb && (
+                  <Badge variant="outline" className="text-xs">
+                    {categoryBreadcrumb}
+                  </Badge>
+                )}
+                {template.defaultPriority && (
+                  <Badge variant="secondary" className="text-xs">
+                    {getPriorityLabel(template.defaultPriority)}
+                  </Badge>
+                )}
+              </div>
+              ) : undefined
+            }
+            context="RFI template"
+            data-testid="header-rfi-template"
+            actions={
+              <button
+                type="button"
+                className={btnQuiet}
+                onClick={() => setSettingsDialogOpen(true)}
+                data-testid="button-settings"
               >
-                <SelectTrigger data-testid="select-directed-to">
-                  <SelectValue placeholder="Select type" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Not specified</SelectItem>
-                  {DIRECTED_TO_TYPES.map((type) => (
-                    <SelectItem key={type.value} value={type.value}>
-                      {type.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                <Settings className="h-3 w-3" />
+                <span>Settings</span>
+              </button>
+            }
+          />
+        }
+      >
+        <DocumentCard>
+          <DocumentSection title="Subject template" role="client" collapsible={false} data-testid="section-subject-template">
+            <div className="px-3.5 py-3">
+              <Textarea
+                value={template.subjectTemplate || ""}
+                onChange={(e) => updateMutation.mutate({ subjectTemplate: e.target.value })}
+                placeholder="Enter the default subject line for RFIs using this template..."
+                rows={2}
+                className="text-sm"
+                data-testid="input-subject-template"
+              />
+              <p className="text-xs text-muted-foreground mt-2">
+                This will be the default subject line when creating an RFI from this template.
+              </p>
             </div>
+          </DocumentSection>
 
-            <div className="border rounded-lg p-4 bg-card">
-              <Label className="text-xs font-medium mb-2 block">Default Priority</Label>
-              <Select
-                value={template.defaultPriority || "normal"}
-                onValueChange={(value) => updateMutation.mutate({ defaultPriority: value })}
-              >
-                <SelectTrigger data-testid="select-priority">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PRIORITIES.map((priority) => (
-                    <SelectItem key={priority.value} value={priority.value}>
-                      {priority.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          <DocumentSection title="Question template" role="client" collapsible={false} divider={false} data-testid="section-question-template">
+            <div className="px-3.5 py-3">
+              <Textarea
+                value={template.questionTemplate || ""}
+                onChange={(e) => updateMutation.mutate({ questionTemplate: e.target.value })}
+                placeholder="Enter the default question/content for RFIs using this template..."
+                rows={6}
+                className="text-sm"
+                data-testid="input-question-template"
+              />
+              <p className="text-xs text-muted-foreground mt-2">
+                This will be the default question/content when creating an RFI from this template.
+              </p>
             </div>
-          </div>
-        </div>
-      </div>
+          </DocumentSection>
+        </DocumentCard>
+
+        <DocumentCard>
+          <DocumentSection title="Defaults" role="manual" collapsible={false} divider={false} data-testid="section-defaults">
+            <div className="px-3.5 py-3 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <Label className="text-xs font-medium mb-2 block">Default Directed To</Label>
+                <Select
+                  value={template.defaultDirectedToType || "none"}
+                  onValueChange={(value) => updateMutation.mutate({ defaultDirectedToType: value === "none" ? null : value })}
+                >
+                  <SelectTrigger data-testid="select-directed-to">
+                    <SelectValue placeholder="Select type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Not specified</SelectItem>
+                    {DIRECTED_TO_TYPES.map((type) => (
+                      <SelectItem key={type.value} value={type.value}>
+                        {type.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label className="text-xs font-medium mb-2 block">Default Priority</Label>
+                <Select
+                  value={template.defaultPriority || "normal"}
+                  onValueChange={(value) => updateMutation.mutate({ defaultPriority: value })}
+                >
+                  <SelectTrigger data-testid="select-priority">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRIORITIES.map((priority) => (
+                      <SelectItem key={priority.value} value={priority.value}>
+                        {priority.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </DocumentSection>
+        </DocumentCard>
+      </DetailFrame>
 
       <Dialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen}>
         <DialogContent data-testid="dialog-settings">

@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { CornerSafe } from '../components/ui/CornerSafe';
-import { Camera, CheckCheck, CloudOff, Search, SlidersHorizontal, X } from 'lucide-react-native';
+import { Camera, CheckCheck, CirclePlus, CloudOff, Eye, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -42,14 +42,24 @@ import {
   JOB_STAGE_LABEL,
   STAGE_LABEL,
   STAGE_ORDER,
+  GROUP_BYS,
+  GROUP_BY_LABEL,
+  SORTS,
+  SORT_LABEL,
+  clientVisibilityForced,
   defectRef,
   filterQuery,
+  groupDefectsForList,
   loadDefectRefs,
   photosByKind,
   readDefectRefs,
+  responsibleText,
   type Defect,
   type DefectFilters,
+  type DefectGroupBy,
   type DefectListResponse,
+  type DefectRefs,
+  type DefectSort,
   type DefectStage,
   type JobStage,
   type StageCounts, DEFECT_DOT } from '../lib/defects';
@@ -60,12 +70,18 @@ type Props = {
 };
 
 const SEARCH_DELAY_MS = 300;
+/** Grouped by anything but stage, the whole job is loaded (in pages this size, up to MAX_ROWS). */
+const GROUPED_PAGE = 200;
+const MAX_ROWS = 1000;
+type Picker = 'jobStage' | 'groupBy' | 'sort' | 'room' | 'fixing' | null;
 
 /**
- * A project's defects, grouped by stage — or, with `mine: true`, every
- * defect I own, raised or watch across my projects (/api/defects/mine).
+ * A project's defects, grouped by room (default), stage, who's fixing it,
+ * trade type, checker or priority — or, with `mine: true`, every defect I
+ * own, raised or watch across my projects (/api/defects/mine). Tap a group
+ * header to fold it; folded groups drop to the foot.
  *
- * Filters (stage, job stage, mine, overdue) are remembered between launches;
+ * Group by, sort and filters are remembered between launches;
  * search goes to the server (`q`). On the Duo unfolded the open defect sits
  * on the right (TwoPane — the list stays mounted across fold/unfold).
  */
@@ -80,9 +96,17 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   const c = useColors();
   const filtersRef = useRef<SheetRef>(null);
   const [searchVisible, setSearchVisible] = useState(false);
-  // Folded locations, remembered per project.
+  // Room for a project (the question on a walk: "what's wrong in this room?");
+  // stage across projects, where rooms don't line up.
+  const [groupBy, setGroupBy] = usePersistedState<DefectGroupBy>(
+    isMine ? 'defects:groupBy:mine' : 'defects:groupBy',
+    isMine ? 'stage' : 'location',
+  );
+  const [sort, setSort] = usePersistedState<DefectSort>('defects:sort', 'due');
+  const grouped = groupBy !== 'stage';
+  // Folded groups, remembered per project and per grouping.
   const [collapsedGroups, setCollapsedGroups] = usePersistedState<string[]>(
-    isMine ? 'defects:collapsed:mine' : `defects:collapsed:${projectId}`,
+    `defects:collapsed:${groupBy}:${isMine ? 'mine' : projectId}`,
     [],
   );
   const insets = useSafeAreaInsets();
@@ -103,7 +127,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [jobStagePicker, setJobStagePicker] = useState(false);
+  const [picker, setPicker] = useState<Picker>(null);
   // Ignore answers to requests superseded by a newer filter/search.
   const requestId = useRef(0);
 
@@ -113,12 +137,16 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   }, [query]);
 
   // Trade is stored as an option key; the pickers' cached list has the names.
-  const [tradeNames, setTradeNames] = useState<Record<string, string>>({});
+  const [refs, setRefs] = useState<DefectRefs | null>(null);
+  const tradeNames = useMemo(
+    () => Object.fromEntries((refs?.trades ?? []).map((t) => [t.key, t.name])) as Record<string, string>,
+    [refs],
+  );
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    const apply = (r: { trades: { key: string; name: string }[] } | null) => {
-      if (alive && r) setTradeNames(Object.fromEntries(r.trades.map((t) => [t.key, t.name])));
+    const apply = (r: DefectRefs | null) => {
+      if (alive && r) setRefs(r);
     };
     readDefectRefs(projectId).then(apply);
     // Warm the cache so a walkthrough started underground has its pickers.
@@ -137,6 +165,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         q: debounced,
         ownerUserId: user?.id,
         cursor: mode === 'more' ? nextCursor : null,
+        limit: grouped ? GROUPED_PAGE : undefined,
       });
       try {
         const res = await apiFetch<DefectListResponse>(`${basePath}?${qs}`);
@@ -153,7 +182,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         if (id === requestId.current) setLoading(false);
       }
     },
-    [basePath, filters, debounced, user?.id, nextCursor, isMine],
+    [basePath, filters, debounced, user?.id, nextCursor, isMine, grouped],
   );
 
   // Reload when filters or search change.
@@ -161,7 +190,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   loadRef.current = load;
   useEffect(() => {
     loadRef.current('initial');
-  }, [basePath, filters, debounced]);
+  }, [basePath, filters, debounced, grouped]);
 
   // Back from capture/detail → fresh list. A queued defect reaching the
   // server → fresh list too.
@@ -190,6 +219,14 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     setLoadingMore(false);
   };
 
+  // Grouped by room / trade / …: a group is only right with every defect in
+  // it, so keep fetching pages until the job is all here.
+  const endRef = useRef(onEndReached);
+  endRef.current = onEndReached;
+  useEffect(() => {
+    if (grouped && nextCursor && !loading && !loadingMore && items.length < MAX_ROWS) endRef.current();
+  }, [grouped, nextCursor, loading, loadingMore, items.length]);
+
   const listRoute = isMine ? 'MyDefects' : 'DefectsList';
   const { selectedId, open, close, isWide, paneProps } = useTwoPaneSelection({
     navigation,
@@ -205,13 +242,52 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   );
 
 
-  const activeFilterCount =
-    filters.stages.length + (filters.jobStage ? 1 : 0) + (filters.mine && !isMine ? 1 : 0) + (filters.overdue ? 1 : 0);
+  // Filters behind the sliders: room, who's fixing it, job stage, mine, overdue.
+  const extraFilterCount =
+    (filters.locationId ? 1 : 0) +
+    (filters.contactId || filters.responsible ? 1 : 0) +
+    (filters.jobStage ? 1 : 0) +
+    (filters.mine && !isMine ? 1 : 0) +
+    (filters.overdue ? 1 : 0);
+  const activeFilterCount = filters.stages.length + extraFilterCount;
 
-  const startWalkthrough = () => {
+  const startWalkthrough = (room?: { id: string; name: string }) => {
     if (!projectId) return;
     haptic.light();
-    navigation.navigate('DefectCapture', { projectId, projectName });
+    navigation.navigate('DefectCapture', {
+      projectId,
+      projectName,
+      projectColor,
+      ...(room ? { startLocationId: room.id, startLocation: room.name } : {}),
+    });
+  };
+
+  const fixingLabel = filters.contactId
+    ? filters.contactName || 'Trade'
+    : filters.responsible === 'team'
+      ? 'Our team'
+      : filters.responsible === 'client'
+        ? 'Client'
+        : filters.responsible === 'trade'
+          ? 'Any trade'
+          : filters.responsible === 'none'
+            ? 'Not set'
+            : undefined;
+  const fixingOptions = useMemo(
+    () => [
+      { value: 'r:team', label: 'Our team' },
+      { value: 'r:trade', label: 'Any trade' },
+      ...(refs?.contacts ?? []).map((t) => ({ value: `c:${t.id}`, label: t.label, hint: t.contactType === 'trade' ? undefined : 'Supplier / other' })),
+      { value: 'r:client', label: 'Client' },
+      { value: 'r:none', label: 'Not set' },
+    ],
+    [refs],
+  );
+  // Picker opened from the filters sheet: let the sheet close first.
+  const openPicker = (which: Exclude<Picker, null>) => {
+    haptic.light();
+    filtersRef.current?.dismiss();
+    setTimeout(() => setPicker(which), metrics.sheetSwapMs);
   };
 
   const onDetailChanged = useCallback(
@@ -228,18 +304,11 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     [close],
   );
 
-  // Location groups (the question on a walk: "what's wrong in this room?").
-  const groups = useMemo(() => {
-    const map = new Map<string, Defect[]>();
-    for (const d of items) {
-      const key = d.location?.trim() || NO_LOCATION;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(d);
-    }
-    return Array.from(map.entries())
-      .sort(([x], [y]) => (x === NO_LOCATION ? 1 : y === NO_LOCATION ? -1 : x.localeCompare(y)))
-      .map(([title, data]) => ({ title, data }));
-  }, [items]);
+  // Grouping and sort rules are shared with the web board (shared/defectGrouping.ts).
+  const groups = useMemo(
+    () => groupDefectsForList(items, groupBy, sort, { locations: refs?.locations ?? [], tradeNames }),
+    [items, groupBy, sort, refs, tradeNames],
+  );
 
   // Single-select status chips: All, then each status that has defects.
   const activeStage: 'all' | DefectStage = filters.stages.length === 1 ? filters.stages[0] : 'all';
@@ -255,13 +324,11 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     haptic.select();
     setFilters((f) => ({ ...f, stages: key === 'all' ? [] : [key] }));
   };
-  // Filters behind the sliders: job stage, mine, overdue.
-  const extraFilterCount = (filters.jobStage ? 1 : 0) + (filters.mine && !isMine ? 1 : 0) + (filters.overdue ? 1 : 0);
   const nothingAtAll = !loading && totalCount === 0 && activeFilterCount === 0 && !debounced && !error;
 
-  const toggleGroup = (title: string) => {
+  const toggleGroup = (key: string) => {
     haptic.select();
-    setCollapsedGroups(collapsedGroups.includes(title) ? collapsedGroups.filter((t) => t !== title) : [...collapsedGroups, title]);
+    setCollapsedGroups(collapsedGroups.includes(key) ? collapsedGroups.filter((t) => t !== key) : [...collapsedGroups, key]);
   };
 
   const pageHeader = (
@@ -316,7 +383,8 @@ export default function DefectsListScreen({ navigation, route }: Props) {
     const closed = item.stage === 'closed';
     const overdue = !!item.overdue && !closed;
     const dot = DEFECT_DOT[item.stage] ?? DEFECT_DOT.open;
-    const trade = item.assignedContactName || (item.trade ? tradeNames[item.trade] ?? item.trade : null);
+    const trade = responsibleText(item) || (item.trade ? tradeNames[item.trade] ?? item.trade : null);
+    const clientSees = clientVisibilityForced(item) || !!item.clientVisible;
     const closedKey = closed && item.closedAt ? dateStrOf(item.closedAt) : '';
     const when = closedKey
       ? `Closed ${shortDate(closedKey)}`
@@ -333,7 +401,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         }}
         style={({ pressed }) => [dl.row, selected && { backgroundColor: c.tint }, pressed && { opacity: metrics.pressedOpacity }]}
         accessibilityRole="button"
-        accessibilityLabel={`${defectRef(item)} ${item.title}`}
+        accessibilityLabel={`${defectRef(item)} ${item.title}${clientSees ? ', visible to client' : ''}`}
       >
         <SmartImage uri={thumb?.url ?? null} width={size.thumb} height={size.thumb} radius={radii.md} fallbackIcon={Camera} />
         <View style={dl.rowText}>
@@ -350,6 +418,9 @@ export default function DefectsListScreen({ navigation, route }: Props) {
               {when ? <>{sep}<Text style={{ color: overdue ? c.danger : c.muted }}>{when}</Text></> : null}
               {trade ? <>{sep}<Text style={{ color: c.muted }}>{trade}</Text></> : null}
             </Text>
+            {clientSees ? (
+              <Eye size={size.icon.meta} color={c.muted} strokeWidth={metrics.iconStroke} style={dl.rowEye} />
+            ) : null}
           </View>
         </View>
       </Pressable>
@@ -358,12 +429,23 @@ export default function DefectsListScreen({ navigation, route }: Props) {
 
   // Open groups as sections; collapsed ones move to the foot as plain divider
   // rows (spec §8).
+  // Stage groups count from the server (the list may be one page of it).
+  const countOf = (g: (typeof groups)[number]) => (g.stage ? counts[g.stage] ?? g.data.length : g.data.length);
   const sections = groups
-    .filter((g) => !collapsedGroups.includes(g.title))
-    .map((g) => ({ title: g.title, count: g.data.length, data: [g.data] }));
+    .filter((g) => !collapsedGroups.includes(g.key))
+    .map((g) => ({
+      key: g.key,
+      title: g.label,
+      count: countOf(g),
+      overdue: g.overdue,
+      room: g.locationId && canAdd && !isMine ? { id: g.locationId, name: g.label } : null,
+      data: [g.data],
+    }));
   const foldedGroups: CollapsedGroup[] = groups
-    .filter((g) => collapsedGroups.includes(g.title))
-    .map((g) => ({ key: g.title, title: g.title, meta: String(g.data.length), onPress: () => toggleGroup(g.title) }));
+    .filter((g) => collapsedGroups.includes(g.key))
+    .map((g) => ({ key: g.key, title: g.label, meta: String(countOf(g)), onPress: () => toggleGroup(g.key) }));
+
+  const capped = grouped && !!nextCursor && items.length >= MAX_ROWS;
 
   const list = (
     <View style={[dl.screen, { backgroundColor: c.bg }]}>
@@ -381,12 +463,25 @@ export default function DefectsListScreen({ navigation, route }: Props) {
           renderItem={({ item: rows }) => <Card variant="list">{rows.map(renderRow)}</Card>}
           renderSectionHeader={({ section }) => (
             <View style={dl.groupHeader}>
-              <GroupHeader
-                title={section.title}
-                meta={section.count}
-                open
-                onToggle={() => toggleGroup(section.title)}
-              />
+              <View style={dl.flex}>
+                <GroupHeader
+                  title={section.title}
+                  meta={[section.count, section.overdue ? `${section.overdue} overdue` : null]}
+                  open
+                  onToggle={() => toggleGroup(section.key)}
+                />
+              </View>
+              {section.room ? (
+                <Pressable
+                  onPress={() => startWalkthrough(section.room!)}
+                  hitSlop={metrics.hitSlop}
+                  style={dl.groupAdd}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add a defect in ${section.room.name}`}
+                >
+                  <CirclePlus size={size.icon.row} color={c.accent} strokeWidth={metrics.iconStroke} />
+                </Pressable>
+              ) : null}
             </View>
           )}
           SectionSeparatorComponent={() => <View style={dl.sectionGap} />}
@@ -397,10 +492,15 @@ export default function DefectsListScreen({ navigation, route }: Props) {
           onEndReached={onEndReached}
           onEndReachedThreshold={0.4}
           ListFooterComponent={
-            foldedGroups.length || loadingMore ? (
+            foldedGroups.length || loadingMore || capped ? (
               <>
                 {foldedGroups.length ? <View style={sections.length ? dl.foldedTop : undefined}><CollapsedGroupList groups={foldedGroups} /></View> : null}
                 {loadingMore ? <ActivityIndicator style={dl.more} color={c.accent} /> : null}
+                {capped && !loadingMore ? (
+                  <Text style={[type.caption, dl.capNote, { color: c.muted }]}>
+                    Showing the first {items.length}. Filter to see the rest grouped.
+                  </Text>
+                ) : null}
               </>
             ) : undefined
           }
@@ -426,21 +526,25 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         />
       )}
 
-      {canAdd && !isMine && <FAB icon={Camera} onPress={startWalkthrough} label="Add defects" />}
+      {canAdd && !isMine && <FAB icon={Camera} onPress={() => startWalkthrough()} label="Add defects" />}
 
       <Sheet ref={filtersRef} title="Filters">
         <View style={dl.sheetBody}>
           <Card variant="list">
+            <PropertyRow form label="Group by" value={GROUP_BY_LABEL[groupBy]} onPress={() => openPicker('groupBy')} />
+            <PropertyRow form label="Sort" value={SORT_LABEL[sort]} onPress={() => openPicker('sort')} />
+          </Card>
+          <Card variant="list">
+            {!isMine && (refs?.locations.length ?? 0) > 0 ? (
+              <PropertyRow form label="Room" value={filters.locationName || undefined} placeholder="Any" onPress={() => openPicker('room')} />
+            ) : null}
+            <PropertyRow form label="Fixing it" value={fixingLabel} placeholder="Anyone" onPress={() => openPicker('fixing')} />
             <PropertyRow
               form
               label="Job stage"
               value={filters.jobStage ? JOB_STAGE_LABEL[filters.jobStage] : undefined}
               placeholder="Any"
-              onPress={() => {
-                haptic.light();
-                filtersRef.current?.dismiss();
-                setTimeout(() => setJobStagePicker(true), 250);
-              }}
+              onPress={() => openPicker('jobStage')}
             />
             {!isMine ? (
               <ListRow
@@ -470,7 +574,7 @@ export default function DefectsListScreen({ navigation, route }: Props) {
       </Sheet>
 
       <PickerSheet
-        visible={jobStagePicker}
+        visible={picker === 'jobStage'}
         title="Job stage"
         options={JOB_STAGES.map((s) => ({ value: s, label: JOB_STAGE_LABEL[s] }))}
         selected={filters.jobStage}
@@ -479,9 +583,65 @@ export default function DefectsListScreen({ navigation, route }: Props) {
         searchable={false}
         onSelect={(o) => {
           setFilters((f) => ({ ...f, jobStage: (o?.value as JobStage) ?? null }));
-          setJobStagePicker(false);
+          setPicker(null);
         }}
-        onClose={() => setJobStagePicker(false)}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'groupBy'}
+        title="Group by"
+        options={GROUP_BYS.filter((g) => g !== 'location' || !isMine).map((g) => ({ value: g, label: GROUP_BY_LABEL[g] }))}
+        selected={groupBy}
+        searchable={false}
+        onSelect={(o) => {
+          if (o) setGroupBy(o.value as DefectGroupBy);
+          setPicker(null);
+        }}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'sort'}
+        title="Sort within groups"
+        options={SORTS.map((x) => ({ value: x, label: SORT_LABEL[x] }))}
+        selected={sort}
+        searchable={false}
+        onSelect={(o) => {
+          if (o) setSort(o.value as DefectSort);
+          setPicker(null);
+        }}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'room'}
+        title="Room"
+        options={(refs?.locations ?? []).map((l) => ({ value: l.id, label: l.path || l.name }))}
+        selected={filters.locationId ?? null}
+        allowNone
+        noneLabel="Any room"
+        onSelect={(o) => {
+          setFilters((f) => ({ ...f, locationId: o?.value ?? null, locationName: o?.label ?? null }));
+          setPicker(null);
+        }}
+        onClose={() => setPicker(null)}
+      />
+      <PickerSheet
+        visible={picker === 'fixing'}
+        title="Who's fixing it"
+        options={fixingOptions}
+        selected={filters.contactId ? `c:${filters.contactId}` : filters.responsible ? `r:${filters.responsible}` : null}
+        allowNone
+        noneLabel="Anyone"
+        onSelect={(o) => {
+          const v = o?.value ?? '';
+          setFilters((f) => ({
+            ...f,
+            contactId: v.startsWith('c:') ? v.slice(2) : null,
+            contactName: v.startsWith('c:') ? o?.label ?? null : null,
+            responsible: v.startsWith('r:') ? (v.slice(2) as DefectFilters['responsible']) : null,
+          }));
+          setPicker(null);
+        }}
+        onClose={() => setPicker(null)}
       />
     </View>
   );
@@ -521,8 +681,6 @@ export default function DefectsListScreen({ navigation, route }: Props) {
   );
 }
 
-const NO_LOCATION = 'No location';
-
 
 function shortDate(dateStr: string): string {
   return fromLocalDateStr(dateStr).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' });
@@ -543,7 +701,11 @@ const dl = StyleSheet.create({
   },
   searchInput: { flex: 1, paddingVertical: 0 },
   listContent: { paddingHorizontal: space.screenX },
-  groupHeader: {},
+  flex: { flex: 1, minWidth: 0 },
+  groupHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: space.inline },
+  groupAdd: { minHeight: metrics.groupHeader.height, justifyContent: 'center' },
+  rowEye: { marginLeft: 'auto' },
+  capNote: { textAlign: 'center', paddingVertical: space.section },
   sectionGap: { height: metrics.defects.groupGap / 2 },
   foldedTop: { paddingTop: metrics.defects.groupGap },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.rowGap, paddingVertical: metrics.defects.rowPadY },

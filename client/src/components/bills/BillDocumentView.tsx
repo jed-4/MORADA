@@ -82,13 +82,12 @@ export function BillDocumentLines({ lines, taxMode, totals }: Omit<BillDocumentV
   // allowance, and an empty column of dashes is noise.
   const showCostCode = lines.some((l) => l.costCode);
   const showAccount = lines.some((l) => l.account);
-  const showAllowance = lines.some((l) => l.allowance);
   const incl = taxMode === "inclusive";
 
   return (
     <Card className="p-0 overflow-hidden" data-testid="bill-document-lines">
       <div className="flex items-center justify-between px-3 py-2 border-b bg-muted/30">
-        <h3 className="text-xs font-semibold">Cost Lines</h3>
+        <h3 className="text-sm font-semibold">Cost lines</h3>
         <span className="doc-caption" data-testid="text-tax-mode">
           Amounts are {incl ? "tax inclusive" : "tax exclusive"}
         </span>
@@ -99,44 +98,44 @@ export function BillDocumentLines({ lines, taxMode, totals }: Omit<BillDocumentV
         <table className="w-full text-body-sm table-fixed min-w-[760px]">
           <colgroup>
             <col />
-            {showCostCode && <col className="w-[170px]" />}
+            {showCostCode && <col className="w-[190px]" />}
+            {showAccount && <col className="w-[180px]" />}
             <col className="w-[64px]" />
             <col className="w-[112px]" />
             <col className="w-[64px]" />
-            {showAccount && <col className="w-[170px]" />}
-            {showAllowance && <col className="w-[150px]" />}
             <col className="w-[120px]" />
           </colgroup>
           <thead>
             <tr className="border-b">
-              <th className="doc-col-label text-left px-3 py-2">Description</th>
-              {showCostCode && <th className="doc-col-label text-left px-3 py-2">Cost code</th>}
-              <th className="doc-col-label text-right px-3 py-2">Qty</th>
-              <th className="doc-col-label text-right px-3 py-2">Unit price</th>
-              <th className="doc-col-label text-left px-3 py-2">Tax</th>
-              {showAccount && <th className="doc-col-label text-left px-3 py-2">Account</th>}
-              {showAllowance && <th className="doc-col-label text-left px-3 py-2">Allowance</th>}
-              <th className="doc-col-label text-right px-3 py-2">Amount</th>
+              <th className="text-xs font-medium text-muted-foreground text-left px-3 py-2">Description</th>
+              {showCostCode && <th className="text-xs font-medium text-muted-foreground text-left px-3 py-2">Cost code</th>}
+              {showAccount && <th className="text-xs font-medium text-muted-foreground text-left px-3 py-2">Account</th>}
+              <th className="text-xs font-medium text-muted-foreground text-right px-3 py-2">Qty</th>
+              <th className="text-xs font-medium text-muted-foreground text-right px-3 py-2">Unit cost</th>
+              <th className="text-xs font-medium text-muted-foreground text-left px-3 py-2">GST</th>
+              <th className="text-xs font-medium text-muted-foreground text-right px-3 py-2">Amount</th>
             </tr>
           </thead>
           <tbody>
             {lines.length === 0 ? (
               <tr>
-                <td colSpan={9} className="px-3 py-4 doc-body-muted">No lines on this bill.</td>
+                <td colSpan={7} className="px-3 py-4 doc-body-muted">No lines on this bill.</td>
               </tr>
             ) : (
               lines.map((l) => (
                 <tr key={l.key} className="border-b last:border-b-0 align-top" data-testid={`bill-document-line-${l.key}`}>
-                  <td className="px-3 py-2 whitespace-pre-wrap break-words">{l.description || <Dash />}</td>
+                  <td className="px-3 py-2 whitespace-pre-wrap break-words">
+                    {l.description || <Dash />}
+                    {l.allowance && <div className="mt-0.5 text-table text-primary">Allowance: {l.allowance}</div>}
+                  </td>
                   {showCostCode && <td className="px-3 py-2">{l.costCode || <Dash />}</td>}
+                  {showAccount && <td className="px-3 py-2">{l.account || <Dash />}</td>}
                   <td className="px-3 py-2 money whitespace-nowrap">
                     {l.quantity}
                     {l.unit && l.unit !== "Unit" ? <span className="text-muted-foreground"> {l.unit}</span> : null}
                   </td>
                   <td className="px-3 py-2 money whitespace-nowrap">{formatCents(l.unitPriceCents, { alwaysShowDecimals: true })}</td>
                   <td className="px-3 py-2 text-muted-foreground">{l.tax === "GST on expenses" ? "GST" : "No GST"}</td>
-                  {showAccount && <td className="px-3 py-2">{l.account || <Dash />}</td>}
-                  {showAllowance && <td className="px-3 py-2">{l.allowance || <Dash />}</td>}
                   <td className="px-3 py-2 money-figure whitespace-nowrap">{formatCents(l.amountCents, { alwaysShowDecimals: true })}</td>
                 </tr>
               ))

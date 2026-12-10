@@ -61,7 +61,7 @@ export function usePersonalCalendarEvents({
   const REFETCH_INTERVAL = 5 * 60 * 1000; // Refresh every 5 minutes
 
   const { data: tasks = [], isLoading: tasksLoading } = useQuery<any[]>({
-    queryKey: ["/api/tasks", { assigneeId: userId }],
+    queryKey: ["/api/tasks", { assigneeId: userId, dated: true }],
     queryFn: async () => {
       if (!userId) return [];
       // Filtered server-side rather than fetching every company task and

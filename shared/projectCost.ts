@@ -30,8 +30,16 @@
  */
 import { estimateItemBuilderCostExTax, type EstimateItemSummaryInput } from "./pricing";
 import { billLineExGstCents } from "./billTotals";
+import { APPROVED_VARIATION_STATUS_LIST } from "./projectMetrics";
 
 export const UNCATEGORISED_KEY = "uncategorised";
+
+/**
+ * Variation statuses whose builder cost joins the revised budget: the same
+ * list as the contract side (isApprovedVariationStatus), so a variation is in
+ * both the revised contract and the revised budget, or in neither.
+ */
+export const BUDGET_VARIATION_STATUSES: readonly string[] = APPROVED_VARIATION_STATUS_LIST;
 export const VARIATIONS_KEY = "variations";
 export const categoryKey = (categoryId: string) => `cat:${categoryId}`;
 
@@ -142,6 +150,39 @@ export function variationRowKeyResolver(costCodes: { id: string; code: string }[
   };
 }
 
+type CostBill = { billType: string | null; taxMode: string | null; subtotal: number | null };
+type CostBillLine = { total: number | null; tax: string | null };
+
+/** One bill line's cost: ex GST, negative on a credit note. */
+export function billLineCostExGstCents(bill: CostBill, line: CostBillLine): number {
+  const sign = bill.billType === "credit" ? -1 : 1;
+  return billLineExGstCents(line.total || 0, line.tax, bill.taxMode) * sign;
+}
+
+/** A bill with no line items yet costs its ex-GST subtotal (negative on a credit note). */
+export function billWithoutLinesCostExGstCents(bill: CostBill): number {
+  return (Number(bill.subtotal) || 0) * (bill.billType === "credit" ? -1 : 1);
+}
+
+/**
+ * A whole bill's cost, ex GST, exactly as the Budget page counts it: the sum
+ * of its lines, or its subtotal when it has none. Anything that totals cost
+ * per bill (the company dashboard) goes through this so it agrees with the
+ * Budget page to the cent.
+ */
+export function billCostExGstCents(bill: CostBill, lines: readonly CostBillLine[]): number {
+  if (lines.length === 0) return billWithoutLinesCostExGstCents(bill);
+  let cents = 0;
+  for (const line of lines) cents += billLineCostExGstCents(bill, line);
+  return cents;
+}
+
+/** An approved timesheet's labour cost in cents; 0 when it's costed through a PO and bill. */
+export function timesheetLabourCents(ts: { total: string | number | null; poStatus?: string | null }): number {
+  if (isPoCostedTimesheet(ts)) return 0;
+  return Math.round((Number(ts.total) || 0) * 100);
+}
+
 export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
   const codeById = new Map(input.costCodes.map((c) => [c.id, c]));
   const variationKey = variationRowKeyResolver(input.costCodes);
@@ -206,14 +247,13 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     const bill = billById.get(line.billId);
     if (!bill) continue;
     billsWithLines.add(line.billId);
-    const sign = bill.billType === "credit" ? -1 : 1;
-    rowFor(line.costCodeId).billsCents += billLineExGstCents(line.total || 0, line.tax, bill.taxMode) * sign;
+    rowFor(line.costCodeId).billsCents += billLineCostExGstCents(bill, line);
   }
   // A bill with no lines yet (e.g. still in review) still costs money.
   const billsWithoutLines: { billId: string; cents: number }[] = [];
   for (const bill of input.bills) {
     if (billsWithLines.has(bill.id)) continue;
-    const cents = (Number(bill.subtotal) || 0) * (bill.billType === "credit" ? -1 : 1);
+    const cents = billWithoutLinesCostExGstCents(bill);
     if (cents === 0) continue;
     billsWithoutLines.push({ billId: bill.id, cents });
     uncategorised().billsCents += cents;
@@ -264,12 +304,19 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
  * splits, the timesheet's own cost code is used, then the cost code of the
  * estimate line it was logged against.
  *
- * No subcontractor filter: subcontractor timesheets are stored at $0, so they add
- * nothing here, and filtering on today's subcontractor flag would wrongly drop a
- * person's past staff timesheets if they later became a subcontractor.
+ * Subcontractor timesheets are costed through their PO and bill, never here.
+ * They are recognised by `poStatus` (awaiting_po / on_po / paid), which is
+ * stamped when the timesheet is created — not by today's subcontractor flag,
+ * which would wrongly drop a person's past staff timesheets. They used to be
+ * assumed to be stored at $0, but older/mobile ones carry a rate (e.g. 8h ×
+ * $60), which double-counted against the subbie's bill.
  */
+export function isPoCostedTimesheet(ts: { poStatus?: string | null }): boolean {
+  return ts.poStatus != null && ts.poStatus !== "";
+}
+
 export function allocateLabourCents(input: {
-  timesheets: { id: string; total: string | number | null; costCodeId: string | null; workItemId: string | null }[];
+  timesheets: { id: string; total: string | number | null; costCodeId: string | null; workItemId: string | null; poStatus?: string | null }[];
   splits: { timesheetId: string; costCodeId: string; total: string | number | null; duration: string | number | null }[];
   workItemCostCode: Map<string, string>;
 }): { timesheetId: string; costCodeId: string | null; cents: number }[] {
@@ -281,7 +328,7 @@ export function allocateLabourCents(input: {
   }
   const out: { timesheetId: string; costCodeId: string | null; cents: number }[] = [];
   for (const ts of input.timesheets) {
-    const tsCents = Math.round((Number(ts.total) || 0) * 100);
+    const tsCents = timesheetLabourCents(ts);
     if (tsCents === 0) continue;
     const tsSplits = splitsByTs.get(ts.id) || [];
     if (tsSplits.length === 0) {

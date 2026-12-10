@@ -162,7 +162,7 @@ export function AllowancesSection({
           notes: it.description ?? null,
           kind: String((it as { allowance?: string }).allowance),
           quantity: qty || null,
-          unit: (it as { unit?: string | null }).unit ?? null,
+          unit: it.unitType || null,
           // A fixed-price allowance has no unit cost; its amount is the figure.
           unitExCents: amounts.unitExTax === null ? null : Math.round(amounts.unitExTax * 100),
           unitIncCents: amounts.unitIncTax === null ? null : Math.round(amounts.unitIncTax * 100),
@@ -210,7 +210,8 @@ export function AllowancesSection({
     th: { fontWeight: 'bold', fontSize: 9 },
     name: { flex: 1, paddingRight: 8 },
     num: { width: 46, textAlign: 'right', paddingLeft: 6 },
-    unit: { width: 38, textAlign: 'left', paddingLeft: 6 },
+    // Wide enough for "allowance" at this size; narrower ran into the price.
+    unit: { width: 58,textAlign: 'left', paddingLeft: 6 },
     money: { width: 62, textAlign: 'right', paddingLeft: 6 },
     totalRow: {
       flexDirection: 'row',
@@ -220,8 +221,8 @@ export function AllowancesSection({
       backgroundColor: isS2 ? resolvedColor + '14' : 'transparent',
       paddingHorizontal: isS2 ? 6 : 0,
     },
-    /* The chip sits beside the name, not under it: "Prime Cost" is what KIND
-       of allowance this is, and reads as a label on the item. */
+    /* On the name's line, at the right edge of its cell, so the chips line up
+       down the page whatever the names' lengths — same as the estimate table. */
     chip: {
       fontSize: 7,
       fontFamily: PDF_FONT_FAMILY,
@@ -278,7 +279,7 @@ export function AllowancesSection({
                 <View key={i} wrap={false} style={styles.row}>
                   <View style={styles.cells}>
                     <View style={[styles.name, { flexDirection: 'row', alignItems: 'center' }]}>
-                      <Text style={sharedSectionStyle.text}>{r.name}</Text>
+                      <Text style={[sharedSectionStyle.text, { flex: 1 }]}>{r.name}</Text>
                       {cols.allowanceType && r.kind ? <Text style={styles.chip}>{r.kind}</Text> : null}
                     </View>
                     {cols.quantity && (

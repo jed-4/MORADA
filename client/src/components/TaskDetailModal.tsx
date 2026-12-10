@@ -13,7 +13,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { resolveStatusChip } from "@/lib/statusChip";
-import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { saveChecklist, useTaskSaving } from "@/lib/taskSaver";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -71,15 +72,19 @@ function isEmptyHtmlContent(content: string | null | undefined): boolean {
   return stripped.length === 0;
 }
 
+/** A description is stored as HTML; this shows its words, one block per line. */
+function htmlToText(html: string | null | undefined): string {
+  if (!html) return "";
+  const withBreaks = html.replace(/<\/(p|li|h[1-6]|blockquote)>|<br\s*\/?>/gi, "$&\n");
+  return new DOMParser().parseFromString(withBreaks, "text/html").body.textContent?.trim() ?? "";
+}
+
 export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: TaskDetailModalProps) {
   const [, navigate] = useLocation();
   const { toast } = useToast();
   const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
+  const checklistRef = useRef<ChecklistItem[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingChecklistRef = useRef<ChecklistItem[] | null>(null);
-  const mutationInFlightRef = useRef(false);
-
   // Determine which ID to use - taskId prop takes precedence
   // Strip 'task-' prefix from calendar event IDs to get actual task ID
   const rawTaskId = taskId || event?.id;
@@ -133,92 +138,31 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
     setShowDeleteConfirm(false);
   }, [effectiveTaskId]);
 
-  // Clean up any pending debounce and in-flight tracking when the viewed task
-  // changes or the component unmounts, so a delayed callback cannot fire a
-  // stale checklist payload against the wrong task.
+  const { isDone, setDone, statusOptions } = useTaskDone();
+  const saving = useTaskSaving(isTaskType ? effectiveTaskId : undefined);
+
+  // Follow the task's checklist, except mid-save, when the cache can briefly
+  // hold an older answer than the screen.
   useEffect(() => {
-    return () => {
-      if (debounceTimerRef.current !== null) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      pendingChecklistRef.current = null;
-      mutationInFlightRef.current = false;
-    };
-  }, [effectiveTaskId]);
+    if (saving) return;
+    const items = (taskDetails?.checklist as ChecklistItem[] | undefined) ?? [];
+    checklistRef.current = items;
+    setChecklistItems(items);
+  }, [taskDetails?.checklist, saving, effectiveTaskId]);
 
-  // Sync local checklist state with task data.
-  // Skip while a debounced save is pending OR a mutation is in-flight so no
-  // background response can overwrite state the user is still working on.
-  useEffect(() => {
-    if (debounceTimerRef.current !== null || mutationInFlightRef.current) return;
-    if (taskDetails?.checklist) {
-      setChecklistItems(taskDetails.checklist as ChecklistItem[]);
-    } else {
-      setChecklistItems([]);
-    }
-  }, [taskDetails?.checklist]);
+  // Fresh status when we have it; the calendar event's own flag only until then.
+  const isTaskCompleted = taskDetails ? isDone(taskDetails.status) : !!event?.isCompleted;
 
-  // Mutation to update checklist
-  const updateChecklistMutation = useMutation({
-    mutationFn: async (newChecklist: ChecklistItem[]) => {
-      if (!effectiveTaskId) return;
-      mutationInFlightRef.current = true;
-      return await apiRequest(`/api/tasks/${effectiveTaskId}`, "PATCH", { checklist: newChecklist });
-    },
-    onSuccess: (data) => {
-      mutationInFlightRef.current = false;
-      // Write the server response directly into the per-task cache rather than
-      // triggering a full refetch that could race with local checklist state.
-      if (effectiveTaskId && data) {
-        queryClient.setQueryData(["/api/tasks", effectiveTaskId], (old: any) =>
-          old ? { ...old, checklist: (data as any).checklist ?? old.checklist } : old
-        );
-      }
-      // Still invalidate the flat list so task-list views (counts, badges) stay fresh.
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"], exact: true });
-    },
-    onError: (error: any) => {
-      mutationInFlightRef.current = false;
-      toast({
-        title: "Failed to update checklist",
-        description: error.message,
-        variant: "destructive",
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks", effectiveTaskId] });
-    },
-  });
-
-  // Determine completion state from fresh task data when available
-  const isTaskCompleted = taskDetails?.status === "done" || taskDetails?.status === "completed" || event?.isCompleted;
-
-  // Mutation to mark task complete/incomplete
-  const toggleCompleteMutation = useMutation({
-    mutationFn: async () => {
-      if (!effectiveTaskId) return;
-      // Use taskDetails for fresh state, fallback to event prop
-      const currentlyCompleted = taskDetails?.status === "done" || taskDetails?.status === "completed" || event?.isCompleted;
-      const newStatus = currentlyCompleted ? "todo" : "done";
-      return await apiRequest(`/api/tasks/${effectiveTaskId}`, "PATCH", { status: newStatus });
-    },
-    onSuccess: (_, __, context) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+  const toggleComplete = () => {
+    if (!effectiveTaskId) return;
+    const done = !isTaskCompleted;
+    setDone(effectiveTaskId, done).then((saved) => {
+      if (!saved) return;
       queryClient.invalidateQueries({ queryKey: ["/api/user-calendar-events"] });
-      const wasCompleted = taskDetails?.status === "done" || taskDetails?.status === "completed" || event?.isCompleted;
-      toast({
-        title: wasCompleted ? "Task reopened" : "Task completed",
-        description: wasCompleted ? "Task marked as incomplete" : "Great job!",
-      });
-      onOpenChange(false);
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Failed to update task",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
+      toast({ title: done ? "Task completed" : "Task reopened" });
+    });
+    onOpenChange(false);
+  };
 
   // Mutation to delete task
   // Books an hour of the viewer's own time against this schedule item, as a linked
@@ -284,32 +228,20 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
   });
 
   const handleToggleChecklistItem = (itemIndex: number) => {
-    // Functional updater ensures rapid successive clicks always operate on the
-    // latest local state rather than a stale closure snapshot.
-    setChecklistItems(prev => {
-      const newChecklist = prev.map((item, idx) =>
-        idx === itemIndex ? { ...item, completed: !item.completed } : item
-      );
-      pendingChecklistRef.current = newChecklist;
-      return newChecklist;
+    if (!effectiveTaskId || !taskDetails) return;
+    // The ref, not the render, so quick clicks build on each other. Saved at
+    // once: the save queue merges a burst, and outlives this dialog.
+    const previous = checklistRef.current;
+    const next = previous.map((item, idx) =>
+      idx === itemIndex ? { ...item, completed: !item.completed } : item
+    );
+    checklistRef.current = next;
+    setChecklistItems(next);
+    const current = queryClient.getQueryData<Task>(["/api/tasks", effectiveTaskId]) ?? taskDetails;
+    saveChecklist(effectiveTaskId, previous, next, current.status, statusOptions).saved.catch((error: any) => {
+      toast({ title: "Failed to update checklist", description: error?.message, variant: "destructive" });
     });
-
-    // Debounce: reset the timer on each click so a burst of quick checks
-    // collapses into a single PATCH with the final state.
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-    }
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      if (pendingChecklistRef.current !== null) {
-        updateChecklistMutation.mutate(pendingChecklistRef.current);
-        pendingChecklistRef.current = null;
-      }
-    }, 500);
   };
-
-  // Read before the early return below — hooks must run on every render.
-  const { statusOptions } = useTaskStatusOptions();
 
   // If no event and no taskId, nothing to show
   if (!event && !taskId) return null;
@@ -432,8 +364,7 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
             <Button
               size="sm"
               variant={isTaskCompleted ? "outline" : "default"}
-              onClick={() => toggleCompleteMutation.mutate()}
-              disabled={toggleCompleteMutation.isPending}
+              onClick={toggleComplete}
               data-testid="toggle-complete-button"
             >
               {isTaskCompleted ? (
@@ -561,7 +492,7 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
                 <div className="flex-1">
                   <p className="font-medium text-sm">Description</p>
                   <p className="text-sm text-muted-foreground mt-1 whitespace-pre-wrap line-clamp-4">
-                    {isGoogleCalendar ? displayDescription : taskDetails?.content}
+                    {isGoogleCalendar ? displayDescription : htmlToText(taskDetails?.content)}
                   </p>
                 </div>
               </div>

@@ -66,7 +66,7 @@ export default function ProjectSettings() {
       if (!r.ok) throw new Error(`Failed to fetch contract metrics (${r.status})`);
       return r.json();
     }),
-    enabled: !!currentProject?.id && !!currentProject?.selectedEstimateId,
+    enabled: !!currentProject?.id,
   });
   const { toast } = useToast();
   const [isEditing, setIsEditing] = useState(false);
@@ -702,21 +702,21 @@ export default function ProjectSettings() {
             Project Numbers
           </CardTitle>
           <CardDescription>
-            Contract values for this project, derived from the selected estimate and approved variations
+            Contract values for this project, from the contract estimate and approved variations
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {!currentProject.selectedEstimateId ? (
-            <div className="text-sm text-muted-foreground" data-testid="text-project-numbers-empty">
-              Select an estimate for this project to see contract numbers.
-            </div>
-          ) : contractMetricsLoading ? (
+          {contractMetricsLoading ? (
             <div className="text-sm text-muted-foreground" data-testid="text-project-numbers-loading">
               Loading contract numbers…
             </div>
           ) : contractMetricsError || !contractMetrics ? (
             <div className="text-sm text-destructive" data-testid="text-project-numbers-error">
               Failed to load contract numbers. Try refreshing the page.
+            </div>
+          ) : !(contractMetrics as any).contractEstimateId && !(currentProject as any).contractedAt ? (
+            <div className="text-sm text-muted-foreground" data-testid="text-project-numbers-empty">
+              No contract yet. Finalise an estimate as the contract to see contract numbers.
             </div>
           ) : (
             <Table>

@@ -25,6 +25,7 @@ process.env.NODE_ENV = process.env.NODE_ENV || "test";
 import assert from "node:assert";
 import {
   computeContractMetricsCents,
+  findContractEstimate,
   frozenContractTotalFrom,
 } from "@shared/projectMetrics";
 
@@ -74,8 +75,9 @@ check("revised = frozen + approved variations (variations apply ON TOP)", () => 
     items,
     [
       { status: "approved", subtotal: 454545, totalAmount: 500000 },
-      { status: "released", subtotal: 90909, totalAmount: 100000 },
-      // Neither of these may touch the contract.
+      { status: "approved", subtotal: 90909, totalAmount: 100000 },
+      // None of these may touch the contract ("released" is a retired status).
+      { status: "released", subtotal: 909091, totalAmount: 1000000 },
       { status: "pending", subtotal: 909091, totalAmount: 1000000 },
       { status: "rejected", subtotal: 909091, totalAmount: 1000000 },
     ],
@@ -154,6 +156,21 @@ check("frozenContractTotalFrom only reports a freeze on a complete row", () => {
 check("a zero frozen sum is still a freeze (it is not treated as absent)", () => {
   const m = computeContractMetricsCents(items, [], 0, 10, { exGstCents: 0, incGstCents: 0 });
   assert.strictEqual(m.originalContractPriceIncGstCents, 0);
+});
+
+check("the contract is the estimate marked contract — never the working one", () => {
+  const estimates = [
+    { id: "draft-rev", status: "draft" },
+    { id: "approved-rev", status: "approved" },
+    { id: "the-contract", status: "contract" },
+  ];
+  assert.strictEqual(findContractEstimate(estimates)?.id, "the-contract");
+  // An unsigned job has no contract, however many approved revisions it has.
+  assert.strictEqual(findContractEstimate(estimates.slice(0, 2)), null);
+  // ...so its contract value is $0 (no contract estimate = no items).
+  const m = computeContractMetricsCents([], [{ status: "approved", subtotal: 1000, totalAmount: 1100 }], 0, 10, null);
+  assert.strictEqual(m.originalContractPriceIncGstCents, 0);
+  assert.strictEqual(m.revisedContractPriceIncGstCents, 1100);
 });
 
 console.log(`\ncontract-freeze-metrics: ${passed} checks passed\n`);
