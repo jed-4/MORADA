@@ -9,8 +9,9 @@
  * loading is grey shapes, no Xero is a "Connect Xero" row, and a failed
  * refresh keeps the last good figures greyed with Retry.
  *
- * Each user picks which sections show (Cash in bank, Forecast, Coming in,
- * Going out, P&L footer) per dashboard; only those are fetched. The columns
+ * Each widget picks which sections show (Cash in bank, Forecast, Coming in,
+ * Going out, Profit & loss), saved in its own config, so a dashboard can hold
+ * several (one for cash, one for the forecast…); only those are fetched. The columns
  * reflow to the sections that are on and to the widget's own width (see
  * DesktopLayout); phones get their own stack. Folded (one line) is saved in
  * the widget's config and drawn by BusinessOverview.
@@ -43,6 +44,8 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/use-permission";
@@ -51,12 +54,18 @@ import { cn } from "@/lib/utils";
 import {
   ALL_FS_SECTIONS_ON,
   DEFAULT_FS_SETTINGS,
+  FS_CASH_VIEW_LABELS,
+  FS_CASH_VIEWS,
   FS_HORIZONS,
   FS_SECTION_LABELS,
   FS_SECTIONS,
+  hasOwnSections,
   readFsSections,
   readFsSettings,
   sectionsToParam,
+  type BankAccount,
+  type FsCashView,
+  type PnlFigures,
   type FsSection,
   type FsSections,
   type FinancialSummaryFigures,
@@ -111,30 +120,31 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 // ── Data ────────────────────────────────────────────────────────────────────
 
 /**
- * Sections are saved per user per dashboard view (user view preferences), so
- * one person hiding Going out doesn't hide it for the rest of the company.
- * Horizon, buffer and the forecast extras stay in the widget's config.
+ * Before 12-10 sections were saved per user per dashboard view (user view
+ * preferences). Now each widget keeps its own in its config; the old
+ * per-user choice is only read for a widget that has none of its own yet.
  */
 const sectionsPrefKey = (widget: Widget, viewId?: string) => `business_fs_sections:${viewId || "default"}:${widget.id}`;
 const sectionsQueryKey = (widget: Widget, viewId?: string) => ["/api/user-view-preferences", sectionsPrefKey(widget, viewId)] as const;
 
-export function useFsSections(widget: Widget, viewId?: string) {
-  const qc = useQueryClient();
-  const key = sectionsQueryKey(widget, viewId);
-  const q = useQuery<{ preferences?: unknown } | null>({ queryKey: key, staleTime: Infinity });
-  const sections = readFsSections(q.data?.preferences);
-  const save = (next: FsSections) => {
-    // Show it straight away; the save follows.
-    qc.setQueryData(key, { ...(q.data || {}), preferences: next });
-    void apiRequest("/api/user-view-preferences", "POST", { viewKey: sectionsPrefKey(widget, viewId), preferences: next }).catch(() => {
-      void qc.invalidateQueries({ queryKey: key });
-    });
-  };
-  return { sections, save, loaded: !q.isLoading };
+function useLegacySections(widget: Widget, viewId?: string) {
+  const own = hasOwnSections(widget.config?.fs);
+  const q = useQuery<{ preferences?: unknown } | null>({
+    queryKey: sectionsQueryKey(widget, viewId),
+    staleTime: Infinity,
+    enabled: !own,
+  });
+  return { sections: own ? undefined : q.data?.preferences, loaded: own || !q.isLoading };
 }
 
-export function readFsConfig(widget: Widget, sections?: FsSections): { settings: FinancialSummarySettings; folded: boolean } {
-  return { settings: readFsSettings(widget.config?.fs, sections), folded: widget.config?.folded === true };
+export function readFsConfig(widget: Widget, legacySections?: unknown): { settings: FinancialSummarySettings; folded: boolean } {
+  return { settings: readFsSettings(widget.config?.fs, legacySections), folded: widget.config?.folded === true };
+}
+
+/** The settings the server needs (cashView is drawing only). */
+function serverSettings(s: FinancialSummarySettings) {
+  const { cashView: _v, ...rest } = s;
+  return rest;
 }
 
 function summaryUrl(s: FinancialSummarySettings, refresh = false): string {
@@ -145,11 +155,13 @@ function summaryUrl(s: FinancialSummarySettings, refresh = false): string {
     overheads: s.overheads ? "1" : "0",
     sections: sectionsToParam(s.sections),
   });
+  if (s.accountIds?.length) q.set("accounts", s.accountIds.join(","));
+  if (s.bufferAccountId) q.set("bufferAccount", s.bufferAccountId);
   if (refresh) q.set("refresh", "1");
   return `/api/business/financial-summary/xero?${q}`;
 }
 
-const summaryKey = (s: FinancialSummarySettings) => ["/api/business/financial-summary/xero", s] as const;
+const summaryKey = (s: FinancialSummarySettings) => ["/api/business/financial-summary/xero", serverSettings(s)] as const;
 
 async function fetchSummary(url: string): Promise<FinancialSummaryResponse> {
   const r = await fetch(url, { credentials: "include" });
@@ -162,14 +174,14 @@ async function fetchSummary(url: string): Promise<FinancialSummaryResponse> {
 /** The summary, plus a Refresh that asks the server to re-read Xero. */
 export function useFinancialSummary(widget: Widget, viewId?: string) {
   const canSee = usePermission("dashboard.financial", "view");
-  const fsSections = useFsSections(widget, viewId);
-  const { settings } = readFsConfig(widget, fsSections.sections);
+  const legacy = useLegacySections(widget, viewId);
+  const { settings } = readFsConfig(widget, legacy.sections);
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: summaryKey(settings),
     queryFn: () => fetchSummary(summaryUrl(settings)),
     // Wait for the saved sections so we don't fetch every section first.
-    enabled: canSee && fsSections.loaded,
+    enabled: canSee && legacy.loaded,
     staleTime: 5 * 60 * 1000,
     // Changing a setting keeps the old figures up until the new ones land.
     placeholderData: keepPreviousData,
@@ -186,7 +198,7 @@ export function useFinancialSummary(widget: Widget, viewId?: string) {
       setRefreshing(false);
     }
   };
-  return { canSee, settings, q, refresh, refreshing, fsSections };
+  return { canSee, settings, q, refresh, refreshing };
 }
 
 
@@ -237,15 +249,170 @@ function LowestLine({ f, short = false }: { f: FinancialSummaryFigures; short?: 
 
 // ── Cash ────────────────────────────────────────────────────────────────────
 
-function CashBlock({ f, fetchedAt, stale }: { f: FinancialSummaryFigures; fetchedAt: string; stale: boolean }) {
-  const { totalCents, accounts, lastMondayCents, lastMonday } = f.cash;
-  const delta = lastMondayCents == null ? null : totalCents - lastMondayCents;
-  const gap = totalCents - f.bufferCents;
-  const scale = Math.max(totalCents, f.bufferCents, 1) * 1.05;
-  const fill = Math.max(0, Math.min(1, totalCents / scale));
+type CountedAccount = FinancialSummaryFigures["cash"]["accounts"][number];
+
+const sourceNote = (f: FinancialSummaryFigures) =>
+  f.cash.accountSource === "widget"
+    ? "accounts chosen for this widget"
+    : f.cash.accountSource === "cashflow"
+    ? "accounts chosen under Cashflow settings"
+    : "every Xero bank account";
+
+/** "↑ $12k vs last Monday" for one account or the total. */
+function Delta({ now, then, f, className }: { now: number; then: number | null; f: FinancialSummaryFigures; className?: string }) {
+  if (then == null) return null;
+  const d = now - then;
+  return (
+    <Src tip={`Xero · closing balance on Mon ${dayMonth(f.cash.lastMonday)} was ${money(then)}`} className={cn("self-start", className)}>
+      <span className={cn("tabular-nums", d >= 0 ? "text-status-success" : "text-status-danger")}>
+        {d >= 0 ? "↑" : "↓"} {moneyK(Math.abs(d))}
+      </span>
+    </Src>
+  );
+}
+
+/** The safety buffer against the cash position, or one operations account. */
+function BufferBar({ f }: { f: FinancialSummaryFigures }) {
+  const base = f.cash.buffer;
+  const gap = base.balanceCents - f.bufferCents;
+  const scale = Math.max(base.balanceCents, f.bufferCents, 1) * 1.05;
+  const fill = Math.max(0, Math.min(1, base.balanceCents / scale));
   const marker = Math.max(0, Math.min(1, f.bufferCents / scale));
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="fs-cash">
+    <div className="space-y-1.5" data-testid="fs-buffer">
+      <div className="flex items-baseline justify-between gap-2 whitespace-nowrap text-[12px]">
+        <Src
+          tip={
+            base.accountId
+              ? `Measured against ${base.name} only (${money(base.balanceCents)}). Change it in Edit.`
+              : `Measured against the cash position (${money(base.balanceCents)}). Pick one operations account in Edit.`
+          }
+          className="min-w-0 truncate text-bp-muted"
+        >
+          Safety buffer <span className="tabular-nums text-bp-card-foreground">{money(f.bufferCents)}</span>
+          {base.accountId && <span> · {base.name}</span>}
+        </Src>
+        <span className={cn("tabular-nums", gap >= 0 ? "text-status-success" : "text-status-danger")} data-testid="fs-cash-gap">
+          {moneyK(Math.abs(gap))} {gap >= 0 ? "above" : "below"}
+        </span>
+      </div>
+      <div className="relative h-1.5 rounded-full bg-bp-subtle">
+        <div
+          className={cn("absolute inset-y-0 left-0 rounded-full", gap >= 0 ? "bg-bp-green" : "bg-bp-coral")}
+          style={{ width: `${fill * 100}%` }}
+        />
+        <div className="absolute -top-1 h-3.5 w-px bg-bp-card-foreground" style={{ left: `${marker * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** "Cash position $182,460 ↑ $12k vs last Monday" — the tally under the accounts. */
+function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean }) {
+  const { totalCents, lastMondayCents, accounts } = f.cash;
+  return (
+    <div className={cn("flex flex-wrap items-baseline gap-x-2 gap-y-0.5", !big && "border-t border-bp-border pt-2")} data-testid="fs-cash-position">
+      {!big && <span className="text-[12px] font-medium text-bp-card-foreground">Cash position</span>}
+      <Src tip={`Xero · ${plural(accounts.length, "bank account")} added up (${sourceNote(f)})`} className={cn(!big && "ml-auto")}>
+        <span
+          className={cn(
+            "font-semibold tabular-nums text-bp-card-foreground",
+            big ? "text-[34px] leading-none tracking-tight" : "text-[16px]",
+          )}
+          data-testid="fs-cash-total"
+        >
+          {money(totalCents)}
+        </span>
+      </Src>
+      {lastMondayCents != null && (
+        <span className={cn("text-[12px]", big ? "basis-full pt-1" : "")}>
+          <Delta now={totalCents} then={lastMondayCents} f={f} /> <span className="text-bp-muted">vs last Monday</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+const isBufferAcct = (f: FinancialSummaryFigures, a: CountedAccount) => f.cash.buffer.accountId === a.id;
+const BufferTag = () => (
+  <span className="ml-1 rounded bg-primary-light px-1 py-px text-[10px] font-medium text-primary">buffer</span>
+);
+
+function AccountsList({ f }: { f: FinancialSummaryFigures }) {
+  return (
+    <div className="ap-col-scroll max-h-[180px] space-y-1 overflow-y-auto pr-1" data-testid="fs-cash-list">
+      {f.cash.accounts.map((a) => (
+        <div key={a.id} className="flex items-baseline gap-2 text-[13px]" data-testid={`fs-acct-${a.id}`}>
+          <span className="min-w-0 flex-1 truncate text-bp-card-foreground">
+            {a.name}
+            {isBufferAcct(f, a) && <BufferTag />}
+          </span>
+          <Delta now={a.balanceCents} then={a.mondayCents} f={f} className="text-[11px]" />
+          <span className={cn("w-[88px] shrink-0 text-right tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{money(a.balanceCents)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AccountsTiles({ f }: { f: FinancialSummaryFigures }) {
+  return (
+    <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))" }} data-testid="fs-cash-tiles">
+      {f.cash.accounts.map((a) => (
+        <div
+          key={a.id}
+          className={cn("min-w-0 rounded-md border px-2.5 py-2", isBufferAcct(f, a) ? "border-primary/40" : "border-bp-border")}
+          data-testid={`fs-acct-${a.id}`}
+        >
+          <div className="truncate text-[11px] text-bp-muted">
+            {a.name}
+            {isBufferAcct(f, a) && <BufferTag />}
+          </div>
+          <div className={cn("text-[17px] font-semibold tabular-nums", a.balanceCents < 0 ? "text-status-danger" : "text-bp-card-foreground")}>
+            {moneyK(a.balanceCents)}
+          </div>
+          <div className="text-[11px]">
+            <Delta now={a.balanceCents} then={a.mondayCents} f={f} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AccountsBars({ f }: { f: FinancialSummaryFigures }) {
+  const max = Math.max(1, ...f.cash.accounts.map((a) => Math.abs(a.balanceCents)));
+  return (
+    <div className="ap-col-scroll max-h-[200px] space-y-2 overflow-y-auto pr-1" data-testid="fs-cash-bars">
+      {f.cash.accounts.map((a) => {
+        const share = f.cash.totalCents > 0 && a.balanceCents > 0 ? Math.round((a.balanceCents / f.cash.totalCents) * 100) : null;
+        return (
+          <div key={a.id} className="space-y-1" data-testid={`fs-acct-${a.id}`}>
+            <div className="flex items-baseline gap-2 text-[12px]">
+              <span className="min-w-0 flex-1 truncate text-bp-card-foreground">
+                {a.name}
+                {isBufferAcct(f, a) && <BufferTag />}
+              </span>
+              {share != null && <span className="text-[11px] tabular-nums text-bp-muted">{share}%</span>}
+              <span className={cn("tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{moneyK(a.balanceCents)}</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-bp-subtle">
+              <div
+                className={cn("h-full rounded-full", a.balanceCents < 0 ? "bg-bp-coral" : "bg-primary/70")}
+                style={{ width: `${Math.max(2, (Math.abs(a.balanceCents) / max) * 100)}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CashBlock({ f, fetchedAt, stale, view }: { f: FinancialSummaryFigures; fetchedAt: string; stale: boolean; view: FsCashView }) {
+  const { accounts } = f.cash;
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-testid="fs-cash" data-view={view}>
       <div className="flex items-center gap-2">
         <span className="whitespace-nowrap text-[13px] text-bp-muted">Cash in bank</span>
         <Src
@@ -257,7 +424,7 @@ function CashBlock({ f, fetchedAt, stale }: { f: FinancialSummaryFigures; fetche
                   <span className="tabular-nums">{money(a.balanceCents)}</span>
                 </div>
               ))}
-              <div className="pt-1 text-[11px] opacity-70">Xero bank balances · accounts chosen under Cashflow settings</div>
+              <div className="pt-1 text-[11px] opacity-70">Xero bank balances · {sourceNote(f)}</div>
             </div>
           }
         >
@@ -267,38 +434,20 @@ function CashBlock({ f, fetchedAt, stale }: { f: FinancialSummaryFigures; fetche
           </span>
         </Src>
       </div>
-      <Src tip={`Xero · total of ${plural(accounts.length, "bank account")} as at ${clock(fetchedAt)}`} className="self-start">
-        <span className="text-[34px] font-semibold leading-none tracking-tight tabular-nums text-bp-card-foreground" data-testid="fs-cash-total">
-          {money(totalCents)}
-        </span>
-      </Src>
-      {delta != null && (
-        <Src tip={`Xero · closing balance on Mon ${dayMonth(lastMonday)} was ${money(lastMondayCents!)}`} className="self-start">
-          <span className={cn("text-[12px] tabular-nums", delta >= 0 ? "text-status-success" : "text-status-danger")}>
-            {delta >= 0 ? "↑" : "↓"} {moneyK(Math.abs(delta))} vs last Monday
-          </span>
-        </Src>
+      {view === "total" ? (
+        <CashPosition f={f} big />
+      ) : (
+        <>
+          {view === "list" ? <AccountsList f={f} /> : view === "tiles" ? <AccountsTiles f={f} /> : <AccountsBars f={f} />}
+          <CashPosition f={f} />
+        </>
       )}
-      <div className="mt-1 space-y-1.5">
-        <div className="flex items-baseline justify-between gap-2 whitespace-nowrap text-[12px]">
-          <span className="text-bp-muted">
-            Safety buffer <span className="tabular-nums text-bp-card-foreground">{money(f.bufferCents)}</span>
-          </span>
-          <span className={cn("tabular-nums", gap >= 0 ? "text-status-success" : "text-status-danger")} data-testid="fs-cash-gap">
-            {moneyK(Math.abs(gap))} {gap >= 0 ? "above" : "below"}
-          </span>
-        </div>
-        <div className="relative h-1.5 rounded-full bg-bp-subtle">
-          <div
-            className={cn("absolute inset-y-0 left-0 rounded-full", gap >= 0 ? "bg-bp-green" : "bg-bp-coral")}
-            style={{ width: `${fill * 100}%` }}
-          />
-          <div className="absolute -top-1 h-3.5 w-px bg-bp-card-foreground" style={{ left: `${marker * 100}%` }} />
-        </div>
+      <div className="mt-1">
+        <BufferBar f={f} />
       </div>
       <div className="mt-auto flex items-center gap-1.5 pt-2 text-[11px] text-bp-muted">
         <span className={cn("h-1.5 w-1.5 rounded-full", stale ? "bg-bp-amber" : "bg-status-success")} />
-        as at {clock(fetchedAt)} · Xero{stale && <span className="text-status-warning"> · stale</span>}
+        as at {clock(fetchedAt)} · Xero balances{stale && <span className="text-status-warning"> · stale</span>}
       </div>
     </div>
   );
@@ -535,33 +684,57 @@ function GoingOut({ f, full }: { f: FinancialSummaryFigures; full: boolean }) {
 
 // ── Footer: this month's P&L + GST ──────────────────────────────────────────
 
+function PnlRow({ label, tip, p, testId }: { label: string; tip: string; p: PnlFigures; testId: string }) {
+  const gp = p.revenueCents ? (p.grossProfitCents / p.revenueCents) * 100 : null;
+  const cell = (name: string, value: ReactNode, hint: string, cls?: string) => (
+    <Src tip={hint} className="flex items-baseline gap-1.5 whitespace-nowrap">
+      <span className="text-bp-muted">{name}</span>
+      <span className={cn("tabular-nums text-bp-card-foreground", cls)}>{value}</span>
+    </Src>
+  );
+  return (
+    <>
+      <Src tip={tip} className="whitespace-nowrap font-medium text-bp-card-foreground">
+        <span data-testid={testId}>{label}</span>
+      </Src>
+      {cell("Revenue", money(p.revenueCents), `Xero Profit & Loss · income, ex GST · ${tip}`)}
+      {cell("Gross profit", money(p.grossProfitCents), "Income less cost of sales, ex GST")}
+      {cell("GP", gp != null ? `${gp.toFixed(1)}%` : "—", "Gross profit ÷ revenue")}
+      {cell("Net", money(p.netProfitCents), "Gross profit less overheads, ex GST", p.netProfitCents >= 0 ? "text-status-success" : "text-status-danger")}
+    </>
+  );
+}
+
 function Footer({ f, bare = false }: { f: FinancialSummaryFigures; bare?: boolean }) {
   const p = f.pnl;
-  const gp = p && p.revenueCents ? (p.grossProfitCents / p.revenueCents) * 100 : null;
   const item = (label: string, value: ReactNode, tip: string, cls?: string) => (
     <Src tip={tip} className="flex items-baseline gap-1.5">
       <span className="text-bp-muted">{label}</span>
       <span className={cn("tabular-nums text-bp-card-foreground", cls)}>{value}</span>
     </Src>
   );
+  const [y, m] = (p?.month ?? "2000-01").split("-").map(Number);
   return (
     <div
-      className={cn("flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[12px]", !bare && "border-t border-bp-border pt-3")}
+      className={cn("flex flex-wrap items-end justify-between gap-x-6 gap-y-3 text-[12px]", !bare && "border-t border-bp-border pt-3")}
       data-testid="fs-footer"
     >
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-        <span className="text-bp-muted">This month</span>
-        {p ? (
-          <>
-            {item("Revenue", money(p.revenueCents), "Xero Profit & Loss · income this month, ex GST")}
-            {item("Gross profit", money(p.grossProfitCents), "Xero Profit & Loss · income less cost of sales, ex GST")}
-            {gp != null && item("GP", `${gp.toFixed(1)}%`, "Gross profit ÷ revenue")}
-            {item("Net", money(p.netProfitCents), "Xero Profit & Loss · gross profit less overheads, ex GST", p.netProfitCents >= 0 ? "text-status-success" : "text-status-danger")}
-          </>
-        ) : (
-          <span className="text-bp-muted">P&L unavailable from Xero</span>
-        )}
-      </div>
+      {p ? (
+        // Two rows in one grid, so Revenue / GP / Net line up month over year.
+        <div className="max-w-full overflow-x-auto">
+        <div className="grid items-baseline gap-x-5 gap-y-1.5" style={{ gridTemplateColumns: "auto auto auto auto auto" }} data-testid="fs-pnl">
+          <PnlRow label="This month" tip={`${MONTHS[m - 1]} ${y}, the whole month in Xero`} p={p.thisMonth} testId="fs-pnl-month" />
+          <PnlRow
+            label="FY to date"
+            tip={`${dayMonth(p.fyFrom)} ${p.fyFrom.slice(0, 4)} to the end of ${MONTHS[m - 1]} (financial year start is in Company settings)`}
+            p={p.fy}
+            testId="fs-pnl-fy"
+          />
+        </div>
+        </div>
+      ) : (
+        <span className="text-bp-muted">P&L unavailable from Xero</span>
+      )}
       <div className="flex items-center gap-3">
         {f.gst &&
           item(
@@ -758,6 +931,7 @@ interface Shown {
   f: FinancialSummaryFigures | null;
   fetchedAt: string;
   stale: boolean;
+  cashView: FsCashView;
 }
 
 /** One section, or its skeleton while its figures aren't here yet. */
@@ -766,7 +940,7 @@ function SectionView({ k, s, compact, colWidth, bare }: { k: FsSection; s: Shown
   if (!f || !f.sections[k]) return <SectionSkeleton section={k} />;
   switch (k) {
     case "cash":
-      return <CashBlock f={f} fetchedAt={s.fetchedAt} stale={s.stale} />;
+      return <CashBlock f={f} fetchedAt={s.fetchedAt} stale={s.stale} view={s.cashView} />;
     case "forecast":
       return compact ? (
         <NextTwoWeeks f={f} />
@@ -825,7 +999,7 @@ function PhoneLayout({ sections, s }: { sections: FsSections; s: Shown }) {
   const ready = (k: FsSection) => !!f && f.sections[k];
   return (
     <div className="space-y-5" data-testid="fs-phone">
-      {sections.cash && (ready("cash") ? <CashBlock f={f!} fetchedAt={s.fetchedAt} stale={s.stale} /> : <SectionSkeleton section="cash" />)}
+      {sections.cash && (ready("cash") ? <CashBlock f={f!} fetchedAt={s.fetchedAt} stale={s.stale} view={s.cashView} /> : <SectionSkeleton section="cash" />)}
       {sections.forecast &&
         (ready("forecast") ? (
           <ForecastBlock f={f!} chartHeight={120} scroll fullLegend={false} />
@@ -875,13 +1049,15 @@ function PhoneLayout({ sections, s }: { sections: FsSections; s: Shown }) {
 
 const SAVE_AFTER_MS = 400;
 
-function useLiveEdit(
-  settings: FinancialSummarySettings,
-  persist: (next: FinancialSummarySettings) => void,
-) {
-  const [draft, setDraft] = useState(settings);
+interface EditDraft {
+  s: FinancialSummarySettings;
+  title: string;
+}
+
+function useLiveEdit(initial: EditDraft, persist: (next: EditDraft) => void) {
+  const [draft, setDraft] = useState(initial);
   const timer = useRef<number | null>(null);
-  const pending = useRef<FinancialSummarySettings | null>(null);
+  const pending = useRef<EditDraft | null>(null);
   const persistRef = useRef(persist);
   persistRef.current = persist;
   const flush = () => {
@@ -890,7 +1066,7 @@ function useLiveEdit(
     if (pending.current) persistRef.current(pending.current);
     pending.current = null;
   };
-  const change = (next: FinancialSummarySettings) => {
+  const change = (next: EditDraft) => {
     setDraft(next);
     pending.current = next;
     if (timer.current != null) window.clearTimeout(timer.current);
@@ -898,51 +1074,115 @@ function useLiveEdit(
   };
   // Save anything still waiting when the editor goes away.
   useEffect(() => () => flush(), []); // eslint-disable-line react-hooks/exhaustive-deps
-  return { draft, setDraft, change, flush };
+  return { draft, change, flush };
 }
+
+/** Two-to-four way switch ("Total | List | Tiles | Bars"). */
+function Segmented<T extends string | number>({
+  value,
+  options,
+  onChange,
+  label,
+  testId,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  label: string;
+  testId: string;
+}) {
+  return (
+    <div className="inline-flex shrink-0 rounded-md bg-bp-subtle p-0.5" role="radiogroup" aria-label={label}>
+      {options.map((o) => {
+        const on = value === o.value;
+        return (
+          <button
+            key={String(o.value)}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "h-7 min-w-8 rounded px-2 text-[13px] tabular-nums outline-none transition-colors",
+              "focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+              on ? "bg-primary font-medium text-primary-foreground shadow-sm" : "text-bp-muted hover:text-bp-card-foreground",
+            )}
+            data-testid={`${testId}-${o.value}`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const TOTAL_BUFFER = "__total__";
 
 function EditPanel({
   settings,
+  title,
+  accounts,
+  cashflowCounted,
   onChange,
   onClose,
 }: {
   settings: FinancialSummarySettings;
-  onChange: (next: FinancialSummarySettings) => void;
+  title: string;
+  /** Every Xero bank account, once the cash figures have loaded. */
+  accounts: BankAccount[] | null;
+  /** Ids Cashflow settings count (what "Same as Cashflow" means right now). */
+  cashflowCounted: string[] | null;
+  onChange: (next: EditDraft) => void;
   onClose: () => void;
 }) {
-  const { draft, change, flush } = useLiveEdit(settings, onChange);
+  const { draft, change, flush } = useLiveEdit({ s: settings, title }, onChange);
+  const d = draft.s;
+  const set = (patch: Partial<FinancialSummarySettings>) => change({ ...draft, s: { ...d, ...patch } });
   const [bufferText, setBufferText] = useState(String(settings.bufferCents / 100));
   const canCashflow = usePermission("business.cashflow", "view");
-  const onCount = FS_SECTIONS.filter((k) => draft.sections[k]).length;
+  const onCount = FS_SECTIONS.filter((k) => d.sections[k]).length;
 
   const row = (label: string, hint: string, control: ReactNode, testId?: string) => (
     <div className="flex items-center justify-between gap-4 py-2" data-testid={testId}>
       <div className="min-w-0">
         <div className="text-[14px] text-bp-card-foreground">{label}</div>
-        <div className="text-[12px] text-bp-muted">{hint}</div>
+        {hint && <div className="text-[12px] text-bp-muted">{hint}</div>}
       </div>
       {control}
     </div>
   );
-  const heading = (t: string) => <div className="pt-3 text-[11px] font-medium uppercase tracking-[0.06em] text-bp-muted">{t}</div>;
+  const heading = (t: string) => <div className="pt-4 text-[11px] font-medium uppercase tracking-[0.06em] text-bp-muted">{t}</div>;
   const setBuffer = (text: string) => {
     setBufferText(text);
     const n = Number(text.replace(/[$,\s]/g, ""));
-    if (Number.isFinite(n) && n >= 0) change({ ...draft, bufferCents: Math.round(n * 100) });
+    if (Number.isFinite(n) && n >= 0) set({ bufferCents: Math.round(n * 100) });
   };
-  const extrasHint = (base: string) => (!canCashflow ? "needs the Cashflow permission" : !draft.sections.forecast ? "Forecast is off" : base);
+  const extrasHint = (base: string) => (!canCashflow ? "needs the Cashflow permission" : base);
   const SECTION_HINTS: Record<FsSection, string> = {
-    cash: "bank balances against your buffer",
+    cash: "bank balances and the cash position",
     forecast: "weekly closing cash",
     comingIn: "what you're owed, oldest first",
     goingOut: "bills due this week and next",
-    pnl: "this month from Xero, ex GST",
+    pnl: "this month and FY to date, ex GST",
+  };
+
+  // Accounts: "Same as Cashflow settings" (null) or this widget's own ticks.
+  const own = d.accountIds != null;
+  const counted = new Set(own ? d.accountIds! : cashflowCounted ?? accounts?.map((a) => a.id) ?? []);
+  const toggleAccount = (id: string, on: boolean) => {
+    const next = new Set(counted);
+    if (on) next.add(id);
+    else next.delete(id);
+    // Never zero accounts: the last tick stays.
+    if (next.size === 0) return;
+    set({ accountIds: Array.from(next) });
   };
 
   return (
     <div className="px-5 pb-4 pt-4" data-testid="fs-edit">
       <div className="flex items-center justify-between">
-        <div className="text-[15px] font-semibold text-bp-card-foreground">Edit Financial Summary</div>
+        <div className="text-[15px] font-semibold text-bp-card-foreground">Edit {draft.title || "Financial Summary"}</div>
         <button
           type="button"
           onClick={() => { flush(); onClose(); }}
@@ -954,82 +1194,31 @@ function EditPanel({
         </button>
       </div>
 
-      {heading("Forecast")}
       {row(
-        "Horizon",
-        "weeks of cash forecast",
-        <div className="inline-flex rounded-md bg-bp-subtle p-0.5" role="radiogroup" aria-label="Forecast horizon">
-          {FS_HORIZONS.map((w) => {
-            const on = draft.weeks === w;
-            return (
-              <button
-                key={w}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                onClick={() => change({ ...draft, weeks: w as FsHorizon })}
-                className={cn(
-                  "h-7 w-8 rounded text-[13px] tabular-nums outline-none transition-colors",
-                  "focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-                  on ? "bg-primary font-medium text-primary-foreground shadow-sm" : "text-bp-muted hover:text-bp-card-foreground",
-                )}
-                data-testid={`fs-edit-weeks-${w}`}
-              >
-                {w}
-              </button>
-            );
-          })}
-        </div>,
-      )}
-      {row(
-        "Safety buffer",
-        "dashed line and the low-week warning",
-        <div className="relative w-[120px] shrink-0">
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-bp-muted">$</span>
-          <Input
-            value={bufferText}
-            onChange={(e) => setBuffer(e.target.value)}
-            inputMode="decimal"
-            className="h-9 pl-6 text-right tabular-nums"
-            data-testid="fs-edit-buffer"
-          />
-        </div>,
-      )}
-
-      {heading("Include in the forecast")}
-      {row(
-        "Claims scheduled, not yet invoiced",
-        extrasHint("from claim schedule due dates"),
-        <Switch
-          checked={draft.claims && canCashflow}
-          disabled={!canCashflow || !draft.sections.forecast}
-          onCheckedChange={(v) => change({ ...draft, claims: v })}
-          data-testid="fs-edit-claims"
-        />,
-      )}
-      {row(
-        "Recurring overheads",
-        extrasHint("recurring expenses from Cashflow (fed by Overheads)"),
-        <Switch
-          checked={draft.overheads && canCashflow}
-          disabled={!canCashflow || !draft.sections.forecast}
-          onCheckedChange={(v) => change({ ...draft, overheads: v })}
-          data-testid="fs-edit-overheads"
+        "Name",
+        "add the widget again to show other sections",
+        <Input
+          value={draft.title}
+          onChange={(e) => change({ ...draft, title: e.target.value })}
+          placeholder="Financial Summary"
+          maxLength={60}
+          className="h-9 w-[170px]"
+          data-testid="fs-edit-title"
         />,
       )}
 
       {heading("Sections")}
       {FS_SECTIONS.map((k) => {
-        const last = draft.sections[k] && onCount === 1;
+        const last = d.sections[k] && onCount === 1;
         return (
           <div key={k}>
             {row(
               FS_SECTION_LABELS[k],
               last ? "at least one section stays on" : SECTION_HINTS[k],
               <Switch
-                checked={draft.sections[k]}
+                checked={d.sections[k]}
                 disabled={last}
-                onCheckedChange={(v) => change({ ...draft, sections: { ...draft.sections, [k]: v } })}
+                onCheckedChange={(v) => set({ sections: { ...d.sections, [k]: v } })}
                 data-testid={`fs-edit-section-${k}`}
               />,
             )}
@@ -1037,12 +1226,149 @@ function EditPanel({
         );
       })}
 
-      <div className="pt-3">
+      {d.sections.cash && (
+        <>
+          {heading("Cash in bank")}
+          {row(
+            "Show as",
+            "",
+            <Segmented
+              value={d.cashView}
+              options={FS_CASH_VIEWS.map((v) => ({ value: v, label: FS_CASH_VIEW_LABELS[v] }))}
+              onChange={(v) => set({ cashView: v })}
+              label="Cash display"
+              testId="fs-edit-cashview"
+            />,
+          )}
+          <div className="py-2" data-testid="fs-edit-accounts">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[14px] text-bp-card-foreground">Accounts</div>
+                <div className="text-[12px] text-bp-muted">added up as the cash position</div>
+              </div>
+              <Segmented
+                value={own ? "own" : "cashflow"}
+                options={[
+                  { value: "cashflow", label: "Cashflow's" },
+                  { value: "own", label: "Pick" },
+                ]}
+                onChange={(v) => set({ accountIds: v === "own" ? Array.from(counted) : null })}
+                label="Which accounts"
+                testId="fs-edit-accounts-mode"
+              />
+            </div>
+            {accounts == null ? (
+              <div className="pt-2 text-[12px] text-bp-muted">Loading accounts from Xero…</div>
+            ) : (
+              <div className="mt-2 space-y-0.5 rounded-md border border-bp-border p-1.5">
+                {accounts.map((a) => (
+                  <label
+                    key={a.id}
+                    className={cn(
+                      "flex items-center gap-2 rounded px-1.5 py-1 text-[13px]",
+                      own ? "cursor-pointer hover:bg-bp-subtle" : "opacity-60",
+                    )}
+                    data-testid={`fs-edit-account-${a.id}`}
+                  >
+                    <Checkbox
+                      checked={counted.has(a.id)}
+                      disabled={!own || (counted.has(a.id) && counted.size === 1)}
+                      onCheckedChange={(v) => toggleAccount(a.id, v === true)}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{a.name}</span>
+                    <span className="tabular-nums text-bp-muted">{moneyK(a.balanceCents)}</span>
+                  </label>
+                ))}
+                {!own && <div className="px-1.5 pt-1 text-[11px] text-bp-muted">Following Business → Cashflow settings. Choose Pick to tick your own.</div>}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {(d.sections.cash || d.sections.forecast) && (
+        <>
+          {heading("Safety buffer")}
+          {row(
+            "Amount",
+            "dashed line and the low-cash warning",
+            <div className="relative w-[120px] shrink-0">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-bp-muted">$</span>
+              <Input
+                value={bufferText}
+                onChange={(e) => setBuffer(e.target.value)}
+                inputMode="decimal"
+                className="h-9 pl-6 text-right tabular-nums"
+                data-testid="fs-edit-buffer"
+              />
+            </div>,
+          )}
+          {row(
+            "Measured against",
+            d.bufferAccountId ? "Cash in bank checks this account; the forecast uses the cash position" : "every counted account added up",
+            <Select
+              value={d.bufferAccountId && accounts?.some((a) => a.id === d.bufferAccountId) ? d.bufferAccountId : TOTAL_BUFFER}
+              onValueChange={(v) => v && set({ bufferAccountId: v === TOTAL_BUFFER ? null : v })}
+            >
+              <SelectTrigger className="h-9 w-[170px]" data-testid="fs-edit-buffer-account">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={TOTAL_BUFFER}>Cash position</SelectItem>
+                {(accounts ?? []).map((a) => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>,
+          )}
+        </>
+      )}
+
+      {d.sections.forecast && (
+        <>
+          {heading("Forecast")}
+          {row(
+            "Horizon",
+            "weeks of cash forecast",
+            <Segmented
+              value={d.weeks}
+              options={FS_HORIZONS.map((w) => ({ value: w, label: String(w) }))}
+              onChange={(w) => set({ weeks: w as FsHorizon })}
+              label="Forecast horizon"
+              testId="fs-edit-weeks"
+            />,
+          )}
+          {row(
+            "Claims scheduled, not yet invoiced",
+            extrasHint("from claim schedule due dates"),
+            <Switch
+              checked={d.claims && canCashflow}
+              disabled={!canCashflow}
+              onCheckedChange={(v) => set({ claims: v })}
+              data-testid="fs-edit-claims"
+            />,
+          )}
+          {row(
+            "Recurring overheads",
+            extrasHint("recurring expenses from Cashflow (fed by Overheads)"),
+            <Switch
+              checked={d.overheads && canCashflow}
+              disabled={!canCashflow}
+              onCheckedChange={(v) => set({ overheads: v })}
+              data-testid="fs-edit-overheads"
+            />,
+          )}
+        </>
+      )}
+
+      <div className="pt-4">
         <button
           type="button"
           className="text-[13px] text-bp-muted hover:text-bp-card-foreground hover:underline focus:outline-none focus-visible:underline"
           onClick={() => {
-            change({ ...DEFAULT_FS_SETTINGS, sections: { ...ALL_FS_SECTIONS_ON } });
+            change({ ...draft, s: { ...DEFAULT_FS_SETTINGS, sections: { ...ALL_FS_SECTIONS_ON } } });
             setBufferText(String(DEFAULT_FS_SETTINGS.bufferCents / 100));
           }}
           data-testid="fs-edit-reset"
@@ -1058,14 +1384,12 @@ function EditPanel({
 function EditSurface({
   open,
   onClose,
-  settings,
-  onChange,
+  panel,
   phone,
 }: {
   open: boolean;
   onClose: () => void;
-  settings: FinancialSummarySettings;
-  onChange: (next: FinancialSummarySettings) => void;
+  panel: Omit<Parameters<typeof EditPanel>[0], "onClose">;
   phone: boolean;
 }) {
   if (phone) {
@@ -1075,7 +1399,7 @@ function EditSurface({
           <DrawerTitle className="sr-only">Edit Financial Summary</DrawerTitle>
           <DrawerDescription className="sr-only">Changes apply straight away</DrawerDescription>
           <div className="overflow-y-auto">
-            {open && <EditPanel settings={settings} onChange={onChange} onClose={onClose} />}
+            {open && <EditPanel {...panel} onClose={onClose} />}
           </div>
         </DrawerContent>
       </Drawer>
@@ -1104,25 +1428,25 @@ function EditSurface({
         }}
         data-testid="fs-edit-popover"
       >
-        <EditPanel settings={settings} onChange={onChange} onClose={onClose} />
+        <EditPanel {...panel} onClose={onClose} />
       </PopoverContent>
     </Popover>
   );
 }
 
-function saveSettings(widget: Widget, onUpdate: (w: Widget) => void, patch: { fs?: Omit<FinancialSummarySettings, "sections">; folded?: boolean }) {
-  onUpdate({ ...widget, config: { ...(widget.config || {}), ...patch } });
+function saveSettings(
+  widget: Widget,
+  onUpdate: (w: Widget) => void,
+  patch: { fs?: FinancialSummarySettings; folded?: boolean; title?: string },
+) {
+  const { title, ...config } = patch;
+  onUpdate({ ...widget, ...(title != null ? { title } : {}), config: { ...(widget.config || {}), ...config } });
 }
 
-/** Horizon / buffer / extras go in the widget config; sections go per user. */
-function useSaveFsSettings(widget: Widget, onUpdate: ((w: Widget) => void) | undefined, viewId?: string) {
-  const { sections, save: saveSections } = useFsSections(widget, viewId);
-  const current = readFsConfig(widget, sections).settings;
-  return (next: FinancialSummarySettings) => {
-    const { sections: nextSections, ...rest } = next;
-    const { sections: _s, ...curRest } = current;
-    if (onUpdate && JSON.stringify(rest) !== JSON.stringify(curRest)) saveSettings(widget, onUpdate, { fs: rest });
-    if (JSON.stringify(nextSections) !== JSON.stringify(sections)) saveSections(nextSections);
+/** Everything (sections included) goes in this widget's config. */
+function useSaveFsSettings(widget: Widget, onUpdate: ((w: Widget) => void) | undefined) {
+  return (next: FinancialSummarySettings, title?: string) => {
+    if (onUpdate) saveSettings(widget, onUpdate, { fs: next, ...(title != null ? { title } : {}) });
   };
 }
 
@@ -1204,7 +1528,12 @@ export function FinancialSummaryFoldedRow({
         </span>,
       );
     if (on("pnl") && f.pnl)
-      parts.push(<span key="pnl"><span className="text-bp-muted">net this month</span> <span className="tabular-nums">{moneyK(f.pnl.netProfitCents)}</span></span>);
+      parts.push(
+        <span key="pnl">
+          <span className="text-bp-muted">net this month</span> <span className="tabular-nums">{moneyK(f.pnl.thisMonth.netProfitCents)}</span>
+          <span className="text-bp-muted"> · FY</span> <span className="tabular-nums">{moneyK(f.pnl.fy.netProfitCents)}</span>
+        </span>,
+      );
     summary = parts.length ? (
       parts.map((p, i) => (
         <span key={i}>
@@ -1226,7 +1555,7 @@ export function FinancialSummaryFoldedRow({
       data-testid="fs-folded"
     >
       <ChevronRight className="h-3.5 w-3.5 text-bp-muted" />
-      <span className="font-medium text-bp-card-foreground">Financial Summary</span>
+      <span className="font-medium text-bp-card-foreground">{widget.title || "Financial Summary"}</span>
       <span className="text-bp-muted">·</span>
       <span className="min-w-0 truncate text-bp-card-foreground">{summary}</span>
       <span className="ml-auto hidden text-[12px] text-bp-muted group-hover:inline">Click to expand</span>
@@ -1260,14 +1589,22 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
   const { canSee, settings, q, refresh, refreshing } = useFinancialSummary(widget, dashboardViewId);
   const isMobile = useIsMobile();
   const [ref, width] = useWidth();
-  const saveFs = useSaveFsSettings(widget, onUpdate, dashboardViewId);
+  const saveFs = useSaveFsSettings(widget, onUpdate);
+  const cash = q.data?.status === "ok" && q.data.figures.sections.cash ? q.data.figures.cash : null;
 
   const edit = (
     <EditSurface
       open={!!isConfiguring}
       onClose={() => onCloseConfig?.()}
-      settings={settings}
-      onChange={saveFs}
+      panel={{
+        settings,
+        title: widget.title || "Financial Summary",
+        // Bank accounts come with the cash read; until Cash or Forecast is
+        // on (and loaded) the picker says it's loading.
+        accounts: q.data?.status === "ok" && q.data.figures.cash.allAccounts.length ? q.data.figures.cash.allAccounts : cash ? [] : null,
+        cashflowCounted: q.data?.status === "ok" ? q.data.figures.cash.cashflowAccountIds : null,
+        onChange: (next) => saveFs(next.s, next.title.trim() || "Financial Summary"),
+      }}
       phone={isMobile}
     />
   );
@@ -1276,8 +1613,12 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
   // refuses the figures too); BusinessOverview doesn't place the widget.
   if (!canSee || (q.error as any)?.message === "forbidden") return null;
 
-  const layout = (s: Shown) =>
-    isMobile ? <PhoneLayout sections={settings.sections} s={s} /> : <DesktopLayout sections={settings.sections} s={s} width={width} />;
+  const layout = (s: Omit<Shown, "cashView">) =>
+    isMobile ? (
+      <PhoneLayout sections={settings.sections} s={{ ...s, cashView: settings.cashView }} />
+    ) : (
+      <DesktopLayout sections={settings.sections} s={{ ...s, cashView: settings.cashView }} width={width} />
+    );
 
   let body: ReactNode;
   const d = q.data;

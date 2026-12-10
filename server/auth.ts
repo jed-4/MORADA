@@ -10,7 +10,8 @@ import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
 import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
 import { guardSessionIdentity } from './sessionIdentityGuard';
-import { createIsAuthenticated } from './authSession';
+import * as Sentry from '@sentry/node';
+import { createIsAuthenticated, logSignedOut, type SignedOutEvent } from './authSession';
 
 const SALT_ROUNDS = 12;
 
@@ -538,7 +539,32 @@ export async function setupAuth(app: Express) {
 // signed-in user; a database error while looking them up answers 503 so the
 // clients retry instead of sending the user to the login page. See
 // server/authSession.ts.
-export const isAuthenticated: RequestHandler = createIsAuthenticated((id) => storage.getUser(id));
+//
+// Every 401 is logged with its reason (see SignedOutReason), and all but
+// "no cookie at all" go to Sentry as one issue per reason, so a reported
+// sign-out can be traced to its cause. No-op in Sentry when SENTRY_DSN is unset.
+function reportSignedOut(event: SignedOutEvent): void {
+  logSignedOut(event);
+  if (event.reason === 'no_cookie') return;
+  Sentry.captureMessage(`Signed out: ${event.reason}`, {
+    // A browser sitting on the login page is "session_has_no_user" every time
+    // it loads; that is info, the rest point at a session that was lost.
+    level: event.reason === 'session_has_no_user' ? 'info' : 'warning',
+    fingerprint: ['signed-out', event.reason],
+    tags: {
+      signed_out_reason: event.reason,
+      signed_out_client: event.client,
+      signed_out_path: event.path,
+      signed_out_page: event.page ?? 'none',
+    },
+    ...(event.userId ? { user: { id: event.userId } } : {}),
+  });
+}
+
+export const isAuthenticated: RequestHandler = createIsAuthenticated((id) => storage.getUser(id), {
+  sessionSecret: process.env.SESSION_SECRET,
+  onSignedOut: reportSignedOut,
+});
 
 // Helper to sanitize user for response (remove sensitive fields)
 function sanitizeUser(user: any) {

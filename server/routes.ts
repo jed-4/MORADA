@@ -372,6 +372,7 @@ import { buildRoundingLine } from "./services/xeroBillRounding";
 import { isLockedInXero, messageLooksLocked } from "./services/xeroLockedBill";
 import { findDuplicateBlocker, pushToXeroTarget, xeroStatusForPush } from "./services/xeroPushTarget";
 import { deriveBillStatusFromXero, isDeadInXero } from "./services/xeroBillStatus";
+import { receiptDueDate, receiptLine, supplierNameKey } from "@shared/receiptBill";
 import { computeVariationTotals, computeVariationLinePriceCents } from "@shared/variationTotals";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
 import {
@@ -386,6 +387,8 @@ import {
 import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY, PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { isFullyClaimedPercent, ClaimOverBillingError, findWorsenedOverClaims } from "@shared/invoiceClaims";
 import { PENDING_VARIATION_STATUSES, isApprovedVariationStatus, frozenContractTotalFrom } from "@shared/projectMetrics";
+import { loadJobValues, sumJobValues } from "./services/jobValues";
+import { loadActiveProjectsBoard, loadLeadsSummary } from "./services/dashboardJobs";
 import { matchSupplier } from "@shared/supplierMatcher";
 import {
   fuzzyMatchTimesheetCostCode,
@@ -1652,6 +1655,97 @@ const XERO_PAYMENT_METHOD = "Xero";
  */
 
 /**
+ * The supplier a phone receipt names. The crew picks a contact (supplierId) or,
+ * for a shop that isn't in the list yet, types its name. Bills keep only the
+ * contact, so a typed name used to be dropped. Match it to an existing
+ * supplier/trade by name (case and spacing ignored), else create a supplier
+ * contact for it (decided 2026-12-10). Never throws: a receipt is never lost
+ * over its supplier.
+ */
+async function resolveReceiptSupplierId(companyId: string, typedName: unknown): Promise<string | null> {
+  try {
+    if (typeof typedName !== "string") return null;
+    const name = typedName.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!name) return null;
+    const key = supplierNameKey(name);
+    const existing = await db.select({ id: schema.contacts.id })
+      .from(schema.contacts)
+      .where(and(
+        eq(schema.contacts.companyId, companyId),
+        inArray(schema.contacts.contactType, ["supplier", "trade"] as any),
+        sql`lower(regexp_replace(trim(${schema.contacts.name}), '\s+', ' ', 'g')) = ${key}`,
+      ))
+      .limit(1);
+    if (existing[0]) return existing[0].id;
+    const created = await storage.createContact({ companyId, name, contactType: "supplier" } as any);
+    return created?.id ?? null;
+  } catch (err) {
+    console.error("[bills/create] receipt supplier lookup failed:", err);
+    return null;
+  }
+}
+
+/**
+ * Keep a "Paid by me" receipt's reimbursement in step with the bill itself.
+ *
+ * Paying the bill (in Xero, or Record Payment here) is paying the worker
+ * back, so when the bill becomes paid we stamp the reimbursement as paid and
+ * tell the person who submitted it. If a payment is voided or removed and the
+ * bill is no longer paid, it goes back to owed. Idempotent: safe to call after
+ * every payment change, from any path.
+ *
+ * Claims settled the old way (Reimbursements tab "Mark paid") carry a
+ * reimbursementMethod and are never reopened here.
+ */
+async function settleReimbursement(billId: string): Promise<void> {
+  try {
+    const bill: any = await storage.getBillById(billId);
+    if (!bill?.paidByEmployee) return;
+
+    if (bill.status === "paid" && bill.reimbursementStatus !== "paid") {
+      const payments = (await storage.getBillPayments(billId)).filter((p) => !p.isVoided);
+      const last = payments.sort(
+        (x, y) => new Date(y.paymentDate).getTime() - new Date(x.paymentDate).getTime(),
+      )[0];
+      await storage.updateBill(billId, {
+        reimbursementStatus: "paid",
+        reimbursedAt: last?.paymentDate ? new Date(last.paymentDate) : new Date(),
+        reimbursedByUserId: last?.recordedBy ?? null,
+      } as any);
+
+      if (bill.createdById && bill.companyId) {
+        try {
+          const notification = await storage.createNotification({
+            userId: bill.createdById,
+            companyId: bill.companyId,
+            type: "reimbursement_paid",
+            title: "Reimbursement Paid",
+            message: `Your reimbursement of $${((bill.total || 0) / 100).toFixed(2)} has been paid.`,
+            link: bill.projectId ? `/projects/${bill.projectId}/bills/${bill.id}` : `/bills/${bill.id}`,
+            entityType: "bill",
+            entityId: bill.id,
+            isRead: false,
+            createdByUserId: last?.recordedBy ?? null,
+          } as any);
+          emitNotification(bill.createdById, notification);
+        } catch (notifErr) {
+          console.error("[settleReimbursement] notification failed:", notifErr);
+        }
+      }
+    } else if (bill.status !== "paid" && bill.reimbursementStatus === "paid" && !bill.reimbursementMethod) {
+      await storage.updateBill(billId, {
+        reimbursementStatus: "pending",
+        reimbursedAt: null,
+        reimbursedByUserId: null,
+      } as any);
+    }
+  } catch (err) {
+    // Never fail a payment or a Xero sync over the reimbursement stamp.
+    console.error("[settleReimbursement] failed for bill", billId, err);
+  }
+}
+
+/**
  * Mirror the payments Xero holds against an invoice into `bill_payments`.
  *
  * `syncBillFromXeroInternal` has always written the `paidAmount` scalar without
@@ -1760,6 +1854,8 @@ async function applySafeXeroPaymentState(
       xeroLastSyncStatus: "success",
       xeroLastSyncError: null,
     } as any);
+
+    await settleReimbursement(bill.id);
 
     // Payment state moved, so any linked PO's status may have moved with it.
     if (bill.matchedSitePOId) {
@@ -1905,6 +2001,7 @@ async function syncBillFromXeroInternal(
     if (!billIsCredit) {
       await mirrorXeroBillPayments(bill.id, invoice);
     }
+    await settleReimbursement(bill.id);
 
     // If this bill is linked to a PO, payment-state may have shifted →
     // recompute the PO's status from all of its linked bills.
@@ -16818,98 +16915,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * (Both) = Leads $ + Pre-con $.
    */
   async function jobsByStage(companyId: string, stages: JobStage[]) {
-    const { variations: variationsTbl, proposals: proposalsTbl } = await import("@shared/schema");
-    const rows = await db
-      .select({
-        id: projectsTable.id,
-        contractedAt: projectsTable.contractedAt,
-        contractedTotalExGstCents: projectsTable.contractedTotalExGstCents,
-        contractedTotalIncGstCents: projectsTable.contractedTotalIncGstCents,
-        contractPrice: projectsTable.contractPrice,
-        clientBudget: projectsTable.clientBudget,
-      })
-      .from(projectsTable)
-      .where(
-        and(
-          eq(projectsTable.companyId, companyId),
-          inArray(projectsTable.currentSystemPhase, stages),
-          eq(projectsTable.isArchived, false),
-        ),
-      );
-    if (rows.length === 0) return { count: 0, exGstCents: 0, incGstCents: 0 };
-
-    const frozenOf = new Map(rows.map((p) => [p.id, frozenContractTotalFrom(p)]));
-    const contracted = rows.filter((p) => frozenOf.get(p.id)).map((p) => p.id);
-    // Only jobs with neither a contract nor a linked estimate need proposals.
-    const needProposal = rows
-      .filter((p) => !frozenOf.get(p.id) && !((Number(p.contractPrice) || 0) > 0))
-      .map((p) => p.id);
-
-    const [vars, sent] = await Promise.all([
-      contracted.length === 0
-        ? Promise.resolve([])
-        : // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
-          db
-            .select({ status: variationsTbl.status, subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
-            .from(variationsTbl)
-            .where(inArray(variationsTbl.projectId, contracted)),
-      needProposal.length === 0
-        ? Promise.resolve([])
-        : db
-            .select({
-              projectId: proposalsTbl.projectId,
-              subtotal: proposalsTbl.subtotal,
-              totalAmount: proposalsTbl.totalAmount,
-              snapshot: proposalsTbl.contentSnapshot,
-            })
-            .from(proposalsTbl)
-            .where(and(inArray(proposalsTbl.projectId, needProposal), isNotNull(proposalsTbl.sentDate)))
-            .orderBy(desc(proposalsTbl.sentDate)),
-    ]);
-
-    // Newest sent proposal per job (rows come newest first), at the price
-    // frozen in its send snapshot.
-    const latestSent = new Map<string, { ex: number; inc: number }>();
-    for (const p of sent) {
-      if (latestSent.has(p.projectId)) continue;
-      const frozen = (p.snapshot as { proposal?: { subtotal?: unknown; totalAmount?: unknown } } | null)?.proposal;
-      const inc = Number(frozen?.totalAmount ?? p.totalAmount) || 0;
-      const ex = Number(frozen?.subtotal ?? p.subtotal) || exGstFromInc(inc);
-      latestSent.set(p.projectId, { ex, inc });
-    }
-
-    let incCents = 0;
-    let exCents = 0;
-    for (const p of rows) {
-      const frozen = frozenOf.get(p.id);
-      if (frozen) {
-        incCents += frozen.incGstCents;
-        exCents += frozen.exGstCents;
-        continue;
-      }
-      const estimateInc = Number(p.contractPrice) || 0;
-      if (estimateInc > 0) {
-        incCents += estimateInc;
-        exCents += exGstFromInc(estimateInc);
-        continue;
-      }
-      const quoted = latestSent.get(p.id);
-      if (quoted) {
-        incCents += quoted.inc;
-        exCents += quoted.ex;
-        continue;
-      }
-      const budget = Number(p.clientBudget) || 0;
-      incCents += budget;
-      exCents += exGstFromInc(budget);
-    }
-    // Revised contract = frozen sum + approved variations (contracted jobs only).
-    for (const v of vars) {
-      if (!isApprovedVariationStatus(v.status)) continue;
-      exCents += Number(v.subtotal) || 0;
-      incCents += Number(v.totalAmount) || 0;
-    }
-    return { count: rows.length, exGstCents: exCents, incGstCents: incCents };
+    // The rule lives in server/services/jobValues.ts, shared with the Active
+    // Projects board and the Leads widget so their figures always match.
+    return sumJobValues(await loadJobValues(companyId, stages));
   }
 
   // How many jobs are at a stage. The dollar total rides along only for
@@ -16958,6 +16966,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err) {
       console.error("[/api/kpis/pipeline-value] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
+    }
+  });
+
+  // Active Projects board (Pre-con + Construction jobs by construction stage).
+  // Every $ figure — card values, sources, column totals, claimed % — is only
+  // sent with dashboard.financial; without it the board gets names, stages
+  // and counts only.
+  app.get("/api/business/active-projects", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadActiveProjectsBoard(companyId, canMoney));
+    } catch (err) {
+      console.error("[/api/business/active-projects] error:", err);
+      res.status(500).json({ error: "Failed to load active projects" });
+    }
+  });
+
+  // Leads widget. ?period = month | quarter | year (for "New leads").
+  // Dollar figures (lead values, quotes out $, pipeline $) need
+  // dashboard.financial and are left out of the response without it.
+  app.get("/api/business/leads", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const p = String(req.query.period ?? "month");
+      const period = p === "quarter" || p === "year" ? p : "month";
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadLeadsSummary(companyId, canMoney, period));
+    } catch (err) {
+      console.error("[/api/business/leads] error:", err);
+      res.status(500).json({ error: "Failed to load leads" });
     }
   });
 
@@ -17533,6 +17576,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             bufferCents: req.query.buffer,
             claims: req.query.claims === "1",
             overheads: req.query.overheads === "1",
+            // ?accounts=id,id — the Xero bank accounts this widget counts.
+            accountIds: typeof req.query.accounts === "string" ? req.query.accounts : undefined,
+            bufferAccountId: req.query.bufferAccount,
           },
           sectionsFromParam(req.query.sections),
         );
@@ -24545,6 +24591,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       if (await replay()) return;
 
+      // A phone receipt arrives as a bare header (see shared/receiptBill.ts):
+      // give it its supplier, its due date, and one line carrying the amount
+      // and the cost code, so it behaves like any other bill.
+      const bareReceiptLine = receiptLine({
+        billType: billData.billType,
+        total: billData.total,
+        tax: billData.tax,
+        notes: billData.notes,
+        costCodeId: typeof req.body?.costCodeId === "string" ? req.body.costCodeId : null,
+        lineCount: Array.isArray(req.body?.lineItems) ? req.body.lineItems.length : 0,
+      });
+      if (billData.billType === "receipt") {
+        billData.dueDate = receiptDueDate({ billType: "receipt", billDate: billData.billDate, dueDate: billData.dueDate, lineCount: 0 });
+        if (!billData.supplierId) {
+          const supplierId = await resolveReceiptSupplierId(billData.companyId, req.body?.supplierName);
+          if (supplierId) billData.supplierId = supplierId;
+        } else if (!(await storage.getContact(billData.supplierId, billData.companyId))) {
+          // A picked supplier must be one of this company's contacts.
+          delete billData.supplierId;
+        }
+        // The amount the crew typed is inc GST; an inclusive line reproduces it.
+        if (bareReceiptLine) billData.taxMode = "inclusive";
+      }
+
       const requestedBillNumber = billData.billNumber;
       billData.billNumber = await storage.getNextBillNumber(billData.companyId);
 
@@ -24598,6 +24668,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           await storage.appendBillAttachment(bill.id, attachment);
         } catch (attachErr) {
           console.error("[bills/create] failed to attach receipt photo:", attachErr);
+        }
+      }
+
+      if (bareReceiptLine) {
+        try {
+          // Only a cost code of this company goes on the line.
+          const costCodeOk = bareReceiptLine.costCodeId
+            ? !!(await storage.getCostCode(bareReceiptLine.costCodeId, billData.companyId))
+            : false;
+          await storage.createBillLineItem({
+            ...bareReceiptLine,
+            costCodeId: costCodeOk ? bareReceiptLine.costCodeId : null,
+            billId: bill.id,
+          } as any);
+          bill = (await storage.getBillById(bill.id)) || bill;
+        } catch (lineErr) {
+          console.error("[bills/create] failed to add the receipt line:", lineErr);
         }
       }
 
@@ -24873,7 +24960,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let updatedResponseBill = bill;
       const matchSignalsChanged =
         ("supplierId" in validationResult.data && (validationResult.data as any).supplierId !== (previous as any)?.supplierId)
-        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total);
+        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total)
+        // A new AI read can bring the PO reference the invoice quoted.
+        || ("ocrData" in validationResult.data && (validationResult.data as any).ocrData != null);
       if (!linkChanged && !(bill as any)?.matchedSitePOId && matchSignalsChanged) {
         try {
           await applyPOSuggestionsToBill(bill as any, { autoApply: true });
@@ -25058,151 +25147,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // ── Reimbursement action routes ────────────────────────────────────────────
-
-  // Approve a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/approve", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-      if (!(bill as any).paidByEmployee) return res.status(400).json({ error: "Bill is not a reimbursement claim" });
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "approved",
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_approved",
-            title: "Reimbursement Approved",
-            message: `Your receipt for ${totalLabel} has been approved. Payment is on its way.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/approve] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/approve] error:", error);
-      res.status(500).json({ error: "Failed to approve reimbursement" });
-    }
-  });
-
-  // Mark a reimbursement as paid
-  app.patch("/api/bills/:id/reimbursement/mark-paid", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { method, notes } = req.body;
-      const allowedMethods = ["bank_transfer", "added_to_wages", "cash"];
-      if (!method || !allowedMethods.includes(method)) {
-        return res.status(400).json({ error: "method must be one of: bank_transfer, added_to_wages, cash" });
-      }
-
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "paid",
-        reimbursementMethod: method,
-        reimbursementNotes: notes || null,
-        reimbursedAt: new Date(),
-        reimbursedByUserId: user.id,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const totalLabel = `$${((bill.total || 0) / 100).toFixed(2)}`;
-          const methodLabel = method === "bank_transfer" ? "bank transfer" : method === "added_to_wages" ? "wages" : "cash";
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_paid",
-            title: "Reimbursement Paid",
-            message: `Your reimbursement of ${totalLabel} has been paid via ${methodLabel}.`,
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/mark-paid] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/mark-paid] error:", error);
-      res.status(500).json({ error: "Failed to mark reimbursement as paid" });
-    }
-  });
-
-  // Reject / return a reimbursement claim
-  app.patch("/api/bills/:id/reimbursement/reject", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
-    try {
-      const user = (req as any).user;
-      const roleName = (user?.roleName || "").toLowerCase();
-      const isAdminLike = roleName.includes("admin") || roleName.includes("owner") || roleName.includes("general manager");
-      if (!isAdminLike) return res.status(403).json({ error: "Forbidden" });
-
-      const bill = await getOwnedBill(req, res, req.params.id);
-      if (!bill) return;
-
-      const { reason } = req.body;
-      const updated = await storage.updateBill(req.params.id, {
-        reimbursementStatus: "rejected",
-        paidByEmployee: false,
-        reimbursementNotes: reason || null,
-      } as any);
-
-      // Notify the worker
-      if ((bill as any).createdById) {
-        try {
-          const notification = await storage.createNotification({
-            userId: (bill as any).createdById,
-            companyId: user.companyId,
-            type: "reimbursement_rejected",
-            title: "Reimbursement Needs Attention",
-            message: reason ? `Your receipt was returned: ${reason}` : "Your reimbursement request was returned. Please check with your manager.",
-            link: `/projects/${bill.projectId}/bills/${bill.id}`,
-            entityType: "bill",
-            entityId: bill.id,
-            isRead: false,
-            createdByUserId: user.id,
-          });
-          emitNotification((bill as any).createdById, notification);
-        } catch (notifErr) {
-          console.error("[reimbursement/reject] notification failed:", notifErr);
-        }
-      }
-      res.json(updated);
-    } catch (error) {
-      console.error("[reimbursement/reject] error:", error);
-      res.status(500).json({ error: "Failed to reject reimbursement" });
-    }
-  });
+  // Reimbursements have no routes of their own: a "Paid by me" receipt is
+  // approved and paid like any other bill, and settleReimbursement() follows
+  // the bill's payments (see shared/reimbursement.ts).
 
   // Atomic remove of an attachment by objectPath
   app.delete("/api/bills/:id/attachments", requireAuth, requirePermission("financial.bills", "edit"),async (req, res) => {
@@ -25806,6 +25753,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const payment = await storage.createBillPayment(validationResult.data);
+      await settleReimbursement(req.params.id);
       // Payments are never sent to Xero from here — see the PATCH route.
       res.status(201).json(payment);
     } catch (error) {
@@ -25824,6 +25772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const result = await storage.voidBillPayment(req.params.id);
       if (!result) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.json(result);
     } catch (error) {
       console.error("Error voiding bill payment:", error);
@@ -25839,6 +25788,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!bill) return;
       const deleted = await storage.deleteBillPayment(req.params.id);
       if (!deleted) return res.status(404).json({ error: "Bill payment not found" });
+      await settleReimbursement(payment.billId);
       res.status(204).send();
     } catch (error) {
       console.error("Error deleting bill payment:", error);
@@ -28602,8 +28552,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
 
-        // Auto-set for site POs
-        req.body.status = 'draft';
+        // Site POs need no approval; they are issued as Sent below.
         req.body.requiresApproval = false;
       }
 
@@ -28616,6 +28565,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdById: req.user.id
       };
       for (const field of PO_SERVER_MANAGED_FIELDS) delete poData[field];
+
+      // A site PO is raised at the counter and the number handed straight to
+      // the supplier, so it is issued (Sent) the moment it exists — no
+      // approval step. Only open POs are matched to incoming bills, so a draft
+      // one could never find its bill.
+      if (poType === "site") {
+        poData.status = "sent";
+        poData.sentAt = new Date();
+        poData.gstMode = "inclusive"; // the amount the crew enters is inc GST
+        // Keep the supplier's name on the PO for display (cards, PDF) when it
+        // was picked from the contacts list.
+        if (poData.supplierId && !poData.supplierName) {
+          const contact = await storage.getContact(poData.supplierId, req.user.companyId).catch(() => undefined);
+          if (contact) poData.supplierName = contact.name;
+        }
+      }
 
       // Mutual exclusivity: a PO supplier is either a contact OR a team-member user, never both.
       if (poData.supplierUserId && poData.supplierId) {
@@ -28635,6 +28600,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
       const po = await storage.createPurchaseOrder(validationResult.data);
+
+      // A site PO carries one line: what was bought, against its cost code,
+      // for the amount entered. The header's subtotal / GST then come from
+      // that line (a header-only site PO stored the whole amount with no GST
+      // split, which overstated its ex-GST committed cost by the GST).
+      if (poType === "site") {
+        try {
+          const amount = Math.round(Number(validationResult.data.total) || 0);
+          await storage.createPurchaseOrderItem({
+            purchaseOrderId: po.id,
+            description: String(validationResult.data.description || "").trim() || "Site purchase",
+            quantity: "1",
+            unitPrice: amount,
+            total: amount,
+            costCodeId: validationResult.data.costCodeId ?? null,
+            displayOrder: 0,
+          } as any);
+          const synced = await syncPOTotals(po.id);
+          return res.status(201).json(synced ?? po);
+        } catch (lineErr) {
+          // The PO and its number exist either way; the line can be added on the web.
+          console.error("[purchase-orders/create] site PO line failed:", lineErr);
+        }
+      }
       res.status(201).json(po);
     } catch (error) {
       console.error("Failed to create purchase order:", error);
@@ -34111,6 +34100,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             ocrData: invoiceData as any,
           });
 
+          // Now the bill has its supplier, total and the PO reference the
+          // invoice quoted: look for its PO. Best-effort, like every other path.
+          try {
+            const readBill = await storage.getBillById(billId);
+            if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+          } catch (suggestErr) {
+            console.error("[bulk-ai-read] PO auto-suggest failed:", suggestErr);
+          }
+
           // Create line items if present and bill had none
           const existingItems = await storage.getBillLineItems(billId);
           if (existingItems.length === 0 && invoiceData.lineItems && invoiceData.lineItems.length > 0) {
@@ -34308,6 +34306,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       try {
         const result = await processInvoiceWithAI(dataUrl, filename);
+        // Keep the read on the bill (as the bulk read does) so the PO matcher
+        // can see the PO reference and text the invoice carries, then look
+        // for its PO now. The page applies the other fields with its own
+        // PATCH, which looks again once the supplier is set.
+        try {
+          await storage.updateBill(bill.id, { ocrData: result as any });
+          const readBill = await storage.getBillById(bill.id);
+          if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+        } catch (suggestErr) {
+          console.error("[ocr-from-attachment] PO auto-suggest failed:", suggestErr);
+        }
         res.json({ ...result, attachment: attachmentMeta });
       } catch (aiErr: any) {
         console.error("[ocr-from-attachment] AI failed:", aiErr.message);

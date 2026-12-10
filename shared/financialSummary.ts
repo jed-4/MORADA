@@ -24,14 +24,16 @@ export const FS_SECTION_LABELS: Record<FsSection, string> = {
   forecast: "Forecast",
   comingIn: "Coming in",
   goingOut: "Going out",
-  pnl: "P&L footer",
+  pnl: "Profit & loss",
 };
 export const ALL_FS_SECTIONS_ON: FsSections = { cash: true, forecast: true, comingIn: true, goingOut: true, pnl: true };
 
 /**
- * Which sections are on. Saved per user per dashboard (user view
- * preferences), not in the shared widget config. Anything odd means on, and
- * at least one section always stays on.
+ * Which sections are on. Saved in the widget's config (so one dashboard can
+ * hold several Financial Summaries, each showing different parts). Before
+ * 12-10 they were saved per user; that saved choice is still read when the
+ * widget has none of its own. Anything odd means on, and at least one
+ * section always stays on.
  */
 export function readFsSections(raw: unknown): FsSections {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -67,9 +69,25 @@ export function xeroPartsFor(s: FsSections): Set<FsXeroPart> {
   return parts;
 }
 
+/** How Cash in bank is drawn. */
+export const FS_CASH_VIEWS = ["total", "list", "tiles", "bars"] as const;
+export type FsCashView = (typeof FS_CASH_VIEWS)[number];
+export const FS_CASH_VIEW_LABELS: Record<FsCashView, string> = { total: "Total", list: "List", tiles: "Tiles", bars: "Bars" };
+
 export interface FinancialSummarySettings {
   weeks: FsHorizon;
   bufferCents: number;
+  /**
+   * Xero bank accounts this widget counts. null = the accounts chosen under
+   * Business → Cashflow settings (all of them if none are chosen there).
+   */
+  accountIds: string[] | null;
+  /**
+   * The safety buffer measures this one account (an operations account).
+   * null = the total of the accounts counted.
+   */
+  bufferAccountId: string | null;
+  cashView: FsCashView;
   /** Add claim-schedule stages not yet invoiced (Business → Cashflow). */
   claims: boolean;
   /** Add recurring business expenses (Cashflow → Expenses, fed by Overheads). */
@@ -81,26 +99,47 @@ export interface FinancialSummarySettings {
 export const DEFAULT_FS_SETTINGS: FinancialSummarySettings = {
   weeks: 6,
   bufferCents: 5_000_000,
+  accountIds: null,
+  bufferAccountId: null,
+  cashView: "total",
   claims: false,
   overheads: false,
   sections: ALL_FS_SECTIONS_ON,
 };
 
+const idList = (v: unknown): string[] | null => {
+  if (typeof v === "string") v = v ? v.split(",") : [];
+  if (!Array.isArray(v)) return null;
+  const ids = v.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 64);
+  return ids.length ? Array.from(new Set(ids)) : null;
+};
+
 /**
  * Reads saved config defensively; anything odd falls back to the default.
- * `sections` isn't in the widget config (it's per user); pass it separately.
+ * Sections come from the config; `legacySections` (the old per-user choice)
+ * is used only when the config has none.
  */
-export function readFsSettings(raw: unknown, sections?: unknown): FinancialSummarySettings {
+export function readFsSettings(raw: unknown, legacySections?: unknown): FinancialSummarySettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const weeks = FS_HORIZONS.includes(Number(r.weeks) as FsHorizon) ? (Number(r.weeks) as FsHorizon) : DEFAULT_FS_SETTINGS.weeks;
   const buffer = Number(r.bufferCents);
+  const bufferAccountId = typeof r.bufferAccountId === "string" && r.bufferAccountId ? r.bufferAccountId.slice(0, 64) : null;
   return {
     weeks,
     bufferCents: Number.isFinite(buffer) && buffer >= 0 ? Math.round(buffer) : DEFAULT_FS_SETTINGS.bufferCents,
+    accountIds: idList(r.accountIds),
+    bufferAccountId,
+    cashView: FS_CASH_VIEWS.includes(r.cashView as FsCashView) ? (r.cashView as FsCashView) : DEFAULT_FS_SETTINGS.cashView,
     claims: typeof r.claims === "boolean" ? r.claims : DEFAULT_FS_SETTINGS.claims,
     overheads: typeof r.overheads === "boolean" ? r.overheads : DEFAULT_FS_SETTINGS.overheads,
-    sections: readFsSections(sections),
+    sections: readFsSections(r.sections && typeof r.sections === "object" ? r.sections : legacySections),
   };
+}
+
+/** True when the widget's config holds its own sections (not the old per-user ones). */
+export function hasOwnSections(raw: unknown): boolean {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  return !!r && !!r.sections && typeof r.sections === "object";
 }
 
 // ── Inputs (what the server hands over after reading Xero) ──────────────────
@@ -132,21 +171,37 @@ export interface ExtraEvent {
   label: string;
 }
 
-export interface PnlMonth {
-  /** "2026-12" */
-  month: string;
+/** One P&L span from Xero, ex GST. */
+export interface PnlFigures {
   revenueCents: number;
   grossProfitCents: number;
   netProfitCents: number;
 }
 
+export interface PnlSummary {
+  /** "2026-12" */
+  month: string;
+  thisMonth: PnlFigures;
+  /** First day of the financial year (company setting, default 1 July). */
+  fyFrom: DateKey;
+  /** Financial year to date, this month included. */
+  fy: PnlFigures;
+}
+
+export interface BankAccount {
+  id: string;
+  name: string;
+  balanceCents: number;
+}
+
 export interface FinancialSummaryRaw {
-  bankAccounts: { id: string; name: string; balanceCents: number }[];
-  /** Same accounts' total at the close of last Monday, or null if unread. */
-  lastMondayCents: number | null;
+  /** EVERY Xero bank account; the widget's own choice is applied in the build. */
+  bankAccounts: BankAccount[];
+  /** Each account's closing balance last Monday, or null if unread. */
+  mondayCents: Record<string, number> | null;
   receivables: OpenDoc[];
   bills: OpenDoc[];
-  pnl: PnlMonth | null;
+  pnl: PnlSummary | null;
   gstSales: GstDoc[];
   gstPurchases: GstDoc[];
 }
@@ -181,10 +236,20 @@ export interface FinancialSummaryFigures {
   sections: FsSections;
   today: DateKey;
   cash: {
+    /** The cash position: the accounts counted, added up. */
     totalCents: number;
-    accounts: { id: string; name: string; balanceCents: number }[];
+    /** The accounts counted, biggest balance first. */
+    accounts: (BankAccount & { mondayCents: number | null })[];
+    /** Every Xero bank account, for the account picker. */
+    allAccounts: BankAccount[];
+    /** Where the counted accounts came from. */
+    accountSource: "widget" | "cashflow" | "all";
+    /** Accounts chosen under Cashflow settings (null = none chosen there). */
+    cashflowAccountIds: string[] | null;
     lastMondayCents: number | null;
     lastMonday: DateKey;
+    /** What the buffer is measured against. */
+    buffer: { accountId: string | null; name: string; balanceCents: number };
   };
   bufferCents: number;
   forecast: {
@@ -210,7 +275,7 @@ export interface FinancialSummaryFigures {
     count: number;
     top: FsBill[];
   };
-  pnl: PnlMonth | null;
+  pnl: PnlSummary | null;
   gst: {
     start: DateKey;
     end: DateKey;
@@ -232,6 +297,14 @@ export function mondayOf(key: DateKey): DateKey {
   return addDays(key, -((dow + 6) % 7));
 }
 
+/** First day of the financial year `today` falls in. */
+export function fyStartKey(today: DateKey, fyStartMonth: number): DateKey {
+  const y = Number(today.slice(0, 4));
+  const m = Number(today.slice(5, 7));
+  const year = m >= fyStartMonth ? y : y - 1;
+  return `${year}-${String(fyStartMonth).padStart(2, "0")}-01`;
+}
+
 /** The Monday before this week's Monday — "vs last Monday". */
 export function lastMondayOf(today: DateKey): DateKey {
   const m = mondayOf(today);
@@ -246,11 +319,32 @@ function daysPast(due: DateKey, today: DateKey): number {
 
 // ── The build ───────────────────────────────────────────────────────────────
 
+/** Which accounts a widget counts, and why. */
+export function pickAccounts(
+  all: BankAccount[],
+  widgetIds: string[] | null,
+  cashflowIds: string[] | null,
+): { accounts: BankAccount[]; source: "widget" | "cashflow" | "all" } {
+  const pick = (ids: string[] | null) => {
+    if (!ids || ids.length === 0) return null;
+    const want = new Set(ids);
+    const got = all.filter((a) => want.has(a.id));
+    return got.length ? got : null;
+  };
+  const w = pick(widgetIds);
+  if (w) return { accounts: w, source: "widget" };
+  const c = pick(cashflowIds);
+  if (c) return { accounts: c, source: "cashflow" };
+  return { accounts: all, source: "all" };
+}
+
 export function buildFinancialSummary(
   raw: FinancialSummaryRaw,
   opts: {
     today: DateKey;
     settings: FinancialSummarySettings;
+    /** Accounts chosen under Business → Cashflow settings. */
+    cashflowAccountIds?: string[] | null;
     claims?: ExtraEvent[];
     overheads?: ExtraEvent[];
     gst?: { frequency: BasFrequency; viaAgent: boolean; basis: "cash" | "accrual" };
@@ -266,7 +360,16 @@ export function buildFinancialSummary(
   };
 
   // Cash
-  const totalCents = raw.bankAccounts.reduce((s, a) => s + a.balanceCents, 0);
+  const picked = pickAccounts(raw.bankAccounts, settings.accountIds, opts.cashflowAccountIds ?? null);
+  const accounts = picked.accounts
+    .map((a) => ({ ...a, mondayCents: raw.mondayCents ? raw.mondayCents[a.id] ?? 0 : null }))
+    .sort((a, b) => b.balanceCents - a.balanceCents);
+  const totalCents = accounts.reduce((s, a) => s + a.balanceCents, 0);
+  const lastMondayCents = raw.mondayCents ? accounts.reduce((s, a) => s + (a.mondayCents ?? 0), 0) : null;
+  const bufferAccount = settings.bufferAccountId ? raw.bankAccounts.find((a) => a.id === settings.bufferAccountId) : undefined;
+  const buffer = bufferAccount
+    ? { accountId: bufferAccount.id, name: bufferAccount.name, balanceCents: bufferAccount.balanceCents }
+    : { accountId: null, name: "Cash position", balanceCents: totalCents };
 
   // Forecast
   const weeks: FsWeek[] = Array.from({ length: settings.weeks }, (_, i) => ({
@@ -406,9 +509,13 @@ export function buildFinancialSummary(
     today,
     cash: {
       totalCents,
-      accounts: raw.bankAccounts,
-      lastMondayCents: raw.lastMondayCents,
+      accounts,
+      allAccounts: raw.bankAccounts,
+      accountSource: picked.source,
+      cashflowAccountIds: opts.cashflowAccountIds ?? null,
+      lastMondayCents,
       lastMonday: lastMondayOf(today),
+      buffer,
     },
     bufferCents: settings.bufferCents,
     forecast: { weeks, lowest, counts, claimsCents, overheadsCents },

@@ -84,7 +84,8 @@ import BusinessCashFlowWidget from "@/components/business-widgets/BusinessCashFl
 import BusinessCashflowForecastWidget from "@/components/business-widgets/BusinessCashflowForecastWidget";
 import BusinessFleetDueWidget from "@/components/business-widgets/BusinessFleetDueWidget";
 import BusinessActivityWidget from "@/components/business-widgets/BusinessActivityWidget";
-import BusinessProjectsWidget from "@/components/business-widgets/BusinessProjectsWidget";
+import BusinessActiveProjectsWidget from "@/components/business-widgets/BusinessActiveProjectsWidget";
+import BusinessLeadsWidget from "@/components/business-widgets/BusinessLeadsWidget";
 import BusinessFinancialsWidget from "@/components/business-widgets/BusinessFinancialsWidget";
 import BusinessQuickActionsWidget from "@/components/business-widgets/BusinessQuickActionsWidget";
 import BusinessTimesheetsWidget from "@/components/business-widgets/BusinessTimesheetsWidget";
@@ -548,25 +549,40 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
     defaultColumns: 3,
     defaultRowSpan: 3,
   },
+  // Stage mini board (Figma 78:353). Same widget type as the old list, so
+  // saved dashboards pick the board up without re-adding it.
   businessProjects: {
     type: "businessProjects",
     name: "Active Projects",
-    description: "Summary of active projects with status and progress",
+    description: "Every Pre-con and Construction job on a mini board by construction stage",
     icon: Building2,
-    component: BusinessProjectsWidget,
-    defaultSize: "lg",
+    component: BusinessActiveProjectsWidget,
+    defaultSize: "xl",
     configurable: true,
     accent: "project",
+    defaultColumns: 8,
+  },
+  businessLeads: {
+    type: "businessLeads",
+    name: "Leads",
+    description: "New leads, quotes out, pipeline, win rate and who needs a follow-up",
+    icon: Target,
+    component: BusinessLeadsWidget,
+    defaultSize: "lg",
+    configurable: false,
+    accent: "purple",
     defaultColumns: 6,
   },
   businessFinancials: {
     type: "businessFinancials",
     name: "Financial Summary",
-    description: "Revenue, expenses, and profit overview",
+    description: "Cash in bank, forecast, money in and out, and P&L from Xero. Add it more than once to show different parts.",
     icon: DollarSign,
     component: BusinessFinancialsWidget,
     defaultSize: "md",
     configurable: true,
+    // Each copy picks its own sections (cash, forecast, P&L…).
+    multiInstance: true,
     accent: "financial",
     financialGated: true,
     requiredPermission: { key: "dashboard.financial", action: "view" },

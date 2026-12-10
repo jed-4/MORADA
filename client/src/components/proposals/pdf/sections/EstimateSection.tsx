@@ -7,6 +7,8 @@ import {
   collectHiddenGroupIds,
   lineAppearsOnProposal,
 } from "@shared/proposalTotals";
+import { computeClientLineValues } from "@shared/hiddenMargin";
+import { centsToDollars } from "@shared/money";
 import { groupAssemblyComponents, isAssemblyLine, rollUpAssemblyLine } from "@shared/assemblies";
 import { RichTextBlocks, SectionIntro } from "./RichTextBlocks";
 import { tintOnWhite } from "@/components/pdf/shared/pdfColor";
@@ -309,8 +311,27 @@ export function EstimateSection({
     clientLineAmounts(item, { projectMarkupPercent: 0, taxRate: taxRatePct }).incTax;
   // What a line is worth to the client. "Shown As" changes only the printed
   // cell (see amountCell) — the money is the estimate's, whatever it says.
-  const lineIncTaxClient = (item: EstimateItem) => clientLineAmounts(item, amountOpts).incTax;
-  const lineExTaxClient = (item: EstimateItem) => clientLineAmounts(item, amountOpts).exTax;
+  //
+  // Hidden margin on allowances (shared/hiddenMargin.ts): when the estimate's
+  // switch is on, margin-hiding lines (PC/PS by default) print at cost + GST —
+  // the same figure as the Allowances table — and their margin is spread over
+  // the other lines, so the margin can't be backed out by comparing the two.
+  // The parts still sum to the estimate's own total to the cent.
+  const hiddenMargin = computeClientLineValues(allItems, groups, {
+    hideAllowanceMargin: estimate?.hideAllowanceMargin,
+    roundRedistributedGroups: estimate?.roundRedistributedGroups,
+    projectMarkupPercent: estimate?.projectMarkupPercent,
+    taxRate: taxRatePct,
+    estimateId: estimate?.id,
+  });
+  const lineIncTaxClient = (item: EstimateItem) => {
+    const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
+    return v ? centsToDollars(v.incTaxCents) : clientLineAmounts(item, amountOpts).incTax;
+  };
+  const lineExTaxClient = (item: EstimateItem) => {
+    const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
+    return v ? centsToDollars(v.exTaxCents) : clientLineAmounts(item, amountOpts).exTax;
+  };
 
   /* Assemblies (shared/assemblies.ts). An assembly line carries no money of its
      own — its components do, and they are usually hidden from the client. So
@@ -544,7 +565,10 @@ export function EstimateSection({
       } });
   if (toggles.markup)
     columns.push({ key: "mkup", label: "Markup %", width: 38, align: "right",
-      value: (i) => (isAssemblyLine(i) ? "" : `${i.markupPercent ?? 0}%`) });
+      value: (i) =>
+        isAssemblyLine(i) || (hiddenMargin.active && hiddenMargin.lines.get(i.id)?.hidesMargin)
+          ? "" // a hidden-margin line prints at cost: its markup is not the client's business
+          : `${i.markupPercent ?? 0}%` });
   if (toggles.amountExTax)
     columns.push({ key: "aex", label: "Amount (ex)", width: 60, align: "right",
       value: (i) => amountCell(i, rowExTaxClient(i)) });

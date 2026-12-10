@@ -8,6 +8,7 @@ import assert from "node:assert";
 import {
   buildFinancialSummary,
   DEFAULT_FS_SETTINGS,
+  fyStartKey,
   lastMondayOf,
   mondayOf,
   readFsSettings,
@@ -47,7 +48,7 @@ const raw = (over: Partial<FinancialSummaryRaw> = {}): FinancialSummaryRaw => ({
     { id: "a", name: "Everyday", balanceCents: 10_000_000 },
     { id: "b", name: "Tax", balanceCents: 2_000_000 },
   ],
-  lastMondayCents: 11_000_000,
+  mondayCents: { a: 9_000_000, b: 2_000_000 },
   receivables: [],
   bills: [],
   pnl: null,
@@ -223,6 +224,57 @@ check("accrual basis: GST on documents dated in the period", () => {
     { today: TODAY, settings: DEFAULT_FS_SETTINGS, gst: { frequency: "quarterly", viaAgent: false, basis: "accrual" } },
   );
   assert.strictEqual(f.gst!.setAsideCents, 20_000);
+});
+
+console.log("accounts + buffer");
+check("counts the widget's accounts, else Cashflow's, else all", () => {
+  const all = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
+  assert.strictEqual(all.cash.accountSource, "all");
+  assert.strictEqual(all.cash.totalCents, 12_000_000);
+  assert.strictEqual(all.cash.lastMondayCents, 11_000_000);
+  const cf = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS, cashflowAccountIds: ["b"] });
+  assert.strictEqual(cf.cash.accountSource, "cashflow");
+  assert.strictEqual(cf.cash.totalCents, 2_000_000);
+  const w = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: { ...DEFAULT_FS_SETTINGS, accountIds: ["a"] },
+    cashflowAccountIds: ["b"],
+  });
+  assert.strictEqual(w.cash.accountSource, "widget");
+  assert.strictEqual(w.cash.totalCents, 10_000_000);
+  assert.strictEqual(w.cash.lastMondayCents, 9_000_000);
+  assert.strictEqual(w.cash.allAccounts.length, 2);
+  // An account that's gone from Xero falls back rather than showing $0.
+  const gone = buildFinancialSummary(raw(), { today: TODAY, settings: { ...DEFAULT_FS_SETTINGS, accountIds: ["zz"] } });
+  assert.strictEqual(gone.cash.accountSource, "all");
+});
+check("buffer measures one account when chosen, else the cash position", () => {
+  const t = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
+  assert.deepStrictEqual(t.cash.buffer, { accountId: null, name: "Cash position", balanceCents: 12_000_000 });
+  const ops = buildFinancialSummary(raw(), { today: TODAY, settings: { ...DEFAULT_FS_SETTINGS, bufferAccountId: "b" } });
+  assert.deepStrictEqual(ops.cash.buffer, { accountId: "b", name: "Tax", balanceCents: 2_000_000 });
+});
+check("account settings read defensively", () => {
+  const r = readFsSettings({ accountIds: ["a", "a", 3, ""], bufferAccountId: "b", cashView: "tiles" });
+  assert.deepStrictEqual(r.accountIds, ["a"]);
+  assert.strictEqual(r.bufferAccountId, "b");
+  assert.strictEqual(r.cashView, "tiles");
+  assert.deepStrictEqual(readFsSettings({ accountIds: "a,b" }).accountIds, ["a", "b"]);
+  assert.strictEqual(readFsSettings({ accountIds: [] }).accountIds, null);
+  assert.strictEqual(readFsSettings({ cashView: "pie" }).cashView, "total");
+});
+check("sections: the widget's own beat the old per-user choice", () => {
+  const own = readFsSettings({ sections: { cash: true, forecast: false, comingIn: false, goingOut: false, pnl: false } }, { cash: false });
+  assert.strictEqual(own.sections.cash, true);
+  assert.strictEqual(own.sections.forecast, false);
+  const legacy = readFsSettings({}, { pnl: false });
+  assert.strictEqual(legacy.sections.pnl, false);
+});
+check("financial year start", () => {
+  assert.strictEqual(fyStartKey("2026-12-10", 7), "2026-07-01");
+  assert.strictEqual(fyStartKey("2026-03-10", 7), "2025-07-01");
+  assert.strictEqual(fyStartKey("2026-07-01", 7), "2026-07-01");
+  assert.strictEqual(fyStartKey("2026-03-10", 1), "2026-01-01");
 });
 
 console.log(`financial-summary: ${passed} passed`);

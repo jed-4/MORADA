@@ -6,18 +6,21 @@
 // kept, so when Xero fails the widget shows those figures greyed with a
 // warning rather than $0 or an error.
 //
-// Only the reads the user's sections need are made (xeroPartsFor): with just
-// the P&L footer on, no bank, invoice or bill read happens. A cached read
-// serves any request whose parts it already holds.
+// Only the reads the widget's sections need are made (xeroPartsFor): with
+// just the P&L on, no bank, invoice or bill read happens. Each read (banks,
+// invoices, bills, P&L…) is cached on its own clock, so several widgets
+// showing different sections share reads instead of pushing each other out.
 
 import { storage } from "../storage";
+import { fyStartMonthFrom } from "@shared/businessPeriod";
 import { xeroService } from "./xeroService";
 import { getCashflowSettings, getForecast } from "./cashflowService";
-import { toDateKey, monthStart, type DateKey } from "@shared/cashflow/dates";
+import { toDateKey, type DateKey } from "@shared/cashflow/dates";
 import { summarisePnl, toCents, toGstDoc, toOpenDoc } from "./financialSummaryReaders";
 import { basPeriodFor } from "@shared/cashflow/gst";
 import {
   buildFinancialSummary,
+  fyStartKey,
   lastMondayOf,
   xeroPartsFor,
   type ExtraEvent,
@@ -27,7 +30,7 @@ import {
   type FinancialSummarySettings,
   type GstDoc,
   type OpenDoc,
-  type PnlMonth,
+  type PnlSummary,
 } from "@shared/financialSummary";
 
 export const FS_TTL_MS = 15 * 60 * 1000;
@@ -36,17 +39,44 @@ const FS_MIN_REFRESH_MS = 60 * 1000;
 
 interface CacheEntry {
   raw: FinancialSummaryRaw;
-  fetchedAt: number;
-  /** Bank accounts chosen + BAS period the read was for; a change re-reads. */
+  /** Day + BAS period + FY start the reads were for; a change starts afresh. */
   key: string;
-  /** Which Xero reads this entry holds. */
-  parts: Set<FsXeroPart>;
+  /** When each Xero read this entry holds was made. */
+  partAt: Map<FsXeroPart, number>;
 }
 
-const holds = (have: Set<FsXeroPart>, need: Set<FsXeroPart>) => Array.from(need).every((p) => have.has(p));
+const EMPTY_RAW: FinancialSummaryRaw = {
+  bankAccounts: [],
+  mondayCents: null,
+  receivables: [],
+  bills: [],
+  pnl: null,
+  gstSales: [],
+  gstPurchases: [],
+};
+
+const holds = (e: CacheEntry, need: Set<FsXeroPart>) => Array.from(need).every((p) => e.partAt.has(p));
+/** When the oldest of `need` was read (they're all held). */
+const oldest = (e: CacheEntry, need: Set<FsXeroPart>) =>
+  Math.min(...Array.from(need).map((p) => e.partAt.get(p) ?? 0), Date.now());
 const partsKey = (parts: Set<FsXeroPart>) => Array.from(parts).sort().join(",");
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<CacheEntry>>();
+const inFlight = new Map<string, Promise<void>>();
+
+/** Copies the reads in `parts` from `add` over `base`. */
+function mergeRaw(base: FinancialSummaryRaw, add: FinancialSummaryRaw, parts: Set<FsXeroPart>): FinancialSummaryRaw {
+  const out = { ...base };
+  if (parts.has("banks")) out.bankAccounts = add.bankAccounts;
+  if (parts.has("banksMonday")) out.mondayCents = add.mondayCents;
+  if (parts.has("receivables")) out.receivables = add.receivables;
+  if (parts.has("bills")) out.bills = add.bills;
+  if (parts.has("pnl")) out.pnl = add.pnl;
+  if (parts.has("gst")) {
+    out.gstSales = add.gstSales;
+    out.gstPurchases = add.gstPurchases;
+  }
+  return out;
+}
 
 // ── The Xero read ───────────────────────────────────────────────────────────
 
@@ -62,12 +92,10 @@ async function inPairs<T>(tasks: (() => Promise<T>)[]): Promise<T[]> {
 async function readXero(
   connectionId: string,
   today: DateKey,
-  bankIds: Set<string> | null,
   basStart: DateKey,
+  fyFrom: DateKey,
   parts: Set<FsXeroPart>,
 ): Promise<FinancialSummaryRaw> {
-  const pick = <T extends { accountId: string }>(rows: T[]) => (bankIds ? rows.filter((a) => bankIds.has(a.accountId)) : rows);
-  const monthFrom = monthStart(today);
   const basStartDate = new Date(`${basStart}T00:00:00Z`);
   const none = async () => [] as any[];
   const want = (p: FsXeroPart, read: () => Promise<any>) => (parts.has(p) ? read : none);
@@ -86,28 +114,34 @@ async function readXero(
     want("gst", () => xeroService.listAllBills(connectionId, { type: "ACCPAY", statuses: ["AUTHORISED", "PAID"], modifiedSince: basStartDate })),
   ])) as [any[], any[] | null, any[], any[], any[], any[]];
 
-  let pnl: PnlMonth | null = null;
+  // One P&L read from the start of the financial year: it comes back month
+  // by month, so this month and the year to date both come from it.
+  let pnl: PnlSummary | null = null;
   if (parts.has("pnl")) {
     try {
-      const report = await xeroService.getProfitAndLossReport(connectionId, monthFrom, today);
+      const report = await xeroService.getProfitAndLossReport(connectionId, fyFrom, today);
       const ym = today.slice(0, 7);
-      const p = summarisePnl(report, ym, ym);
-      pnl = {
-        month: ym,
+      const figs = (p: ReturnType<typeof summarisePnl>) => ({
         revenueCents: toCents(p.revenue),
         grossProfitCents: toCents(p.grossProfit),
         netProfitCents: toCents(p.netProfit),
+      });
+      pnl = {
+        month: ym,
+        thisMonth: figs(summarisePnl(report, ym, ym)),
+        fyFrom,
+        fy: figs(summarisePnl(report, fyFrom.slice(0, 7), ym)),
       };
     } catch (err: any) {
       console.warn("[financial-summary] P&L read failed:", err?.message || err);
     }
   }
 
-  const chosen = pick(banks);
-  const chosenMonday = banksMonday ? pick(banksMonday) : null;
   return {
-    bankAccounts: chosen.map((a: any) => ({ id: a.accountId, name: a.name, balanceCents: toCents(a.xeroBalance) })),
-    lastMondayCents: chosenMonday ? chosenMonday.reduce((s: number, a: any) => s + toCents(a.xeroBalance), 0) : null,
+    bankAccounts: banks.map((a: any) => ({ id: a.accountId, name: a.name, balanceCents: toCents(a.xeroBalance) })),
+    mondayCents: banksMonday
+      ? Object.fromEntries(banksMonday.map((a: any) => [a.accountId as string, toCents(a.xeroBalance)]))
+      : null,
     receivables: receivables.map(toOpenDoc).filter((d): d is OpenDoc => !!d),
     bills: bills.map(toOpenDoc).filter((d): d is OpenDoc => !!d),
     pnl,
@@ -162,39 +196,54 @@ export async function getFinancialSummary(
 
   const today = toDateKey(new Date())!;
   const cf = await getCashflowSettings(companyId);
-  const bankIds = cf.bankAccountIds && cf.bankAccountIds.length > 0 ? new Set(cf.bankAccountIds) : null;
+  const cashflowAccountIds = cf.bankAccountIds && cf.bankAccountIds.length > 0 ? cf.bankAccountIds : null;
   const basFrequency = cf.basFrequency === "monthly" ? "monthly" : "quarterly";
   const bas = basPeriodFor(today, basFrequency, cf.basViaAgent);
-  const key = `${connection.id}|${today}|${bankIds ? Array.from(bankIds).sort().join(",") : "all"}|${bas.start}`;
+  let fyStartMonth = fyStartMonthFrom(null);
+  try {
+    fyStartMonth = fyStartMonthFrom(((await storage.getCompanySettings(companyId)) as any)?.fiscalYearStart);
+  } catch {
+    // default (July)
+  }
+  const fyFrom = fyStartKey(today, fyStartMonth);
+  // Every bank account is read; which ones a widget counts is applied after,
+  // so the account choice isn't part of the key.
+  const key = `${connection.id}|${today}|${bas.start}|${fyFrom}`;
 
   const need = xeroPartsFor(settings.sections);
-  const hit = cache.get(companyId);
-  const age = hit ? Date.now() - hit.fetchedAt : Infinity;
-  const usable = !!hit && hit.key === key && holds(hit.parts, need);
-  const fresh = usable && (opts.refresh ? age < FS_MIN_REFRESH_MS : age < FS_TTL_MS);
+  const maxAge = opts.refresh ? FS_MIN_REFRESH_MS : FS_TTL_MS;
+  const cur = () => {
+    const e = cache.get(companyId);
+    return e && e.key === key ? e : undefined;
+  };
+  // The reads this request needs that aren't held, or are too old.
+  const hit = cur();
+  const toRead = new Set(Array.from(need).filter((p) => {
+    const at = hit?.partAt.get(p);
+    return at == null || Date.now() - at >= maxAge;
+  }));
 
-  let entry: CacheEntry | undefined = fresh ? hit : undefined;
   let error: string | null = null;
-  if (!entry) {
-    // Same-company reads for the same parts share one call to Xero.
-    const flightKey = `${companyId}|${partsKey(need)}`;
+  if (toRead.size > 0) {
+    // Same-company reads of the same parts share one call to Xero.
+    const flightKey = `${companyId}|${key}|${partsKey(toRead)}`;
     let p = inFlight.get(flightKey);
     if (!p) {
-      p = readXero(connection.id, today, bankIds, bas.start, need)
+      p = readXero(connection.id, today, bas.start, fyFrom, toRead)
         .then((raw) => {
-          const e: CacheEntry = { raw, fetchedAt: Date.now(), key, parts: need };
-          // Keep the wider read if a narrower one would replace it while it's
-          // still fresh — the next "all sections" view shouldn't re-read.
-          const cur = cache.get(companyId);
-          const curFresh = cur && cur.key === key && Date.now() - cur.fetchedAt < FS_TTL_MS;
-          if (!curFresh || holds(need, cur!.parts)) cache.set(companyId, e);
-          return e;
+          // Merge into whatever is cached NOW (another widget's read may
+          // have landed meanwhile).
+          const base = cur();
+          const now = Date.now();
+          const partAt = new Map(base?.partAt ?? []);
+          toRead.forEach((part) => partAt.set(part, now));
+          cache.set(companyId, { key, raw: mergeRaw(base?.raw ?? EMPTY_RAW, raw, toRead), partAt });
         })
         .finally(() => inFlight.delete(flightKey));
       inFlight.set(flightKey, p);
     }
     try {
-      entry = await p;
+      await p;
     } catch (err: any) {
       const msg = String(err?.message || err);
       console.error("[financial-summary] Xero read failed:", msg);
@@ -203,11 +252,12 @@ export async function getFinancialSummary(
         : /429|rate-limit/i.test(msg)
         ? "Xero is busy (rate limit)"
         : "Couldn't read Xero";
-      // Last good figures, flagged stale — only if they cover these sections.
-      if (!hit || !holds(hit.parts, need)) return { status: "error", error };
-      entry = hit;
     }
   }
+  // Last good figures (flagged stale when this read failed) — only if they
+  // cover every section asked for.
+  const entry = cur();
+  if (!entry || !holds(entry, need)) return { status: "error", error: error ?? "Couldn't read Xero" };
 
   let extras: { claims: ExtraEvent[]; overheads: ExtraEvent[] } = { claims: [], overheads: [] };
   if (settings.sections.forecast && (settings.claims || settings.overheads)) {
@@ -221,13 +271,14 @@ export async function getFinancialSummary(
   const figures = buildFinancialSummary(entry.raw, {
     today,
     settings,
+    cashflowAccountIds,
     claims: extras.claims,
     overheads: extras.overheads,
     gst: { frequency: basFrequency, viaAgent: cf.basViaAgent, basis: cf.gstBasis === "accrual" ? "accrual" : "cash" },
   });
   return {
     status: "ok",
-    fetchedAt: new Date(entry.fetchedAt).toISOString(),
+    fetchedAt: new Date(oldest(entry, need)).toISOString(),
     stale: !!error,
     error,
     figures,
