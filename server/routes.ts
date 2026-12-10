@@ -386,6 +386,8 @@ import {
 import { isPortalPermissionKey, CLIENT_PORTAL_ACCESS_KEY, PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { isFullyClaimedPercent, ClaimOverBillingError, findWorsenedOverClaims } from "@shared/invoiceClaims";
 import { PENDING_VARIATION_STATUSES, isApprovedVariationStatus, frozenContractTotalFrom } from "@shared/projectMetrics";
+import { loadJobValues, sumJobValues } from "./services/jobValues";
+import { loadActiveProjectsBoard, loadLeadsSummary } from "./services/dashboardJobs";
 import { matchSupplier } from "@shared/supplierMatcher";
 import {
   fuzzyMatchTimesheetCostCode,
@@ -16818,98 +16820,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * (Both) = Leads $ + Pre-con $.
    */
   async function jobsByStage(companyId: string, stages: JobStage[]) {
-    const { variations: variationsTbl, proposals: proposalsTbl } = await import("@shared/schema");
-    const rows = await db
-      .select({
-        id: projectsTable.id,
-        contractedAt: projectsTable.contractedAt,
-        contractedTotalExGstCents: projectsTable.contractedTotalExGstCents,
-        contractedTotalIncGstCents: projectsTable.contractedTotalIncGstCents,
-        contractPrice: projectsTable.contractPrice,
-        clientBudget: projectsTable.clientBudget,
-      })
-      .from(projectsTable)
-      .where(
-        and(
-          eq(projectsTable.companyId, companyId),
-          inArray(projectsTable.currentSystemPhase, stages),
-          eq(projectsTable.isArchived, false),
-        ),
-      );
-    if (rows.length === 0) return { count: 0, exGstCents: 0, incGstCents: 0 };
-
-    const frozenOf = new Map(rows.map((p) => [p.id, frozenContractTotalFrom(p)]));
-    const contracted = rows.filter((p) => frozenOf.get(p.id)).map((p) => p.id);
-    // Only jobs with neither a contract nor a linked estimate need proposals.
-    const needProposal = rows
-      .filter((p) => !frozenOf.get(p.id) && !((Number(p.contractPrice) || 0) > 0))
-      .map((p) => p.id);
-
-    const [vars, sent] = await Promise.all([
-      contracted.length === 0
-        ? Promise.resolve([])
-        : // variations.subtotal is the ex-GST sell price; totalAmount is inc GST.
-          db
-            .select({ status: variationsTbl.status, subtotal: variationsTbl.subtotal, totalAmount: variationsTbl.totalAmount })
-            .from(variationsTbl)
-            .where(inArray(variationsTbl.projectId, contracted)),
-      needProposal.length === 0
-        ? Promise.resolve([])
-        : db
-            .select({
-              projectId: proposalsTbl.projectId,
-              subtotal: proposalsTbl.subtotal,
-              totalAmount: proposalsTbl.totalAmount,
-              snapshot: proposalsTbl.contentSnapshot,
-            })
-            .from(proposalsTbl)
-            .where(and(inArray(proposalsTbl.projectId, needProposal), isNotNull(proposalsTbl.sentDate)))
-            .orderBy(desc(proposalsTbl.sentDate)),
-    ]);
-
-    // Newest sent proposal per job (rows come newest first), at the price
-    // frozen in its send snapshot.
-    const latestSent = new Map<string, { ex: number; inc: number }>();
-    for (const p of sent) {
-      if (latestSent.has(p.projectId)) continue;
-      const frozen = (p.snapshot as { proposal?: { subtotal?: unknown; totalAmount?: unknown } } | null)?.proposal;
-      const inc = Number(frozen?.totalAmount ?? p.totalAmount) || 0;
-      const ex = Number(frozen?.subtotal ?? p.subtotal) || exGstFromInc(inc);
-      latestSent.set(p.projectId, { ex, inc });
-    }
-
-    let incCents = 0;
-    let exCents = 0;
-    for (const p of rows) {
-      const frozen = frozenOf.get(p.id);
-      if (frozen) {
-        incCents += frozen.incGstCents;
-        exCents += frozen.exGstCents;
-        continue;
-      }
-      const estimateInc = Number(p.contractPrice) || 0;
-      if (estimateInc > 0) {
-        incCents += estimateInc;
-        exCents += exGstFromInc(estimateInc);
-        continue;
-      }
-      const quoted = latestSent.get(p.id);
-      if (quoted) {
-        incCents += quoted.inc;
-        exCents += quoted.ex;
-        continue;
-      }
-      const budget = Number(p.clientBudget) || 0;
-      incCents += budget;
-      exCents += exGstFromInc(budget);
-    }
-    // Revised contract = frozen sum + approved variations (contracted jobs only).
-    for (const v of vars) {
-      if (!isApprovedVariationStatus(v.status)) continue;
-      exCents += Number(v.subtotal) || 0;
-      incCents += Number(v.totalAmount) || 0;
-    }
-    return { count: rows.length, exGstCents: exCents, incGstCents: incCents };
+    // The rule lives in server/services/jobValues.ts, shared with the Active
+    // Projects board and the Leads widget so their figures always match.
+    return sumJobValues(await loadJobValues(companyId, stages));
   }
 
   // How many jobs are at a stage. The dollar total rides along only for
@@ -16958,6 +16871,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err) {
       console.error("[/api/kpis/pipeline-value] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
+    }
+  });
+
+  // Active Projects board (Pre-con + Construction jobs by construction stage).
+  // Every $ figure — card values, sources, column totals, claimed % — is only
+  // sent with dashboard.financial; without it the board gets names, stages
+  // and counts only.
+  app.get("/api/business/active-projects", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadActiveProjectsBoard(companyId, canMoney));
+    } catch (err) {
+      console.error("[/api/business/active-projects] error:", err);
+      res.status(500).json({ error: "Failed to load active projects" });
+    }
+  });
+
+  // Leads widget. ?period = month | quarter | year (for "New leads").
+  // Dollar figures (lead values, quotes out $, pipeline $) need
+  // dashboard.financial and are left out of the response without it.
+  app.get("/api/business/leads", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const p = String(req.query.period ?? "month");
+      const period = p === "quarter" || p === "year" ? p : "month";
+      const canMoney = await storage.checkUserPermission(user.id, "dashboard.financial", "view").catch(() => false);
+      res.json(await loadLeadsSummary(companyId, canMoney, period));
+    } catch (err) {
+      console.error("[/api/business/leads] error:", err);
+      res.status(500).json({ error: "Failed to load leads" });
     }
   });
 

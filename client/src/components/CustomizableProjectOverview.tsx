@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense, type ReactNode } from "react";
+import { ProjectJobStageControls } from "@/components/ProjectJobStageControls";
 import { usePermission } from "@/hooks/use-permission";
 import { useToolbarVisible } from "@/hooks/useToolbarVisible";
 import { Card, CardContent } from "@/components/ui/card";
@@ -1335,6 +1336,7 @@ export default function CustomizableProjectOverview() {
             >
               {phaseDisplayName}
             </Badge>
+            {!isClient && <ProjectJobStageControls project={currentProject} />}
           </div>
 
           {/* Right: View | + | Settings (Scope-style) */}

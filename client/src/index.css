@@ -1740,3 +1740,43 @@ input[type="number"] {
 .doc-sec[data-open="true"] + .doc-sec {
   border-top: 10px solid hsl(var(--background));
 }
+
+/* Active Projects board: each column scrolls on its own; thin scrollbar
+   only while the pointer is over the column (hidden at rest). */
+.ap-col-scroll {
+  scrollbar-width: none;
+}
+.ap-col-scroll::-webkit-scrollbar {
+  width: 0;
+}
+.ap-col-scroll:hover {
+  scrollbar-width: thin;
+  scrollbar-color: #d9d6d2 transparent;
+}
+.ap-col-scroll:hover::-webkit-scrollbar {
+  width: 4px;
+}
+.ap-col-scroll:hover::-webkit-scrollbar-thumb {
+  background: #d9d6d2;
+  border-radius: 4px;
+}
+
+/* Active Projects board in "Scroll across" mode: thin horizontal scrollbar,
+   shown while the pointer is over the board. */
+.ap-x-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.ap-x-scroll:hover {
+  scrollbar-color: #d9d6d2 transparent;
+}
+.ap-x-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+.ap-x-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+}
+.ap-x-scroll:hover::-webkit-scrollbar-thumb {
+  background: #d9d6d2;
+}
