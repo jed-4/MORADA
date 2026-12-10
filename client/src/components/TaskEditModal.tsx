@@ -332,6 +332,19 @@ function SortableChecklistItem({
   );
 }
 
+/**
+ * Who a task starts out assigned to in the form. Older tasks and repeat copies
+ * keep their one assignee in `assigneeId` with an empty `assigneeIds` list; an
+ * empty list must not win, or the task opens as "Unassigned" and the next save
+ * clears the assignee.
+ */
+function startingAssigneeIds(source: Partial<Task> | undefined | null, fallbackId?: string): string[] {
+  const ids = (source as any)?.assigneeIds as string[] | undefined;
+  if (ids && ids.length > 0) return ids;
+  if (source?.assigneeId) return [source.assigneeId];
+  return fallbackId ? [fallbackId] : [];
+}
+
 interface TaskEditModalProps {
   task?: Task;
   taskId?: string;
@@ -547,7 +560,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       status: sourceData?.status || initialStatus || defaultStatusFromOptions || "todo",
       priority: (sourceData?.priority as any) || defaultPriorityFromOptions || "low",
       assigneeId: sourceData?.assigneeId || defaultAssigneeId || undefined,
-      assigneeIds: (sourceData as any)?.assigneeIds || (sourceData?.assigneeId ? [sourceData.assigneeId] : defaultAssigneeId ? [defaultAssigneeId] : []),
+      assigneeIds: startingAssigneeIds(sourceData, defaultAssigneeId),
       dueDate: sourceData?.dueDate ? format(new Date(sourceData.dueDate), "yyyy-MM-dd") : undefined,
       startTime: sourceData?.startTime || undefined,
       endTime: sourceData?.endTime || undefined,
@@ -690,7 +703,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         status: effectiveSourceData?.status || initialStatus || defaultStatusFromOptions || "todo",
         priority: (effectiveSourceData?.priority as any) || defaultPriorityFromOptions || "low",
         assigneeId: effectiveSourceData?.assigneeId || defaultAssigneeId || undefined,
-        assigneeIds: (effectiveSourceData as any)?.assigneeIds || (effectiveSourceData?.assigneeId ? [effectiveSourceData.assigneeId] : defaultAssigneeId ? [defaultAssigneeId] : []),
+        assigneeIds: startingAssigneeIds(effectiveSourceData, defaultAssigneeId),
         dueDate: effectiveSourceData?.dueDate ? format(new Date(effectiveSourceData.dueDate), "yyyy-MM-dd") : undefined,
         startTime: effectiveSourceData?.startTime || undefined,
         endTime: effectiveSourceData?.endTime || undefined,

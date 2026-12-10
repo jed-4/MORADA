@@ -1,4 +1,3 @@
-import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -13,44 +12,33 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { resolveStatusChip } from "@/lib/statusChip";
-import { useTaskDone } from "@/hooks/useTaskDone";
-import { saveChecklist, useTaskSaving } from "@/lib/taskSaver";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { 
+import TaskEditModal from "@/components/TaskEditModal";
+import {
   Calendar,
   Clock,
   MapPin,
   FileText,
-  User,
   ExternalLink,
-  CheckCircle2,
-  ListChecks,
-  Flag,
   FolderOpen,
-  Pencil,
-  Trash2,
-  CircleCheck,
   AlertTriangle,
   CalendarPlus,
-  ClipboardList,
+  Loader2,
 } from "lucide-react";
 import { format } from "date-fns";
-import { getPriorityStyle } from "@/lib/priorityConfig";
 import type { CalendarEvent } from "./EnhancedCalendar";
 import type { Task, Project } from "@shared/schema";
-import { MINUTE_ACTION_REFERENCE } from "@shared/minuteActionItems";
-
-type ChecklistItem = { id?: string; text: string; completed: boolean };
 
 interface TaskDetailModalProps {
   event?: CalendarEvent | null;
   taskId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * No longer used: a task now opens straight in the task window, where it is
+   * edited in place. Kept so existing callers still compile.
+   */
   onEdit?: (task: Task) => void;
 }
 
@@ -61,40 +49,30 @@ function addOneHour(time: string): string {
   return `${`${Math.floor(end / 60)}`.padStart(2, "0")}:${`${end % 60}`.padStart(2, "0")}`;
 }
 
-function getInitials(name: string | null | undefined): string {
-  if (!name) return "?";
-  return name.split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2);
-}
-
-function isEmptyHtmlContent(content: string | null | undefined): boolean {
-  if (!content) return true;
-  const stripped = content.replace(/<[^>]*>/g, '').trim();
-  return stripped.length === 0;
-}
-
-/** A description is stored as HTML; this shows its words, one block per line. */
-function htmlToText(html: string | null | undefined): string {
-  if (!html) return "";
-  const withBreaks = html.replace(/<\/(p|li|h[1-6]|blockquote)>|<br\s*\/?>/gi, "$&\n");
-  return new DOMParser().parseFromString(withBreaks, "text/html").body.textContent?.trim() ?? "";
-}
-
-export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: TaskDetailModalProps) {
+/**
+ * What opens when you click something on a calendar or in a task list.
+ *
+ * A task opens in the task window (TaskEditModal), the same one used
+ * everywhere else, so it can be ticked, re-dated, reassigned and commented on
+ * where you see it. There used to be a separate read-only summary here, which
+ * meant two windows for one task and an Edit button to get from one to the
+ * other.
+ *
+ * Everything that is not a task (Google Calendar events, schedule items,
+ * meetings, reminders, repeats coming up) still gets this small read-only card.
+ */
+export function TaskDetailModal({ event, taskId, open, onOpenChange }: TaskDetailModalProps) {
   const [, navigate] = useLocation();
   const { toast } = useToast();
-  const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
-  const checklistRef = useRef<ChecklistItem[]>([]);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  // Determine which ID to use - taskId prop takes precedence
-  // Strip 'task-' prefix from calendar event IDs to get actual task ID
+  // Calendar event ids for tasks carry a "task-" prefix.
   const rawTaskId = taskId || event?.id;
-  const effectiveTaskId = rawTaskId?.startsWith('task-') ? rawTaskId.slice(5) : rawTaskId;
-  const isTaskType = taskId ? true : event?.type === "task";
+  const effectiveTaskId = rawTaskId?.startsWith("task-") ? rawTaskId.slice(5) : rawTaskId;
+  const isTask = taskId ? true : event?.type === "task";
 
-  // Fetch full task details if it's a task event or taskId is provided
-  const { data: taskDetails } = useQuery<Task>({
+  // Same key the task window reads, so it opens from a warm cache.
+  const { data: taskDetails, isError: taskLoadFailed } = useQuery<Task>({
     queryKey: ["/api/tasks", effectiveTaskId],
-    enabled: open && isTaskType && !!effectiveTaskId,
+    enabled: open && isTask && !!effectiveTaskId,
   });
 
   // Time already booked against this schedule item, so it's clear who is turning up.
@@ -104,80 +82,18 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
     enabled: open && event?.type === "schedule" && !!event?.id,
   });
 
-  // When the open task is itself a booking, the item it was booked against.
-  const bookedAgainstId =
-    taskDetails?.referenceType === "schedule_item_booking" ? taskDetails?.referenceId : null;
-  const { data: bookedAgainstItem } = useQuery<any>({
-    queryKey: ["/api/schedule-items", bookedAgainstId],
-    queryFn: () => apiRequest(`/api/schedule-items/${bookedAgainstId}`, "GET").catch(() => null),
-    enabled: open && !!bookedAgainstId,
-  });
-
-  // When the open task came out of a meeting, the minutes it was agreed in.
-  // The link was one-directional until now: you could see a meeting's actions
-  // from the minutes, but a task sitting in someone's To-Dos gave no clue where
-  // it came from — and "who asked for this, and when?" is the first question
-  // anyone asks about work they did not write down themselves.
-  const fromMinuteId =
-    taskDetails?.referenceType === MINUTE_ACTION_REFERENCE ? taskDetails?.referenceId : null;
-  const { data: fromMinute } = useQuery<any>({
-    queryKey: ["/api/minutes", fromMinuteId],
-    queryFn: () => apiRequest(`/api/minutes/${fromMinuteId}`, "GET").catch(() => null),
-    enabled: open && !!fromMinuteId,
-  });
-
-  // Fetch project details - use taskDetails.projectId when opened via taskId
-  const projectIdForQuery = event?.projectId || taskDetails?.projectId;
+  const projectIdForQuery = isTask ? undefined : event?.projectId;
   const { data: project } = useQuery<Project>({
     queryKey: ["/api/projects", projectIdForQuery],
-    enabled: !!projectIdForQuery,
+    enabled: open && !!projectIdForQuery,
   });
 
-  // Reset delete confirmation when task changes
-  useEffect(() => {
-    setShowDeleteConfirm(false);
-  }, [effectiveTaskId]);
-
-  const { isDone, setDone, statusOptions } = useTaskDone();
-  const saving = useTaskSaving(isTaskType ? effectiveTaskId : undefined);
-
-  // Follow the task's checklist, except mid-save, when the cache can briefly
-  // hold an older answer than the screen.
-  useEffect(() => {
-    if (saving) return;
-    const items = (taskDetails?.checklist as ChecklistItem[] | undefined) ?? [];
-    checklistRef.current = items;
-    setChecklistItems(items);
-  }, [taskDetails?.checklist, saving, effectiveTaskId]);
-
-  // Fresh status when we have it; the calendar event's own flag only until then.
-  const isTaskCompleted = taskDetails ? isDone(taskDetails.status) : !!event?.isCompleted;
-
-  const toggleComplete = () => {
-    if (!effectiveTaskId) return;
-    const done = !isTaskCompleted;
-    setDone(effectiveTaskId, done).then((saved) => {
-      if (!saved) return;
-      queryClient.invalidateQueries({ queryKey: ["/api/user-calendar-events"] });
-      toast({ title: done ? "Task completed" : "Task reopened" });
-    });
-    onOpenChange(false);
-  };
-
-  // Mutation to delete task
   // Books an hour of the viewer's own time against this schedule item, as a linked
   // task. Deliberately not "assign me to the item": a five-day work bar would then
   // occupy five days of calendar for what is really a one-hour commitment.
-  //
-  // Must stay above the `if (!event && !taskId) return null` guard below — hooks
-  // cannot sit after an early return, or the hook count changes between renders
-  // and React tears the tree down ("Rendered more hooks than during the previous
-  // render"). Times are read from `event` inside mutationFn rather than from the
-  // display variables, which are only computed past that guard.
+  // Hooks stay above the early returns below.
   const bookTimeMutation = useMutation({
     mutationFn: async () => {
-      // Inherit the item's own times when it has them (an inspection at 9), else
-      // a sensible default the user can then drag on the calendar.
       const start = event?.startTime || "09:00";
       const end = event?.endTime || addOneHour(start);
       return await apiRequest(`/api/schedule-items/${event?.id}/book-time`, "POST", {
@@ -189,133 +105,96 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
       queryClient.invalidateQueries({ queryKey: ["/api/schedule-items/calendar"] });
       queryClient.invalidateQueries({ queryKey: ["/api/schedule-items", event?.id, "bookings"] });
-      toast({
-        title: "Time booked",
-        description: "Added to your calendar. Drag it to adjust.",
-      });
+      toast({ title: "Time booked", description: "Added to your calendar. Drag it to adjust." });
       onOpenChange(false);
     },
     onError: (error: any) => {
-      toast({
-        title: "Failed to book time",
-        description: error.message,
-        variant: "destructive",
-      });
+      toast({ title: "Failed to book time", description: error.message, variant: "destructive" });
     },
   });
 
   const deleteTaskMutation = useMutation({
-    mutationFn: async () => {
-      if (!effectiveTaskId) return;
-      return await apiRequest(`/api/tasks/${effectiveTaskId}`, "DELETE");
-    },
+    mutationFn: async (id: string) => apiRequest(`/api/tasks/${id}`, "DELETE"),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
       queryClient.invalidateQueries({ queryKey: ["/api/user-calendar-events"] });
-      toast({
-        title: "Task deleted",
-        description: "The task has been removed",
-      });
-      onOpenChange(false);
+      toast({ title: "Task deleted" });
     },
     onError: (error: any) => {
-      toast({
-        title: "Failed to delete task",
-        description: error.message,
-        variant: "destructive",
-      });
+      toast({ title: "Failed to delete task", description: error.message, variant: "destructive" });
     },
   });
 
-  const handleToggleChecklistItem = (itemIndex: number) => {
-    if (!effectiveTaskId || !taskDetails) return;
-    // The ref, not the render, so quick clicks build on each other. Saved at
-    // once: the save queue merges a burst, and outlives this dialog.
-    const previous = checklistRef.current;
-    const next = previous.map((item, idx) =>
-      idx === itemIndex ? { ...item, completed: !item.completed } : item
-    );
-    checklistRef.current = next;
-    setChecklistItems(next);
-    const current = queryClient.getQueryData<Task>(["/api/tasks", effectiveTaskId]) ?? taskDetails;
-    saveChecklist(effectiveTaskId, previous, next, current.status, statusOptions).saved.catch((error: any) => {
-      toast({ title: "Failed to update checklist", description: error?.message, variant: "destructive" });
-    });
-  };
-
-  // If no event and no taskId, nothing to show
   if (!event && !taskId) return null;
 
-  // When only taskId is provided, we treat it as a task
+  if (isTask) {
+    if (!open) return null;
+    if (taskDetails) {
+      return (
+        <TaskEditModal
+          task={taskDetails}
+          open={open}
+          onOpenChange={onOpenChange}
+          onDelete={(id) => deleteTaskMutation.mutate(id)}
+        />
+      );
+    }
+    // The first fetch of a task not yet in the cache takes a moment. Hold a
+    // small placeholder rather than letting the task window open empty, which
+    // would read as "new task".
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-sm" data-testid="task-detail-loading">
+          <DialogHeader>
+            <DialogTitle className="text-base">{event?.title || "Task"}</DialogTitle>
+            <DialogDescription className="flex items-center gap-2">
+              {taskLoadFailed ? (
+                "This task couldn't be opened. It may have been deleted."
+              ) : (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Opening…
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   const isGoogleCalendar = event?.type === "google-calendar";
-  const isTask = taskId ? true : event?.type === "task";
   const isSchedule = event?.type === "schedule";
   const isMeeting = event?.type === "meeting";
-
-  // Get display values - use taskDetails when available, fallback to event
-  const displayTitle = taskDetails?.title || event?.title || "Task";
-  const displayProjectId = taskDetails?.projectId || event?.projectId;
-  const displayDescription = taskDetails?.description || event?.description || null;
-  const displayStartDate = taskDetails?.dueDate || event?.startDate;
+  const displayProjectId = event?.projectId;
+  const displayDescription = event?.description || null;
+  const displayStartDate = event?.startDate;
   const displayStartTime = event?.startTime;
   const displayEndTime = event?.endTime;
-  const displayStatus = taskDetails?.status || event?.status;
-  // `status` is a Field Settings option KEY, not a label — a status added in
-  // Settings gets a generated key like "new_option_1759127717846", and printing
-  // it raw is what put that in the badge. Resolve to the configured name and
-  // colour, the same as every task list does. A calendar event that isn't a
-  // task has its own vocabulary, so it falls through to the humanised key.
-  const statusChip = resolveStatusChip(
-    displayStatus,
-    isTask ? (statusOptions as any) : null,
-  );
-  const displayLocation = event?.location;
+  const statusChip = resolveStatusChip(event?.status, null);
   const bookingStart = displayStartTime || "09:00";
 
   const handleNavigate = () => {
-    if (isTask && displayProjectId) {
-      navigate(`/projects/${displayProjectId}/tasks`);
-      onOpenChange(false);
-    } else if (isSchedule && displayProjectId) {
-      navigate(`/projects/${displayProjectId}/schedule`);
-      onOpenChange(false);
-    } else if (isMeeting && displayProjectId) {
-      navigate(`/projects/${displayProjectId}/minutes`);
-      onOpenChange(false);
-    }
+    if (!displayProjectId) return;
+    if (isSchedule) navigate(`/projects/${displayProjectId}/schedule`);
+    else if (isMeeting) navigate(`/projects/${displayProjectId}/minutes`);
+    else return;
+    onOpenChange(false);
   };
-
-  const formatEventDate = (date: Date) => {
-    return format(new Date(date), "EEEE, MMMM d, yyyy");
-  };
-
-  const formatTime = (time: string | null | undefined) => {
-    if (!time) return null;
-    return time;
-  };
-
-  const priority = taskDetails?.priority || "none";
-  const priorityInfo = getPriorityStyle(priority);
-  const checklistProgress = checklistItems.length > 0 
-    ? (checklistItems.filter(item => item.completed).length / checklistItems.length) * 100 
-    : 0;
 
   return (
-    <Dialog open={open} onOpenChange={(open) => {
-      if (!open) setShowDeleteConfirm(false);
-      onOpenChange(open);
-    }}>
-      <DialogContent className="max-w-2xl" data-testid="calendar-event-detail-dialog">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg" data-testid="calendar-event-detail-dialog">
         <DialogHeader>
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-4 pr-6">
             <div className="flex-1 min-w-0">
               <DialogTitle className="text-xl flex items-center gap-2 flex-wrap">
-                {displayTitle}
+                {event?.title}
                 {isGoogleCalendar && (
-                  <Badge 
-                    variant="outline" 
+                  <Badge
+                    variant="outline"
                     className="text-xs"
-                    style={{ borderColor: '#4285f4', color: '#4285f4' }}
+                    style={{ borderColor: "#4285f4", color: "#4285f4" }}
                   >
                     Google Calendar
                   </Badge>
@@ -328,216 +207,51 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
                 </DialogDescription>
               )}
             </div>
-            {/* Status and Priority Badges */}
-            <div className="flex items-center gap-2 flex-shrink-0">
-              {isTask && priority && priority !== "none" && (
-                <Badge 
-                  variant="outline" 
-                  className="text-xs flex items-center gap-1"
-                  style={{ 
-                    borderColor: priorityInfo.color, 
-                    color: priorityInfo.color,
-                    backgroundColor: priorityInfo.bgColor 
-                  }}
-                  data-testid="priority-badge"
-                >
-                  <Flag className="h-3 w-3" />
-                  {priorityInfo.label}
-                </Badge>
-              )}
-              {displayStatus && (
-                <StatusBadge
-                  status={statusChip.key}
-                  label={statusChip.label}
-                  paint={statusChip.paint}
-                  tone={statusChip.tone}
-                  data-testid="status-badge"
-                />
-              )}
-            </div>
+            {event?.status && (
+              <StatusBadge
+                status={statusChip.key}
+                label={statusChip.label}
+                paint={statusChip.paint}
+                tone={statusChip.tone}
+                data-testid="status-badge"
+              />
+            )}
           </div>
         </DialogHeader>
 
-        {/* Quick Actions Bar for Tasks */}
-        {isTask && (
-          <div className="flex items-center gap-2 py-2 border-b">
-            <Button
-              size="sm"
-              variant={isTaskCompleted ? "outline" : "default"}
-              onClick={toggleComplete}
-              data-testid="toggle-complete-button"
-            >
-              {isTaskCompleted ? (
-                <>
-                  <CircleCheck className="h-4 w-4 mr-1.5" />
-                  Reopen Task
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="h-4 w-4 mr-1.5" />
-                  Mark Complete
-                </>
-              )}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (onEdit && taskDetails) {
-                  onEdit(taskDetails);
-                  onOpenChange(false);
-                } else if (displayProjectId) {
-                  handleNavigate();
-                }
-              }}
-              data-testid="edit-task-button"
-            >
-              <Pencil className="h-4 w-4 mr-1.5" />
-              Edit
-            </Button>
-            {!showDeleteConfirm ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                onClick={() => setShowDeleteConfirm(true)}
-                data-testid="delete-task-button"
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            ) : (
-              <div className="flex items-center gap-1 ml-auto">
-                <span className="text-xs text-muted-foreground mr-1">Delete?</span>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={() => deleteTaskMutation.mutate()}
-                  disabled={deleteTaskMutation.isPending}
-                  data-testid="confirm-delete-button"
-                >
-                  Yes
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setShowDeleteConfirm(false)}
-                  data-testid="cancel-delete-button"
-                >
-                  No
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="space-y-4 mt-4">
-          {/* Date and Time */}
+        <div className="space-y-4">
           {displayStartDate && (
             <div className="flex items-start gap-3">
-              <Calendar className="h-5 w-5 text-muted-foreground mt-0.5" />
+              <Calendar className="h-4 w-4 text-muted-foreground mt-1" />
               <div className="flex-1">
-                <p className="font-medium">{formatEventDate(new Date(displayStartDate))}</p>
+                <p className="font-medium">{format(new Date(displayStartDate), "EEE d MMM yyyy")}</p>
                 {(displayStartTime || displayEndTime) && (
-                  <p className="text-sm text-muted-foreground flex items-center gap-1 mt-1">
+                  <p className="text-sm text-muted-foreground flex items-center gap-1 mt-0.5">
                     <Clock className="h-3 w-3" />
-                    {formatTime(displayStartTime)}
-                    {displayEndTime && ` - ${formatTime(displayEndTime)}`}
+                    {displayStartTime}
+                    {displayEndTime && ` – ${displayEndTime}`}
                   </p>
                 )}
               </div>
             </div>
           )}
 
-          {/* Assignee with Avatar (for tasks) */}
-          {isTask && taskDetails?.assigneeName && (
-            <>
-              <Separator />
-              <div className="flex items-center gap-3">
-                <User className="h-5 w-5 text-muted-foreground" />
-                <div className="flex items-center gap-2 flex-1">
-                  <Avatar className="h-7 w-7">
-                    <AvatarFallback className="text-xs bg-primary/10 text-primary">
-                      {getInitials(taskDetails.assigneeName)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div>
-                    <p className="text-sm font-medium">{taskDetails.assigneeName}</p>
-                    <p className="text-xs text-muted-foreground">Assignee</p>
-                  </div>
-                </div>
-              </div>
-            </>
+          {isGoogleCalendar && event?.location && (
+            <div className="flex items-start gap-3">
+              <MapPin className="h-4 w-4 text-muted-foreground mt-1" />
+              <p className="text-sm">{event.location}</p>
+            </div>
           )}
 
-          {/* Location (for Google Calendar events) */}
-          {isGoogleCalendar && displayLocation && (
-            <>
-              <Separator />
-              <div className="flex items-start gap-3">
-                <MapPin className="h-5 w-5 text-muted-foreground mt-0.5" />
-                <div className="flex-1">
-                  <p className="font-medium text-sm">Location</p>
-                  <p className="text-sm text-muted-foreground mt-1">{displayLocation}</p>
-                </div>
-              </div>
-            </>
+          {displayDescription && (
+            <div className="flex items-start gap-3">
+              <FileText className="h-4 w-4 text-muted-foreground mt-1" />
+              <p className="text-sm text-muted-foreground whitespace-pre-wrap line-clamp-6 flex-1">
+                {displayDescription}
+              </p>
+            </div>
           )}
 
-          {/* Description */}
-          {((isGoogleCalendar && displayDescription) || (isTask && taskDetails?.content && !isEmptyHtmlContent(taskDetails.content))) && (
-            <>
-              <Separator />
-              <div className="flex items-start gap-3">
-                <FileText className="h-5 w-5 text-muted-foreground mt-0.5" />
-                <div className="flex-1">
-                  <p className="font-medium text-sm">Description</p>
-                  <p className="text-sm text-muted-foreground mt-1 whitespace-pre-wrap line-clamp-4">
-                    {isGoogleCalendar ? displayDescription : htmlToText(taskDetails?.content)}
-                  </p>
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* Checklist with Progress Bar (for tasks) */}
-          {isTask && checklistItems.length > 0 && (
-            <>
-              <Separator />
-              <div className="flex items-start gap-3">
-                <ListChecks className="h-5 w-5 text-muted-foreground mt-0.5" />
-                <div className="flex-1">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="font-medium text-sm">Checklist</p>
-                    <span className="text-xs text-muted-foreground">
-                      {checklistItems.filter(item => item.completed).length} of {checklistItems.length} complete
-                    </span>
-                  </div>
-                  <Progress value={checklistProgress} className="h-2 mb-3" />
-                  <div className="space-y-1 max-h-40 overflow-y-auto">
-                    {checklistItems.map((item, index) => (
-                      <label 
-                        key={item.id || index} 
-                        className="flex items-center gap-2 text-sm cursor-pointer hover:bg-muted/50 rounded p-1.5 -ml-1"
-                        data-testid={`checklist-item-${index}`}
-                      >
-                        <Checkbox 
-                          checked={item.completed}
-                          onCheckedChange={() => handleToggleChecklistItem(index)}
-                          data-testid={`checkbox-checklist-item-${index}`}
-                        />
-                        <span className={item.completed ? 'line-through text-muted-foreground' : ''}>
-                          {item.text}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* Read-only notice for Google Calendar */}
-          {/* Time already committed to this schedule item */}
           {isSchedule && bookings.length > 0 && (
             <>
               <Separator />
@@ -567,111 +281,38 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange, onEdit }: T
             </>
           )}
 
-          {/* This task is an action item agreed in a meeting */}
-          {fromMinute && (
-            <>
-              <Separator />
-              <div className="flex items-start gap-2">
-                <ClipboardList className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs text-muted-foreground">Agreed in</div>
-                  <button
-                    className="text-sm font-medium hover:underline text-left truncate"
-                    onClick={() => {
-                      navigate(`/minutes/${fromMinute.id}`);
-                      onOpenChange(false);
-                    }}
-                    data-testid="from-minute-link"
-                  >
-                    {fromMinute.title}
-                  </button>
-                  {fromMinute.meetingDate && (
-                    <div className="text-xs text-muted-foreground">
-                      {format(new Date(fromMinute.meetingDate), "d MMM yyyy")}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* This task is itself time booked against a schedule item */}
-          {bookedAgainstItem && (
-            <>
-              <Separator />
-              <div className="flex items-start gap-2">
-                <CalendarPlus className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs text-muted-foreground">Booked against</div>
-                  <button
-                    className="text-sm font-medium hover:underline text-left truncate"
-                    onClick={() => {
-                      const pid = bookedAgainstItem.projectId || displayProjectId;
-                      if (pid) {
-                        navigate(`/projects/${pid}/schedule`);
-                        onOpenChange(false);
-                      }
-                    }}
-                    data-testid="booked-against-link"
-                  >
-                    {bookedAgainstItem.name}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-
           {isGoogleCalendar && (
-            <>
-              <Separator />
-              <div className="bg-muted/50 p-3 rounded-md flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
-                <p className="text-xs text-muted-foreground">
-                  This is a read-only event from your Google Calendar. To make changes, please edit it in Google Calendar.
-                </p>
-              </div>
-            </>
+            <div className="bg-muted/50 p-3 rounded-md flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-muted-foreground mt-0.5 flex-shrink-0" />
+              <p className="text-xs text-muted-foreground">
+                This comes from your Google Calendar. Change it there.
+              </p>
+            </div>
           )}
         </div>
 
-        {/* Footer Action Buttons */}
-        <div className="flex justify-end gap-2 mt-6">
-          {event?.type === "task" && taskDetails && onEdit && (
-            <Button 
-              variant="default" 
-              onClick={() => {
-                onOpenChange(false);
-                onEdit(taskDetails);
-              }} 
-              data-testid="edit-task-button"
-            >
-              <Pencil className="h-4 w-4 mr-2" />
-              Edit
-            </Button>
-          )}
-          {isSchedule && event?.id && (
-            <Button
-              variant="default"
-              onClick={() => bookTimeMutation.mutate()}
-              disabled={bookTimeMutation.isPending}
-              title={`Adds ${bookingStart}–${displayEndTime || addOneHour(bookingStart)} to your calendar, linked to this item`}
-              data-testid="book-my-time"
-            >
-              <CalendarPlus className="h-4 w-4 mr-2" />
-              {bookTimeMutation.isPending ? "Booking…" : "Book my time"}
-            </Button>
-          )}
-          <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="close-event-detail">
-            Close
-          </Button>
-          {(isSchedule || isMeeting) && displayProjectId && (
-            <Button onClick={handleNavigate} data-testid="go-to-event">
-              <ExternalLink className="h-4 w-4 mr-2" />
-              {isSchedule && "Go to Schedule"}
-              {isMeeting && "Go to Meetings"}
-            </Button>
-          )}
-        </div>
+        {(isSchedule || isMeeting) && (
+          <div className="flex justify-end gap-2 mt-2">
+            {isSchedule && event?.id && (
+              <Button
+                variant="outline"
+                onClick={() => bookTimeMutation.mutate()}
+                disabled={bookTimeMutation.isPending}
+                title={`Adds ${bookingStart}–${displayEndTime || addOneHour(bookingStart)} to your calendar, linked to this item`}
+                data-testid="book-my-time"
+              >
+                <CalendarPlus className="h-4 w-4 mr-2" />
+                {bookTimeMutation.isPending ? "Booking…" : "Book my time"}
+              </Button>
+            )}
+            {displayProjectId && (
+              <Button onClick={handleNavigate} data-testid="go-to-event">
+                <ExternalLink className="h-4 w-4 mr-2" />
+                {isSchedule ? "Go to Schedule" : "Go to Meetings"}
+              </Button>
+            )}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
