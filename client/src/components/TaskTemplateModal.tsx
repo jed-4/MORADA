@@ -2,7 +2,7 @@
  * A task template, edited in the same window as a task.
  *
  * It looks like TaskEditModal on purpose (same header, two columns, the same
- * properties sidebar) with a yellow banner across the top saying it's a
+ * properties sidebar) with a sage banner across the top saying it's a
  * template, the way Notion marks a template page. Templates live in their own
  * table (task_templates), not with tasks, so this is its own component with
  * its own save path rather than a mode of TaskEditModal: that one's autosave
@@ -596,7 +596,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
           {/* The template banner, as Notion marks a template page */}
           <div
-            className="flex items-center gap-2 px-6 py-2.5 border-b border-[#EFDFA9] bg-[#FBF3DB] text-[#6F5317] dark:bg-[#3B3320] dark:border-[#5A4B26] dark:text-[#EBD28E] text-sm"
+            className="flex items-center gap-2 px-6 py-2.5 border-b border-[#C9E7D5] bg-[#EAF6EF] text-[#2F6B4A] dark:bg-[#1F3329] dark:border-[#2E4D3C] dark:text-[#A8DCBE] text-sm"
             data-testid="template-banner"
           >
             <LayoutTemplate className="h-4 w-4 flex-shrink-0" />
