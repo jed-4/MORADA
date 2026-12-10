@@ -4555,11 +4555,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     if (nowDone && !wasDone) {
       if (task.dueDate) {
-        // Operational Tasks (template-based): create next week's instance.
-        if (task.templateId) {
-          await bestEffort("createNextRecurringTask", task.id, () =>
-            storage.createNextRecurringTask(task, user.companyId));
-        } else if (task.isRecurring && task.recurringType) {
+        // A template's repeats are made by the daily job on their own day
+        // (generateRecurringTasks), including "After it's done" templates, so
+        // nothing is made here for them. Making next week's copy on completion
+        // put a future copy in place that the daily job then deleted.
+        //
+        // The old per-task Recurring setting can no longer be switched on, but
+        // tasks that already carry it keep rolling forward.
+        if (!task.templateId && task.isRecurring && task.recurringType) {
           await bestEffort("createNextStandardRecurringTask", task.id, () =>
             storage.createNextStandardRecurringTask(task, user.companyId, openTaskStatus(options)));
         }
