@@ -292,6 +292,12 @@ export interface EstimateGridCtx {
   estimateItemStatusCategory: FieldCategoryWithOptions | undefined;
   estimateItemUnitCategory: FieldCategoryWithOptions | undefined;
 
+  /**
+   * Hidden margin on allowances: per-line client split, or null when the
+   * estimate's switch is off (or nothing moves). Estimate only.
+   */
+  hiddenMargin?: Map<string, { redistributedIncTaxCents: number; hidesMargin: boolean; receivesMargin: boolean }> | null;
+
   // derived helpers
   calculatePricingValues: (item: EstimateItem) => any;
   formatCurrency: (amount: number) => string;
@@ -391,6 +397,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const NUMERIC_COLUMNS = new Set([
       'quantity', 'unitCostExTax', 'unitCostIncTax', 'builderCost', 'builderCostIncTax',
       'markup', 'markupDollarAmount', 'clientPriceExTax', 'clientTax', 'clientPriceIncTax',
+      'redistributedMargin',
     ]);
     // The status chip sits in a narrow column and reads better centred under
     // its heading than pinned to the left edge.
@@ -407,6 +414,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const DERIVED_COLUMNS = new Set([
       'builderCost', 'builderCostIncTax',
       'clientTax', 'markupDollarAmount', 'clientPriceExTax', 'clientPriceIncTax',
+      'redistributedMargin',
     ]);
     // Where entering stops and pricing begins. One hairline gives the eye a
     // landmark instead of sixteen columns of equal weight.
@@ -1432,6 +1440,25 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           </div>
         );
       
+      case 'redistributedMargin': {
+        const v = ctx.hiddenMargin?.get(item.id);
+        const cents = v?.redistributedIncTaxCents ?? 0;
+        const title = !ctx.hiddenMargin
+          ? "Hidden margin on allowances is off for this estimate."
+          : v?.hidesMargin
+            ? "Margin taken off this line: the client sees it at cost + GST."
+            : v?.receivesMargin
+              ? "Margin moved onto this line from the allowances, as the client sees it."
+              : "This line takes no redistributed margin.";
+        return (
+          <div className={cellBase} role="gridcell" title={title} data-testid={`cell-redistributedMargin-${item.id}`}>
+            {!ctx.hiddenMargin || cents === 0
+              ? "—"
+              : <span className={cents < 0 ? "text-coral" : ""}>{cents > 0 ? "+" : "−"}{formatCurrency(Math.abs(cents) / 100)}</span>}
+          </div>
+        );
+      }
+
       case 'notes':
         return (
           <div className={`${cellBase} justify-center`} role="gridcell" data-testid={`cell-notes-${item.id}`}>

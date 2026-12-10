@@ -106,6 +106,8 @@ import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
 import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
 import { DriftReviewDialog } from "@/components/estimates/DriftReviewDialog";
+import { HiddenMarginDialog } from "@/components/estimates/HiddenMarginDialog";
+import { computeClientLineValues } from "@shared/hiddenMargin";
 import { EstimateBreadcrumb } from "@/components/estimates/EstimateBreadcrumb";
 import { NEST_ZONE_BOTTOM, NEST_ZONE_TOP, descendantsOf, hiddenGroupIds, pickItemDropTarget, planGroupDrop, type DropTarget } from "@/components/estimates/estimateDragTypes";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
@@ -434,6 +436,7 @@ export default function EstimateDetail() {
   const [editingName, setEditingName] = useState("");
   const [isEditingMarkup, setIsEditingMarkup] = useState(false);
   const [editingMarkup, setEditingMarkup] = useState("");
+  const [isHiddenMarginOpen, setIsHiddenMarginOpen] = useState(false);
   
   // Add item modal state
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
@@ -4051,13 +4054,39 @@ export default function EstimateDetail() {
   };
 
   // Calculate group totals (memoized for performance)
+  // Hidden margin on allowances (shared/hiddenMargin.ts) — the same client
+  // split the proposal prints. Null when the switch is off or nothing moves.
+  const hiddenMarginLines = useMemo(() => {
+    if (!estimate?.hideAllowanceMargin) return null;
+    const v = computeClientLineValues(items as any, groups as any, {
+      hideAllowanceMargin: estimate.hideAllowanceMargin,
+      roundRedistributedGroups: estimate.roundRedistributedGroups,
+      projectMarkupPercent: estimate.projectMarkupPercent,
+      taxRate: estimate.taxRate,
+      estimateId: estimate.id,
+    });
+    return v.active ? v.lines : null;
+  }, [items, groups, estimate]);
+
   const groupTotalsMap = useMemo(() => {
-    const totalsMap: Record<string, ReturnType<typeof calculateGroupTotals>> = {};
+    const totalsMap: Record<string, ReturnType<typeof calculateGroupTotals> & { redistributedIncTax?: number | null }> = {};
+    // Net redistributed margin under a group, sub-groups included (cents).
+    const redistributedUnder = (groupId: string, seen = new Set<string>()): number => {
+      if (seen.has(groupId) || !hiddenMarginLines) return 0;
+      seen.add(groupId);
+      let c = 0;
+      for (const it of items) if (it.groupId === groupId) c += hiddenMarginLines.get(it.id)?.redistributedIncTaxCents ?? 0;
+      for (const g of groups) if (g.parentGroupId === groupId) c += redistributedUnder(g.id, seen);
+      return c;
+    };
     groups.forEach(group => {
-      totalsMap[group.id] = calculateGroupTotals(group.id, items, groups);
+      totalsMap[group.id] = {
+        ...calculateGroupTotals(group.id, items, groups),
+        redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
+      };
     });
     return totalsMap;
-  }, [items, groups]);
+  }, [items, groups, hiddenMarginLines]);
 
   // Auto-select group when adding item from group menu
   useEffect(() => {
@@ -4785,6 +4814,7 @@ export default function EstimateDetail() {
     estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     calculatePricingValues, formatCurrency, getSubItems, getItem,
+    hiddenMargin: hiddenMarginLines,
     driftByItem, onOpenDrift: (itemId: string) => { setDriftFocus(itemId); setDriftOpen(true); },
     handleSaveAsAssembly: (item: EstimateItem) => saveAsAssemblyMutation.mutate(item.id),
     selectedItems, handleToggleSelection, collapsedItems, handleToggleItemCollapse,
@@ -5113,6 +5143,14 @@ export default function EstimateDetail() {
                 />
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">%</span>
               </div>
+              <button
+                className="flex items-center justify-between w-full px-2 h-8 mb-3 text-sm rounded-md border border-border hover-elevate active-elevate-2"
+                onClick={() => setIsHiddenMarginOpen(true)}
+                data-testid="button-hidden-margin"
+              >
+                <span>Hidden margin</span>
+                <span className="text-xs text-muted-foreground">{estimate?.hideAllowanceMargin ? "On" : "Off"}</span>
+              </button>
               <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Import / Export</p>
               <div className="flex flex-col gap-1 mb-3">
                 <button
@@ -5651,6 +5689,15 @@ export default function EstimateDetail() {
                   locked={!!estimate?.isLocked}
                   focusItemId={driftFocus}
                 />
+                {estimate && (
+                  <HiddenMarginDialog
+                    open={isHiddenMarginOpen}
+                    onOpenChange={setIsHiddenMarginOpen}
+                    estimate={estimate}
+                    items={items}
+                    groups={groups}
+                  />
+                )}
 
                 {/* Filters — one button + popover (Type / Status / Group) */}
                 {(() => {
