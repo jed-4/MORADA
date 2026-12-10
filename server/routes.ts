@@ -24960,7 +24960,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let updatedResponseBill = bill;
       const matchSignalsChanged =
         ("supplierId" in validationResult.data && (validationResult.data as any).supplierId !== (previous as any)?.supplierId)
-        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total);
+        || ("total" in validationResult.data && (validationResult.data as any).total !== (previous as any)?.total)
+        // A new AI read can bring the PO reference the invoice quoted.
+        || ("ocrData" in validationResult.data && (validationResult.data as any).ocrData != null);
       if (!linkChanged && !(bill as any)?.matchedSitePOId && matchSignalsChanged) {
         try {
           await applyPOSuggestionsToBill(bill as any, { autoApply: true });
@@ -28550,8 +28552,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
 
-        // Auto-set for site POs
-        req.body.status = 'draft';
+        // Site POs need no approval; they are issued as Sent below.
         req.body.requiresApproval = false;
       }
 
@@ -28564,6 +28565,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdById: req.user.id
       };
       for (const field of PO_SERVER_MANAGED_FIELDS) delete poData[field];
+
+      // A site PO is raised at the counter and the number handed straight to
+      // the supplier, so it is issued (Sent) the moment it exists — no
+      // approval step. Only open POs are matched to incoming bills, so a draft
+      // one could never find its bill.
+      if (poType === "site") {
+        poData.status = "sent";
+        poData.sentAt = new Date();
+        poData.gstMode = "inclusive"; // the amount the crew enters is inc GST
+        // Keep the supplier's name on the PO for display (cards, PDF) when it
+        // was picked from the contacts list.
+        if (poData.supplierId && !poData.supplierName) {
+          const contact = await storage.getContact(poData.supplierId, req.user.companyId).catch(() => undefined);
+          if (contact) poData.supplierName = contact.name;
+        }
+      }
 
       // Mutual exclusivity: a PO supplier is either a contact OR a team-member user, never both.
       if (poData.supplierUserId && poData.supplierId) {
@@ -28583,6 +28600,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
       const po = await storage.createPurchaseOrder(validationResult.data);
+
+      // A site PO carries one line: what was bought, against its cost code,
+      // for the amount entered. The header's subtotal / GST then come from
+      // that line (a header-only site PO stored the whole amount with no GST
+      // split, which overstated its ex-GST committed cost by the GST).
+      if (poType === "site") {
+        try {
+          const amount = Math.round(Number(validationResult.data.total) || 0);
+          await storage.createPurchaseOrderItem({
+            purchaseOrderId: po.id,
+            description: String(validationResult.data.description || "").trim() || "Site purchase",
+            quantity: "1",
+            unitPrice: amount,
+            total: amount,
+            costCodeId: validationResult.data.costCodeId ?? null,
+            displayOrder: 0,
+          } as any);
+          const synced = await syncPOTotals(po.id);
+          return res.status(201).json(synced ?? po);
+        } catch (lineErr) {
+          // The PO and its number exist either way; the line can be added on the web.
+          console.error("[purchase-orders/create] site PO line failed:", lineErr);
+        }
+      }
       res.status(201).json(po);
     } catch (error) {
       console.error("Failed to create purchase order:", error);
@@ -34059,6 +34100,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             ocrData: invoiceData as any,
           });
 
+          // Now the bill has its supplier, total and the PO reference the
+          // invoice quoted: look for its PO. Best-effort, like every other path.
+          try {
+            const readBill = await storage.getBillById(billId);
+            if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+          } catch (suggestErr) {
+            console.error("[bulk-ai-read] PO auto-suggest failed:", suggestErr);
+          }
+
           // Create line items if present and bill had none
           const existingItems = await storage.getBillLineItems(billId);
           if (existingItems.length === 0 && invoiceData.lineItems && invoiceData.lineItems.length > 0) {
@@ -34256,6 +34306,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       try {
         const result = await processInvoiceWithAI(dataUrl, filename);
+        // Keep the read on the bill (as the bulk read does) so the PO matcher
+        // can see the PO reference and text the invoice carries, then look
+        // for its PO now. The page applies the other fields with its own
+        // PATCH, which looks again once the supplier is set.
+        try {
+          await storage.updateBill(bill.id, { ocrData: result as any });
+          const readBill = await storage.getBillById(bill.id);
+          if (readBill) await applyPOSuggestionsToBill(readBill as any, { autoApply: true });
+        } catch (suggestErr) {
+          console.error("[ocr-from-attachment] PO auto-suggest failed:", suggestErr);
+        }
         res.json({ ...result, attachment: attachmentMeta });
       } catch (aiErr: any) {
         console.error("[ocr-from-attachment] AI failed:", aiErr.message);
