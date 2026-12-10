@@ -13,6 +13,7 @@ import type { TaskTemplate, FocusBlock } from "@shared/schema";
 import { FocusBlockCreator } from "@/components/FocusBlockCreator";
 import { FocusBlockPanel } from "@/components/FocusBlockPanel";
 import { queryClient } from "@/lib/queryClient";
+import { templateGoesTo } from "@shared/repeatGhosts";
 
 const DAYS_OF_WEEK = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -154,16 +155,11 @@ export const DefaultDiary = forwardRef<DefaultDiaryHandle, DefaultDiaryProps>(
           return false;
         }
         
-        // Filter by user if selected (checks assigneeUserId or default role assignment)
+        // One person's week: the same rule the daily job uses (named people,
+        // several allowed, or everyone holding the role).
         if (effectiveUserId !== "all") {
-          // Check direct user assignment
-          if (template.assigneeUserId === effectiveUserId) return true;
-          // Check role-based assignment - see if user has that role
-          if (template.defaultRoleId) {
-            const user = users.find(u => u.id === effectiveUserId);
-            if (user?.roleId === template.defaultRoleId) return true;
-          }
-          return false;
+          const user = users.find(u => u.id === effectiveUserId);
+          return !!user && templateGoesTo(template as any, user as any);
         }
         
         return true;

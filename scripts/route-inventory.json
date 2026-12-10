@@ -1341,6 +1341,7 @@
     "server/routes.ts POST /api/systems/folders",
     "server/routes.ts POST /api/systems/folders/reorder",
     "server/routes.ts POST /api/systems/task-templates",
+    "server/routes.ts POST /api/systems/task-templates/:id/apply",
     "server/routes.ts POST /api/systems/task-templates/:id/regenerate",
     "server/routes.ts POST /api/systems/task-templates/generate-recurring",
     "server/routes.ts POST /api/systems/workflow-templates",

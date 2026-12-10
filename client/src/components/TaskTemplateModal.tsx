@@ -86,6 +86,12 @@ export type TemplateDraft = {
   includeSunday: boolean;
   recurringDays: number[];
   recurringSchedule: ScheduleSlot[];
+  /** "schedule": on its days. "after_done": a set gap after the last one is finished. */
+  repeatMode: "schedule" | "after_done";
+  /** Gap count for after_done, in days/weeks/months by frequency. */
+  frequencyInterval: number;
+  /** A repeat nobody finished: move it to today, or drop it for a fresh one. */
+  ifMissed: "carry" | "skip";
 };
 
 // Mon first, as people read a week.
@@ -141,6 +147,9 @@ export function draftFromTemplate(t: TaskTemplate): TemplateDraft {
     includeSunday: !!t.includeSunday,
     recurringDays: asArray<number>(t.recurringDays),
     recurringSchedule: asArray<ScheduleSlot>(t.recurringSchedule),
+    repeatMode: (t as any).repeatMode === "after_done" ? "after_done" : "schedule",
+    frequencyInterval: Math.max(1, Number(t.frequencyInterval) || 1),
+    ifMissed: (t as any).ifMissed === "skip" ? "skip" : "carry",
   };
 }
 
@@ -172,6 +181,9 @@ function blankDraft(repeat: boolean, statusId: string | null, projectId: string 
     includeSunday: false,
     recurringDays: repeat ? [1] : [],
     recurringSchedule: [],
+    repeatMode: "schedule",
+    frequencyInterval: 1,
+    ifMissed: "carry",
   };
 }
 
@@ -182,6 +194,8 @@ function blankDraft(repeat: boolean, statusId: string | null, projectId: string 
  */
 function scheduleColumns(d: TemplateDraft, perDayTimes: Record<number, string> | null): Partial<TemplateDraft> {
   if (!d.isRecurringTemplate) return {};
+  // Not tied to days of the week: the daily job decides from the last finish.
+  if (d.repeatMode === "after_done") return { recurringDays: [], recurringSchedule: [] };
   if (d.frequency === "daily") {
     return {
       recurringDays: [1, 2, 3, 4, 5, ...(d.includeSaturday ? [6] : []), ...(d.includeSunday ? [0] : [])],
@@ -203,9 +217,14 @@ function scheduleColumns(d: TemplateDraft, perDayTimes: Record<number, string> |
 }
 
 /** "Every week on Mon, Wed at 7:00am" — what the switch has set up, in words. */
-export function repeatSummary(d: Pick<TemplateDraft, "isRecurringTemplate" | "frequency" | "dueDayOfWeek" | "dueDayOfMonth" | "dueTime" | "includeSaturday" | "includeSunday">): string {
+export function repeatSummary(d: Pick<TemplateDraft, "isRecurringTemplate" | "frequency" | "dueDayOfWeek" | "dueDayOfMonth" | "dueTime" | "includeSaturday" | "includeSunday"> & Partial<Pick<TemplateDraft, "repeatMode" | "frequencyInterval">>): string {
   if (!d.isRecurringTemplate) return "Doesn't repeat";
   const at = d.dueTime ? ` at ${formatTime(d.dueTime)}` : "";
+  if (d.repeatMode === "after_done") {
+    const n = Math.max(1, d.frequencyInterval || 1);
+    const unit = d.frequency === "weekly" ? "week" : d.frequency === "monthly" ? "month" : "day";
+    return `${n} ${unit}${n === 1 ? "" : "s"} after the last is done`;
+  }
   if (d.frequency === "daily") {
     const days = d.includeSaturday && d.includeSunday ? "Every day" : d.includeSaturday ? "Mon to Sat" : d.includeSunday ? "Weekdays and Sun" : "Every weekday";
     return `${days}${at}`;
@@ -396,7 +415,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
   /** Change fields. An existing template saves shortly after; a new one waits for Create. */
   const change = (patch: Partial<TemplateDraft>, times: Record<number, string> | null = perDayTimes) => {
     const next = { ...draftRef.current, ...patch };
-    const scheduleTouched = ["isRecurringTemplate", "frequency", "dueDayOfWeek", "includeSaturday", "includeSunday", "dueTime", "estimatedDuration"]
+    const scheduleTouched = ["isRecurringTemplate", "repeatMode", "frequency", "dueDayOfWeek", "includeSaturday", "includeSunday", "dueTime", "estimatedDuration"]
       .some((k) => k in patch) || times !== perDayTimes;
     const full = scheduleTouched ? { ...patch, ...scheduleColumns(next, times) } : patch;
     const merged = { ...next, ...full };
@@ -503,6 +522,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
   // ---- derived display ----------------------------------------------------
   const repeat = draft.isRecurringTemplate;
+  const afterDone = repeat && draft.repeatMode === "after_done";
   const role = roles.find((r) => r.id === draft.defaultRoleId);
   const named = draft.assigneeUserIds.map((id) => people.find((p) => p.id === id)).filter(Boolean) as any[];
   const roleHolders = role ? people.filter((p) => p.roleId === role.id).length : 0;
@@ -517,7 +537,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
   const bannerText = repeat
     ? draft.isActive
-      ? "Operational task template. It makes a fresh to-do on each repeat day and shows in Operations and the Default Diary."
+      ? "Operational task template. It makes a fresh to-do on each repeat day, shows faded on the calendar ahead, and appears in Operations and the Default Diary."
       : "Operational task template, paused. Turn it back on to start making to-dos again."
     : "Task template. Use it to add this task to a job, or a workflow adds it for you. Changes here don't touch tasks already made from it.";
 
@@ -986,6 +1006,42 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
                   {repeat && (
                     <div className="space-y-3 rounded-md border bg-background p-3">
+                      <div className="grid grid-cols-2 rounded-md border p-0.5 text-xs" data-testid="template-repeat-mode">
+                        {([["schedule", "On a schedule"], ["after_done", "After it's done"]] as const).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => change({ repeatMode: mode })}
+                            className={`h-7 rounded ${draft.repeatMode === mode ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                            data-testid={`template-repeat-mode-${mode}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {afterDone ? (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-muted-foreground">Every</span>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={draft.frequencyInterval}
+                            onChange={(e) => change({ frequencyInterval: Math.min(365, Math.max(1, parseInt(e.target.value, 10) || 1)) })}
+                            className="h-8 w-14"
+                            data-testid="input-template-interval"
+                          />
+                          <Select value={draft.frequency === "once" ? "daily" : draft.frequency} onValueChange={(v) => v && change({ frequency: v as TemplateDraft["frequency"] })}>
+                            <SelectTrigger className="h-8 flex-1" data-testid="select-template-interval-unit"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="daily">{draft.frequencyInterval === 1 ? "day" : "days"}</SelectItem>
+                              <SelectItem value="weekly">{draft.frequencyInterval === 1 ? "week" : "weeks"}</SelectItem>
+                              <SelectItem value="monthly">{draft.frequencyInterval === 1 ? "month" : "months"}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      ) : (
                       <Select value={draft.frequency} onValueChange={(v) => v && change({ frequency: v as TemplateDraft["frequency"] })}>
                         <SelectTrigger className="h-8" data-testid="select-template-frequency"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -994,8 +1050,9 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                           <SelectItem value="monthly">Monthly</SelectItem>
                         </SelectContent>
                       </Select>
+                      )}
 
-                      {draft.frequency === "weekly" && (
+                      {!afterDone && draft.frequency === "weekly" && (
                         <div className="flex gap-1" data-testid="template-repeat-days">
                           {WEEK.map((d) => {
                             const on = draft.dueDayOfWeek.includes(d.value);
@@ -1015,7 +1072,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                         </div>
                       )}
 
-                      {draft.frequency === "daily" && (
+                      {!afterDone && draft.frequency === "daily" && (
                         <div className="flex items-center gap-4 text-xs">
                           <label className="flex items-center gap-1.5 cursor-pointer">
                             <Checkbox checked={draft.includeSaturday} onCheckedChange={(c) => change({ includeSaturday: !!c })} />Sat
@@ -1026,7 +1083,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                         </div>
                       )}
 
-                      {draft.frequency === "monthly" && (
+                      {!afterDone && draft.frequency === "monthly" && (
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-muted-foreground">On day</span>
                           <Input
@@ -1042,7 +1099,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                         </div>
                       )}
 
-                      {!perDayTimes ? (
+                      {!perDayTimes || afterDone ? (
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-muted-foreground w-6">At</span>
                           <TimeSelect value={draft.dueTime} onChange={(v) => change({ dueTime: v })} placeholder="Time" className="h-8 flex-1" showIcon={false} data-testid="input-template-time" />
@@ -1063,7 +1120,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                           ))}
                         </div>
                       )}
-                      {draft.frequency === "weekly" && draft.dueDayOfWeek.length > 1 && (
+                      {!afterDone && draft.frequency === "weekly" && draft.dueDayOfWeek.length > 1 && (
                         <button
                           type="button"
                           className="text-[11px] text-muted-foreground hover:underline"
@@ -1076,6 +1133,24 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                           {perDayTimes ? "Same time every day" : "Different time each day"}
                         </button>
                       )}
+
+                      {!afterDone && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-muted-foreground shrink-0">If missed</span>
+                          <Select value={draft.ifMissed} onValueChange={(v) => v && change({ ifMissed: v as TemplateDraft["ifMissed"] })}>
+                            <SelectTrigger className="h-8 flex-1" data-testid="select-template-if-missed"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="carry">Carry over</SelectItem>
+                              <SelectItem value="skip">Skip it</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
+                      <p className="text-[11px] text-muted-foreground">
+                        {afterDone
+                          ? "The next to-do appears once this one's done and the gap has passed."
+                          : draft.ifMissed === "skip" ? "Each to-do is made on its own day. One left undone is dropped next time." : "Each to-do is made on its own day. One left undone moves to the next repeat day, so there is only ever one."}
+                      </p>
 
                       <div className="flex items-center justify-between pt-2 border-t text-xs">
                         <span className="text-muted-foreground">{draft.isActive ? "On — making to-dos" : "Paused"}</span>

@@ -236,7 +236,7 @@ function DraggableEvent({ event, index, onEventClick, onToggleComplete, showComp
           ? { border: `1px dashed ${notionColors.originalHex}`, borderLeft: `3px dashed ${notionColors.originalHex}` }
           : {}),
       }}
-      title={isProjected ? `${event.title} — from your recurring routine (not yet created)` : undefined}
+      title={isProjected ? `${event.title} — repeats here (made on the day)` : undefined}
     >
       {/* Top resize handle - Notion style, only interactive on hover */}
       {showResizeHandles && !isReadOnlyEvent && (

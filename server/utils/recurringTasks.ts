@@ -97,6 +97,8 @@ export function generateRecurringTaskInstances(
   template: RecurringTaskTemplate,
   /** Injectable for tests. */
   now: Date = new Date(),
+  /** Just this many days from today. Leave out for the old two-week window. */
+  days?: number,
 ): GeneratedTaskInstance[] {
   const instances: GeneratedTaskInstance[] = [];
 
@@ -111,7 +113,7 @@ export function generateRecurringTaskInstances(
   // Generate for current week + next week (14 days total)
   // Start from Monday of current week, end on Sunday of next week
   const weekStart = startOfWeek(today, { weekStartsOn: 1 }); // Monday of current week
-  const endDate = addDays(weekStart, 13); // Sunday of next week (14 days total)
+  const endDate = days ? addDays(today, days - 1) : addDays(weekStart, 13); // Sunday of next week (14 days total)
 
   // Iterate through each day in the 2-week window starting from today
   for (let currentDate = new Date(today); currentDate <= endDate; currentDate = addDays(currentDate, 1)) {
@@ -522,4 +524,150 @@ export function alreadyHasNext(task: any, dueDate: Date, others: any[]): boolean
       (t.assigneeId ?? null) === (task.assigneeId ?? null)
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// Day-of repeats
+//
+// Operational tasks used to be made two weeks ahead, so every person's list
+// carried a fortnight of copies and a template edit had to chase them all. Now
+// each to-do is made on its own day (just after midnight, company time) and
+// the calendar draws the days ahead as faded boxes instead. What happens to
+// yesterday's copy if it wasn't done is the template's "If missed" setting:
+//  - carry: the open copy moves to today, so there's only ever one;
+//  - skip:  an untouched missed copy goes and today's fresh one is made.
+// ---------------------------------------------------------------------------
+
+export type IfMissed = "carry" | "skip";
+
+export function ifMissedOf(template: { ifMissed?: string | null }): IfMissed {
+  return template.ifMissed === "skip" ? "skip" : "carry";
+}
+
+/** The parts of an existing to-do the daily plan looks at. */
+export interface ExistingRepeat {
+  id: string;
+  templateId: string | null;
+  assigneeId: string | null;
+  /** YYYY-MM-DD of the template slot it was made for. */
+  occurrenceKey: string | null;
+  done: boolean;
+  /** YYYY-MM-DD it was finished (company time), when done and known. */
+  doneKey?: string | null;
+  /** Nobody has worked on it: no ticks, not moved, not edited since it was made. */
+  untouched: boolean;
+  /** A one-off a workflow made from the template — not part of the routine. */
+  fromWorkflow: boolean;
+}
+
+export interface RepeatPlan {
+  /** Assignee keys ("unassigned" for none) that need a fresh to-do today. */
+  create: string[];
+  /** Open missed to-dos to move to today. */
+  carry: string[];
+  /** Untouched to-dos to delete: missed ones under "skip", and any made for a future day. */
+  remove: string[];
+}
+
+/**
+ * What to do today for one template. Pure, so it's testable without a database.
+ * `assigneeKeys` are the people it goes to (or ["unassigned"]); `scheduledToday`
+ * says whether today is one of its days.
+ */
+export function planRepeatsForToday(args: {
+  todayKey: string;
+  scheduledToday: boolean;
+  ifMissed: IfMissed;
+  assigneeKeys: string[];
+  existing: ExistingRepeat[];
+  /** "After it's done" repeats: days between finishing one and the next appearing. */
+  afterDoneGapDays?: number | null;
+}): RepeatPlan {
+  const { todayKey, scheduledToday, ifMissed, assigneeKeys } = args;
+  const mine = args.existing.filter((e) => !e.fromWorkflow && e.occurrenceKey);
+  const plan: RepeatPlan = { create: [], carry: [], remove: [] };
+
+  // Copies made ahead by the old two-week generator: the calendar shows those
+  // days now, so an untouched one goes. Anything someone has worked on stays.
+  for (const e of mine) {
+    if (e.occurrenceKey! > todayKey && !e.done && e.untouched) plan.remove.push(e.id);
+  }
+  if (args.afterDoneGapDays) return planAfterDone(args.afterDoneGapDays, todayKey, assigneeKeys, mine, plan);
+  if (!scheduledToday) return plan;
+
+  for (const key of assigneeKeys) {
+    const theirs = mine.filter((e) => (e.assigneeId || "unassigned") === key);
+    if (theirs.some((e) => e.occurrenceKey === todayKey)) continue; // already made today
+
+    const missed = theirs
+      .filter((e) => e.occurrenceKey! < todayKey && !e.done)
+      .sort((a, b) => (a.occurrenceKey! < b.occurrenceKey! ? 1 : -1)); // newest first
+
+    if (ifMissed === "carry" && missed.length) {
+      plan.carry.push(missed[0].id);
+      continue;
+    }
+    if (ifMissed === "skip") {
+      for (const e of missed) if (e.untouched) plan.remove.push(e.id);
+    }
+    plan.create.push(key);
+  }
+  return plan;
+}
+
+/** Days between YYYY-MM-DD keys (b - a). */
+function daysBetween(a: string, b: string): number {
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000);
+}
+
+/**
+ * "After it's done": one open copy per person at a time. When there's none,
+ * the next appears once the gap since the last was finished has passed (or
+ * straight away if there's never been one). An open one left behind is moved
+ * to today — there's no "missed" for a repeat that waits on the last.
+ */
+function planAfterDone(gap: number, todayKey: string, assigneeKeys: string[], mine: ExistingRepeat[], plan: RepeatPlan): RepeatPlan {
+  for (const key of assigneeKeys) {
+    const theirs = mine.filter((e) => (e.assigneeId || "unassigned") === key);
+    const open = theirs.filter((e) => !e.done).sort((a, b) => (a.occurrenceKey! < b.occurrenceKey! ? 1 : -1));
+    if (open.length) {
+      if (open[0].occurrenceKey! < todayKey) plan.carry.push(open[0].id);
+      continue;
+    }
+    const lastDone = theirs
+      .map((e) => e.doneKey || e.occurrenceKey!)
+      .sort()
+      .pop();
+    if (!lastDone || daysBetween(lastDone, todayKey) >= gap) plan.create.push(key);
+  }
+  return plan;
+}
+
+/** The gap for an "after it's done" template, or null for a scheduled one. */
+export function afterDoneGapDays(template: { repeatMode?: string | null; frequency?: string | null; frequencyInterval?: number | null }): number | null {
+  if (template.repeatMode !== "after_done") return null;
+  const n = Math.max(1, Number(template.frequencyInterval) || 1);
+  if (template.frequency === "weekly") return 7 * n;
+  if (template.frequency === "monthly") return 30 * n;
+  if (template.frequency === "yearly") return 365 * n;
+  return n;
+}
+
+/**
+ * Who a repeating template's to-dos go to: the named people, or everyone with
+ * its role. `users` should be the company's active users.
+ */
+export function resolveTemplateAssignees<U extends { id: string; roleId?: string | null }>(template: any, users: U[]): U[] {
+  if (template.assigneeType === "user") {
+    // assigneeUserIds is current; assigneeUserId is the old single-person field.
+    const named: string[] = Array.isArray(template.assigneeUserIds) && template.assigneeUserIds.length
+      ? template.assigneeUserIds
+      : template.assigneeUserId ? [template.assigneeUserId] : [];
+    return named.map((id) => users.find((u) => u.id === id)).filter(Boolean) as U[];
+  }
+  if (template.defaultRoleId) return users.filter((u) => u.roleId === template.defaultRoleId);
+  if (template.recurringAssigneeId) return users.filter((u) => u.id === template.recurringAssigneeId);
+  return [];
 }
