@@ -372,6 +372,7 @@ import { buildRoundingLine } from "./services/xeroBillRounding";
 import { isLockedInXero, messageLooksLocked } from "./services/xeroLockedBill";
 import { findDuplicateBlocker, pushToXeroTarget, xeroStatusForPush } from "./services/xeroPushTarget";
 import { deriveBillStatusFromXero, isDeadInXero } from "./services/xeroBillStatus";
+import { receiptDueDate, receiptLine, supplierNameKey } from "@shared/receiptBill";
 import { computeVariationTotals, computeVariationLinePriceCents } from "@shared/variationTotals";
 import { resolveVariationDocumentColumns } from "@shared/variationDocumentColumns";
 import {
@@ -1652,6 +1653,37 @@ const XERO_PAYMENT_METHOD = "Xero";
  * Shared by the full sync and the safe-half sync so the two can never drift
  * apart on what a Xero status means.
  */
+
+/**
+ * The supplier a phone receipt names. The crew picks a contact (supplierId) or,
+ * for a shop that isn't in the list yet, types its name. Bills keep only the
+ * contact, so a typed name used to be dropped. Match it to an existing
+ * supplier/trade by name (case and spacing ignored), else create a supplier
+ * contact for it (decided 2026-12-10). Never throws: a receipt is never lost
+ * over its supplier.
+ */
+async function resolveReceiptSupplierId(companyId: string, typedName: unknown): Promise<string | null> {
+  try {
+    if (typeof typedName !== "string") return null;
+    const name = typedName.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!name) return null;
+    const key = supplierNameKey(name);
+    const existing = await db.select({ id: schema.contacts.id })
+      .from(schema.contacts)
+      .where(and(
+        eq(schema.contacts.companyId, companyId),
+        inArray(schema.contacts.contactType, ["supplier", "trade"] as any),
+        sql`lower(regexp_replace(trim(${schema.contacts.name}), '\s+', ' ', 'g')) = ${key}`,
+      ))
+      .limit(1);
+    if (existing[0]) return existing[0].id;
+    const created = await storage.createContact({ companyId, name, contactType: "supplier" } as any);
+    return created?.id ?? null;
+  } catch (err) {
+    console.error("[bills/create] receipt supplier lookup failed:", err);
+    return null;
+  }
+}
 
 /**
  * Keep a "Paid by me" receipt's reimbursement in step with the bill itself.
@@ -24559,6 +24591,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       if (await replay()) return;
 
+      // A phone receipt arrives as a bare header (see shared/receiptBill.ts):
+      // give it its supplier, its due date, and one line carrying the amount
+      // and the cost code, so it behaves like any other bill.
+      const bareReceiptLine = receiptLine({
+        billType: billData.billType,
+        total: billData.total,
+        tax: billData.tax,
+        notes: billData.notes,
+        costCodeId: typeof req.body?.costCodeId === "string" ? req.body.costCodeId : null,
+        lineCount: Array.isArray(req.body?.lineItems) ? req.body.lineItems.length : 0,
+      });
+      if (billData.billType === "receipt") {
+        billData.dueDate = receiptDueDate({ billType: "receipt", billDate: billData.billDate, dueDate: billData.dueDate, lineCount: 0 });
+        if (!billData.supplierId) {
+          const supplierId = await resolveReceiptSupplierId(billData.companyId, req.body?.supplierName);
+          if (supplierId) billData.supplierId = supplierId;
+        } else if (!(await storage.getContact(billData.supplierId, billData.companyId))) {
+          // A picked supplier must be one of this company's contacts.
+          delete billData.supplierId;
+        }
+        // The amount the crew typed is inc GST; an inclusive line reproduces it.
+        if (bareReceiptLine) billData.taxMode = "inclusive";
+      }
+
       const requestedBillNumber = billData.billNumber;
       billData.billNumber = await storage.getNextBillNumber(billData.companyId);
 
@@ -24612,6 +24668,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           await storage.appendBillAttachment(bill.id, attachment);
         } catch (attachErr) {
           console.error("[bills/create] failed to attach receipt photo:", attachErr);
+        }
+      }
+
+      if (bareReceiptLine) {
+        try {
+          // Only a cost code of this company goes on the line.
+          const costCodeOk = bareReceiptLine.costCodeId
+            ? !!(await storage.getCostCode(bareReceiptLine.costCodeId, billData.companyId))
+            : false;
+          await storage.createBillLineItem({
+            ...bareReceiptLine,
+            costCodeId: costCodeOk ? bareReceiptLine.costCodeId : null,
+            billId: bill.id,
+          } as any);
+          bill = (await storage.getBillById(bill.id)) || bill;
+        } catch (lineErr) {
+          console.error("[bills/create] failed to add the receipt line:", lineErr);
         }
       }
 
