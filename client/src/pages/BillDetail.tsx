@@ -51,6 +51,8 @@ import { Card } from "@/components/ui/card";
 import { AutoTextarea } from "@/components/ui/auto-textarea";
 import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
+import { ReimburseChip, useTeamMemberName } from "@/components/bills/ReimburseChip";
+import { reimbursementOwed } from "@shared/reimbursement";
 import { ToastAction } from "@/components/ui/toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -397,6 +399,7 @@ export default function BillDetail() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const nameOfTeamMember = useTeamMemberName();
   const isEditMode = !!(id && id !== "new");
 
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
@@ -3192,6 +3195,22 @@ export default function BillDetail() {
       : projects.find((p) => p.id === headerProjectId)?.name;
   const isCredit = form.watch("billType") === "credit";
 
+  // "Paid by me" receipts: who paid, and whether they've been paid back.
+  const reimbursePerson = nameOfTeamMember((bill as any)?.createdById) ?? "the person who paid";
+  const reimbursementFlag = isEditMode && bill && (bill as any).paidByEmployee ? (
+    reimbursementOwed(bill as any) ? (
+      <span className="inline-flex items-center gap-1.5 flex-shrink-0" data-testid="text-reimbursement">
+        <ReimburseChip bill={bill as any} />
+        <span className="doc-body-muted whitespace-nowrap">Paid by {reimbursePerson}</span>
+      </span>
+    ) : (
+      <span className="doc-body-muted whitespace-nowrap flex-shrink-0" data-testid="text-reimbursement">
+        Reimbursed to {reimbursePerson}
+        {(bill as any).reimbursedAt ? ` · ${formatDate((bill as any).reimbursedAt)}` : ""}
+      </span>
+    )
+  ) : null;
+
   const billHeader = (
     <DocumentHeader
       onBack={() => { if (confirmLeave()) setLocation(projectId ? `/projects/${projectId}/bills` : "/bills"); }}
@@ -3205,6 +3224,7 @@ export default function BillDetail() {
         </span>
       ) : undefined}
       context={[isEditMode && isCredit ? "Credit note" : null, headerSupplier, headerProject].filter(Boolean).join(" · ") || null}
+      contextAfter={reimbursementFlag}
       strip={[
         { label: "Total", value: formatCurrency(total) },
         { label: "Paid", value: formatCurrency(paid), className: paid ? undefined : "text-muted-foreground/60" },
