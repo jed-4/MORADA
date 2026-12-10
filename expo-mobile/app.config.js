@@ -55,7 +55,7 @@ module.exports = {
       bundleIdentifier: IOS_BUNDLE_ID,
       // Sign in with Apple (App Store guideline 4.8 — we also offer Google).
       usesAppleSignIn: true,
-      buildNumber: "22",
+      buildNumber: "23",
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
         NSFaceIDUsageDescription: FACE_ID_PERMISSION,
