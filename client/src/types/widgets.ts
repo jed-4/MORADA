@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 export interface Widget {
   id: string;
@@ -55,6 +55,29 @@ export interface WidgetDefinition {
    * different period + selectedKpis per instance).
    */
   multiInstance?: boolean;
+  /**
+   * The widget draws its own Edit (popover from ⋮ → Edit), sizes to its own
+   * content (no saved height), and may supply a folded one-line row and
+   * extra ⋮ menu items. Used by the Figma-rebuilt Business widgets.
+   */
+  ownEdit?: boolean;
+  FoldedRow?: ComponentType<WidgetChromeProps & { onRemove?: () => void }>;
+  MenuItems?: ComponentType<WidgetChromeProps & { onOpenEdit: () => void }>;
+  /** Shown muted in the picker with no Add button. */
+  comingSoon?: boolean;
+  /** Hidden from the picker; saved layouts are swapped (see retiredWidgets). */
+  retired?: boolean;
+  /** Picker group. */
+  category?: "overview" | "money" | "projects" | "team";
+  /** Picker size tag. */
+  sizeTag?: "Compact" | "Normal" | "Wide";
+}
+
+/** What the dashboard hands a widget's folded row and ⋮ items. */
+export interface WidgetChromeProps {
+  widget: Widget;
+  onUpdate: (widget: Widget) => void;
+  dashboardViewId?: string;
 }
 
 export interface WidgetProps {

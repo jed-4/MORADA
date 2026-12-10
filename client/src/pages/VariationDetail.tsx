@@ -1834,6 +1834,16 @@ export default function VariationDetail() {
     }
   };
 
+  // "Chase" from the dashboard's Variations Pending widget lands here with
+  // ?chase=1: open the usual Send-to-client email once the variation has
+  // loaded (nothing is sent until they press Send). Only for one already sent.
+  const chaseOpened = useRef(false);
+  useEffect(() => {
+    if (chaseOpened.current || !variation || !effectiveVariationId) return;
+    if (new URLSearchParams(window.location.search).get("chase") !== "1") return;
+    chaseOpened.current = true;
+    void handleOpenSendModal();
+  }, [variation, effectiveVariationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSubmit = (data: VariationFormData) => {
     if (isEditMode) {

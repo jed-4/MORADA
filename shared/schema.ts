@@ -10556,3 +10556,22 @@ export const updateProjectFileSchema = z.object({
   sortOrder: z.number().int().optional(),
 });
 export type ProjectFile = typeof projectFiles.$inferSelect;
+
+// Alerts & Reminders widget (0158): per-user Snooze 7d / Dismiss. alert_key
+// names the thing ("asset_compliance:<id>"…); fingerprint is what it was
+// about when dismissed (its due date), so a renewal brings it back.
+export const dashboardAlertStates = pgTable("dashboard_alert_states", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  alertKey: text("alert_key").notNull(),
+  fingerprint: text("fingerprint"),
+  snoozedUntil: timestamp("snoozed_until"),
+  dismissedAt: timestamp("dismissed_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({
+  userKeyUq: uniqueIndex("dashboard_alert_states_user_key_uq").on(t.userId, t.alertKey),
+  companyIdx: index("dashboard_alert_states_company_idx").on(t.companyId),
+}));
+export type DashboardAlertState = typeof dashboardAlertStates.$inferSelect;
