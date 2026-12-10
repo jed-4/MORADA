@@ -299,6 +299,10 @@ const HEADER_H = 34;
 const EMPTY_LANE_W = 64;
 /** Column width when the board scrolls across. */
 const SCROLL_COL_W = 220;
+/** Narrowest a column gets in Fit all before the board scrolls instead. */
+const FIT_COL_MIN = 110;
+/** Empty-stage lane width in Fit all (narrower, so more stages fit). */
+const FIT_EMPTY_LANE_W = 52;
 
 function ColumnBody({ children, testId }: { children: ReactNode; testId: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -358,11 +362,11 @@ function ColumnHeader({ col, canMoney }: { col: Column; canMoney: boolean }) {
   );
 }
 
-function EmptyLane({ col }: { col: Column }) {
+function EmptyLane({ col, width = EMPTY_LANE_W }: { col: Column; width?: number }) {
   return (
     <div
       className="flex shrink-0 flex-col items-center rounded-md bg-[#F7F5F2]"
-      style={{ width: EMPTY_LANE_W, height: BOARD_HEIGHT }}
+      style={{ width, height: BOARD_HEIGHT }}
       data-testid={`ap-col-${col.id}`}
     >
       <div className="w-full truncate px-1 pt-2.5 text-center text-[11px] font-medium text-bp-muted" title={col.title}>
@@ -388,14 +392,17 @@ function Board({
   const scroll = s.columns === "scroll";
   return (
     <div
-      className={cn("flex gap-2", scroll && "ap-x-scroll overflow-x-auto overscroll-x-contain pb-1")}
-      style={{ height: scroll ? BOARD_HEIGHT + 8 : BOARD_HEIGHT }}
+      // Both modes can scroll across if they must: Scroll by design, Fit only
+      // when even squeezed columns can't fit (it never drops to the List
+      // until the widget is genuinely narrow — see LIST_BELOW).
+      className="ap-x-scroll flex gap-2 overflow-x-auto overscroll-x-contain"
+      style={{ height: BOARD_HEIGHT }}
       data-testid="ap-board"
       data-columns={s.columns}
     >
       {cols.map((col) =>
         col.jobs.length === 0 && s.groupBy === "stage" ? (
-          <EmptyLane key={col.id} col={col} />
+          <EmptyLane key={col.id} col={col} width={scroll ? EMPTY_LANE_W : FIT_EMPTY_LANE_W} />
         ) : (
           <div
             key={col.id}
@@ -403,11 +410,16 @@ function Board({
               "flex flex-col rounded-md bg-[#F7F5F2]",
               // Scroll: every column keeps a readable width and the board
               // scrolls across. Fit: columns share whatever width there is.
-              scroll ? "min-w-0" : "min-w-0 flex-1 basis-0",
+              "min-w-0",
             )}
             // Scroll: never narrower than SCROLL_COL_W, but grow to fill the
-            // row when there are only a few columns.
-            style={{ height: BOARD_HEIGHT, flex: scroll ? `1 0 ${SCROLL_COL_W}px` : undefined }}
+            // row when there are only a few columns. Fit: share the width
+            // evenly, down to FIT_COL_MIN.
+            style={{
+              height: BOARD_HEIGHT,
+              flex: scroll ? `1 0 ${SCROLL_COL_W}px` : `1 1 0px`,
+              minWidth: scroll ? undefined : FIT_COL_MIN,
+            }}
             data-testid={`ap-col-${col.id}`}
           >
             <ColumnHeader col={col} canMoney={data.canMoney} />
@@ -474,23 +486,29 @@ function ListView({
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: stageColor(j, data.stages) }} />
           <span className="min-w-0 flex-1 truncate text-bp-card-foreground">{j.name}</span>
+          {/* Every cell after the name has a FIXED width, so each field
+              lines up in a straight column from row to row. */}
           {fields.map((k) =>
             k === "stageChip" ? (
-              <StageChip key={k} job={j} stages={data.stages} />
+              <span key={k} className="flex w-[128px] shrink-0 justify-start">
+                <StageChip job={j} stages={data.stages} />
+              </span>
             ) : k === "value" ? (
-              <span key={k} className="w-14 shrink-0 text-right">
+              <span key={k} className="w-16 shrink-0 text-right">
                 <Value job={j} />
               </span>
             ) : k === "progress" ? (
-              <span key={k} className="shrink-0">
-                <ProgressBar job={j} wide />
+              <span key={k} className="w-[150px] shrink-0">
+                <ProgressBar job={j} />
               </span>
             ) : k === "client" ? (
-              <span key={k} className="hidden max-w-[120px] shrink-0 truncate text-[12px] text-bp-muted sm:inline">
+              <span key={k} className="w-[120px] shrink-0 truncate text-[12px] text-bp-muted">
                 {j.clientName ?? ""}
               </span>
             ) : (
-              <OverdueChip key={k} n={overdueOf(j.id)} />
+              <span key={k} className="w-[72px] shrink-0 text-right">
+                <OverdueChip n={overdueOf(j.id)} />
+              </span>
             ),
           )}
         </button>
@@ -1021,7 +1039,7 @@ export function FoldedShell({
 // ── The widget ──────────────────────────────────────────────────────────────
 
 /** Below this the board can't fit its columns; it falls back to the list. */
-const LIST_BELOW = 760;
+const LIST_BELOW = 480;
 
 export default function BusinessActiveProjectsWidget({ widget, onUpdate, isConfiguring, onCloseConfig }: WidgetProps) {
   const s = readApSettings(widget);
@@ -1035,8 +1053,9 @@ export default function BusinessActiveProjectsWidget({ widget, onUpdate, isConfi
   const overdueMap = new Map((attention.data?.projects ?? []).map((p) => [p.projectId, p.overdue]));
   const overdueOf = (id: string) => (overdueOn ? overdueMap.get(id) ?? 0 : 0);
 
-  // Only a squeezed board needs the room; a scrolling one works at any width.
-  const narrow = s.columns === "fit" && width > 0 && width < LIST_BELOW;
+  // Board stays a board down to about a third of the dashboard; below that
+  // it's the List whatever the setting (phones have their own swipe board).
+  const narrow = width > 0 && width < LIST_BELOW;
   const mode: "phone" | "list" | "board" = isMobile ? (s.view === "list" ? "list" : "phone") : s.view === "list" || narrow ? "list" : "board";
 
   let body: ReactNode;
@@ -1070,7 +1089,7 @@ export default function BusinessActiveProjectsWidget({ widget, onUpdate, isConfi
           {q.data ? (
             <>
               {total} active · {building} building · {total - building} pre-con
-              {mode === "list" && narrow && s.view === "board" && " · board needs a wider widget"}
+              {mode === "list" && narrow && s.view === "board" && " · widen the widget for the board"}
             </>
           ) : (
             " "
