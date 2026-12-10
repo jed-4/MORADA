@@ -91,9 +91,11 @@ export interface TaskLibraryHandle {
 
 interface TaskLibraryProps {
   searchQuery?: string;
+  /** Operations → Operational tasks: only templates with Repeat on, no view tabs. */
+  operationalOnly?: boolean;
 }
 
-export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ searchQuery }, ref) => {
+export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ searchQuery, operationalOnly = false }, ref) => {
   const [showDialog, setShowDialog] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<TaskTemplate | null>(null);
   const { toast } = useToast();
@@ -115,10 +117,12 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
    *    on a task list) or by a workflow, e.g. when a project reaches a stage.
    *  - "operational": Repeat on. They make their own to-dos and show in the
    *    Default Diary. This view is just the templates with Repeat on.
-   * Opens on All, or on Operational with ?view=operational.
+   * The Task templates page opens on All (or Operational with
+   * ?view=operational); Operations → Operational tasks shows only those.
    */
-  const [kind, setKind] = useState<"all" | "tasks" | "operational">(() =>
+  const [kindChoice, setKind] = useState<"all" | "tasks" | "operational">(() =>
     new URLSearchParams(window.location.search).get("view") === "operational" ? "operational" : "all");
+  const kind = operationalOnly ? "operational" : kindChoice;
 
   // Filter state
   const [filterCategory, setFilterCategory] = useState<string>("all");
@@ -387,6 +391,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     <div className="flex flex-col h-full">
       {/* Tabs + one filter button (it replaced a row of five dropdowns). */}
       <div className="flex items-center gap-2 px-3 h-10 border-b border-border bg-background flex-shrink-0">
+        {!operationalOnly && (
         <div className="flex items-center gap-1" role="tablist" data-testid="tabs-task-kind">
           {([
             { id: "all", label: "All", hint: "Every task template" },
@@ -410,6 +415,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
             </button>
           ))}
         </div>
+        )}
 
         <Popover>
           <PopoverTrigger asChild>

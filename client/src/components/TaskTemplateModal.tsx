@@ -113,7 +113,9 @@ export function draftFromTemplate(t: TaskTemplate): TemplateDraft {
   return {
     title: t.title || "",
     goal: t.goal || "",
-    description: t.description || "",
+    // Goal is gone from the window; an older template's goal shows as its
+    // description when it has none (tasks made from it already fall back to it).
+    description: t.description || t.goal || "",
     scope: (t.scope as "business" | "project") || "business",
     projectId: t.projectId || null,
     assigneeType: (t.assigneeType as "role" | "user") || "role",
@@ -603,40 +605,6 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
             <span className="flex-1">{bannerText}</span>
           </div>
 
-          {/* SOP — the same "How to do it" row a task shows */}
-          {canViewLibrary && (
-            <div className="flex items-center gap-2 px-6 py-2 border-b bg-muted/10 text-sm" data-testid="template-sop-row">
-              <BookOpen className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-              <span className="text-muted-foreground flex-shrink-0">How to do it</span>
-              <Select
-                value={draft.sopDocId || "none"}
-                // Radix emits "" while hydrating to an unknown value; ignore it.
-                onValueChange={(v) => v && change({ sopDocId: v === "none" ? null : v })}
-              >
-                <SelectTrigger className="h-7 border-0 shadow-none bg-transparent px-1 w-auto max-w-[360px] font-medium" data-testid="select-template-sop">
-                  <SelectValue placeholder="No SOP linked" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none"><span className="text-muted-foreground">No SOP linked</span></SelectItem>
-                  {sopOptions.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.title || "Untitled"}{d.docType !== "sop" ? ` (${d.docType})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {sop && (
-                <button
-                  type="button"
-                  className="text-xs text-muted-foreground hover:underline"
-                  onClick={() => { handleOpenChange(false); setTimeout(() => navigate(`/systems?tab=library&doc=${sop.id}`), 0); }}
-                >
-                  Open
-                </button>
-              )}
-            </div>
-          )}
-
           <div className="flex flex-1 overflow-hidden">
             {/* Left column */}
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
@@ -665,13 +633,6 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                     {draft.title || <span className="text-muted-foreground">Untitled template</span>}
                   </h2>
                 )}
-                <Input
-                  value={draft.goal}
-                  onChange={(e) => change({ goal: e.target.value })}
-                  placeholder="Goal — one line on what done looks like"
-                  className="h-7 text-sm text-muted-foreground border-0 shadow-none px-0 focus-visible:ring-0"
-                  data-testid="input-template-goal"
-                />
               </div>
 
               <div className="space-y-2">
@@ -868,6 +829,43 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                     </p>
                   )}
                 </div>
+
+                {/* How to do it: the SOP every task made from this links to */}
+                {canViewLibrary && (
+                  <div className="space-y-2">
+                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                      <BookOpen className="h-3 w-3" />
+                      How to do it
+                    </label>
+                    <Select
+                      value={draft.sopDocId || "none"}
+                      // Radix emits "" while hydrating to an unknown value; ignore it.
+                      onValueChange={(v) => v && change({ sopDocId: v === "none" ? null : v })}
+                    >
+                      <SelectTrigger className="h-9" data-testid="select-template-sop">
+                        <SelectValue placeholder="No SOP" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none"><span className="text-muted-foreground">No SOP</span></SelectItem>
+                        {sopOptions.map((d) => (
+                          <SelectItem key={d.id} value={d.id}>
+                            {d.title || "Untitled"}{d.docType !== "sop" ? ` (${d.docType})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {sop && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-muted-foreground hover:underline"
+                        onClick={() => { handleOpenChange(false); setTimeout(() => navigate(`/systems?tab=library&doc=${sop.id}`), 0); }}
+                        data-testid="button-open-template-sop"
+                      >
+                        Open SOP
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Status a new task starts in */}
                 <div className="space-y-2">
