@@ -8,6 +8,8 @@ export interface InvoiceData {
   supplierEmail?: string;
   supplierPhone?: string;
   siteAddress?: string;
+  /** The builder's PO / order number the supplier quoted ("Your ref", "Order No", "PO"). Feeds PO matching. */
+  purchaseOrderNumber?: string;
   totalAmount?: number;
   totalTax?: number;
   subtotalAmount?: number;
@@ -210,6 +212,8 @@ interface AIInvoiceResponse {
   supplierEmail?: string;
   supplierPhone?: string;
   siteAddress?: string;
+  /** The builder's PO / order number the supplier quoted ("Your ref", "Order No", "PO"). Feeds PO matching. */
+  purchaseOrderNumber?: string;
   totalAmount?: number;
   totalTax?: number;
   subtotalAmount?: number;
@@ -248,6 +252,7 @@ ${!alreadyExtracted.abn ? "- supplierAbn: ABN of the supplier, digits only (e.g.
 - supplierEmail: supplier's contact email, null if not found
 - supplierPhone: supplier's contact phone, null if not found
 - siteAddress: job site / delivery address where work was performed — often labelled "Site:", "Job Address:", or "Delivery Address:". null if not found
+- purchaseOrderNumber: the CUSTOMER's purchase order / order number quoted on the invoice — often labelled "PO", "PO No", "Order No", "Customer Order", "Your Ref", "Cust Ref" or "Reference" — exactly as printed. NOT the supplier's own invoice or sales order number. null if not found
 ${!alreadyExtracted.invoiceNumber ? '- invoiceNumber: invoice/bill reference number, null if not found' : ""}
 ${!alreadyExtracted.invoiceDate ? '- invoiceDate: invoice date in YYYY-MM-DD format, null if not found' : ""}
 ${!alreadyExtracted.dueDate ? '- dueDate: payment due date in YYYY-MM-DD format, null if not found' : ""}
@@ -296,6 +301,7 @@ Return a JSON object with the following structure. All monetary values should be
   "supplierEmail": "supplier email or null",
   "supplierPhone": "supplier phone number or null",
   "siteAddress": "the delivery/job site/installation address where work was performed or materials delivered — often labelled 'Site:', 'Job Address:', 'Delivery Address:', or appears in invoice description. null if not found",
+  "purchaseOrderNumber": "the CUSTOMER's purchase order / order number quoted on the invoice — often labelled 'PO', 'PO No', 'Order No', 'Customer Order', 'Your Ref', 'Cust Ref' or 'Reference' — exactly as printed (handwritten counts). NOT the supplier's own invoice or sales order number. null if not found",
   "totalAmount": number or null (total amount including tax, in dollars),
   "totalTax": number or null (total GST/tax amount, in dollars),
   "subtotalAmount": number or null (subtotal before tax, in dollars),
@@ -512,6 +518,7 @@ export async function processInvoiceWithAI(
         supplierEmail: semanticFields.supplierEmail,
         supplierPhone: semanticFields.supplierPhone,
         siteAddress: semanticFields.siteAddress,
+        purchaseOrderNumber: semanticFields.purchaseOrderNumber,
         invoiceNumber: regexFields.invoiceNumber ?? semanticFields.invoiceNumber,
         invoiceDate: regexFields.invoiceDate ?? semanticFields.invoiceDate,
         dueDate: regexFields.dueDate ?? semanticFields.dueDate,
@@ -534,6 +541,9 @@ export async function processInvoiceWithAI(
     supplierEmail: aiResponse.supplierEmail || undefined,
     supplierPhone: aiResponse.supplierPhone || undefined,
     siteAddress: aiResponse.siteAddress || undefined,
+    purchaseOrderNumber: typeof aiResponse.purchaseOrderNumber === "string" && aiResponse.purchaseOrderNumber.trim()
+      ? aiResponse.purchaseOrderNumber.trim()
+      : undefined,
     totalAmount: toCents(aiResponse.totalAmount),
     totalTax: toCents(aiResponse.totalTax),
     subtotalAmount: toCents(aiResponse.subtotalAmount),

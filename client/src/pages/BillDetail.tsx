@@ -418,6 +418,9 @@ export default function BillDetail() {
   // change so the bill total tracks the document instead of keeping a stale
   // one-shot delta. Null = no anchor (totals purely line-derived).
   const [documentTotalCents, setDocumentTotalCents] = useState<number | null>(null);
+  // The PO / order reference the AI read off the invoice ("Your ref", "Order
+  // No"). Saved with the bill as ocrData so the server's PO matcher can use it.
+  const [readPoReference, setReadPoReference] = useState<string | null>(null);
   const [editingInvoiceTotal, setEditingInvoiceTotal] = useState(false);
   const [invoiceTotalInput, setInvoiceTotalInput] = useState("");
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
@@ -1512,6 +1515,7 @@ export default function BillDetail() {
         // Convert paidAmount (held in the form as dollars) back to integer cents.
         paidAmount: Math.round((data.paidAmount || 0) * 100),
         taxMode,
+        ...(readPoReference ? { ocrData: { purchaseOrderNumber: readPoReference } } : {}),
         // Persist rich attachment objects when we have them (for files uploaded
         // in this session); fall back to bare object-path strings otherwise.
         // Server schema accepts a union of either shape.
@@ -2390,6 +2394,7 @@ export default function BillDetail() {
         });
         return;
       }
+      setReadPoReference(typeof data.purchaseOrderNumber === "string" && data.purchaseOrderNumber ? data.purchaseOrderNumber : null);
       if (data.billReference || data.invoiceNumber) {
         form.setValue("billReference", data.billReference || data.invoiceNumber);
       }
@@ -2535,6 +2540,8 @@ export default function BillDetail() {
         if (typeof data.totalAmount === "number" && data.totalAmount > 0) {
           persist.documentTotalCents = data.totalAmount;
         }
+        // (The read itself is kept on the bill by ocr-from-attachment, so the
+        // PO matcher already has the invoice's PO reference.)
         apiRequest(`/api/bills/${id}`, "PATCH", persist)
           .then(() => {
             queryClient.invalidateQueries({ queryKey: ["/api/bills", id] });
