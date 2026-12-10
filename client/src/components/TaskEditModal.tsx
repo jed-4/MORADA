@@ -96,6 +96,7 @@ import {
   ClipboardList,
   BookOpen,
   Copy,
+  CalendarPlus,
 } from "lucide-react";
 import { useUpload } from "@/hooks/use-upload";
 import { SetReminderDialog, PendingReminderData } from "@/components/SetReminderDialog";
@@ -417,6 +418,19 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     enabled: open && !!fromMinuteId,
+  });
+
+  // When this task is itself time booked against a schedule item ("Book my
+  // time"), the item it was booked against — so the booking says what it's for.
+  const bookedAgainstId =
+    task?.referenceType === "schedule_item_booking" ? task?.referenceId : null;
+  const { data: bookedAgainstItem } = useQuery<any>({
+    queryKey: ["/api/schedule-items", bookedAgainstId],
+    queryFn: () =>
+      fetch(`/api/schedule-items/${bookedAgainstId}`, { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    enabled: open && !!bookedAgainstId,
   });
 
   // The SOP behind a task generated from an operational task template — how
@@ -1228,6 +1242,36 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
             {fromMinute.meetingDate && (
               <span className="text-muted-foreground flex-shrink-0">
                 · {format(new Date(fromMinute.meetingDate), "d MMM yyyy")}
+              </span>
+            )}
+          </div>
+        )}
+
+        {bookedAgainstItem && (
+          <div className="flex items-center gap-2 px-6 py-2 border-b bg-muted/10 text-sm" data-testid="task-booked-against">
+            <CalendarPlus className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+            <span className="text-muted-foreground flex-shrink-0">Booked against</span>
+            <button
+              type="button"
+              className="font-medium hover:underline truncate text-left"
+              onClick={() => {
+                const pid = bookedAgainstItem.projectId || task?.projectId;
+                if (!pid) return;
+                // Same close-then-navigate order as the minutes link above.
+                onOpenChange(false);
+                setTimeout(() => navigate(`/projects/${pid}/schedule`), 0);
+              }}
+              data-testid="booked-against-link"
+            >
+              {bookedAgainstItem.name}
+            </button>
+            {bookedAgainstItem.startDate && (
+              <span className="text-muted-foreground flex-shrink-0">
+                · {format(new Date(bookedAgainstItem.startDate), "d MMM")}
+                {bookedAgainstItem.endDate &&
+                  format(new Date(bookedAgainstItem.endDate), "yyyy-MM-dd") !==
+                    format(new Date(bookedAgainstItem.startDate), "yyyy-MM-dd") &&
+                  ` – ${format(new Date(bookedAgainstItem.endDate), "d MMM")}`}
               </span>
             )}
           </div>
