@@ -26,6 +26,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { EnhancedCalendar, CalendarEvent } from "@/components/EnhancedCalendar";
+import { templateGoesTo, templateOnDay } from "@shared/repeatGhosts";
 import { CalendarDateJumper } from "@/components/CalendarDateJumper";
 import { useCalendarShortcuts } from "@/hooks/useCalendarShortcuts";
 import { TaskDetailModal } from "@/components/TaskDetailModal";
@@ -681,22 +682,17 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
     });
   }, [calendarEvents, filters]);
 
-  // Your standard week, projected onto weeks that haven't been generated yet.
+  // Repeats still to come, drawn as faded dashed boxes.
   //
-  // Recurring task templates are only materialised into real tasks for the current
-  // and next week (generateRecurringTaskInstances uses a 14-day window), so looking
-  // a month ahead showed an empty grid even though the routine is fixed. These are
-  // ghosts: read-only, not draggable, and never persisted. The moment the generator
-  // creates the real task, the projection for that day disappears.
+  // Operational to-dos are made on their own day (the daily job, just after
+  // midnight company time), so the days ahead have nothing real yet. These are
+  // ghosts: read-only, not draggable, never saved. Today and later only — a
+  // missed day is the to-do itself (carried over or dropped), not a ghost.
   const projectedTemplateEvents = useMemo(() => {
-    if (!isOwnPage) return [] as CalendarEvent[];
-
-    const recurring = taskTemplates.filter(
-      (t: any) => t.isActive && t.isRecurringTemplate && (t.recurringDays?.length || 0) > 0
-    );
+    const recurring = (taskTemplates as any[]).filter((t) => templateGoesTo(t, user as any));
     if (recurring.length === 0) return [] as CalendarEvent[];
 
-    // Visible window only — projecting further is wasted work and risks duplicates.
+    // Visible window only.
     let rangeStart: Date;
     let rangeEnd: Date;
     if (calendarMode === "day") {
@@ -709,43 +705,31 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
       rangeStart = startOfWeek(currentDate, { weekStartsOn: weekStartDay });
       rangeEnd = endOfWeek(currentDate, { weekStartsOn: weekStartDay });
     }
+    const today = startOfDay(new Date());
+    if (rangeStart < today) rangeStart = today;
 
-    // Days already materialised, so a projection never doubles up on a real task.
-    // occurrenceDate is the template's original slot and survives the task being moved.
+    // Days that already have the real to-do, so a ghost never doubles up.
+    // occurrenceDate is the template's slot and survives the task being moved.
     const materialised = new Set<string>();
-    const templatesUsedByMe = new Set<string>();
     userTasks.forEach((task: any) => {
       if (!task.templateId) return;
-      templatesUsedByMe.add(task.templateId);
-      const ref = task.occurrenceDate || task.dueDate;
+      // A "Use template" to-do on the same day is a separate one-off, not this repeat.
+      const ref = task.occurrenceDate || (task.author === "System" ? task.dueDate : null);
       if (ref) materialised.add(`${task.templateId}|${format(new Date(ref), "yyyy-MM-dd")}`);
     });
 
     const projected: CalendarEvent[] = [];
-
     for (let day = new Date(rangeStart); day <= rangeEnd; day = addDays(day, 1)) {
       const dow = day.getDay();
       const dayKey = format(day, "yyyy-MM-dd");
-
-      for (const template of recurring as any[]) {
-        if (!(template.recurringDays || []).includes(dow)) continue;
+      for (const template of recurring) {
+        if (!templateOnDay(template, day)) continue;
         if (materialised.has(`${template.id}|${dayKey}`)) continue;
 
-        // Whose routine is it? Either explicitly this user's, or a template they
-        // already receive tasks from — a reliable proxy for role-based templates,
-        // whose assignment can't be resolved from the template alone.
-        const explicitlyMine =
-          template.assigneeType === "user" && template.assigneeUserId === displayedUserId;
-        if (!explicitlyMine && !templatesUsedByMe.has(template.id)) continue;
-
-        // Only project templates with a time. An untimed routine item would land in
-        // the all-day row and re-create the clutter Phase 1 cleared out.
-        const slot = (template.recurringSchedule || []).find(
-          (s: any) => Number(s.dayOfWeek) === dow
-        );
+        // Only templates with a time: an untimed one would fill the all-day row.
+        const slot = (template.recurringSchedule || []).find((s: any) => Number(s.dayOfWeek) === dow);
         const startTime = slot?.startTime || template.dueTime || null;
         if (!startTime) continue;
-
         const duration = Number(slot?.duration) || template.estimatedDuration || 60;
 
         projected.push({
@@ -757,14 +741,13 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
           endTime: fromMinutes(toMinutes(startTime) + duration),
           type: "projected",
           color: template.color || undefined,
-          description: template.goal || template.description || null,
+          description: template.description || template.goal || null,
           templateId: template.id,
         });
       }
     }
-
     return projected;
-  }, [isOwnPage, taskTemplates, userTasks, currentDate, calendarMode, weekStartDay, displayedUserId]);
+  }, [user, taskTemplates, userTasks, currentDate, calendarMode, weekStartDay]);
 
   // Untimed tasks go to the tray to be timeboxed, rather than piling up in the
   // all-day row. Everything else — including genuinely all-day schedule items and
@@ -858,7 +841,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
     { key: "task", label: "Tasks", disabled: false },
     { key: "schedule", label: "Schedule Items", disabled: false },
     { key: "reminder", label: "Reminders", disabled: false },
-    { key: "projected", label: "Routine (projected)", disabled: false },
+    { key: "projected", label: "Repeats coming up", disabled: false },
     { key: "google-calendar", label: "Google Calendar", disabled: !isGoogleCalendarConnected },
   ];
 

@@ -13,7 +13,6 @@ import {
 
 let isProcessorRunning = false;
 let lastInsuranceCheckDate: string | null = null;
-let lastRecurringTasksCheckDate: string | null = null;
 let lastArchivedContactCleanupDate: string | null = null;
 let lastOverheadActualsSyncDate: string | null = null;
 // When a sync fails we deliberately do NOT mark the day done, so it retries.
@@ -571,38 +570,39 @@ export async function processInsuranceExpiryReminders() {
 }
 
 /**
- * Process recurring task templates for all companies.
- * Generates tasks for the current week from active recurring templates.
- * Runs once daily to ensure tasks are created for each new week.
+ * Make each company's operational to-dos for today, just after its own
+ * midnight. Checked at most once an hour; each company is done once per local
+ * day. (It used to run on the server's date — UTC — which in Australia meant
+ * mid-morning, and it made two weeks of copies at a time.)
  */
+const recurringDoneFor = new Map<string, string>(); // companyId -> local YYYY-MM-DD done
+let lastRecurringHourChecked: string | null = null;
+
 export async function processRecurringTaskTemplates() {
-  const today = format(new Date(), 'yyyy-MM-dd');
-  
-  // Only run once per day
-  if (lastRecurringTasksCheckDate === today) {
-    return;
-  }
-  
-  console.log("[ReminderProcessor] Processing recurring task templates...");
-  
+  const hourKey = new Date().toISOString().slice(0, 13);
+  if (lastRecurringHourChecked === hourKey) return;
+  lastRecurringHourChecked = hourKey;
+
   try {
     const companies = await storage.getAllCompanies();
     let totalGenerated = 0;
-    
+
     for (const company of companies) {
       try {
+        const cfg = await storage.getSystemConfiguration(company.id).catch(() => undefined);
+        const todayKey = zonedNow(new Date(), (cfg as any)?.timezone || "Australia/Sydney").dateKey;
+        if (recurringDoneFor.get(company.id) === todayKey) continue;
         const result = await storage.generateRecurringTasks(company.id);
-        if (result.generated > 0) {
-          console.log(`[ReminderProcessor] Generated ${result.generated} recurring tasks for company ${company.id}`);
+        recurringDoneFor.set(company.id, todayKey);
+        if (result.generated || result.carried || result.removed) {
+          console.log(`[ReminderProcessor] Repeats for company ${company.id}: ${result.generated} made, ${result.carried} carried, ${result.removed} removed`);
           totalGenerated += result.generated;
         }
       } catch (companyError) {
         console.error(`[ReminderProcessor] Error generating recurring tasks for company ${company.id}:`, companyError);
       }
     }
-    
-    lastRecurringTasksCheckDate = today;
-    console.log(`[ReminderProcessor] Recurring task processing completed. Total generated: ${totalGenerated}`);
+    if (totalGenerated) console.log(`[ReminderProcessor] Repeating to-dos made: ${totalGenerated}`);
   } catch (error) {
     console.error("[ReminderProcessor] Error in recurring task processing:", error);
   }

@@ -120,8 +120,11 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { PasswordUtils } from "./utils/auth";
-import { alreadyHasNext, generateRecurringTaskInstances, getNextWeekDate, getRecurringTaskKey, generateNextRecurringInstance, monthlyDay, nextStandardDueDate, nextStandardTask } from "./utils/recurringTasks";
+import { afterDoneGapDays, alreadyHasNext, generateRecurringTaskInstances, ifMissedOf, planRepeatsForToday, resolveTemplateAssignees, type ExistingRepeat, getNextWeekDate, getRecurringTaskKey, generateNextRecurringInstance, monthlyDay, nextStandardDueDate, nextStandardTask } from "./utils/recurringTasks";
 import { db } from "./db";
+import { format } from "date-fns";
+import { isTaskStatusDone, type TaskStatusOption } from "@shared/taskStatus";
+import { zonedNow } from "@shared/reminderSchedule";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
 import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
@@ -1480,7 +1483,7 @@ export interface IStorage {
   createTaskTemplate(template: InsertTaskTemplate & { companyId: string }): Promise<TaskTemplate>;
   updateTaskTemplate(id: string, template: Partial<InsertTaskTemplate>, companyId: string): Promise<TaskTemplate | undefined>;
   deleteTaskTemplate(id: string, companyId: string): Promise<boolean>;
-  generateRecurringTasks(companyId: string): Promise<{ generated: number }>;
+  generateRecurringTasks(companyId: string, opts?: { templateId?: string; now?: Date }): Promise<{ generated: number; carried: number; removed: number }>;
   clearAndRegenerateTemplateTask(templateId: string, companyId: string): Promise<{ deleted: number; generated: number }>;
   syncTemplateToTasks(templateId: string, companyId: string): Promise<{ synced: number }>;
   createNextRecurringTask(completedTask: Task, companyId: string): Promise<Task | null>;
@@ -25542,339 +25545,184 @@ export class DbStorage implements IStorage {
     }
   }
 
-  async generateRecurringTasks(companyId: string): Promise<{ generated: number }> {
+  /**
+   * Today's operational to-dos, made on the day (company time).
+   *
+   * Replaces the old two-week pre-generation. For each repeating template due
+   * today, each person it goes to gets one to-do — unless yesterday's is still
+   * open and the template carries missed ones over, in which case that one
+   * moves to today. Untouched copies made ahead by the old generator are
+   * removed: the calendar shows those days as faded boxes now.
+   *
+   * Three writes at most (delete, carry, insert), never one per task: every
+   * trip to Neon is ~400ms.
+   */
+  async generateRecurringTasks(
+    companyId: string,
+    opts: { templateId?: string; now?: Date } = {},
+  ): Promise<{ generated: number; carried: number; removed: number }> {
     try {
-      // Get all active task templates with recurring enabled
-      // Use isActive flag instead of statusId to work without status system
-      const templates = await db.select()
-        .from(schema.taskTemplates)
-        .where(and(
-          eq(schema.taskTemplates.companyId, companyId),
-          eq(schema.taskTemplates.isActive, true),
-          eq(schema.taskTemplates.isRecurringTemplate, true)
-        ));
+      const conds = [
+        eq(schema.taskTemplates.companyId, companyId),
+        eq(schema.taskTemplates.isActive, true),
+        eq(schema.taskTemplates.isRecurringTemplate, true),
+      ];
+      if (opts.templateId) conds.push(eq(schema.taskTemplates.id, opts.templateId));
+      const templates = await db.select().from(schema.taskTemplates).where(and(...conds));
+      if (templates.length === 0) return { generated: 0, carried: 0, removed: 0 };
 
-      if (templates.length === 0) {
-        return { generated: 0 };
-      }
+      const config = await this.getSystemConfiguration(companyId).catch(() => undefined);
+      const timeZone = (config as any)?.timezone || "Australia/Sydney";
+      const todayKey = zonedNow(opts.now ?? new Date(), timeZone).dateKey;
+      const [y, m, d] = todayKey.split("-").map(Number);
+      const today = new Date(y, m - 1, d);
 
-      // Get existing tasks for this company (to avoid duplicates)
-      const existingTasks = await db.select()
-        .from(schema.notes)
-        .where(and(
+      const [existingRows, allUsers, statusCategory] = await Promise.all([
+        db.select().from(schema.notes).where(and(
           eq(schema.notes.companyId, companyId),
-          eq(schema.notes.type, "task")
-        ));
+          eq(schema.notes.type, "task"),
+          inArray(schema.notes.templateId, templates.map((t) => t.id)),
+        )),
+        db.select().from(schema.users).where(and(eq(schema.users.companyId, companyId), eq(schema.users.isActive, true))),
+        this.getFieldCategoryWithOptions("task.status", companyId).catch(() => undefined),
+      ]);
+      const statusOptions = ((statusCategory as any)?.options ?? []) as TaskStatusOption[];
 
-      // Build Set of existing task keys (templateId:assigneeId:occurrenceDate for role-based, templateId:occurrenceDate for unassigned)
-      // Uses occurrenceDate (original scheduled date) for duplicate detection - this ensures moved tasks aren't duplicated
-      const existingTaskKeys = new Set<string>();
-      for (const task of existingTasks) {
-        const taskData = task as any;
-        // A one-off a workflow made from this template is not this week's
-        // recurring instance, so it mustn't stop that being generated.
-        if (taskData.referenceType === "workflow_run") continue;
-        if (taskData.templateId && (taskData.occurrenceDate || taskData.dueDate)) {
-          // Include assigneeId in the key for per-user duplicate detection
-          // Use occurrenceDate if available (for moved tasks), fallback to dueDate for legacy tasks
-          const assigneeId = taskData.assigneeId || "unassigned";
-          const occurrenceDate = taskData.occurrenceDate || taskData.dueDate;
-          const dateStr = getRecurringTaskKey(taskData.templateId, occurrenceDate);
-          const key = `${dateStr}:${assigneeId}`;
-          existingTaskKeys.add(key);
-        }
+      const toExisting = (n: any): ExistingRepeat => {
+        const occ = n.occurrenceDate
+          ? String(n.occurrenceDate).slice(0, 10)
+          : n.dueDate ? format(new Date(n.dueDate), "yyyy-MM-dd") : null;
+        const ticked = Array.isArray(n.checklist) && n.checklist.some((c: any) => c?.completed);
+        const edited = n.updatedAt && n.createdAt && new Date(n.updatedAt).getTime() - new Date(n.createdAt).getTime() > 60_000;
+        return {
+          id: n.id,
+          templateId: n.templateId,
+          assigneeId: n.assigneeId,
+          occurrenceKey: occ,
+          done: !!n.completedAt || isTaskStatusDone(n.status, statusOptions),
+          doneKey: n.completedAt ? zonedNow(new Date(n.completedAt), timeZone).dateKey : null,
+          untouched: !ticked && !n.isModified && !edited,
+          // Only the daily job's own copies are part of the routine. A to-do made
+          // with "Use template" or by a workflow also carries templateId.
+          fromWorkflow: n.referenceType === "workflow_run" || n.author !== "System",
+        };
+      };
+      const existingByTemplate = new Map<string, ExistingRepeat[]>();
+      for (const n of existingRows) {
+        const list = existingByTemplate.get(n.templateId!) ?? [];
+        list.push(toExisting(n));
+        existingByTemplate.set(n.templateId!, list);
       }
 
-      // Get all users for this company
-      const allUsers = await db.select()
-        .from(schema.users)
-        .where(
-          and(
-            eq(schema.users.companyId, companyId),
-            eq(schema.users.isActive, true)
-          )
-        );
+      const toInsert: InsertNote[] = [];
+      const carryIds: string[] = [];
+      const removeIds: string[] = [];
 
-      // Generate task instances for each template
-      let generatedCount = 0;
       for (const template of templates) {
-        const instances = generateRecurringTaskInstances(template as any);
+        const t = template as any;
+        const assignees = resolveTemplateAssignees(t, allUsers);
+        const gap = afterDoneGapDays(t);
+        // An "after it's done" repeat isn't tied to days of the week: build
+        // today's copy as if today were one of them.
+        const [instance] = generateRecurringTaskInstances(
+          (gap ? { ...t, frequency: "daily", recurringDays: [0, 1, 2, 3, 4, 5, 6] } : t) as any, today, 1);
+        const plan = planRepeatsForToday({
+          afterDoneGapDays: gap,
+          todayKey,
+          scheduledToday: !!instance,
+          ifMissed: ifMissedOf(t),
+          assigneeKeys: assignees.length ? assignees.map((u) => u.id) : ["unassigned"],
+          existing: existingByTemplate.get(t.id) ?? [],
+        });
+        carryIds.push(...plan.carry);
+        removeIds.push(...plan.remove);
+        if (!instance) continue;
 
-        // Determine assignees for this template based on assigneeType
-        let assignees: typeof allUsers = [];
-        const templateData = template as any;
-        
-        if (templateData.assigneeType === 'user') {
-          // Named users. assigneeUserIds is the current field; assigneeUserId
-          // is the legacy single-user one, read as a one-element fallback so a
-          // template saved before the column existed still generates.
-          const named = Array.isArray(templateData.assigneeUserIds) && templateData.assigneeUserIds.length
-            ? templateData.assigneeUserIds
-            : (templateData.assigneeUserId ? [templateData.assigneeUserId] : []);
-          // Resolved through allUsers, which is already company-scoped, so an
-          // id that no longer belongs to this company simply drops out.
-          assignees = named
-            .map((id: string) => allUsers.find(user => user.id === id))
-            .filter(Boolean) as typeof allUsers;
-        } else if (templateData.assigneeType === 'role' && template.defaultRoleId) {
-          // Role-based assignment: find all users with this role
-          assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
-        } else if (template.defaultRoleId) {
-          // Legacy fallback: role-based assignment without assigneeType
-          assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
-        } else if (template.recurringAssigneeId) {
-          // Legacy: single assignee (DEPRECATED)
-          const singleUser = allUsers.find(user => user.id === template.recurringAssigneeId);
-          if (singleUser) assignees = [singleUser];
-        }
-
-        // Create tasks from instances - one per assignee per instance
-        // Use template's default task status if set, otherwise fallback to "todo"
-        const defaultStatus = template.defaultTaskStatus || "todo";
-        
-        // Determine task context based on template scope
-        const taskContextType = templateData.scope === "project" && templateData.projectId ? "project" : "business";
-        const taskContextId = templateData.scope === "project" && templateData.projectId ? templateData.projectId : companyId;
-        
-        for (const instance of instances) {
-          // Skip instances with invalid dates
-          if (!instance.dueDate) {
-            console.warn(`[generateRecurringTasks] Skipping instance with no dueDate for template ${template.id} (${template.name})`);
-            continue;
-          }
-          
-          const parsedDueDate = typeof instance.dueDate === 'string' ? new Date(instance.dueDate) : instance.dueDate;
-          if (isNaN(parsedDueDate.getTime())) {
-            console.warn(`[generateRecurringTasks] Skipping instance with invalid dueDate "${instance.dueDate}" for template ${template.id} (${template.name})`);
-            continue;
-          }
-          
-          if (assignees.length === 0) {
-            // No assignees - create task without assignment
-            const dateKey = getRecurringTaskKey(instance.templateId, instance.dueDate);
-            const taskKey = `${dateKey}:unassigned`;
-            
-            // Skip if already exists for this unassigned instance
-            if (!existingTaskKeys.has(taskKey)) {
-              // Prepare checklist with fresh IDs for each task (reset completed state)
-              const taskChecklist = instance.checklist?.map((item: any) => ({
-                id: crypto.randomUUID(),
-                text: item.text,
-                completed: false,
-              })) || [];
-              
-              const taskData: InsertNote = {
-                title: instance.title,
-                content: instance.content || "",
-                author: "System", // Auto-generated by recurring template
-                type: "task",
-                priority: instance.priority as any,
-                status: defaultStatus,
-                assigneeId: undefined,
-                assigneeName: undefined,
-                dueDate: instance.dueDate,
-                startTime: instance.startTime,
-                endTime: instance.endTime,
-                tags: [],
-                labels: [],
-                category: instance.category,
-                templateId: instance.templateId,
-                occurrenceDate: instance.dueDate, // Store original scheduled date for duplicate prevention
-                companyId: companyId,
-                checklist: taskChecklist,
-                taskContextType,
-                taskContextId,
-              };
-
-              await db.insert(schema.notes).values(taskData);
-              existingTaskKeys.add(taskKey);
-              generatedCount++;
-            }
-          } else {
-            // Create one task per assignee
-            for (const assignee of assignees) {
-              const dateKey = getRecurringTaskKey(instance.templateId, instance.dueDate);
-              const taskKey = `${dateKey}:${assignee.id}`;
-              
-              // Skip if already exists for this user+date combination
-              if (!existingTaskKeys.has(taskKey)) {
-                // Prepare checklist with fresh IDs for each task (reset completed state)
-                const taskChecklist = instance.checklist?.map((item: any) => ({
-                  id: crypto.randomUUID(),
-                  text: item.text,
-                  completed: false,
-                })) || [];
-                
-                const taskData: InsertNote = {
-                  title: instance.title,
-                  content: instance.content || "",
-                  author: "System",
-                  type: "task",
-                  priority: instance.priority as any,
-                  status: defaultStatus,
-                  assigneeId: assignee.id,
-                  assigneeName: `${assignee.firstName} ${assignee.lastName}`,
-                  dueDate: instance.dueDate,
-                  startTime: instance.startTime,
-                  endTime: instance.endTime,
-                  tags: [],
-                  labels: [],
-                  category: instance.category,
-                  templateId: instance.templateId,
-                  occurrenceDate: instance.dueDate, // Store original scheduled date for duplicate prevention
-                  companyId: companyId,
-                  checklist: taskChecklist,
-                  taskContextType,
-                  taskContextId,
-                };
-
-                await db.insert(schema.notes).values(taskData);
-                existingTaskKeys.add(taskKey);
-                generatedCount++;
-              }
-            }
-          }
+        const isProject = t.scope === "project" && t.projectId;
+        for (const key of plan.create) {
+          const person = allUsers.find((u) => u.id === key);
+          toInsert.push({
+            title: instance.title,
+            content: instance.content || "",
+            author: "System",
+            type: "task",
+            priority: instance.priority as any,
+            status: t.defaultTaskStatus || "todo",
+            assigneeId: person?.id,
+            assigneeName: person ? `${person.firstName} ${person.lastName}` : undefined,
+            dueDate: today,
+            startTime: instance.startTime,
+            endTime: instance.endTime,
+            tags: [],
+            labels: [],
+            category: instance.category,
+            templateId: t.id,
+            occurrenceDate: todayKey as any,
+            companyId,
+            checklist: (instance.checklist ?? []).map((c) => ({ id: crypto.randomUUID(), text: c.text, completed: false })),
+            taskContextType: isProject ? "project" : "business",
+            taskContextId: isProject ? t.projectId : companyId,
+            projectId: isProject ? t.projectId : undefined,
+          } as any);
         }
       }
 
-      return { generated: generatedCount };
+      if (removeIds.length) {
+        await db.delete(schema.notes).where(and(eq(schema.notes.companyId, companyId), inArray(schema.notes.id, removeIds)));
+      }
+      if (carryIds.length) {
+        await db.update(schema.notes)
+          .set({ dueDate: today, occurrenceDate: todayKey as any })
+          .where(and(eq(schema.notes.companyId, companyId), inArray(schema.notes.id, carryIds)));
+      }
+      if (toInsert.length) {
+        await db.insert(schema.notes).values(toInsert);
+      }
+      return { generated: toInsert.length, carried: carryIds.length, removed: removeIds.length };
     } catch (error) {
       console.error("Database error in generateRecurringTasks:", error);
       throw error;
     }
   }
 
+  /**
+   * After a template is created or changed: clear its untouched, unfinished
+   * to-dos for today and later, and make today's again from the new version.
+   *
+   * This used to delete EVERY task ever made from the template — finished
+   * ones and their history included — then make two weeks fresh.
+   */
   async clearAndRegenerateTemplateTask(templateId: string, companyId: string): Promise<{ deleted: number; generated: number }> {
     try {
-      // First, delete all existing tasks for this template
-      const deletedTasks = await db.delete(schema.notes)
-        .where(and(
-          eq(schema.notes.templateId, templateId),
-          eq(schema.notes.companyId, companyId),
-          eq(schema.notes.type, "task")
-        ))
-        .returning();
-
-      const deletedCount = deletedTasks.length;
-
-      // Now regenerate tasks for this specific template
       const template = await this.getTaskTemplate(templateId, companyId);
-      if (!template || !template.isRecurringTemplate) {
-        return { deleted: deletedCount, generated: 0 };
+      if (!template) return { deleted: 0, generated: 0 };
+
+      const config = await this.getSystemConfiguration(companyId).catch(() => undefined);
+      const todayKey = zonedNow(new Date(), (config as any)?.timezone || "Australia/Sydney").dateKey;
+      const [rows, statusCategory] = await Promise.all([
+        db.select().from(schema.notes).where(and(
+          eq(schema.notes.companyId, companyId),
+          eq(schema.notes.type, "task"),
+          eq(schema.notes.templateId, templateId),
+        )),
+        this.getFieldCategoryWithOptions("task.status", companyId).catch(() => undefined),
+      ]);
+      const statusOptions = ((statusCategory as any)?.options ?? []) as TaskStatusOption[];
+      const stale = rows.filter((n: any) => {
+        if (n.referenceType === "workflow_run" || n.author !== "System") return false;
+        const occ = n.occurrenceDate ? String(n.occurrenceDate).slice(0, 10) : null;
+        if (!occ || occ < todayKey) return false;
+        if (n.completedAt || isTaskStatusDone(n.status, statusOptions)) return false;
+        const ticked = Array.isArray(n.checklist) && n.checklist.some((c: any) => c?.completed);
+        const edited = new Date(n.updatedAt).getTime() - new Date(n.createdAt).getTime() > 60_000;
+        return !ticked && !n.isModified && !edited;
+      }).map((n) => n.id);
+      if (stale.length) {
+        await db.delete(schema.notes).where(and(eq(schema.notes.companyId, companyId), inArray(schema.notes.id, stale)));
       }
-
-      // Get all users in the company for role-based assignment
-      const allUsers = await db.select()
-        .from(schema.users)
-        .where(eq(schema.users.companyId, companyId));
-
-      // Generate new task instances
-      const instances = generateRecurringTaskInstances(template as any);
-
-      // Determine assignees for this template based on assigneeType
-      let assignees: typeof allUsers = [];
-      const templateData = template as any;
-      
-      if (templateData.assigneeType === 'user') {
-        // Named users, with the legacy single id as a one-element fallback.
-        // Same resolution as the other generator above — keep them in step.
-        const named = Array.isArray(templateData.assigneeUserIds) && templateData.assigneeUserIds.length
-          ? templateData.assigneeUserIds
-          : (templateData.assigneeUserId ? [templateData.assigneeUserId] : []);
-        assignees = named
-          .map((id: string) => allUsers.find(user => user.id === id))
-          .filter(Boolean) as typeof allUsers;
-      } else if (templateData.assigneeType === 'role' && template.defaultRoleId) {
-        // Role-based assignment: find all users with this role
-        assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
-      } else if (template.defaultRoleId) {
-        // Legacy fallback: role-based assignment without assigneeType
-        assignees = allUsers.filter(user => user.roleId === template.defaultRoleId);
-      }
-
-      // Create tasks from instances
-      let generatedCount = 0;
-      
-      // Determine task context based on template scope
-      const taskContextType = templateData.scope === "project" && templateData.projectId ? "project" : "business";
-      const taskContextId = templateData.scope === "project" && templateData.projectId ? templateData.projectId : companyId;
-      
-      for (const instance of instances) {
-        // Use template's default task status if set, otherwise fallback to "todo"
-        const defaultStatus = template.defaultTaskStatus || "todo";
-        
-        if (assignees.length === 0) {
-          // No role-based assignees - preserve instance assigneeId (for legacy defaultAssigneeId support)
-          // Prepare checklist with fresh IDs for each task (reset completed state)
-          const taskChecklist = instance.checklist?.map((item: any) => ({
-            id: crypto.randomUUID(),
-            text: item.text,
-            completed: false,
-          })) || [];
-          
-          const taskData: InsertNote = {
-            title: instance.title,
-            content: instance.content || "",
-            author: "System",
-            type: "task",
-            priority: instance.priority as any,
-            status: defaultStatus,
-            assigneeId: instance.assigneeId,
-            assigneeName: instance.assigneeId ? allUsers.find(u => u.id === instance.assigneeId)?.firstName + " " + allUsers.find(u => u.id === instance.assigneeId)?.lastName : undefined,
-            dueDate: instance.dueDate,
-            startTime: instance.startTime,
-            endTime: instance.endTime,
-            tags: [],
-            labels: [],
-            category: instance.category,
-            templateId: instance.templateId,
-            companyId: companyId,
-            checklist: taskChecklist,
-            taskContextType,
-            taskContextId,
-          };
-
-          await db.insert(schema.notes).values(taskData);
-          generatedCount++;
-        } else {
-          // Create one task per assignee
-          for (const assignee of assignees) {
-            // Prepare checklist with fresh IDs for each task (reset completed state)
-            const taskChecklist = instance.checklist?.map((item: any) => ({
-              id: crypto.randomUUID(),
-              text: item.text,
-              completed: false,
-            })) || [];
-            
-            const taskData: InsertNote = {
-              title: instance.title,
-              content: instance.content || "",
-              author: "System",
-              type: "task",
-              priority: instance.priority as any,
-              status: defaultStatus,
-              assigneeId: assignee.id,
-              assigneeName: `${assignee.firstName} ${assignee.lastName}`,
-              dueDate: instance.dueDate,
-              startTime: instance.startTime,
-              endTime: instance.endTime,
-              tags: [],
-              labels: [],
-              category: instance.category,
-              templateId: instance.templateId,
-              companyId: companyId,
-              checklist: taskChecklist,
-              taskContextType,
-              taskContextId,
-            };
-
-            await db.insert(schema.notes).values(taskData);
-            generatedCount++;
-          }
-        }
-      }
-
-      return { deleted: deletedCount, generated: generatedCount };
+      if (!template.isRecurringTemplate || !template.isActive) return { deleted: stale.length, generated: 0 };
+      const { generated } = await this.generateRecurringTasks(companyId, { templateId });
+      return { deleted: stale.length, generated };
     } catch (error) {
       console.error("Database error in clearAndRegenerateTemplateTask:", error);
       throw error;
@@ -25906,7 +25754,10 @@ export class DbStorage implements IStorage {
           eq(schema.notes.templateId, templateId),
           eq(schema.notes.companyId, companyId),
           eq(schema.notes.type, "task"),
-          gte(schema.notes.dueDate, today)
+          gte(schema.notes.dueDate, today),
+          // Repeat copies only: "Use template" to-dos carry templateId too, and
+          // were being reassigned and re-timed whenever the template changed.
+          eq(schema.notes.author, "System"),
         ));
 
       // Filter to only sync tasks that are still in initial status

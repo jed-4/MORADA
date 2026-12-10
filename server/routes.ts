@@ -46012,7 +46012,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       console.log("[POST /api/systems/task-templates] Template created successfully:", template.id);
       
-      // If this is a recurring template and it's active, generate the next 4 weeks of tasks immediately
+      // A new repeating template makes today's to-do now (if today is one of its days); later days show on the calendar as faded boxes
       if (template.isRecurringTemplate && template.isActive) {
         try {
           const result = await storage.clearAndRegenerateTemplateTask(template.id, companyId);
@@ -46058,8 +46058,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const syncResult = await storage.syncTemplateToTasks(template.id, companyId);
           console.log(`[PATCH /api/systems/task-templates] Synced ${syncResult.synced} existing tasks for template ${template.id}`);
           
-          // Then generate any new tasks for the 14-day window
-          const genResult = await storage.generateRecurringTasks(companyId);
+          // Then make today's, if today is one of its days
+          const genResult = await storage.generateRecurringTasks(companyId, { templateId: template.id });
           console.log(`[PATCH /api/systems/task-templates] Generated ${genResult.generated} new recurring task instances`);
         } catch (genError) {
           console.error("[PATCH /api/systems/task-templates] Failed to sync/generate recurring tasks (non-fatal):", genError);

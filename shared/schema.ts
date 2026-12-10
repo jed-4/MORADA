@@ -5743,6 +5743,12 @@ export const taskTemplates = pgTable("task_templates", {
   recurringStartTime: text("recurring_start_time"), // DEPRECATED: Use recurringSchedule instead
   recurringDuration: integer("recurring_duration"), // DEPRECATED: Use recurringSchedule instead
   recurringAssigneeId: varchar("recurring_assignee_id").references(() => users.id), // DEPRECATED: Use defaultRoleId for role-based assignment
+  // What happens to a repeat nobody finished (migration 0157): "carry" moves the
+  // open one to today so there's only ever one; "skip" drops it for a fresh one.
+  ifMissed: text("if_missed").notNull().default("carry"),
+  // "schedule": on its days whatever happened last time. "after_done": the next
+  // one comes frequencyInterval days (or a week, or a month) after the last is done.
+  repeatMode: text("repeat_mode").notNull().default("schedule"),
   recurringAssigneeName: text("recurring_assignee_name"), // DEPRECATED: Cached for performance
   
   // Checklist
@@ -5805,6 +5811,8 @@ export const insertTaskTemplateSchema = createInsertSchema(taskTemplates).omit({
   // Recurring schedule fields
   isRecurringTemplate: z.boolean().optional(),
   recurringDays: z.array(z.number().min(0).max(6)).optional(), // Array of 0-6 for Sun-Sat
+  ifMissed: z.enum(["carry", "skip"]).optional(),
+  repeatMode: z.enum(["schedule", "after_done"]).optional(),
   recurringSchedule: z.array(z.object({
     dayOfWeek: z.number().min(0).max(6), // 0=Sunday, 6=Saturday
     startTime: z.string().regex(/^([0-1][0-9]|2[0-3]):[0-5][0-9]$/), // HH:MM format
