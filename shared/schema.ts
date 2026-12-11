@@ -10560,6 +10560,16 @@ export type ProjectFile = typeof projectFiles.$inferSelect;
 // Alerts & Reminders widget (0158): per-user Snooze 7d / Dismiss. alert_key
 // names the thing ("asset_compliance:<id>"…); fingerprint is what it was
 // about when dismissed (its due date), so a renewal brings it back.
+// 0159: the Financial Summary's last Xero read, so restarts don't re-read Xero.
+// raw = FinancialSummaryRaw; partAt = { [part]: epoch ms }.
+export const xeroDashboardSnapshots = pgTable("xero_dashboard_snapshots", {
+  companyId: varchar("company_id").primaryKey().references(() => companies.id, { onDelete: "cascade" }),
+  cacheKey: text("cache_key").notNull(),
+  raw: jsonb("raw").notNull(),
+  partAt: jsonb("part_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
 export const dashboardAlertStates = pgTable("dashboard_alert_states", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),

@@ -72,7 +72,7 @@ function LastContact({ iso }: { iso: string | null }) {
   return (
     <span
       className={cn("tabular-nums", tone === "ok" && "text-bp-muted")}
-      style={tone === "amber" ? { color: "#B7791F" } : tone === "red" ? { color: "#AE3737" } : undefined}
+      style={tone === "amber" ? { color: "#B7791F" } : tone === "red" ? { color: "hsl(var(--destructive))" } : undefined}
       data-tone={tone}
       title={new Date(iso!).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}
     >
@@ -179,7 +179,7 @@ export function LeadsFoldedRow({ widget, onUpdate, onRemove }: { widget: Widget;
   }
   return (
     <FoldedShell
-      title="Leads"
+      title={widget.title || "Leads"}
       summary={summary}
       onUnfold={() => saveLeads(widget, onUpdate, { folded: false })}
       onRemove={onRemove}
@@ -247,7 +247,7 @@ export default function BusinessLeadsWidget({ widget }: WidgetProps) {
         ) : (
           <div data-testid="leads-list">
             {!compact && (
-              <div className="grid grid-cols-[minmax(0,1fr)_64px_110px_90px_80px] gap-3 border-b border-[#E9E9E7] pb-1 text-[11px] text-bp-muted">
+              <div className="grid grid-cols-[minmax(0,1fr)_64px_110px_90px_80px] gap-3 border-b border-bp-border pb-1 text-[11px] text-bp-muted">
                 <span>Lead</span>
                 <span className="text-right">{d.canMoney ? "Value" : ""}</span>
                 <span>Stage</span>

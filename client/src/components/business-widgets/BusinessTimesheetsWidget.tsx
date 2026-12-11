@@ -90,9 +90,9 @@ const h = (n: number) => `${n.toFixed(1)}h`;
 function Stat({ label, value, sub, tone, testId }: { label: string; value: ReactNode; sub: string; tone?: "primary"; testId: string }) {
   return (
     <div className="min-w-0 flex-1 px-3 py-2 first:pl-0" data-testid={testId}>
-      <div className="text-[11px] text-[#898680]">{label}</div>
-      <div className={cn("text-[20px] font-semibold leading-7 tabular-nums", tone === "primary" ? "text-[#87749A]" : "text-[#2C2825]")}>{value}</div>
-      <div className="truncate text-[11px] text-[#898680]">{sub}</div>
+      <div className="text-[11px] text-bp-muted">{label}</div>
+      <div className={cn("text-[20px] font-semibold leading-7 tabular-nums", tone === "primary" ? "text-primary" : "text-bp-card-foreground")}>{value}</div>
+      <div className="truncate text-[11px] text-bp-muted">{sub}</div>
     </div>
   );
 }
@@ -107,14 +107,14 @@ function DayBars({ s, keys }: { s: TsSummary; keys: string[] }) {
         const isToday = keys[i] === today;
         return (
           <div key={d.key} className="flex flex-1 flex-col items-center gap-1">
-            <span className="text-[10px] tabular-nums text-[#898680]">{d.hours > 0 ? d.hours.toFixed(1) : ""}</span>
+            <span className="text-[10px] tabular-nums text-bp-muted">{d.hours > 0 ? d.hours.toFixed(1) : ""}</span>
             <div className="flex h-[48px] w-full items-end">
               <div
-                className={cn("w-full rounded-sm", isToday ? "bg-[#87749A]" : future ? "bg-[#EDEBE8]" : "bg-[#D9D1E2]")}
+                className={cn("w-full rounded-sm", isToday ? "bg-primary" : future ? "bg-bp-subtle" : "bg-primary/30")}
                 style={{ height: future || d.hours === 0 ? 3 : Math.max(4, (d.hours / max) * 48) }}
               />
             </div>
-            <span className={cn("text-[10.5px]", isToday ? "font-medium text-[#2C2825]" : "text-[#898680]")}>
+            <span className={cn("text-[10.5px]", isToday ? "font-medium text-bp-card-foreground" : "text-bp-muted")}>
               {format(new Date(`${keys[i]}T00:00:00`), "EEE")}
             </span>
           </div>
@@ -131,10 +131,10 @@ function initials(name: string) {
 
 function Chip({ status }: { status: QueueRow["status"] }) {
   const map = {
-    review: ["Needs review", "bg-[#F8F3E8] text-[#8A6A1F]"],
-    submitted: ["Submitted", "bg-[#F2EEF7] text-[#87749A]"],
-    approved: ["Approved", "bg-[#EAF6EF] text-[#3B8160]"],
-    draft: ["Draft", "bg-[#F4F3F1] text-[#898680]"],
+    review: ["Needs review", "bg-amber-light text-status-warning"],
+    submitted: ["Submitted", "bg-primary/10 text-primary"],
+    approved: ["Approved", "bg-sage-light text-status-success"],
+    draft: ["Draft", "bg-bp-subtle text-bp-muted"],
   } as const;
   const [label, cls] = map[status];
   return <span className={cn("inline-flex h-5 items-center whitespace-nowrap rounded-full px-2 text-[11px]", cls)}>{label}</span>;
@@ -184,11 +184,11 @@ export function TimesheetsFoldedRow({ widget, onUpdate, onRemove, dashboardViewI
           <span className="tabular-nums" data-testid="ts-folded-summary">
             {h(summary.logged)} logged
             {summary.awaitingPeople > 0 && (
-              <span className="text-[#87749A]"> · • {summary.awaitingPeople} to approve</span>
+              <span className="text-primary"> · • {summary.awaitingPeople} to approve</span>
             )}
           </span>
         ) : (
-          <span className="text-[#898680]">Loading…</span>
+          <span className="text-bp-muted">Loading…</span>
         )
       }
       onUnfold={() => saveFolded(widget, onUpdate, false)}
@@ -237,7 +237,7 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
   let body: ReactNode;
   if (!summary) {
     body = q.isError ? (
-      <div className="py-6 text-center text-[13px] text-[#6B6561]">Couldn't load timesheets</div>
+      <div className="py-6 text-center text-[13px] text-muted-foreground">Couldn't load timesheets</div>
     ) : (
       <div data-testid="ts-skeleton">
         <div className="mb-3 flex gap-6">
@@ -264,7 +264,7 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
     const lastLogged = [...s.days].reverse().find((d) => d.hours > 0);
     body = (
       <>
-        <div className={cn("flex divide-x divide-[#E9E9E7]", compact && "flex-wrap")} data-testid="ts-stats">
+        <div className={cn("flex divide-x divide-bp-border", compact && "flex-wrap")} data-testid="ts-stats">
           <Stat label="Hours logged" value={h(s.logged)} sub={prefs.period === "last" ? "Mon–Sun" : lastLogged ? `Mon–${format(new Date(`${lastLogged.key}T00:00:00`), "EEE")} so far` : "none yet"} testId="ts-stat-logged" />
           <Stat
             label="Awaiting approval"
@@ -277,7 +277,7 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
         </div>
         {mode === "wide" && !isMobile && <DayBars s={s} keys={wk.keys} />}
         <div className="mt-2 flex items-center justify-between pb-1 pt-1">
-          <span className="text-[10.5px] uppercase tracking-[0.06em] text-[#898680]">
+          <span className="text-[10.5px] uppercase tracking-[0.06em] text-bp-muted">
             {prefs.awaitingOnly ? "Approval queue" : prefs.groupByProject ? "By project" : "By person"}
           </span>
           {canApprove && approvableIds.length > 0 && (
@@ -285,7 +285,7 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
               type="button"
               disabled={approve.isPending}
               onClick={() => approve.mutate(approvableIds)}
-              className="text-[12px] font-medium text-[#87749A] hover:underline disabled:opacity-50"
+              className="text-[12px] font-medium text-primary hover:underline disabled:opacity-50"
               data-testid="ts-approve-all"
             >
               Approve all submitted ({approvable.length})
@@ -293,9 +293,9 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
           )}
         </div>
         {rows.length === 0 ? (
-          <div className="py-3 text-center text-[12px] text-[#898680]">Nothing waiting for approval</div>
+          <div className="py-3 text-center text-[12px] text-bp-muted">Nothing waiting for approval</div>
         ) : (
-          <div className="divide-y divide-[#E9E9E7]" data-testid="ts-queue">
+          <div className="divide-y divide-bp-border" data-testid="ts-queue">
             {rows.map((r) => {
               const isProject = prefs.groupByProject;
               const name = isProject ? projectName(r.key) : userName(r.key);
@@ -303,15 +303,15 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
                 ? `${r.userIds.length} ${r.userIds.length === 1 ? "person" : "people"}`
                 : `${r.projectIds.length} ${r.projectIds.length === 1 ? "job" : "jobs"}${r.projectIds.length === 1 ? ` · ${projectName(r.projectIds[0])}` : ""}`;
               return (
-                <div key={r.key} className="group flex h-[38px] items-center gap-3 rounded px-1 hover:bg-[#F4F3F1]" data-testid={`ts-row-${r.key}`}>
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#F2EEF7] text-[10px] font-medium text-[#87749A]">
+                <div key={r.key} className="group flex h-[38px] items-center gap-3 rounded px-1 hover:bg-bp-subtle" data-testid={`ts-row-${r.key}`}>
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-medium text-primary">
                     {initials(name)}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] text-[#2C2825]">{name}</span>
-                    <span className="block truncate text-[11px] text-[#898680]">{sub}</span>
+                    <span className="block truncate text-[13px] text-bp-card-foreground">{name}</span>
+                    <span className="block truncate text-[11px] text-bp-muted">{sub}</span>
                   </span>
-                  <span className="w-[48px] shrink-0 text-right text-[13px] tabular-nums text-[#2C2825]">{h(r.hours)}</span>
+                  <span className="w-[48px] shrink-0 text-right text-[13px] tabular-nums text-bp-card-foreground">{h(r.hours)}</span>
                   <span className="relative flex w-[104px] shrink-0 justify-end">
                     <span className={cn(!isMobile && "group-hover:invisible")}><Chip status={r.status} /></span>
                     {!isMobile && (
@@ -333,9 +333,9 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
             })}
           </div>
         )}
-        <div className="flex items-center justify-between pt-2 text-[11px] text-[#898680]">
+        <div className="flex items-center justify-between pt-2 text-[11px] text-bp-muted">
           <span>{s.queue.length > rows.length ? `+${s.queue.length - rows.length} more` : `Week closes ${format(wk.end, "EEE d MMM")}`}</span>
-          <button type="button" onClick={() => navigate("/timesheets")} className="flex items-center gap-1 text-[12px] text-[#87749A] hover:underline" data-testid="ts-all">
+          <button type="button" onClick={() => navigate("/timesheets")} className="flex items-center gap-1 text-[12px] text-primary hover:underline" data-testid="ts-all">
             View all timesheets <ArrowRight className="h-3 w-3" />
           </button>
         </div>
@@ -345,7 +345,7 @@ export default function BusinessTimesheetsWidget({ widget, isConfiguring, onClos
 
   return (
     <div ref={ref} className="relative px-4 pb-3 pt-0.5" data-testid="timesheets-summary" data-mode={isMobile ? "phone" : mode}>
-      <div className="mb-1.5 text-[12px] text-[#6B6561]" data-testid="ts-week">{weekLabel}</div>
+      <div className="mb-1.5 text-[12px] text-muted-foreground" data-testid="ts-week">{weekLabel}</div>
       {body}
       {edit}
     </div>

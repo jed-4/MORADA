@@ -166,7 +166,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     labelDetail: "Xero",
     description: "Combined balance of selected Xero bank accounts",
     source:
-      "Bank account balances from Xero as at today. You choose which accounts count, and whether to show the bank statement balance or the Xero balance. Refreshed at most every 5 minutes.",
+      "Bank account balances from Xero, read at 4am and 12pm (and when Refresh is pressed on the Financial Summary). You choose which accounts count, and whether to show the bank statement balance or the Xero balance.",
     format: "currency",
     accent: "teal",
     financialGated: true,

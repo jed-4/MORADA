@@ -192,6 +192,8 @@ export interface BankAccount {
   id: string;
   name: string;
   balanceCents: number;
+  /** The bank statement balance (for the KPI widget's Cash Position). */
+  statementCents?: number;
 }
 
 export interface FinancialSummaryRaw {
@@ -542,6 +544,8 @@ export type FinancialSummaryResponse =
       status: "ok";
       /** When the Xero figures were read (ISO). */
       fetchedAt: string;
+      /** When the next scheduled Xero read is (4am / 12pm Sydney), ISO. */
+      nextReadAt?: string;
       /** Xero failed this time; these are the last good figures. */
       stale: boolean;
       error: string | null;

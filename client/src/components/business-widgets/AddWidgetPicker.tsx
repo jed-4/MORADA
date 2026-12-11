@@ -75,12 +75,12 @@ export function AddWidgetPicker({
 
   const search = (
     <div className="relative">
-      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#898680]" />
+      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-bp-muted" />
       <input
         value={q}
         onChange={(e) => setQ(e.target.value)}
         placeholder="Search widgets"
-        className="h-8 w-full rounded-md border border-[#E9E9E7] bg-white pl-8 pr-3 text-[13px] outline-none placeholder:text-[#898680] focus-visible:ring-2 focus-visible:ring-ring"
+        className="h-8 w-full rounded-md border border-bp-border bg-card pl-8 pr-3 text-[13px] outline-none placeholder:text-bp-muted focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="picker-search"
       />
     </div>
@@ -96,7 +96,7 @@ export function AddWidgetPicker({
           onClick={() => setCat(c.value)}
           className={cn(
             "h-7 shrink-0 rounded-full px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            cat === c.value ? "bg-[#F2EEF7] font-medium text-[#87749A]" : "text-[#6B6561] hover:bg-[#F4F3F1]",
+            cat === c.value ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-bp-subtle",
           )}
           data-testid={`picker-tab-${c.value}`}
         >
@@ -106,9 +106,9 @@ export function AddWidgetPicker({
     </div>
   );
   const undo = last ? (
-    <span className="flex items-center gap-2 rounded-md bg-[#2C2825] px-3 py-1.5 text-[12px] text-white" data-testid="picker-undo-toast">
+    <span className="flex items-center gap-2 rounded-md bg-foreground px-3 py-1.5 text-[12px] text-background" data-testid="picker-undo-toast">
       {last.name} added
-      <span className="text-white/40">|</span>
+      <span className="text-background/40">|</span>
       <button
         type="button"
         className="font-medium underline-offset-2 hover:underline"
@@ -131,10 +131,10 @@ export function AddWidgetPicker({
           <DrawerDescription className="sr-only">Choose what shows on {viewName}</DrawerDescription>
           <div className="flex items-center justify-between px-4 pb-2 pt-1">
             <div>
-              <div className="text-[15px] font-semibold text-[#2C2825]">Add widgets</div>
-              <div className="text-[12px] text-[#898680]">{onView} of {cards.length} on this view</div>
+              <div className="text-[15px] font-semibold text-bp-card-foreground">Add widgets</div>
+              <div className="text-[12px] text-bp-muted">{onView} of {cards.length} on this view</div>
             </div>
-            <button type="button" onClick={() => onOpenChange(false)} className="text-[14px] font-medium text-[#87749A]" data-testid="picker-done">
+            <button type="button" onClick={() => onOpenChange(false)} className="text-[14px] font-medium text-primary" data-testid="picker-done">
               Done
             </button>
           </div>
@@ -142,29 +142,29 @@ export function AddWidgetPicker({
             {search}
             {tabs}
           </div>
-          <div className="divide-y divide-[#E9E9E7] overflow-y-auto px-4 pb-4">
+          <div className="divide-y divide-bp-border overflow-y-auto px-4 pb-4">
             {shown.map((d) => {
               const added = isAdded(d);
               return (
                 <div key={d.type} className={cn("flex items-center gap-3 py-2.5", d.comingSoon && "opacity-50")} data-testid={`add-widget-${d.type}`}>
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#F4F3F1]">
-                    <d.icon className="h-4 w-4 text-[#6B6561]" />
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-bp-subtle">
+                    <d.icon className="h-4 w-4 text-muted-foreground" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] text-[#2C2825]">{d.name}</span>
-                    <span className="block truncate text-[12px] text-[#898680]">{d.description}</span>
+                    <span className="block truncate text-[14px] text-bp-card-foreground">{d.name}</span>
+                    <span className="block truncate text-[12px] text-bp-muted">{d.description}</span>
                   </span>
                   {d.comingSoon ? (
-                    <span className="text-[11px] text-[#898680]">Soon</span>
+                    <span className="text-[11px] text-bp-muted">Soon</span>
                   ) : added ? (
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#EAF6EF]" aria-label="Added">
-                      <Check className="h-4 w-4 text-[#3B8160]" />
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sage-light" aria-label="Added">
+                      <Check className="h-4 w-4 text-status-success" />
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => add(d)}
-                      className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E9E9E7] text-[#87749A]"
+                      className="flex h-7 w-7 items-center justify-center rounded-full border border-bp-border text-primary"
                       aria-label={`Add ${d.name}`}
                       data-testid={`picker-add-${d.type}`}
                     >
@@ -184,43 +184,43 @@ export function AddWidgetPicker({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[min(720px,90vh)] max-w-[760px] flex-col gap-0 p-0" data-testid="picker-dialog">
-        <div className="space-y-3 border-b border-[#E9E9E7] px-5 pb-3 pt-4">
+        <div className="space-y-3 border-b border-bp-border px-5 pb-3 pt-4">
           <div>
-            <DialogTitle className="text-[16px] font-semibold text-[#2C2825]">Add widgets</DialogTitle>
-            <DialogDescription className="text-[12.5px] text-[#898680]">{viewName} dashboard · choose what shows for you</DialogDescription>
+            <DialogTitle className="text-[16px] font-semibold text-bp-card-foreground">Add widgets</DialogTitle>
+            <DialogDescription className="text-[12.5px] text-bp-muted">{viewName} dashboard · choose what shows for you</DialogDescription>
           </div>
           {search}
           {tabs}
         </div>
         <div className="grid flex-1 grid-cols-2 gap-3 overflow-y-auto p-5 md:grid-cols-3">
-          {shown.length === 0 && <div className="col-span-full py-8 text-center text-[13px] text-[#898680]">No widgets match “{q}”</div>}
+          {shown.length === 0 && <div className="col-span-full py-8 text-center text-[13px] text-bp-muted">No widgets match “{q}”</div>}
           {shown.map((d) => {
             const added = isAdded(d);
             return (
               <div
                 key={d.type}
                 className={cn(
-                  "flex flex-col rounded-lg border border-[#E9E9E7] p-3",
-                  d.comingSoon ? "bg-[#FAFAF9] opacity-60" : "bg-white",
-                  added && "border-[#D9D1E2]",
+                  "flex flex-col rounded-lg border border-bp-border p-3",
+                  d.comingSoon ? "bg-bp-subtle/60 opacity-60" : "bg-card",
+                  added && "border-primary/30",
                 )}
                 data-testid={`add-widget-${d.type}`}
               >
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#F4F3F1]">
-                    <d.icon className="h-3.5 w-3.5 text-[#6B6561]" />
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-bp-subtle">
+                    <d.icon className="h-3.5 w-3.5 text-muted-foreground" />
                   </span>
-                  <span className="rounded border border-[#E9E9E7] px-1.5 py-0.5 text-[10.5px] text-[#898680]">
+                  <span className="rounded border border-bp-border px-1.5 py-0.5 text-[10.5px] text-bp-muted">
                     {d.comingSoon ? "Coming soon" : d.sizeTag ?? "Normal"}
                   </span>
                 </div>
-                <div className="text-[13px] font-medium text-[#2C2825]">{d.name}</div>
-                <div className="mt-0.5 line-clamp-2 flex-1 text-[12px] text-[#898680]">{d.description}</div>
+                <div className="text-[13px] font-medium text-bp-card-foreground">{d.name}</div>
+                <div className="mt-0.5 line-clamp-2 flex-1 text-[12px] text-bp-muted">{d.description}</div>
                 <div className="mt-3">
                   {d.comingSoon ? (
-                    <span className="text-[12px] text-[#898680]">Not available yet</span>
+                    <span className="text-[12px] text-bp-muted">Not available yet</span>
                   ) : added ? (
-                    <span className="inline-flex h-7 items-center gap-1 text-[12px] font-medium text-[#3B8160]" data-testid={`picker-added-${d.type}`}>
+                    <span className="inline-flex h-7 items-center gap-1 text-[12px] font-medium text-status-success" data-testid={`picker-added-${d.type}`}>
                       <Check className="h-3.5 w-3.5" /> Added
                     </span>
                   ) : (
@@ -233,10 +233,10 @@ export function AddWidgetPicker({
             );
           })}
         </div>
-        <div className="flex items-center justify-between gap-3 border-t border-[#E9E9E7] px-5 py-3">
+        <div className="flex items-center justify-between gap-3 border-t border-bp-border px-5 py-3">
           <div className="min-h-[30px]">{undo}</div>
           <div className="flex items-center gap-3">
-            <span className="text-[12px] tabular-nums text-[#898680]" data-testid="picker-count">
+            <span className="text-[12px] tabular-nums text-bp-muted" data-testid="picker-count">
               {onView} of {cards.length} on this view
             </span>
             <Button size="sm" onClick={() => onOpenChange(false)} data-testid="picker-done">

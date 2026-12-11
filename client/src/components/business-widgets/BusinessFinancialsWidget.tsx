@@ -4,7 +4,7 @@
  * forecast, who owes us, bills going out, and this month's P&L.
  *
  * Every figure comes from ONE endpoint, /api/business/financial-summary/xero,
- * which reads Xero read-only and caches it for 15 minutes (maths in
+ * which reads Xero read-only at 4am and 12pm (Sydney) and on Refresh (maths in
  * shared/financialSummary.ts). No figure is ever shown as a made-up $0:
  * loading is grey shapes, no Xero is a "Connect Xero" row, and a failed
  * refresh keeps the last good figures greyed with Retry.
@@ -74,7 +74,8 @@ import {
   type FsHorizon,
 } from "@shared/financialSummary";
 
-const STALE_AFTER_MS = 15 * 60 * 1000;
+// Xero is read at 4am and 12pm, so the longest normal gap is 16 hours.
+const STALE_AFTER_MS = 17 * 60 * 60 * 1000;
 const CASHFLOW_HREF = "/business/cashflow";
 const CONNECT_XERO_HREF = "/settings?tab=integrations";
 
@@ -82,12 +83,14 @@ const CONNECT_XERO_HREF = "/settings?tab=integrations";
 
 /** "$182,460" */
 function money(cents: number): string {
+  if (!Number.isFinite(cents)) return "—";
   const sign = cents < 0 ? "−" : "";
   return `${sign}$${Math.round(Math.abs(cents) / 100).toLocaleString("en-AU")}`;
 }
 
 /** "$950", "$96.3k", "$196k", "$1.25M" */
 function moneyK(cents: number): string {
+  if (!Number.isFinite(cents)) return "—";
   const sign = cents < 0 ? "−" : "";
   const d = Math.abs(cents) / 100;
   if (d < 1000) return `${sign}$${Math.round(d)}`;
@@ -107,7 +110,13 @@ function weekday(key: string): string {
   return DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
 }
 function clock(iso: string): string {
-  return new Date(iso).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+  const day = (x: Date) => x.toDateString();
+  const now = new Date();
+  if (day(d) === day(now)) return t;
+  if (day(d) === day(new Date(now.getTime() - 86_400_000))) return `${t} yesterday`;
+  return `${t} ${d.getDate()} ${d.toLocaleDateString("en-AU", { month: "short" })}`;
 }
 function ago(iso: string): string {
   const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
@@ -335,7 +344,7 @@ function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean })
 
 const isBufferAcct = (f: FinancialSummaryFigures, a: CountedAccount) => f.cash.buffer.accountId === a.id;
 const BufferTag = () => (
-  <span className="ml-1 rounded bg-primary-light px-1 py-px text-[10px] font-medium text-primary">buffer</span>
+  <span className="ml-1 rounded bg-primary/10 px-1 py-px text-[10px] font-medium text-primary">buffer</span>
 );
 
 function AccountsList({ f }: { f: FinancialSummaryFigures }) {
@@ -500,7 +509,7 @@ function ForecastChart({ f, height = 150, scroll = false }: { f: FinancialSummar
                 {dayMonth(w.start)}
               </span>
               {hover === i && (
-                <div className="pointer-events-none absolute bottom-full z-20 mb-1 w-[150px] rounded-md bg-bp-card-foreground px-3 py-2 text-[12px] text-white shadow-lg">
+                <div className="pointer-events-none absolute bottom-full z-20 mb-1 w-[150px] rounded-md bg-bp-card-foreground px-3 py-2 text-[12px] text-bp-card shadow-lg">
                   <div className="mb-1 font-medium">Wk of {dayMonth(w.start)}</div>
                   <div className="flex justify-between"><span className="opacity-70">In</span><span className="tabular-nums text-bp-green">+{moneyK(w.inCents)}</span></div>
                   <div className="flex justify-between"><span className="opacity-70">Out</span><span className="tabular-nums text-bp-coral">−{moneyK(w.outCents)}</span></div>
@@ -1466,6 +1475,7 @@ export function BusinessFinancialsMenuItems({
   const { q, refresh } = useFinancialSummary(widget, dashboardViewId);
   const [, navigate] = useLocation();
   const fetchedAt = q.data?.status === "ok" ? q.data.fetchedAt : null;
+  const nextReadAt = q.data?.status === "ok" ? q.data.nextReadAt ?? null : null;
   return (
     <>
       <DropdownMenuItem onClick={onOpenEdit} data-testid="fs-menu-edit">
@@ -1477,6 +1487,11 @@ export function BusinessFinancialsMenuItems({
         Refresh from Xero
         {fetchedAt && <span className="ml-auto pl-4 text-[11px] text-bp-muted">{clock(fetchedAt)}</span>}
       </DropdownMenuItem>
+      {nextReadAt && (
+        <div className="px-2 pb-1 pl-[30px] text-[11px] text-bp-muted" data-testid="fs-menu-next-read">
+          Next Xero read {clock(nextReadAt)}
+        </div>
+      )}
       <DropdownMenuItem onClick={() => saveSettings(widget, onUpdate, { folded: true })} data-testid="fs-menu-fold">
         <ChevronDown className="mr-2 h-3.5 w-3.5" />
         Fold to one line

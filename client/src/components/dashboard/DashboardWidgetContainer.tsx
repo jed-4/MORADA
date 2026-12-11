@@ -1,5 +1,7 @@
 import { Button } from "@/components/ui/button";
-import { MoreVertical, X, Settings, GripVertical } from "lucide-react";
+import { MoreVertical, X, Settings, GripVertical, Pencil } from "lucide-react";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -96,6 +98,9 @@ interface BusinessVariantProps {
    * before the Remove entry. Surrounding separators are added automatically.
    */
   extraMenuItems?: ReactNode;
+  /** Shows "Rename" in the ⋮ menu; an empty name goes back to defaultTitle. */
+  onRename?: (title: string) => void;
+  defaultTitle?: string;
 }
 
 export type DashboardWidgetContainerProps =
@@ -653,10 +658,13 @@ function BusinessContainer({
   headerExtra,
   titleAction,
   extraMenuItems,
+  onRename,
+  defaultTitle,
 }: BusinessVariantProps) {
   void icon;
   void isResizing;
-  const hasMenu = !!onConfigure || !!onRemove || !!extraMenuItems;
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const hasMenu = !!onConfigure || !!onRemove || !!extraMenuItems || !!onRename;
   const headerLeft = dragHandleProps ? (
     <div
       {...dragHandleProps}
@@ -677,6 +685,12 @@ function BusinessContainer({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {onRename && (
+              <DropdownMenuItem onClick={() => setRenaming(title)} data-testid="widget-rename">
+                <Pencil className="h-3.5 w-3.5 mr-2" />
+                Rename
+              </DropdownMenuItem>
+            )}
             {onConfigure && (
               <DropdownMenuItem onClick={onConfigure}>
                 <Settings className="h-3.5 w-3.5 mr-2" />
@@ -685,13 +699,13 @@ function BusinessContainer({
             )}
             {extraMenuItems && (
               <>
-                {onConfigure && <DropdownMenuSeparator />}
+                {(onConfigure || onRename) && <DropdownMenuSeparator />}
                 {extraMenuItems}
               </>
             )}
             {onRemove && (
               <>
-                {(onConfigure || extraMenuItems) && <DropdownMenuSeparator />}
+                {(onConfigure || extraMenuItems || onRename) && <DropdownMenuSeparator />}
                 <DropdownMenuItem onClick={onRemove} className="text-destructive">
                   <X className="h-3.5 w-3.5 mr-2" />
                   Remove
@@ -726,6 +740,18 @@ function BusinessContainer({
       >
         {children}
       </WidgetCard>
+
+      {onRename && (
+        <RenameWidgetDialog
+          value={renaming}
+          defaultTitle={defaultTitle}
+          onChange={setRenaming}
+          onSave={(t) => {
+            onRename(t.trim() || defaultTitle || title);
+            setRenaming(null);
+          }}
+        />
+      )}
 
       {onResizeEnd && setIsResizing && (
         <div
@@ -775,3 +801,54 @@ function BusinessContainer({
 }
 
 export type { DashboardVariant };
+
+function RenameWidgetDialog({
+  value,
+  defaultTitle,
+  onChange,
+  onSave,
+}: {
+  value: string | null;
+  defaultTitle?: string;
+  onChange: (v: string | null) => void;
+  onSave: (v: string) => void;
+}) {
+  return (
+    <Dialog open={value !== null} onOpenChange={(o) => !o && onChange(null)}>
+      <DialogContent className="sm:max-w-[380px]">
+        <DialogHeader>
+          <DialogTitle>Rename widget</DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (value !== null) onSave(value);
+          }}
+          className="space-y-2"
+        >
+          <Input
+            autoFocus
+            value={value ?? ""}
+            maxLength={60}
+            placeholder={defaultTitle}
+            onChange={(e) => onChange(e.target.value)}
+            data-testid="widget-rename-input"
+          />
+          {defaultTitle && (
+            <p className="text-xs text-muted-foreground">
+              Leave blank to go back to “{defaultTitle}”.
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onChange(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" data-testid="widget-rename-save">
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -17276,7 +17276,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const cached = xeroKpiCacheGet(cacheKey);
       if (cached !== null) return res.json(cached);
 
-      const allAccounts = await xeroService.getBankAccountBalances(connection.id);
+      // Use the Financial Summary's saved bank read (4am / 12pm + Refresh)
+      // rather than a second Xero call; read live only if there's none yet.
+      const { savedBankAccounts } = await import("./services/financialSummary");
+      const saved = await savedBankAccounts(companyId);
+      const allAccounts = saved && saved.every((a) => a.statementCents != null)
+        ? saved.map((a) => ({
+            accountId: a.id,
+            name: a.name,
+            statementBalance: (a.statementCents ?? 0) / 100,
+            xeroBalance: a.balanceCents / 100,
+          }))
+        : await xeroService.getBankAccountBalances(connection.id);
       const filtered = sortedIds.length > 0
         ? allAccounts.filter((a) => sortedIds.includes(a.accountId))
         : allAccounts;

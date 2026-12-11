@@ -277,7 +277,7 @@ export function FilterPills<T extends string>({
             onClick={() => onChange(o.value)}
             className={cn(
               "h-6 rounded-full px-2.5 text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-              on ? "bg-primary-light font-medium text-primary" : "text-bp-muted hover:bg-bp-subtle hover:text-bp-card-foreground",
+              on ? "bg-primary/10 font-medium text-primary" : "text-bp-muted hover:bg-bp-subtle hover:text-bp-card-foreground",
             )}
             data-testid={`${testId}-${o.value}`}
           >
@@ -295,8 +295,8 @@ export function FilterPills<T extends string>({
 export function EmptyState({ title, body, testId }: { title: string; body: string; testId: string }) {
   return (
     <div className="flex flex-col items-center px-6 py-8 text-center" data-testid={testId}>
-      <span className="mb-3 flex h-8 w-8 items-center justify-center rounded-full bg-[#EAF6EF]">
-        <CheckCircle2 className="h-4 w-4 text-[#3B8160]" />
+      <span className="mb-3 flex h-8 w-8 items-center justify-center rounded-full bg-sage-light">
+        <CheckCircle2 className="h-4 w-4 text-status-success" />
       </span>
       <div className="text-[13px] font-medium text-bp-card-foreground">{title}</div>
       <div className="mt-1 max-w-[320px] text-[12px] text-bp-muted">{body}</div>
@@ -307,7 +307,7 @@ export function EmptyState({ title, body, testId }: { title: string; body: strin
 /** Grey rows while loading — never a 0 or an empty state first. */
 export function RowSkeletons({ rows = 5, testId }: { rows?: number; testId: string }) {
   return (
-    <div className="divide-y divide-[#E9E9E7]" data-testid={testId}>
+    <div className="divide-y divide-bp-border" data-testid={testId}>
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="flex h-[34px] items-center gap-3">
           <Skeleton className="h-2.5 w-2.5 rounded-full" />

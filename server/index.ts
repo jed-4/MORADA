@@ -555,6 +555,19 @@ app.use(requestLogger(log));
     referralCreditSweep();
     setInterval(referralCreditSweep, 60 * 60 * 1000);
 
+    // Financial Summary: Xero is read at 4am and 12pm Sydney time (plus
+    // Refresh). Checked every 10 minutes so a failed read is retried.
+    // READ-ONLY — nothing is written to Xero.
+    const xeroDashboardTick = async () => {
+      try {
+        const { runScheduledXeroReads } = await import('./services/financialSummary');
+        await runScheduledXeroReads();
+      } catch (err) {
+        console.error('[financial-summary] scheduled Xero reads failed (non-fatal):', err);
+      }
+    };
+    setInterval(xeroDashboardTick, 10 * 60 * 1000);
+
     // One-time data heal for trade/supplier contacts whose `name` was
     // overwritten by the old key-person fallback. Idempotent — safe to
     // run on every startup.
