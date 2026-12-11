@@ -78,10 +78,14 @@ export interface FinancialSummarySettings {
   weeks: FsHorizon;
   bufferCents: number;
   /**
-   * Xero bank accounts this widget counts. null = the accounts chosen under
-   * Business → Cashflow settings (all of them if none are chosen there).
+   * Xero bank accounts this widget LISTS. null = every account. (The cash
+   * position doesn't come from this: it adds up the operating accounts
+   * chosen under Business → Cashflow settings, company-wide, so every
+   * screen shows one cash figure.)
    */
   accountIds: string[] | null;
+  /** Show the "Cash position" total under the accounts listed. */
+  showCashPosition: boolean;
   /**
    * The safety buffer measures this one account (an operations account).
    * null = the total of the accounts counted.
@@ -100,6 +104,7 @@ export const DEFAULT_FS_SETTINGS: FinancialSummarySettings = {
   weeks: 6,
   bufferCents: 5_000_000,
   accountIds: null,
+  showCashPosition: true,
   bufferAccountId: null,
   cashView: "total",
   claims: false,
@@ -128,6 +133,7 @@ export function readFsSettings(raw: unknown, legacySections?: unknown): Financia
     weeks,
     bufferCents: Number.isFinite(buffer) && buffer >= 0 ? Math.round(buffer) : DEFAULT_FS_SETTINGS.bufferCents,
     accountIds: idList(r.accountIds),
+    showCashPosition: typeof r.showCashPosition === "boolean" ? r.showCashPosition : DEFAULT_FS_SETTINGS.showCashPosition,
     bufferAccountId,
     cashView: FS_CASH_VIEWS.includes(r.cashView as FsCashView) ? (r.cashView as FsCashView) : DEFAULT_FS_SETTINGS.cashView,
     claims: typeof r.claims === "boolean" ? r.claims : DEFAULT_FS_SETTINGS.claims,
@@ -238,14 +244,18 @@ export interface FinancialSummaryFigures {
   sections: FsSections;
   today: DateKey;
   cash: {
-    /** The cash position: the accounts counted, added up. */
+    /** The cash position: the operating accounts (Cashflow settings) added up. */
     totalCents: number;
-    /** The accounts counted, biggest balance first. */
-    accounts: (BankAccount & { mondayCents: number | null })[];
+    /** The accounts this widget lists, biggest balance first. */
+    accounts: (BankAccount & { mondayCents: number | null; inCashPosition: boolean })[];
+    /** How many accounts make up the cash position. */
+    operatingCount: number;
+    /** The widget shows the Cash position row under the accounts. */
+    showCashPosition: boolean;
     /** Every Xero bank account, for the account picker. */
     allAccounts: BankAccount[];
-    /** Where the counted accounts came from. */
-    accountSource: "widget" | "cashflow" | "all";
+    /** Where the cash position's accounts came from. */
+    accountSource: "cashflow" | "all";
     /** Accounts chosen under Cashflow settings (null = none chosen there). */
     cashflowAccountIds: string[] | null;
     lastMondayCents: number | null;
@@ -362,12 +372,19 @@ export function buildFinancialSummary(
   };
 
   // Cash
-  const picked = pickAccounts(raw.bankAccounts, settings.accountIds, opts.cashflowAccountIds ?? null);
-  const accounts = picked.accounts
-    .map((a) => ({ ...a, mondayCents: raw.mondayCents ? raw.mondayCents[a.id] ?? 0 : null }))
+  // The cash position: the operating accounts chosen under Cashflow
+  // settings (every account if none are). Company-wide, so the KPIs, the
+  // Cashflow page and every copy of this widget show the same figure.
+  const operating = pickAccounts(raw.bankAccounts, null, opts.cashflowAccountIds ?? null);
+  const operatingIds = new Set(operating.accounts.map((a) => a.id));
+  const monday = (id: string) => (raw.mondayCents ? raw.mondayCents[id] ?? 0 : null);
+  const totalCents = operating.accounts.reduce((s, a) => s + a.balanceCents, 0);
+  const lastMondayCents = raw.mondayCents ? operating.accounts.reduce((s, a) => s + (monday(a.id) ?? 0), 0) : null;
+  // What this widget lists: its own ticks, else every account.
+  const listed = pickAccounts(raw.bankAccounts, settings.accountIds, null).accounts;
+  const accounts = listed
+    .map((a) => ({ ...a, mondayCents: monday(a.id), inCashPosition: operatingIds.has(a.id) }))
     .sort((a, b) => b.balanceCents - a.balanceCents);
-  const totalCents = accounts.reduce((s, a) => s + a.balanceCents, 0);
-  const lastMondayCents = raw.mondayCents ? accounts.reduce((s, a) => s + (a.mondayCents ?? 0), 0) : null;
   const bufferAccount = settings.bufferAccountId ? raw.bankAccounts.find((a) => a.id === settings.bufferAccountId) : undefined;
   const buffer = bufferAccount
     ? { accountId: bufferAccount.id, name: bufferAccount.name, balanceCents: bufferAccount.balanceCents }
@@ -512,8 +529,10 @@ export function buildFinancialSummary(
     cash: {
       totalCents,
       accounts,
+      operatingCount: operating.accounts.length,
+      showCashPosition: settings.showCashPosition,
       allAccounts: raw.bankAccounts,
-      accountSource: picked.source,
+      accountSource: operating.source === "cashflow" ? "cashflow" : "all",
       cashflowAccountIds: opts.cashflowAccountIds ?? null,
       lastMondayCents,
       lastMonday: lastMondayOf(today),

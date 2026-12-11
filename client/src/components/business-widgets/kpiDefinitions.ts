@@ -164,9 +164,9 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     key: "cash_xero",
     label: "Cash Position",
     labelDetail: "Xero",
-    description: "Combined balance of selected Xero bank accounts",
+    description: "Combined Xero balance of your cash accounts (Cashflow settings)",
     source:
-      "Bank account balances from Xero, read at 4am and 12pm (and when Refresh is pressed on the Financial Summary). You choose which accounts count, and whether to show the bank statement balance or the Xero balance.",
+      "The Xero balance of the bank accounts chosen in Business → Cashflow settings (every account if none are chosen) — the same cash figure as the Financial Summary. Read from Xero at 4am and 12pm, and when Refresh is pressed on the Financial Summary.",
     format: "currency",
     accent: "teal",
     financialGated: true,
