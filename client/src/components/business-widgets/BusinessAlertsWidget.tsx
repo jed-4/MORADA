@@ -166,29 +166,29 @@ function Row({
       tabIndex={0}
       onClick={onOpen}
       onKeyDown={(e) => e.key === "Enter" && onOpen()}
-      className="group flex min-h-9 cursor-pointer items-center gap-2.5 rounded px-1.5 hover:bg-[#F4F3F1] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="group flex min-h-9 cursor-pointer items-center gap-2.5 rounded px-1.5 hover:bg-bp-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid={`alert-row-${row.key}`}
     >
-      <Icon className={cn("h-3.5 w-3.5 shrink-0", late ? "text-[#AE3737]" : "text-[#898680]")} />
+      <Icon className={cn("h-3.5 w-3.5 shrink-0", late ? "text-destructive" : "text-bp-muted")} />
       {compact ? (
         <span className="min-w-0 flex-1 leading-tight">
-          <span className="block truncate text-[13px] text-[#2C2825]">{row.title}</span>
-          <span className="block truncate text-[11px] text-[#898680]">
+          <span className="block truncate text-[13px] text-bp-card-foreground">{row.title}</span>
+          <span className="block truncate text-[11px] text-bp-muted">
             {row.context}
             {canMoney && row.amountCents != null && <span className="tabular-nums"> · {dollars(row.amountCents / 100)}</span>}
           </span>
         </span>
       ) : (
         <span className="min-w-0 flex-1 truncate text-[13px]">
-          <span className="text-[#2C2825]">{row.title}</span>
-          <span className="text-[#898680]"> · {row.context}</span>
+          <span className="text-bp-card-foreground">{row.title}</span>
+          <span className="text-bp-muted"> · {row.context}</span>
         </span>
       )}
       <span className={cn("flex shrink-0 items-center gap-3", !phone && "group-hover:hidden group-focus-within:hidden")}>
         {!compact && canMoney && row.amountCents != null && (
-          <span className="text-[12.5px] tabular-nums text-[#6B6561]">{dollars(row.amountCents / 100)}</span>
+          <span className="text-[12.5px] tabular-nums text-muted-foreground">{dollars(row.amountCents / 100)}</span>
         )}
-        <span className={cn("text-right text-[12px] tabular-nums", !compact && "w-[96px]", late ? "text-[#AE3737]" : "text-[#6B6561]")}>{row.label}</span>
+        <span className={cn("text-right text-[12px] tabular-nums", !compact && "w-[96px]", late ? "text-destructive" : "text-muted-foreground")}>{row.label}</span>
       </span>
       {phone ? (
         <DropdownMenu>
@@ -196,7 +196,7 @@ function Row({
             <button
               type="button"
               onClick={(e) => e.stopPropagation()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#898680]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-bp-muted"
               aria-label="Alert actions"
             >
               <MoreHorizontal className="h-4 w-4" />
@@ -216,7 +216,7 @@ function Row({
           <Button size="sm" variant="outline" className="h-6 px-2 text-[12px]" onClick={(e) => { e.stopPropagation(); onAct("snooze"); }} data-testid={`alert-snooze-${row.key}`}>
             Snooze 7d
           </Button>
-          <Button size="sm" variant="ghost" className="h-6 px-2 text-[12px] text-[#6B6561]" onClick={(e) => { e.stopPropagation(); onAct("dismiss"); }} data-testid={`alert-dismiss-${row.key}`}>
+          <Button size="sm" variant="ghost" className="h-6 px-2 text-[12px] text-muted-foreground" onClick={(e) => { e.stopPropagation(); onAct("dismiss"); }} data-testid={`alert-dismiss-${row.key}`}>
             Dismiss
           </Button>
         </span>
@@ -228,11 +228,11 @@ function Row({
 function Group({ title, dot, children, testId }: { title: ReactNode; dot?: boolean; children: ReactNode; testId: string }) {
   return (
     <div data-testid={testId}>
-      <div className="flex items-center gap-1.5 pb-0.5 pt-2 text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#898680]">
-        {dot && <span className="h-1.5 w-1.5 rounded-full bg-[#AE3737]" />}
+      <div className="flex items-center gap-1.5 pb-0.5 pt-2 text-[10.5px] font-medium uppercase tracking-[0.06em] text-bp-muted">
+        {dot && <span className="h-1.5 w-1.5 rounded-full bg-destructive" />}
         {title}
       </div>
-      <div className="divide-y divide-[#E9E9E7]">{children}</div>
+      <div className="divide-y divide-bp-border">{children}</div>
     </div>
   );
 }
@@ -288,11 +288,11 @@ export function AlertsFoldedRow({ widget, onUpdate, onRemove, dashboardViewId }:
       summary={
         rows ? (
           <span className="tabular-nums" data-testid="alerts-folded-summary">
-            {urgent > 0 ? <span className="text-[#AE3737]">• {urgent} urgent</span> : "0 urgent"}
-            <span className="text-[#6B6561]"> · {coming} coming up</span>
+            {urgent > 0 ? <span className="text-destructive">• {urgent} urgent</span> : "0 urgent"}
+            <span className="text-muted-foreground"> · {coming} coming up</span>
           </span>
         ) : (
-          <span className="text-[#898680]">Loading…</span>
+          <span className="text-bp-muted">Loading…</span>
         )
       }
       onUnfold={() => saveFolded(widget, onUpdate, false)}
@@ -324,7 +324,7 @@ export default function BusinessAlertsWidget({ widget, isConfiguring, onCloseCon
   let body: ReactNode;
   if (!rows) {
     body = q.isError ? (
-      <div className="py-6 text-center text-[13px] text-[#6B6561]">Couldn't load alerts</div>
+      <div className="py-6 text-center text-[13px] text-muted-foreground">Couldn't load alerts</div>
     ) : (
       <div data-testid="alerts-skeleton">
         <div className="mb-2 flex gap-2">
@@ -383,10 +383,10 @@ export default function BusinessAlertsWidget({ widget, isConfiguring, onCloseCon
           </>
         )}
         {u.length === 0 && c.length === 0 && (
-          <div className="py-4 text-center text-[12px] text-[#898680]">{pill === "urgent" ? "Nothing urgent" : "Nothing coming up"}</div>
+          <div className="py-4 text-center text-[12px] text-bp-muted">{pill === "urgent" ? "Nothing urgent" : "Nothing coming up"}</div>
         )}
         {(twoColHidden > 0 || showAll) && (
-          <button type="button" onClick={() => setShowAll((s) => !s)} className="mt-1.5 text-[12px] text-[#87749A] hover:underline" data-testid="alerts-more">
+          <button type="button" onClick={() => setShowAll((s) => !s)} className="mt-1.5 text-[12px] text-primary hover:underline" data-testid="alerts-more">
             {showAll ? "Show less" : `Show ${twoColHidden} more`}
           </button>
         )}

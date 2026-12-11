@@ -204,7 +204,7 @@ function ProgressBar({ job, wide = false }: { job: BoardJob; wide?: boolean }) {
   const pct = job.claimedPercent;
   return (
     <div className={cn("flex items-center gap-1.5", wide ? "w-[120px]" : "w-full")} data-testid="ap-card-progress">
-      <div className="h-[3px] flex-1 overflow-hidden rounded-full bg-[#E9E9E7]">
+      <div className="h-[3px] flex-1 overflow-hidden rounded-full bg-bp-border">
         {pct != null && (
           <div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
         )}
@@ -216,7 +216,7 @@ function ProgressBar({ job, wide = false }: { job: BoardJob; wide?: boolean }) {
 
 function StageChip({ job, stages }: { job: BoardJob; stages: BoardStage[] }) {
   return (
-    <span className="inline-flex max-w-[120px] items-center gap-1 truncate rounded px-1.5 py-px text-[11px] text-bp-muted ring-1 ring-inset ring-[#E9E9E7]">
+    <span className="inline-flex max-w-[120px] items-center gap-1 truncate rounded px-1.5 py-px text-[11px] text-bp-muted ring-1 ring-inset ring-bp-border">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: stageColor(job, stages) }} />
       <span className="truncate">{stageName(job, stages)}</span>
     </span>
@@ -225,7 +225,7 @@ function StageChip({ job, stages }: { job: BoardJob; stages: BoardStage[] }) {
 
 function OverdueChip({ n }: { n: number }) {
   if (!n) return null;
-  return <span className="shrink-0 rounded px-1 text-[11px] tabular-nums text-[#AE3737]">{n} overdue</span>;
+  return <span className="shrink-0 rounded px-1 text-[11px] tabular-nums text-destructive">{n} overdue</span>;
 }
 
 /** Field order + visibility, minus fields that don't apply here. */
@@ -259,7 +259,7 @@ function Card({
     <button
       type="button"
       onClick={onOpen}
-      className="block w-full rounded-md border border-[#E9E9E7] bg-card px-2 py-1.5 text-left transition-colors hover:border-[#D9D6D2] hover:bg-[#FCFAF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="block w-full rounded-md border border-bp-border bg-card px-2 py-1.5 text-left transition-colors hover:border-bp-muted/40 hover:bg-bp-subtle/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid={`ap-card-${job.id}`}
       title={job.name}
     >
@@ -335,7 +335,7 @@ function ColumnBody({ children, testId }: { children: ReactNode; testId: string 
       {more && (
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 h-8 rounded-b-md"
-          style={{ background: "linear-gradient(to bottom, transparent, #F7F5F2)" }}
+          style={{ background: "linear-gradient(to bottom, transparent, hsl(var(--bp-subtle)))" }}
           data-testid={`${testId}-fade`}
         />
       )}
@@ -365,7 +365,7 @@ function ColumnHeader({ col, canMoney }: { col: Column; canMoney: boolean }) {
 function EmptyLane({ col, width = EMPTY_LANE_W }: { col: Column; width?: number }) {
   return (
     <div
-      className="flex shrink-0 flex-col items-center rounded-md bg-[#F7F5F2]"
+      className="flex shrink-0 flex-col items-center rounded-md bg-bp-subtle"
       style={{ width, height: BOARD_HEIGHT }}
       data-testid={`ap-col-${col.id}`}
     >
@@ -407,7 +407,7 @@ function Board({
           <div
             key={col.id}
             className={cn(
-              "flex flex-col rounded-md bg-[#F7F5F2]",
+              "flex flex-col rounded-md bg-bp-subtle",
               // Scroll: every column keeps a readable width and the board
               // scrolls across. Fit: columns share whatever width there is.
               "min-w-0",
@@ -446,7 +446,7 @@ function BoardSkeleton({ cols = 8 }: { cols?: number }) {
   return (
     <div className="flex gap-2" style={{ height: BOARD_HEIGHT }} data-testid="ap-skeleton">
       {Array.from({ length: cols }).map((_, i) => (
-        <div key={i} className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-md bg-[#F7F5F2] p-1.5">
+        <div key={i} className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-md bg-bp-subtle p-1.5">
           <Skeleton className="mb-1 mt-1 h-3 w-16" />
           {Array.from({ length: i % 3 === 0 ? 1 : i % 3 === 1 ? 3 : 2 }).map((__, k) => (
             <Skeleton key={k} className="h-10 w-full rounded-md" />
@@ -566,7 +566,7 @@ function PhoneBoard({
             onClick={() => go(i)}
             className={cn(
               "shrink-0 rounded-full px-2.5 py-1 text-[12px] tabular-nums",
-              i === at ? "bg-[#F2EEF7] font-medium text-primary" : "text-bp-muted",
+              i === at ? "bg-primary/10 font-medium text-primary" : "text-bp-muted",
             )}
             data-testid={`ap-pill-${c.id}`}
           >
@@ -585,7 +585,7 @@ function PhoneBoard({
       >
         {cols.map((col) => (
           <div key={col.id} className="w-full shrink-0 snap-start px-0.5">
-            <div className="flex flex-col rounded-md bg-[#F7F5F2]" style={{ height: BOARD_HEIGHT }}>
+            <div className="flex flex-col rounded-md bg-bp-subtle" style={{ height: BOARD_HEIGHT }}>
               <ColumnHeader col={col} canMoney={data.canMoney} />
               <ColumnBody testId={`ap-phone-col-${col.id}`}>
                 {col.jobs.length === 0 && <div className="py-6 text-center text-[12px] text-bp-muted">No jobs at this stage</div>}
@@ -985,7 +985,7 @@ export function ActiveProjectsFoldedRow({
     );
   }
   return (
-    <FoldedShell title="Active Projects" summary={summary} onUnfold={unfold} onRemove={onRemove} testId="ap-folded" />
+    <FoldedShell title={widget.title || "Active Projects"} summary={summary} onUnfold={unfold} onRemove={onRemove} testId="ap-folded" />
   );
 }
 

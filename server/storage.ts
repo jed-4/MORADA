@@ -8836,6 +8836,10 @@ export class DbStorage implements IStorage {
       // only renders them. Registered here so every company (including ones
       // created before proposals shipped) gets the labels and colours.
       { key: 'proposal.status', label: 'Proposal Statuses', entity: 'proposal', description: 'Workflow statuses for proposals (set by the system, not editable)', sortOrder: 7 },
+      // 0156: the stage a Construction-phase job is at. Drives the Active
+      // Projects board columns. Jobs store the option KEY, so renames are safe.
+      // (Restored: #573's merge took an older storage.ts and dropped this.)
+      { key: 'project.construction_stage', label: 'Construction Stages', entity: 'project', description: 'Stages a job moves through during construction, in order. Shown as columns on the Active Projects board.', sortOrder: 8 },
       // 'estimate_group.status' is deliberately NOT here: nothing reads it.
       // EstimateGroupCard shares estimate_item.status with the lines inside a
       // section, so seeding a second status list would only be one more list
@@ -8912,6 +8916,17 @@ export class DbStorage implements IStorage {
           { id: 'opt-estimate-group-status-not-started', categoryId, key: 'not_started', name: 'Not Started', color: '#6B7280', isDefault: true, isCompleted: false, sortOrder: 0 },
           { id: 'opt-estimate-group-status-in-progress', categoryId, key: 'in_progress', name: 'In Progress', color: '#F59E0B', isDefault: false, isCompleted: false, sortOrder: 1 },
           { id: 'opt-estimate-group-status-complete', categoryId, key: 'complete', name: 'Complete', color: '#10B981', isDefault: false, isCompleted: true, sortOrder: 2 },
+        ];
+        break;
+      case 'project.construction_stage':
+        optionsToInsert = [
+          { id: 'opt-cs-deposit', categoryId, key: 'deposit', name: 'Deposit', color: '#898680', isDefault: false, sortOrder: 0 },
+          { id: 'opt-cs-base', categoryId, key: 'base_slab', name: 'Base/Slab', color: '#B08968', isDefault: false, sortOrder: 1 },
+          { id: 'opt-cs-frame', categoryId, key: 'frame', name: 'Frame', color: '#DA998B', isDefault: false, sortOrder: 2 },
+          { id: 'opt-cs-lockup', categoryId, key: 'lock_up', name: 'Lock-up', color: '#87749A', isDefault: false, sortOrder: 3 },
+          { id: 'opt-cs-fixing', categoryId, key: 'fixing', name: 'Fixing', color: '#71CAD1', isDefault: false, sortOrder: 4 },
+          { id: 'opt-cs-pc', categoryId, key: 'pc', name: 'PC', color: '#D5B772', isDefault: false, sortOrder: 5 },
+          { id: 'opt-cs-handover', categoryId, key: 'handover', name: 'Handover', color: '#3B8160', isDefault: false, isCompleted: true, sortOrder: 6 },
         ];
         break;
       case 'checklist.type':

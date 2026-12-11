@@ -2,9 +2,13 @@
 // approved, edited or synced) and hands plain figures to the pure maths in
 // shared/financialSummary.ts.
 //
-// One Xero read per company every 15 minutes at most. The last good read is
-// kept, so when Xero fails the widget shows those figures greyed with a
-// warning rather than $0 or an error.
+// Xero is read twice a day per company — 4am and 12pm Sydney time (see
+// runScheduledXeroReads) — and when someone presses Refresh (at most every 5
+// minutes). Opening the dashboard never reads Xero by itself, except the very
+// first time a section is shown. The last good read is kept in memory AND in
+// xero_dashboard_snapshots (0159), so a restart doesn't re-read Xero, and when
+// Xero fails the widget shows those figures greyed with a warning rather than
+// $0 or an error.
 //
 // Only the reads the widget's sections need are made (xeroPartsFor): with
 // just the P&L on, no bank, invoice or bill read happens. Each read (banks,
@@ -12,6 +16,9 @@
 // showing different sections share reads instead of pushing each other out.
 
 import { storage } from "../storage";
+import { db } from "../db";
+import { xeroDashboardSnapshots } from "@shared/schema";
+import { eq } from "drizzle-orm";
 import { fyStartMonthFrom } from "@shared/businessPeriod";
 import { xeroService } from "./xeroService";
 import { getCashflowSettings, getForecast } from "./cashflowService";
@@ -33,9 +40,11 @@ import {
   type PnlSummary,
 } from "@shared/financialSummary";
 
-export const FS_TTL_MS = 15 * 60 * 1000;
-/** A forced refresh still waits this long between Xero reads. */
-const FS_MIN_REFRESH_MS = 60 * 1000;
+/** Local hours (Sydney) the scheduled reads happen. */
+export const FS_READ_HOURS = [4, 12];
+const FS_TZ = "Australia/Sydney";
+/** Refresh still waits this long between Xero reads. */
+const FS_MIN_REFRESH_MS = 5 * 60 * 1000;
 
 interface CacheEntry {
   raw: FinancialSummaryRaw;
@@ -62,6 +71,57 @@ const oldest = (e: CacheEntry, need: Set<FsXeroPart>) =>
 const partsKey = (parts: Set<FsXeroPart>) => Array.from(parts).sort().join(",");
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<void>>();
+
+// ── Saved copy (0159) ───────────────────────────────────────────────────────
+
+const loadedFromDb = new Set<string>();
+
+/** After a restart, pick up the last read from the database (once). */
+async function loadSaved(companyId: string, force = false): Promise<void> {
+  if (!force && (cache.has(companyId) || loadedFromDb.has(companyId))) return;
+  loadedFromDb.add(companyId);
+  try {
+    const [row] = await db.select().from(xeroDashboardSnapshots).where(eq(xeroDashboardSnapshots.companyId, companyId));
+    if (!row) return;
+    const partAt = new Map<FsXeroPart, number>(Object.entries((row.partAt ?? {}) as Record<string, number>) as [FsXeroPart, number][]);
+    const mine = cache.get(companyId);
+    // Keep whichever is newer (another server may have read since).
+    const newest = (e: { partAt: Map<FsXeroPart, number> }) => Math.max(0, ...Array.from(e.partAt.values()));
+    if (!mine || newest({ partAt }) > newest(mine)) {
+      cache.set(companyId, { key: row.cacheKey, raw: { ...EMPTY_RAW, ...(row.raw as FinancialSummaryRaw) }, partAt });
+    }
+  } catch (err: any) {
+    // Table not there yet (0159 not applied): memory only, as before.
+    console.warn("[financial-summary] saved read unavailable:", err?.message || err);
+  }
+}
+
+async function save(companyId: string, e: CacheEntry): Promise<void> {
+  try {
+    const row = { cacheKey: e.key, raw: e.raw, partAt: Object.fromEntries(e.partAt), updatedAt: new Date() };
+    await db
+      .insert(xeroDashboardSnapshots)
+      .values({ companyId, ...row })
+      .onConflictDoUpdate({ target: xeroDashboardSnapshots.companyId, set: row });
+  } catch (err: any) {
+    console.warn("[financial-summary] couldn't save the Xero read:", err?.message || err);
+  }
+}
+
+/** The most recent 4am or 12pm (Sydney) at or before `now`, as epoch ms. */
+export function lastScheduledRead(now: Date = new Date(), hours = FS_READ_HOURS, tz = FS_TZ): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-AU", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  const h = Number(parts.hour), m = Number(parts.minute), sec = Number(parts.second);
+  const sinceMidnightMs = ((h * 60 + m) * 60 + sec) * 1000 + now.getMilliseconds();
+  const midnight = now.getTime() - sinceMidnightMs;
+  const today = [...hours].sort((a, b) => b - a).find((x) => x <= h);
+  // Before the first slot: yesterday's last one (DST shifts are ignored — an hour either way is fine).
+  return today != null ? midnight + today * 3_600_000 : midnight - (24 - Math.max(...hours)) * 3_600_000;
+}
 
 /** Copies the reads in `parts` from `add` over `base`. */
 function mergeRaw(base: FinancialSummaryRaw, add: FinancialSummaryRaw, parts: Set<FsXeroPart>): FinancialSummaryRaw {
@@ -138,7 +198,12 @@ async function readXero(
   }
 
   return {
-    bankAccounts: banks.map((a: any) => ({ id: a.accountId, name: a.name, balanceCents: toCents(a.xeroBalance) })),
+    bankAccounts: banks.map((a: any) => ({
+      id: a.accountId,
+      name: a.name,
+      balanceCents: toCents(a.xeroBalance),
+      statementCents: toCents(a.statementBalance),
+    })),
     mondayCents: banksMonday
       ? Object.fromEntries(banksMonday.map((a: any) => [a.accountId as string, toCents(a.xeroBalance)]))
       : null,
@@ -186,17 +251,20 @@ async function cashflowExtras(
 
 // ── Entry point ─────────────────────────────────────────────────────────────
 
-export async function getFinancialSummary(
-  companyId: string,
-  settings: FinancialSummarySettings,
-  opts: { refresh?: boolean } = {},
-): Promise<FinancialSummaryResponse> {
-  const connection = await storage.getXeroConnectionByCompanyId(companyId);
-  if (!connection) return { status: "not_connected" };
+interface ReadContext {
+  connectionId: string;
+  today: DateKey;
+  basStart: DateKey;
+  fyFrom: DateKey;
+  /** Connection + BAS period + FY start. Not the day: a read lasts until the next scheduled one. */
+  key: string;
+}
 
+async function readContext(companyId: string): Promise<(ReadContext & { cf: Awaited<ReturnType<typeof getCashflowSettings>>; basFrequency: "monthly" | "quarterly" }) | null> {
+  const connection = await storage.getXeroConnectionByCompanyId(companyId);
+  if (!connection) return null;
   const today = toDateKey(new Date())!;
   const cf = await getCashflowSettings(companyId);
-  const cashflowAccountIds = cf.bankAccountIds && cf.bankAccountIds.length > 0 ? cf.bankAccountIds : null;
   const basFrequency = cf.basFrequency === "monthly" ? "monthly" : "quarterly";
   const bas = basPeriodFor(today, basFrequency, cf.basViaAgent);
   let fyStartMonth = fyStartMonthFrom(null);
@@ -206,52 +274,81 @@ export async function getFinancialSummary(
     // default (July)
   }
   const fyFrom = fyStartKey(today, fyStartMonth);
-  // Every bank account is read; which ones a widget counts is applied after,
-  // so the account choice isn't part of the key.
-  const key = `${connection.id}|${today}|${bas.start}|${fyFrom}`;
+  return {
+    connectionId: connection.id,
+    today,
+    basStart: bas.start,
+    fyFrom,
+    key: `${connection.id}|${bas.start}|${fyFrom}`,
+    cf,
+    basFrequency,
+  };
+}
 
+/** Reads `toRead` from Xero (shared with any same read already running), then keeps and saves it. */
+async function readAndKeep(companyId: string, ctx: ReadContext, toRead: Set<FsXeroPart>): Promise<void> {
+  const flightKey = `${companyId}|${ctx.key}|${partsKey(toRead)}`;
+  let p = inFlight.get(flightKey);
+  if (!p) {
+    p = readXero(ctx.connectionId, ctx.today, ctx.basStart, ctx.fyFrom, toRead)
+      .then(async (raw) => {
+        // Merge into whatever is held NOW (another widget's read may have landed meanwhile).
+        const held = cache.get(companyId);
+        const base = held && held.key === ctx.key ? held : undefined;
+        const now = Date.now();
+        const partAt = new Map(base?.partAt ?? []);
+        toRead.forEach((part) => partAt.set(part, now));
+        const entry = { key: ctx.key, raw: mergeRaw(base?.raw ?? EMPTY_RAW, raw, toRead), partAt };
+        cache.set(companyId, entry);
+        await save(companyId, entry);
+      })
+      .finally(() => inFlight.delete(flightKey));
+    inFlight.set(flightKey, p);
+  }
+  await p;
+}
+
+const xeroErrorText = (err: any): string => {
+  const msg = String(err?.message || err);
+  return /reconnect Xero|refresh token has expired|invalid_grant|not active|\b401\b/i.test(msg)
+    ? "Xero needs reconnecting"
+    : /429|rate-limit/i.test(msg)
+    ? "Xero is busy (rate limit)"
+    : "Couldn't read Xero";
+};
+
+export async function getFinancialSummary(
+  companyId: string,
+  settings: FinancialSummarySettings,
+  opts: { refresh?: boolean } = {},
+): Promise<FinancialSummaryResponse> {
+  const ctx = await readContext(companyId);
+  if (!ctx) return { status: "not_connected" };
+  const { cf, basFrequency } = ctx;
+  const cashflowAccountIds = cf.bankAccountIds && cf.bankAccountIds.length > 0 ? cf.bankAccountIds : null;
+
+  await loadSaved(companyId);
   const need = xeroPartsFor(settings.sections);
-  const maxAge = opts.refresh ? FS_MIN_REFRESH_MS : FS_TTL_MS;
   const cur = () => {
     const e = cache.get(companyId);
-    return e && e.key === key ? e : undefined;
+    return e && e.key === ctx.key ? e : undefined;
   };
-  // The reads this request needs that aren't held, or are too old.
+  // Opening the dashboard only reads what has never been read (a new
+  // section, a new BAS period). Refresh re-reads, at most every 5 minutes.
   const hit = cur();
   const toRead = new Set(Array.from(need).filter((p) => {
     const at = hit?.partAt.get(p);
-    return at == null || Date.now() - at >= maxAge;
+    if (at == null) return true;
+    return !!opts.refresh && Date.now() - at >= FS_MIN_REFRESH_MS;
   }));
 
   let error: string | null = null;
   if (toRead.size > 0) {
-    // Same-company reads of the same parts share one call to Xero.
-    const flightKey = `${companyId}|${key}|${partsKey(toRead)}`;
-    let p = inFlight.get(flightKey);
-    if (!p) {
-      p = readXero(connection.id, today, bas.start, fyFrom, toRead)
-        .then((raw) => {
-          // Merge into whatever is cached NOW (another widget's read may
-          // have landed meanwhile).
-          const base = cur();
-          const now = Date.now();
-          const partAt = new Map(base?.partAt ?? []);
-          toRead.forEach((part) => partAt.set(part, now));
-          cache.set(companyId, { key, raw: mergeRaw(base?.raw ?? EMPTY_RAW, raw, toRead), partAt });
-        })
-        .finally(() => inFlight.delete(flightKey));
-      inFlight.set(flightKey, p);
-    }
     try {
-      await p;
+      await readAndKeep(companyId, ctx, toRead);
     } catch (err: any) {
-      const msg = String(err?.message || err);
-      console.error("[financial-summary] Xero read failed:", msg);
-      error = /reconnect Xero|refresh token has expired|invalid_grant|not active|\b401\b/i.test(msg)
-        ? "Xero needs reconnecting"
-        : /429|rate-limit/i.test(msg)
-        ? "Xero is busy (rate limit)"
-        : "Couldn't read Xero";
+      console.error("[financial-summary] Xero read failed:", String(err?.message || err));
+      error = xeroErrorText(err);
     }
   }
   // Last good figures (flagged stale when this read failed) — only if they
@@ -262,14 +359,14 @@ export async function getFinancialSummary(
   let extras: { claims: ExtraEvent[]; overheads: ExtraEvent[] } = { claims: [], overheads: [] };
   if (settings.sections.forecast && (settings.claims || settings.overheads)) {
     try {
-      extras = await cashflowExtras(companyId, today, settings.weeks);
+      extras = await cashflowExtras(companyId, ctx.today, settings.weeks);
     } catch (err: any) {
       console.warn("[financial-summary] cashflow extras failed:", err?.message || err);
     }
   }
 
   const figures = buildFinancialSummary(entry.raw, {
-    today,
+    today: ctx.today,
     settings,
     cashflowAccountIds,
     claims: extras.claims,
@@ -279,8 +376,60 @@ export async function getFinancialSummary(
   return {
     status: "ok",
     fetchedAt: new Date(oldest(entry, need)).toISOString(),
+    nextReadAt: new Date(nextScheduledRead()).toISOString(),
     stale: !!error,
     error,
     figures,
   };
+}
+
+/** The next 4am or 12pm (Sydney) after now. */
+export function nextScheduledRead(now: Date = new Date()): number {
+  // The next slot is the last one as seen just before the following slot.
+  let t = lastScheduledRead(now);
+  for (let h = 1; h <= 25; h++) {
+    const later = lastScheduledRead(new Date(now.getTime() + h * 3_600_000));
+    if (later > t) return later;
+  }
+  return t + 12 * 3_600_000;
+}
+
+// ── Scheduled reads ─────────────────────────────────────────────────────────
+
+/**
+ * Called every 10 minutes. For each company whose dashboard has read Xero
+ * before, re-reads the same sections once the 4am or 12pm read is due. A
+ * failed read (e.g. Xero busy) is tried again on the next tick.
+ */
+export async function runScheduledXeroReads(): Promise<void> {
+  let rows: { companyId: string }[] = [];
+  try {
+    rows = await db.select({ companyId: xeroDashboardSnapshots.companyId }).from(xeroDashboardSnapshots);
+  } catch {
+    rows = Array.from(cache.keys()).map((companyId) => ({ companyId }));
+  }
+  const due = lastScheduledRead();
+  for (const { companyId } of rows) {
+    try {
+      // Another server may have done it already.
+      await loadSaved(companyId, true);
+      const held = cache.get(companyId);
+      if (!held || held.partAt.size === 0) continue;
+      const ctx = await readContext(companyId);
+      if (!ctx) continue;
+      const parts = new Set(held.partAt.keys());
+      const stale = held.key !== ctx.key || Array.from(held.partAt.values()).some((at) => at < due);
+      if (!stale) continue;
+      await readAndKeep(companyId, ctx, parts);
+    } catch (err: any) {
+      console.warn(`[financial-summary] scheduled Xero read failed for ${companyId}:`, err?.message || err);
+    }
+  }
+}
+
+/** The saved bank balances, for the KPI widget's Cash Position (null = none yet). */
+export async function savedBankAccounts(companyId: string): Promise<FinancialSummaryRaw["bankAccounts"] | null> {
+  await loadSaved(companyId);
+  const e = cache.get(companyId);
+  return e && e.partAt.has("banks") ? e.raw.bankAccounts : null;
 }

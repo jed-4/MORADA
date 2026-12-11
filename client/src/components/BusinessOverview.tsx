@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   ChevronDown, 
   MoreHorizontal,
+  MoreVertical,
   Check, 
   PlusCircle,
   Trash2,
@@ -37,6 +38,8 @@ import {
   DropdownMenuSub,
   DropdownMenuSubTrigger,
   DropdownMenuSubContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { type KPIPeriod } from "./business-widgets/kpiDefinitions";
@@ -65,7 +68,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import type { Widget } from "@/types/widgets";
 import type { UserRole, User } from "@shared/schema";
 import { dashboardConfigs, dashboardPersistence, getAvailableWidgets } from "./dashboard/DashboardWidgetRegistry";
-import { GstBasisProvider, GstBasisToggle } from "./business-widgets/gstBasis";
+import { GstBasisProvider, useGstBasis } from "./business-widgets/gstBasis";
 import DashboardWidgetContainer from "./dashboard/DashboardWidgetContainer";
 
 // Per-dashboard config: widget registry + persisted-layout keys (unchanged)
@@ -427,6 +430,8 @@ function SortableWidget({
             />
           ) : undefined
         }
+        onRename={readOnly ? undefined : (title) => onUpdate({ ...widget, title })}
+        defaultTitle={definition.name}
         extraMenuItems={
           readOnly ? undefined : widget.type === "businessKPIs" ? (
             <BusinessKpisMenuItems
@@ -873,7 +878,7 @@ export default function BusinessOverview() {
                 <button
                   type="button"
                   onClick={() => switchView(view.id)}
-                  className={`relative h-full pl-2 pr-1 text-xs flex items-center gap-1.5 transition-colors bg-transparent border-0 ${
+                  className={`relative h-full px-2 text-xs flex items-center gap-1.5 transition-colors bg-transparent border-0 ${
                     isActive
                       ? 'text-primary font-semibold'
                       : 'text-muted-foreground hover:text-foreground font-medium'
@@ -886,105 +891,23 @@ export default function BusinessOverview() {
                     <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
                   )}
                 </button>
-                {isActive && (canEditView(view) || canDeleteView(view)) ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="h-5 w-4 flex items-center justify-center rounded hover-elevate active-elevate-2 mr-1 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 transition-opacity"
-                        data-testid={`view-menu-${view.id}`}
-                        aria-label="View options"
-                      >
-                        <MoreHorizontal className="w-3 h-3 text-muted-foreground" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-40">
-                      {canEditView(view) && (
-                        <DropdownMenuItem
-                          className="text-xs flex items-center gap-2"
-                          onClick={() => openEditView(view)}
-                          data-testid={`edit-view-${view.id}`}
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Rename</span>
-                        </DropdownMenuItem>
-                      )}
-                      {canDeleteView(view) && (
-                        <DropdownMenuItem
-                          className="text-xs flex items-center gap-2 text-destructive focus:text-destructive"
-                          onClick={() => setViewPendingDelete(view)}
-                          data-testid={`delete-view-${view.id}`}
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <div className="w-4 mr-1" aria-hidden />
-                )}
               </div>
             );
           })}
         </div>
 
-        <GstBasisToggle />
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              onClick={createEmptyView}
-              disabled={createViewMutation.isPending}
-              className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2 disabled:opacity-50"
-              data-testid="button-new-view"
-              aria-label="New view"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">New view</TooltipContent>
-        </Tooltip>
-
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <button
-                  className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                  data-testid="button-dashboard-settings"
-                  aria-label="Customize dashboard"
-                >
-                  <SlidersHorizontal className="h-3 w-3" />
-                </button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Customize dashboard</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end" className="w-44">
-            {layoutEditable && (
-              <>
-                <DropdownMenuItem
-                  className="text-xs flex items-center gap-2"
-                  onClick={() => setIsAddingWidget(true)}
-                  data-testid="menu-add-widget"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Widget</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            <DropdownMenuItem
-              className="text-xs flex items-center gap-2"
-              onClick={() => setIsThemeSettingsOpen(true)}
-              data-testid="menu-theme-settings"
-            >
-              <Palette className="w-3 h-3" />
-              <span>Theme Settings</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <DashboardMenu
+          view={activeView}
+          canEdit={!!activeView && canEditView(activeView)}
+          canDelete={!!activeView && canDeleteView(activeView)}
+          canAddWidget={layoutEditable}
+          creatingView={createViewMutation.isPending}
+          onEditView={() => activeView && openEditView(activeView)}
+          onDeleteView={() => activeView && setViewPendingDelete(activeView)}
+          onNewView={createEmptyView}
+          onAddWidget={() => setIsAddingWidget(true)}
+          onTheme={() => setIsThemeSettingsOpen(true)}
+        />
     </>
   );
 
@@ -1278,5 +1201,79 @@ export default function BusinessOverview() {
       </Dialog>
     </div>
     </GstBasisProvider>
+  );
+}
+
+/** Everything the dashboard header offers, in one ⋮ menu. */
+function DashboardMenu(props: {
+  view: BusinessDashboardView | undefined;
+  canEdit: boolean;
+  canDelete: boolean;
+  canAddWidget: boolean;
+  creatingView: boolean;
+  onEditView: () => void;
+  onDeleteView: () => void;
+  onNewView: () => void;
+  onAddWidget: () => void;
+  onTheme: () => void;
+}) {
+  const { basis, setBasis } = useGstBasis();
+  const item = "text-xs flex items-center gap-2";
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
+          data-testid="button-dashboard-menu"
+          aria-label="Dashboard options"
+        >
+          <MoreVertical className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        {props.view && (
+          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground truncate">
+            {props.view.name}
+          </DropdownMenuLabel>
+        )}
+        {props.canAddWidget && (
+          <DropdownMenuItem className={item} onClick={props.onAddWidget} data-testid="menu-add-widget">
+            <Plus className="w-3 h-3" />
+            <span>Add widget</span>
+          </DropdownMenuItem>
+        )}
+        {props.canEdit && (
+          <DropdownMenuItem className={item} onClick={props.onEditView} data-testid="menu-edit-view">
+            <Pencil className="w-3 h-3" />
+            <span>Edit view (name, who sees it)</span>
+          </DropdownMenuItem>
+        )}
+        {props.canDelete && (
+          <DropdownMenuItem
+            className={`${item} text-destructive focus:text-destructive`}
+            onClick={props.onDeleteView}
+            data-testid="menu-delete-view"
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Delete view</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem className={item} onClick={props.onNewView} disabled={props.creatingView} data-testid="button-new-view">
+          <PlusCircle className="w-3 h-3" />
+          <span>New view</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">Money shown</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={basis} onValueChange={(v) => setBasis(v === "inc" ? "inc" : "ex")}>
+          <DropdownMenuRadioItem value="ex" className="text-xs" data-testid="gst-basis-ex">Ex GST</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="inc" className="text-xs" data-testid="gst-basis-inc">Inc GST</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className={item} onClick={props.onTheme} data-testid="menu-theme-settings">
+          <Palette className="w-3 h-3" />
+          <span>Theme settings</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

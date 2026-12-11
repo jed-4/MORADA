@@ -111,15 +111,15 @@ function summaryOf(data: VariationsPendingResponse, s: VpSettings, basis: "ex" |
 
 function StatusChip({ v }: { v: PendingVariation }) {
   if (v.status === "pricing")
-    return <span className="inline-flex h-5 items-center rounded-full border border-[#E9E9E7] px-2 text-[11px] text-[#6B6561]">Pricing</span>;
+    return <span className="inline-flex h-5 items-center rounded-full border border-bp-border px-2 text-[11px] text-muted-foreground">Pricing</span>;
   if (v.status === "draft")
-    return <span className="inline-flex h-5 items-center rounded-full bg-[#F4F3F1] px-2 text-[11px] text-[#898680]">Draft</span>;
+    return <span className="inline-flex h-5 items-center rounded-full bg-bp-subtle px-2 text-[11px] text-bp-muted">Draft</span>;
   const late = v.days >= VARIATION_SENT_AMBER_DAYS;
   return (
     <span
       className={cn(
         "inline-flex h-5 items-center whitespace-nowrap rounded-full px-2 text-[11px] tabular-nums",
-        late ? "bg-[#F8F3E8] text-[#8A6A1F]" : "bg-[#F2EEF7] text-[#87749A]",
+        late ? "bg-amber-light text-status-warning" : "bg-primary/10 text-primary",
       )}
       data-testid={`vp-chip-${v.id}`}
     >
@@ -131,7 +131,7 @@ function StatusChip({ v }: { v: PendingVariation }) {
 function Value({ v, basis }: { v: PendingVariation; basis: "ex" | "inc" }) {
   const a = amountOf(v, basis);
   if (a == null) return null;
-  return <span className="tabular-nums text-[#2C2825]">{dollars(a)}</span>;
+  return <span className="tabular-nums text-bp-card-foreground">{dollars(a)}</span>;
 }
 
 const openHref = (v: PendingVariation) => `/projects/${v.projectId}/variations/${v.id}`;
@@ -164,9 +164,9 @@ function Actions({ v, onNav }: { v: PendingVariation; onNav: (href: string) => v
 
 function Footer({ left, onAll, short }: { left: ReactNode; onAll: () => void; short?: boolean }) {
   return (
-    <div className="flex items-center justify-between pt-2 text-[11px] text-[#898680]">
+    <div className="flex items-center justify-between pt-2 text-[11px] text-bp-muted">
       <span>{left}</span>
-      <button type="button" onClick={onAll} className="flex items-center gap-1 text-[12px] text-[#87749A] hover:underline" data-testid="vp-all">
+      <button type="button" onClick={onAll} className="flex items-center gap-1 text-[12px] text-primary hover:underline" data-testid="vp-all">
         {short ? "All" : "All variations"} <ArrowRight className="h-3 w-3" />
       </button>
     </div>
@@ -184,11 +184,11 @@ function TableRows({ rows, wide, canMoney, basis, onNav }: { rows: PendingVariat
   return (
     <div data-testid="vp-table">
       {wide && (
-        <div className="grid h-7 items-center gap-3 px-1.5 text-[10.5px] uppercase tracking-[0.06em] text-[#898680]" style={{ gridTemplateColumns: cols }}>
+        <div className="grid h-7 items-center gap-3 px-1.5 text-[10.5px] uppercase tracking-[0.06em] text-bp-muted" style={{ gridTemplateColumns: cols }}>
           <span>Code</span><span>Variation</span><span>Project</span><span>Status</span><span>Date</span><span className="text-right">{canMoney ? "Value" : ""}</span><span />
         </div>
       )}
-      <div className="divide-y divide-[#E9E9E7]">
+      <div className="divide-y divide-bp-border">
         {rows.map((v) => (
           <div
             key={v.id}
@@ -196,17 +196,17 @@ function TableRows({ rows, wide, canMoney, basis, onNav }: { rows: PendingVariat
             tabIndex={0}
             onClick={() => onNav(openHref(v))}
             onKeyDown={(e) => e.key === "Enter" && onNav(openHref(v))}
-            className="group grid h-[34px] cursor-pointer items-center gap-3 rounded px-1.5 text-[13px] hover:bg-[#F4F3F1] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="group grid h-[34px] cursor-pointer items-center gap-3 rounded px-1.5 text-[13px] hover:bg-bp-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             style={{ gridTemplateColumns: cols }}
             data-testid={`vp-row-${v.id}`}
           >
-            <span className="truncate text-[12px] tabular-nums text-[#898680]">{v.ref}</span>
-            <span className="truncate text-[#2C2825]">{v.title}</span>
-            <span className="truncate text-[12px] text-[#6B6561]">{v.projectName}</span>
+            <span className="truncate text-[12px] tabular-nums text-bp-muted">{v.ref}</span>
+            <span className="truncate text-bp-card-foreground">{v.title}</span>
+            <span className="truncate text-[12px] text-muted-foreground">{v.projectName}</span>
             <span><StatusChip v={v} /></span>
             {wide ? (
               <>
-                <span className="truncate text-[12px] text-[#898680]">
+                <span className="truncate text-[12px] text-bp-muted">
                   {v.status === "sent" && v.sentAt ? `Sent ${dayMonth(v.sentAt)}` : `Raised ${dayMonth(v.raisedAt)}`}
                 </span>
                 <span className="text-right">{canMoney && <Value v={v} basis={basis} />}</span>
@@ -232,18 +232,18 @@ function TableRows({ rows, wide, canMoney, basis, onNav }: { rows: PendingVariat
 /** Compact (one-third) and phone: two lines per row. */
 function StackRows({ rows, canMoney, basis, onNav, phone }: { rows: PendingVariation[]; canMoney: boolean; basis: "ex" | "inc"; onNav: (h: string) => void; phone?: boolean }) {
   return (
-    <div className="divide-y divide-[#E9E9E7]" data-testid="vp-stack">
+    <div className="divide-y divide-bp-border" data-testid="vp-stack">
       {rows.map((v) => (
         <button
           key={v.id}
           type="button"
           onClick={() => onNav(openHref(v))}
-          className="flex w-full items-center gap-3 rounded px-1 py-2 text-left hover:bg-[#F4F3F1] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full items-center gap-3 rounded px-1 py-2 text-left hover:bg-bp-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid={`vp-row-${v.id}`}
         >
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] text-[#2C2825]">{phone ? v.title : `${v.ref} · ${v.title}`}</span>
-            <span className="block truncate text-[11px] text-[#898680]">{phone ? `${v.ref} · ${v.projectName}` : v.projectName}</span>
+            <span className="block truncate text-[13px] text-bp-card-foreground">{phone ? v.title : `${v.ref} · ${v.title}`}</span>
+            <span className="block truncate text-[11px] text-bp-muted">{phone ? `${v.ref} · ${v.projectName}` : v.projectName}</span>
           </span>
           {phone ? (
             <span className="flex shrink-0 flex-col items-end gap-1">
@@ -338,10 +338,10 @@ export function VariationsPendingFoldedRow({ widget, onUpdate, onRemove, dashboa
       summary={
         s ? (
           <span className="tabular-nums" data-testid="vp-folded-summary">
-            {s.count} open{s.total != null && <span className="text-[#6B6561]"> · {dollarsK(s.total)}</span>}
+            {s.count} open{s.total != null && <span className="text-muted-foreground"> · {dollarsK(s.total)}</span>}
           </span>
         ) : (
-          <span className="text-[#898680]">Loading…</span>
+          <span className="text-bp-muted">Loading…</span>
         )
       }
       onUnfold={() => saveFolded(widget, onUpdate, false)}
@@ -370,7 +370,7 @@ export default function BusinessVariationsPendingWidget({ widget, isConfiguring,
 
   let body: ReactNode;
   if (!data) {
-    body = q.isError ? <div className="py-6 text-center text-[13px] text-[#6B6561]">Couldn't load variations</div> : <Loading wide={mode === "wide"} />;
+    body = q.isError ? <div className="py-6 text-center text-[13px] text-muted-foreground">Couldn't load variations</div> : <Loading wide={mode === "wide"} />;
   } else {
     const inScope = data.variations.filter((v) => prefs.statuses[v.status]);
     const sum = summaryOf(data, prefs, basis);
@@ -397,12 +397,12 @@ export default function BusinessVariationsPendingWidget({ widget, isConfiguring,
       );
       const header = (
         <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-[13px] tabular-nums text-[#6B6561]" data-testid="vp-summary">
+          <span className="text-[13px] tabular-nums text-muted-foreground" data-testid="vp-summary">
             {sum.count} open{sum.total != null && ` · ${dollarsK(sum.total)}`}
           </span>
           {mode !== "compact" || isMobile ? pills : null}
           {!data.canMoney && (
-            <span className="ml-auto rounded bg-[#F4F3F1] px-1.5 py-0.5 text-[11px] text-[#898680]" data-testid="vp-no-money">
+            <span className="ml-auto rounded bg-bp-subtle px-1.5 py-0.5 text-[11px] text-bp-muted" data-testid="vp-no-money">
               No financial access
             </span>
           )}
@@ -429,7 +429,7 @@ export default function BusinessVariationsPendingWidget({ widget, isConfiguring,
           ) : (
             <TableRows rows={visible} wide={mode === "wide"} canMoney={data.canMoney} basis={basis} onNav={navigate} />
           )}
-          {visible.length === 0 && <div className="py-4 text-center text-[12px] text-[#898680]">None in this filter</div>}
+          {visible.length === 0 && <div className="py-4 text-center text-[12px] text-bp-muted">None in this filter</div>}
           <Footer left={isMobile ? "Tap to open" : footLeft} onAll={() => navigate("/variations")} short={mode === "compact"} />
         </>
       );
