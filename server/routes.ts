@@ -154,7 +154,7 @@ import { xeroService, XeroValidationError, type XeroValidationIssue, encryptXero
 import { enqueueXeroPush, resolvePendingPush } from "./services/xeroPushQueue";
 import { computeDueDate } from "@shared/paymentTerms";
 import { recomputePOStatusFromBills, recomputePOStatusForLinks } from "./services/poStatusFromBills";
-import { isVendorCredit } from "./services/xeroCreditGuard";
+import { isVendorCredit, creditNoteAsInvoice } from "./services/xeroCreditGuard";
 import { applyPOSuggestionsToBill } from "./services/poSuggestions";
 import { dedupXeroBills } from "./services/xeroBillDedup";
 import { resolveDayWindow, buildWidgetSnapshot } from "./services/widgetSnapshot";
@@ -2213,6 +2213,7 @@ async function reconcileBillsWithXero(
       xeroReviewReason: billsTbl.xeroReviewReason,
       xeroReviewAckFingerprint: billsTbl.xeroReviewAckFingerprint,
       xeroVoidedAt: billsTbl.xeroVoidedAt,
+      billType: billsTbl.billType,
     })
     .from(billsTbl)
     .innerJoin(projectsTbl, eq(billsTbl.projectId, projectsTbl.id))
@@ -2229,6 +2230,21 @@ async function reconcileBillsWithXero(
     modifiedSince: opts.modifiedSince,
     statuses: ["AUTHORISED", "PAID", "SUBMITTED", "VOIDED", "DELETED", "DRAFT"],
   });
+
+  // Credit notes live at /CreditNotes, which listAllBills never reads. Without
+  // this every linked credit note fell through to "Can't find it in Xero" each
+  // night. A credit note is stored against its CreditNoteID in xeroInvoiceId,
+  // so it is given that id as InvoiceID and goes through the same loop — the
+  // webhook already hands credit notes to syncBillFromXeroInternal the same way.
+  if (linkedBills.some((b) => isVendorCredit(b.billType))) {
+    const xeroCredits = await xeroService.listAllCreditNotes(connection.id, {
+      modifiedSince: opts.modifiedSince,
+      statuses: ["AUTHORISED", "PAID", "SUBMITTED", "VOIDED", "DELETED", "DRAFT"],
+    });
+    for (const cn of xeroCredits) {
+      if (cn?.CreditNoteID) xeroBills.push(creditNoteAsInvoice(cn));
+    }
+  }
 
   const seenXeroIds = new Set<string>();
   const results: ReconcileReport["results"] = [];

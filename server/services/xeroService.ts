@@ -1399,6 +1399,73 @@ export class XeroService {
   }
 
   /**
+   * One page of supplier credit notes (ACCPAYCREDIT). Xero keeps these at
+   * /CreditNotes, not /Invoices, so listBills never returns them — a sweep
+   * that only reads bills sees every linked credit note as missing.
+   */
+  async listCreditNotes(
+    connectionId: string,
+    opts: { modifiedSince?: Date; page?: number; statuses?: string[]; maxRetries?: number } = {}
+  ): Promise<any[]> {
+    const accessToken = await this.getValidToken(connectionId);
+    const connection = await storage.getXeroConnection(connectionId);
+    if (!connection) throw new Error("Xero connection not found");
+
+    const statuses = opts.statuses && opts.statuses.length > 0
+      ? opts.statuses
+      : ["AUTHORISED", "PAID", "SUBMITTED"];
+    const statusClause = statuses.map(s => `Status=="${s}"`).join(" OR ");
+    const params = new URLSearchParams({
+      where: `Type=="ACCPAYCREDIT" AND (${statusClause})`,
+      order: "Date DESC",
+      page: String(opts.page || 1),
+    });
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+      "Xero-Tenant-Id": connection.tenantId,
+      Accept: "application/json",
+    };
+    if (opts.modifiedSince) {
+      headers["If-Modified-Since"] = opts.modifiedSince.toUTCString();
+    }
+
+    const response = await xeroFetchWithRetry(`${XERO_API_BASE}/CreditNotes?${params}`, { headers }, { label: "listCreditNotes", maxRetries: opts.maxRetries });
+
+    if (!response.ok) {
+      if (response.status === 429) {
+        throw new Error("Xero is rate-limiting requests right now (429). Please wait a minute and try again.");
+      }
+      const errorText = await response.text();
+      throw new Error(`Failed to fetch Xero credit notes: ${response.status} ${errorText}`);
+    }
+
+    const data = (await response.json()) as any;
+    return data.CreditNotes || [];
+  }
+
+  /** Every page of supplier credit notes — the /CreditNotes twin of listAllBills. */
+  async listAllCreditNotes(
+    connectionId: string,
+    opts: { modifiedSince?: Date; statuses?: string[]; maxPages?: number; maxRetries?: number } = {}
+  ): Promise<any[]> {
+    const maxPages = opts.maxPages ?? 50;
+    const all: any[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await new Promise((resolve) => setTimeout(resolve, 300));
+      const batch = await this.listCreditNotes(connectionId, {
+        modifiedSince: opts.modifiedSince,
+        statuses: opts.statuses,
+        page,
+        maxRetries: opts.maxRetries,
+      });
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return all;
+  }
+
+  /**
    * Money spent straight from the bank (direct debits, card payments) since a
    * date — SPEND bank transactions, 100 per page, deleted ones left out.
    * Bills paid in Xero are Payments, not bank transactions, so the two never

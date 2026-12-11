@@ -22,6 +22,7 @@
 import assert from "node:assert";
 import {
   isVendorCredit,
+  creditNoteAsInvoice,
 } from "../services/xeroCreditGuard";
 
 let passed = 0;
@@ -78,6 +79,33 @@ test("isVendorCredit matches exactly, and is not truthiness-based", () => {
   assert.strictEqual(isVendorCredit("Credit"), false, "enum values are lowercase");
   assert.strictEqual(isVendorCredit("credit_note"), false);
   assert.strictEqual(isVendorCredit(undefined), false);
+});
+
+// ── The nightly reconcile sweep reading credit notes ─────────────────────────
+// It used to read /Invoices only, so every linked credit note looked deleted
+// and was flagged "Can't find it in Xero".
+
+test("a credit note is matched on its CreditNoteID", () => {
+  const x = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "AUTHORISED", Total: 10.42, RemainingCredit: 10.42 });
+  assert.strictEqual(x.InvoiceID, "cn-1");
+  assert.strictEqual(x.CreditNoteID, "cn-1", "the original fields are kept");
+});
+
+test("an unused credit reads as nothing paid", () => {
+  const x = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "AUTHORISED", Total: 10.42, RemainingCredit: 10.42 });
+  assert.strictEqual(x.AmountPaid, 0);
+});
+
+test("a used credit reads its allocated part as paid, not zero", () => {
+  const part = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "AUTHORISED", Total: 197.8, RemainingCredit: 97.8 });
+  assert.strictEqual(part.AmountPaid, 100);
+  const full = creditNoteAsInvoice({ CreditNoteID: "cn-2", Status: "PAID", Total: 20.84, RemainingCredit: 0 });
+  assert.strictEqual(full.AmountPaid, 20.84);
+});
+
+test("a voided credit gets no paid figure — its numbers are not trusted", () => {
+  const x = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "VOIDED", Total: 10.42, RemainingCredit: 0 });
+  assert.strictEqual(x.AmountPaid, undefined);
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

@@ -23,3 +23,25 @@ export const CREDIT_NOT_SUPPORTED_MESSAGE =
 export function isVendorCredit(billType: string | null | undefined): boolean {
   return billType === "credit";
 }
+
+/**
+ * Give a Xero credit note the shape the bill reconcile sweep reads.
+ *
+ * - InvoiceID: a credit note is linked by its CreditNoteID, stored in the
+ *   bill's xeroInvoiceId, so the sweep matches on that.
+ * - AmountPaid: credit notes have none. Xero settles them by allocation and
+ *   reports what is left as RemainingCredit, so the used part is
+ *   Total − RemainingCredit. Reading the missing field as 0 would wipe the
+ *   paid figure on a credit that has been used. Voided and deleted credits
+ *   are left alone — the sweep never takes figures from those.
+ */
+export function creditNoteAsInvoice(cn: any): any {
+  const out: any = { ...cn, InvoiceID: cn.CreditNoteID };
+  const status = String(cn.Status || "").toUpperCase();
+  const dead = status === "VOIDED" || status === "DELETED";
+  if (cn.AmountPaid == null && !dead && typeof cn.RemainingCredit === "number") {
+    const used = Math.round(((cn.Total || 0) - cn.RemainingCredit) * 100) / 100;
+    out.AmountPaid = Math.max(0, used);
+  }
+  return out;
+}
