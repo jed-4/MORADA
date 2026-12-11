@@ -25834,11 +25834,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Same IDOR guard the single-line routes apply: an id in the request must
-      // already belong to THIS bill. Checked for every line up front so a bad
+      // not belong to ANOTHER bill. Checked for every line up front so a bad
       // id can't be caught halfway through a partially-applied replace.
-      for (const p of parsed) {
-        if (p.id && !existingIds.has(p.id)) {
+      //
+      // An id that no longer exists at all is a stale screen, not an attack:
+      // a Xero pull (webhook, scheduled sync, "link to Xero") deletes a draft
+      // bill's lines and recreates them under new ids, so a bill page that was
+      // open across it still holds the old ids. Refusing that ("A line item in
+      // this request doesn't belong to this bill") lost the user's whole save.
+      // This PUT replaces the full set anyway, so such a line is saved as new.
+      const unknownIds = parsed
+        .map((p) => p.id)
+        .filter((lineId): lineId is string => !!lineId && !existingIds.has(lineId));
+      if (unknownIds.length > 0) {
+        const elsewhere = await db
+          .select({ id: schema.billLineItems.id })
+          .from(schema.billLineItems)
+          .where(inArray(schema.billLineItems.id, unknownIds))
+          .limit(1);
+        if (elsewhere.length > 0) {
           return res.status(400).json({ error: "A line item in this request doesn't belong to this bill" });
+        }
+        for (const p of parsed) {
+          if (p.id && !existingIds.has(p.id)) p.id = undefined;
         }
       }
 
