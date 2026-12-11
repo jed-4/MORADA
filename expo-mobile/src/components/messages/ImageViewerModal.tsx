@@ -2,6 +2,7 @@ import { Modal, StyleSheet, View, Image, Pressable, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getAuthedImageSource } from '../../services/api';
+import { useModalOrientations } from '../ui/modalOrientations';
 import type { MessageAttachment } from './types';
 
 // Simple full-screen image viewer for message attachments — tap anywhere (or
@@ -15,8 +16,9 @@ export function ImageViewerModal({
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const modalOrientations = useModalOrientations();
   return (
-    <Modal visible={!!attachment} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal supportedOrientations={modalOrientations} visible={!!attachment} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         {attachment && (
           <Image
@@ -28,7 +30,7 @@ export function ImageViewerModal({
         <Pressable
           onPress={onClose}
           hitSlop={12}
-          style={[styles.closeBtn, { top: insets.top + 12 }]}
+          style={[styles.closeBtn, { top: insets.top + 12, right: insets.right + 16 }]}
         >
           <Ionicons name="close" size={26} color="#FFFFFF" />
         </Pressable>

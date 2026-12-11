@@ -144,8 +144,9 @@ export function useAppLockEnabled(): boolean | null {
 }
 
 // ── Whether the cover is up right now ──────────────────────────────────────
-// Read by things that would present over it: Share into Morada's modal waits
-// until the app is unlocked, so it can't open on top of the cover.
+// Read by things that would present over it: Share into Morada's modal and
+// the Lock Screen camera wait until the app is unlocked, so they can't open
+// on top of the cover.
 
 let lockedNow = false;
 const lockListeners = new Set<(v: boolean) => void>();
@@ -154,6 +155,23 @@ export function setAppLockedNow(value: boolean) {
   if (lockedNow === value) return;
   lockedNow = value;
   lockListeners.forEach(l => l(value));
+}
+
+/**
+ * Run now, or as soon as the cover comes off: a notification tap or a link
+ * must not open things behind (or on top of) the lock.
+ */
+export function whenUnlocked(run: () => void) {
+  if (!lockedNow) {
+    run();
+    return;
+  }
+  const onChange = (locked: boolean) => {
+    if (locked) return;
+    lockListeners.delete(onChange);
+    run();
+  };
+  lockListeners.add(onChange);
 }
 
 export function useAppLockedNow(): boolean {

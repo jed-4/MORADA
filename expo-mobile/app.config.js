@@ -55,10 +55,12 @@ module.exports = {
       bundleIdentifier: IOS_BUNDLE_ID,
       // Sign in with Apple (App Store guideline 4.8 — we also offer Google).
       usesAppleSignIn: true,
-      buildNumber: "21",
+      buildNumber: "23",
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
         NSFaceIDUsageDescription: FACE_ID_PERMISSION,
+        // Save Image in the share sheet: iOS closes the app without this.
+        NSPhotoLibraryAddUsageDescription: "Morada saves a photo to your library when you choose Save Image.",
         // Clock-in timer on the Lock Screen / Dynamic Island (expo-widgets).
         NSSupportsLiveActivities: true,
       },

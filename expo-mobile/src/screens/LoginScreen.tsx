@@ -3,6 +3,7 @@ import {
   View,
   Text,
   Image,
+  ScrollView,
   TextInput,
   TouchableOpacity,
   StyleSheet,
@@ -19,6 +20,8 @@ import { makeRedirectUri } from 'expo-auth-session';
 import { useAuth } from '../contexts/AuthContext';
 import { API_BASE_URL, apiRequest } from '../services/api';
 import { useTheme } from '../theme';
+import { DESIGN_PREVIEW } from '../lib/designPreview';
+import DesignPreviewScreen from './dev/DesignPreviewScreen';
 
 /** Widest the sign-in form gets, in points — wider than any phone. */
 const AUTH_MAX_WIDTH = 480;
@@ -29,6 +32,8 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
   const { login, loginWithSession } = useAuth();
   const theme = useTheme();
   const isDark = useColorScheme() === 'dark';
+  // Simulator review builds only: see the shared components without an account.
+  const [preview, setPreview] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -52,7 +57,7 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
       width: '100%',
       maxWidth: AUTH_MAX_WIDTH,
       alignSelf: 'center',
-      flex: 1,
+      flexGrow: 1,
       justifyContent: 'center',
       padding: 24,
     },
@@ -250,12 +255,15 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
     }
   };
 
+  if (DESIGN_PREVIEW && preview) return <DesignPreviewScreen onBack={() => setPreview(false)} />;
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <View style={styles.inner}>
+      {/* Scrolls when the screen is short (the Duo, either way up). */}
+      <ScrollView contentContainerStyle={styles.inner} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <Image
             source={require('../../assets/icon.png')}
@@ -355,8 +363,13 @@ export default function LoginScreen({ navigation }: { navigation: any }) {
           >
             <Text style={styles.forgotText}>Forgot password?</Text>
           </TouchableOpacity>
+          {DESIGN_PREVIEW ? (
+            <TouchableOpacity style={styles.forgotButton} onPress={() => setPreview(true)}>
+              <Text style={styles.forgotText}>Design preview</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }

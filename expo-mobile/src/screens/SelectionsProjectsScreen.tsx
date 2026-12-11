@@ -61,6 +61,7 @@ export default function SelectionsProjectsScreen({ navigation }: { navigation: N
     navigation.getParent()?.navigate('Projects', {
       screen: 'Selections',
       params: { projectId: project.id, projectName: project.name },
+      initial: false,
     });
   };
 

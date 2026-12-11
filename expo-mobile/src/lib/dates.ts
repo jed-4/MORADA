@@ -27,15 +27,54 @@ export function dateStrOf(value: string | Date | null | undefined): string {
   return toLocalDateStr(d);
 }
 
+/**
+ * Calendar day of a value the server keeps as UTC midnight of that day
+ * (timesheet dates). Anything else is read as a moment, in local time.
+ */
+export function calendarDayOf(value: string | null | undefined): string {
+  if (!value) return '';
+  const utcMidnight = /^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?Z$/.exec(value);
+  return utcMidnight ? utcMidnight[1] : dateStrOf(value);
+}
+
+/**
+ * A local calendar day as a moment to send: local noon, so the server lands on
+ * the same day whichever time zone the company is in.
+ */
+export function localNoonISO(day: string): string {
+  const d = fromLocalDateStr(day);
+  d.setHours(12, 0, 0, 0);
+  return d.toISOString();
+}
+
 /** Parse a YYYY-MM-DD string as LOCAL midnight (new Date('YYYY-MM-DD') is UTC). */
 export function fromLocalDateStr(s: string): Date {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
 }
 
-/** ISO timestamp whose calendar-day component is the LOCAL day (for date-only storage). */
-export function localDayISOString(d: Date = new Date()): string {
-  return `${toLocalDateStr(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+/**
+ * A moment as sent to the server, time zone included. Takes the zoneless local
+ * times older versions kept in drafts and the offline queue
+ * ("2026-12-01T14:30:00"), which the server would read as UTC.
+ * Never a whole second: those mark entries saved wrong by older versions
+ * (scripts/fix-phone-diary-times.sql).
+ */
+export function momentISO(value: string | Date = new Date()): string {
+  if (typeof value === 'string' && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value)) return value;
+  const d = new Date(value); // zoneless = the phone's local time
+  if (isNaN(d.getTime())) return String(value);
+  if (d.getMilliseconds() === 0) d.setMilliseconds(1);
+  return d.toISOString();
+}
+
+/** A day and its neighbours: what to ask a server that may file an entry under any of them. */
+export function daysAround(day: string): string[] {
+  return [0, -1, 1].map(shift => {
+    const d = fromLocalDateStr(day);
+    d.setDate(d.getDate() + shift);
+    return toLocalDateStr(d);
+  });
 }
 
 export function isToday(value: string | Date): boolean {

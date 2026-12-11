@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CornerSafe } from './ui/CornerSafe';
 import { Ionicons } from '@expo/vector-icons';
 import { WebView } from 'react-native-webview';
 import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { downloadToCache, FileNotFoundError } from '../services/api';
-import { useTheme, fontSize, fontWeight, radius } from '../theme';
+import { useTheme, fontSize, fontWeight, radius, fonts, size } from '../theme';
 import { useLayout } from '../lib/useLayout';
+import { useModalOrientations } from './ui/modalOrientations';
 
 /**
  * Opens a document that lives behind the login — a selection spec sheet, a
@@ -47,6 +49,7 @@ export default function DocumentViewer({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   /** Inline viewer blown up to full screen by its expand button. */
   const [expanded, setExpanded] = useState(false);
   // The presentation is fixed when the document opens: iOS reads a Modal's
@@ -116,7 +119,7 @@ export default function DocumentViewer({
 
   const content = (
       <View style={[styles.container, { backgroundColor: theme.background }, (fullScreen || inPanel) && { paddingTop: insets.top }]}>
-        <View style={[styles.bar, { borderBottomColor: theme.border, backgroundColor: theme.card }]}>
+        <CornerSafe style={[styles.bar, { borderBottomColor: theme.border, backgroundColor: theme.card }]}>
           <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="Close">
             <Text style={[styles.action, { color: theme.primary }]}>Done</Text>
           </Pressable>
@@ -129,7 +132,7 @@ export default function DocumentViewer({
           <Pressable onPress={share} disabled={!localUri} hitSlop={10} accessibilityLabel="Share or save">
             <Ionicons name="share-outline" size={22} color={localUri ? theme.primary : theme.textMuted} />
           </Pressable>
-        </View>
+        </CornerSafe>
 
         {error ? (
           <View style={styles.center}>
@@ -174,6 +177,7 @@ export default function DocumentViewer({
       animationType="slide"
       presentationStyle={fullScreen ? 'fullScreen' : 'pageSheet'}
       onRequestClose={onClose}
+      supportedOrientations={modalOrientations}
     >
       {content}
     </Modal>
@@ -183,11 +187,11 @@ export default function DocumentViewer({
 const styles = StyleSheet.create({
   container: { flex: 1 },
   panel: { zIndex: 10 },
-  bar: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
-  title: { flex: 1, fontSize: fontSize.base, fontWeight: fontWeight.semibold, textAlign: 'center' },
-  action: { fontSize: fontSize.base, fontWeight: fontWeight.semibold },
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: size.border },
+  title: { flex: 1, fontSize: fontSize.base, fontFamily: fonts.semibold, textAlign: 'center' },
+  action: { fontSize: fontSize.base, fontFamily: fonts.semibold },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 32 },
   message: { fontSize: fontSize.sm, textAlign: 'center', lineHeight: 20 },
   retry: { borderWidth: 1, borderRadius: radius.lg, paddingHorizontal: 16, paddingVertical: 10 },
-  retryText: { fontSize: fontSize.sm, fontWeight: fontWeight.semibold },
+  retryText: { fontSize: fontSize.sm, fontFamily: fonts.semibold },
 });

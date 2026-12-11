@@ -1,8 +1,9 @@
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, type StyleProp, type ViewStyle } from 'react-native';
+import { Text, StyleSheet, TouchableOpacity, ActivityIndicator, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../theme';
 import { usePendingUploads, type QueuedAction } from '../../services/offlineQueue';
 import { haptic } from '../../lib/haptics';
+import { CornerSafe } from '../ui/CornerSafe';
 
 // "2 receipts waiting to send" strip for the top of a screen. Renders nothing
 // when the offline queue holds no matching uploads.
@@ -31,7 +32,7 @@ export function PendingUploadsBanner({ projectId, types, noun = 'upload', style 
   if (failed) parts.push(`${plural(failed)} couldn't send`);
 
   return (
-    <View style={[styles.banner, { backgroundColor: bg, borderColor: tint + '40' }, style]}>
+    <CornerSafe style={[styles.banner, { backgroundColor: bg, borderColor: tint + '40' }, style]}>
       {sending ? (
         <ActivityIndicator size="small" color={tint} />
       ) : (
@@ -48,7 +49,7 @@ export function PendingUploadsBanner({ projectId, types, noun = 'upload', style 
           <Text style={[styles.action, { color: theme.primary }]}>{isFailed ? 'Retry' : 'Send now'}</Text>
         </TouchableOpacity>
       )}
-    </View>
+    </CornerSafe>
   );
 }
 

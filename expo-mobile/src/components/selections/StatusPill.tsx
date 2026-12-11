@@ -1,46 +1,31 @@
-import { StyleSheet, Text, View } from 'react-native';
-import { useTheme, fontSize, fontWeight, radius } from '../../theme';
+import { StatusDot, type DotStatus } from '../kit';
 import { STATE_LABEL, type SelectionState } from '../../lib/selections';
 
-/**
- * Compact state pill for a selection row. Deliberately quiet — on the spec
- * sheet most rows are approved, so the pill only has to earn attention when
- * something ISN'T settled.
- */
-export default function StatusPill({ state }: { state: SelectionState }) {
-  const theme = useTheme();
-
-  const palette: Record<SelectionState, { bg: string; fg: string }> = {
-    approved: { bg: theme.statusSuccessBg, fg: theme.statusSuccess },
-    installed: { bg: theme.statusSuccessBg, fg: theme.statusSuccess },
-    ordered: { bg: theme.statusInfoBg, fg: theme.statusInfo },
-    on_site: { bg: theme.statusWarningBg, fg: theme.statusWarning },
-    awaiting: { bg: theme.statusWarningBg, fg: theme.statusWarning },
-    open: { bg: theme.subtle, fg: theme.textSecondary },
-    draft: { bg: theme.subtle, fg: theme.textMuted },
-    pending_client: { bg: theme.statusInfoBg, fg: theme.statusInfo },
-    pending_builder: { bg: theme.statusWarningBg, fg: theme.statusWarning },
-  };
-  const { bg, fg } = palette[state];
-
-  return (
-    <View style={[styles.pill, { backgroundColor: bg }]}>
-      <Text style={[styles.text, { color: fg }]}>{STATE_LABEL[state]}</Text>
-    </View>
-  );
+/** Selection state → the design's dot + word (never a filled pill). */
+export function selectionDot(state: SelectionState): { status: DotStatus; label: string } {
+  switch (state) {
+    case 'approved':
+    case 'installed':
+      return { status: 'done', label: STATE_LABEL[state] };
+    case 'ordered':
+    case 'pending_client':
+      return { status: 'sent', label: STATE_LABEL[state] };
+    case 'on_site':
+      return { status: 'inProgress', label: STATE_LABEL[state] };
+    case 'awaiting':
+    case 'pending_builder':
+      // Waiting on sign-off.
+      return { status: 'pending', label: STATE_LABEL[state] };
+    default:
+      return { status: 'upcoming', label: STATE_LABEL[state] };
+  }
 }
 
-const styles = StyleSheet.create({
-  pill: {
-    borderRadius: radius.sm,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    alignSelf: 'flex-end',
-  },
-  text: {
-    fontSize: fontSize.label,
-    fontWeight: fontWeight.bold,
-    letterSpacing: 0.3,
-    textTransform: 'uppercase',
-  },
-});
+/**
+ * Selection state as a 7dp dot + muted word (revamp v1). The file keeps its
+ * old name so existing imports still work.
+ */
+export default function StatusPill({ state, small = true }: { state: SelectionState; small?: boolean }) {
+  const { status, label } = selectionDot(state);
+  return <StatusDot status={status} label={label} small={small} />;
+}

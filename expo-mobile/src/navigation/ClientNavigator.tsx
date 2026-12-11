@@ -11,8 +11,11 @@ import { usePolling } from '../lib/usePolling';
 import { apiFetch } from '../services/api';
 import { setAppBadgeCount } from '../services/pushNotifications';
 import { navigateClientFromPush } from './navigationRef';
+import { clearHandledResponse, takeLaunchResponse, takeLaunchUrl } from './launchIntents';
+import { screenIds } from './screenIds';
 import { PORTAL_KEYS } from '../lib/clientPortal';
-import { useTheme, fontSize, fontWeight } from '../theme';
+import { useTheme, fontSize, fontWeight, fonts } from '../theme';
+import { TabBar } from '../components/kit';
 import { ClientProjectProvider, useClientProject } from '../contexts/ClientProjectContext';
 import { ClientEmpty, ClientHeader, ClientLoading } from '../components/client/ClientUI';
 import ClientHomeScreen from '../screens/client/ClientHomeScreen';
@@ -69,28 +72,9 @@ function ClientTabs() {
   return (
     <Tab.Navigator
       screenListeners={{ tabPress: () => haptic.select() }}
-      screenOptions={({ route }) => ({
-        headerShown: false,
-        tabBarIcon: ({ focused, color }) => {
-          const [on, off] = TAB_ICONS[route.name] ?? ['ellipse', 'ellipse-outline'];
-          return (
-            <View style={[styles.tabIcon, { backgroundColor: focused ? theme.primaryLight : 'transparent' }]}>
-              <Ionicons name={focused ? on : off} size={22} color={color} />
-            </View>
-          );
-        },
-        tabBarActiveTintColor: theme.primary,
-        tabBarInactiveTintColor: theme.textMuted,
-        tabBarStyle: {
-          backgroundColor: theme.card,
-          borderTopColor: theme.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          height: 74,
-          paddingTop: 8,
-          paddingBottom: 14,
-        },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '600', marginTop: 3 },
-      })}
+      // Same tab bar as the team app (revamp): white, 1dp rule, accent active.
+      tabBar={(props) => <TabBar {...props} />}
+      screenOptions={{ headerShown: false }}
     >
       <Tab.Screen name="ClientHome" component={ClientHomeScreen} options={{ title: 'Home' }} />
       {canSchedule && <Tab.Screen name="ClientSchedule" component={ClientScheduleScreen} options={{ title: 'Schedule' }} />}
@@ -168,14 +152,18 @@ function useClientNotifications() {
     });
     const responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
       navigateClientFromPush(response?.notification?.request?.content?.data as any);
+      clearHandledResponse();
       syncBadge().catch(() => {});
     });
     // Cold start: the app was opened by tapping a notification.
-    Notifications.getLastNotificationResponseAsync().then((response) => {
-      if (response && !cancelled) {
-        setTimeout(() => navigateClientFromPush(response.notification?.request?.content?.data as any), 400);
-      }
+    takeLaunchResponse().then((response) => {
+      if (!response || cancelled) return;
+      clearHandledResponse();
+      setTimeout(() => navigateClientFromPush(response.notification?.request?.content?.data as any), 400);
     });
+    // Builder links do nothing here; don't leave this launch's for the next
+    // person to sign in.
+    takeLaunchUrl();
     return () => {
       cancelled = true;
       receivedSub.remove();
@@ -192,10 +180,10 @@ export default function ClientNavigator() {
         <Stack.Screen name="ClientRoot" component={ClientRoot} />
         <Stack.Screen name="ClientAccount" component={ClientAccountScreen} />
         <Stack.Screen name="ClientUpdates" component={ClientUpdatesScreen} />
-        <Stack.Screen name="ClientSelectionDetail" component={ClientSelectionDetailScreen} />
-        <Stack.Screen name="ClientVariationDetail" component={ClientVariationDetailScreen} />
-        <Stack.Screen name="ClientInvoiceDetail" component={ClientInvoiceDetailScreen} />
-        <Stack.Screen name="ClientMessageThread" component={MessageThreadScreen as any} />
+        <Stack.Screen name="ClientSelectionDetail" getId={screenIds.ClientSelectionDetail} component={ClientSelectionDetailScreen} />
+        <Stack.Screen name="ClientVariationDetail" getId={screenIds.ClientVariationDetail} component={ClientVariationDetailScreen} />
+        <Stack.Screen name="ClientInvoiceDetail" getId={screenIds.ClientInvoiceDetail} component={ClientInvoiceDetailScreen} />
+        <Stack.Screen name="ClientMessageThread" getId={screenIds.MessageThread} component={MessageThreadScreen as any} />
       </Stack.Navigator>
     </ClientProjectProvider>
   );
@@ -206,5 +194,5 @@ const styles = StyleSheet.create({
   center: { justifyContent: 'center' },
   tabIcon: { width: 52, height: 28, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   retry: { alignSelf: 'center', padding: 12 },
-  retryText: { fontSize: fontSize.base, fontWeight: fontWeight.semibold },
+  retryText: { fontSize: fontSize.base, fontFamily: fonts.semibold },
 });

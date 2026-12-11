@@ -23,6 +23,7 @@ import type { RouteProp } from '@react-navigation/native';
 import { useTheme, fontSize, fontWeight, radius } from '../theme';
 import { haptic } from '../lib/haptics';
 import { usePermission } from '../lib/usePermission';
+import { leaveToList } from '../navigation/back';
 import { useDirtyGuard, confirmDiscard } from '../lib/useDirtyGuard';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
 import { fromLocalDateStr, dateStrOf } from '../lib/dates';
@@ -273,7 +274,7 @@ export default function DeliveryCheckInScreen({ navigation, route }: Props) {
 
   const dirty = useDirtyGuard({ entries, docketNumber, notes, docketPhotos });
   useEffect(() => {
-    if (leaving) navigation.goBack();
+    if (leaving) leaveToList(navigation, 'ProjectsList');
   }, [leaving, navigation]);
   usePreventRemove(dirty.isDirty && !leaving, ({ data }) => {
     confirmDiscard(

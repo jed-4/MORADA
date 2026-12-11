@@ -3,12 +3,13 @@ import DocumentViewer, { type ViewableDocument } from '../DocumentViewer';
 import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme, fontSize, fontWeight, radius } from '../../theme';
+import { useTheme, fontSize, fontWeight, radius, fonts, size, colors as palette } from '../../theme';
 import { formatMoney, prettifySpecKey, type SelectionOption } from '../../lib/selections';
 import { selectionPhotoSource } from '../../services/selectionsOffline';
 import { ClientStatusPill } from './ClientUI';
 import { useLayout } from '../../lib/useLayout';
 import { readableFrame } from '../ui/ReadableColumn';
+import { useModalOrientations } from '../ui/modalOrientations';
 
 /**
  * Everything the builder attached to one option, for a client choosing
@@ -49,6 +50,7 @@ export default function ClientOptionSheet({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width, height, isWide } = useLayout();
+  const modalOrientations = useModalOrientations();
   // The sheet's own width, not the window's: on the Duo unfolded a pageSheet
   // is a card narrower than the screen, so window-wide photos would overflow
   // it. Same as the window on a phone.
@@ -69,7 +71,7 @@ export default function ClientOptionSheet({
   );
 
   return (
-    <Modal visible={!!option} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal supportedOrientations={modalOrientations} visible={!!option} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       {option && (
         <View
           style={[styles.container, { backgroundColor: theme.background }]}
@@ -77,7 +79,7 @@ export default function ClientOptionSheet({
         >
           <View style={styles.grabRow}>
             <View style={[styles.grabber, { backgroundColor: theme.borderStrong }]} />
-            <Pressable onPress={onClose} hitSlop={12} style={styles.close} accessibilityLabel="Close">
+            <Pressable onPress={onClose} hitSlop={12} style={[styles.close, { right: insets.right + 14 }]} accessibilityLabel="Close">
               <Ionicons name="close" size={24} color={theme.textSecondary} />
             </Pressable>
           </View>
@@ -138,7 +140,7 @@ export default function ClientOptionSheet({
               {specs.length > 0 && (
                 <View style={[styles.specs, { borderColor: theme.border, backgroundColor: theme.card }]}>
                   {specs.map(([key, value], i) => (
-                    <View key={key} style={[styles.specRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border }]}>
+                    <View key={key} style={[styles.specRow, i > 0 && { borderTopWidth: size.border, borderTopColor: theme.border }]}>
                       <Text style={[styles.specKey, { color: theme.textSecondary }]}>{prettifySpecKey(key)}</Text>
                       <Text style={[styles.specValue, { color: theme.textPrimary }]}>{String(value)}</Text>
                     </View>
@@ -188,7 +190,7 @@ export default function ClientOptionSheet({
                   disabled={choosing}
                   style={({ pressed }) => [styles.choose, { backgroundColor: theme.primary, opacity: pressed || choosing ? 0.8 : 1 }]}
                 >
-                  {choosing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.chooseText}>Approve this option</Text>}
+                  {choosing ? <ActivityIndicator color={palette.onAccent} /> : <Text style={styles.chooseText}>Approve this option</Text>}
                 </Pressable>
               )}
             </View>
@@ -211,8 +213,8 @@ const styles = StyleSheet.create({
   noPhoto: { height: 180, alignItems: 'center', justifyContent: 'center' },
   body: { paddingHorizontal: 16, paddingTop: 12, gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  title: { flex: 1, fontSize: fontSize.xl, fontWeight: fontWeight.bold },
-  price: { fontSize: fontSize.lg, fontWeight: fontWeight.semibold },
+  title: { flex: 1, fontSize: fontSize.xl, fontFamily: fonts.bold },
+  price: { fontSize: fontSize.lg, fontFamily: fonts.semibold },
   meta: { fontSize: fontSize.sm },
   tags: { flexDirection: 'row', gap: 6 },
   description: { fontSize: fontSize.sm, lineHeight: 21, marginTop: 4 },
@@ -221,14 +223,14 @@ const styles = StyleSheet.create({
   specKey: { fontSize: fontSize.bodySm, flexShrink: 0 },
   specValue: { fontSize: fontSize.bodySm, flex: 1, textAlign: 'right' },
   link: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6 },
-  linkText: { fontSize: fontSize.sm, fontWeight: fontWeight.medium, flex: 1 },
+  linkText: { fontSize: fontSize.sm, fontFamily: fonts.medium, flex: 1 },
   docs: { gap: 6, marginTop: 4 },
-  docsTitle: { fontSize: 11, fontWeight: fontWeight.semibold, letterSpacing: 0.5 },
+  docsTitle: { fontSize: 11, fontFamily: fonts.semibold, letterSpacing: 0.5 },
   doc: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
   docName: { fontSize: fontSize.sm, flex: 1 },
-  footer: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  footer: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: size.border },
   choose: { borderRadius: radius.lg, paddingVertical: 15, alignItems: 'center' },
-  chooseText: { color: '#FFFFFF', fontSize: fontSize.base, fontWeight: fontWeight.semibold },
+  chooseText: { color: palette.onAccent, fontSize: fontSize.base, fontFamily: fonts.semibold },
   chosenNote: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, justifyContent: 'center' },
   chosenText: { fontSize: fontSize.sm },
 });

@@ -1,46 +1,84 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { apiFetch, apiRequest, ApiError } from './api';
-import { addToQueue, isOnline } from './offlineQueue';
+import * as Crypto from 'expo-crypto';
+import { apiFetch, apiRequest, canSendLater } from './api';
+import { addToQueue, getQueue, isOnline, sentClockInId, syncQueue } from './offlineQueue';
+import { forgetActiveTimesheet, writeActiveTimesheet } from './activeTimesheet';
+import { hasClockWaiting, isQueuedClockId } from './queueMerge';
+import { getOwnerId } from './localOwner';
 
 /**
- * Clock in / out from outside TimesheetsScreen (the "Clock in" button on an
- * arrival notification). Same rules as TimesheetsScreen.handleClockIn/Out:
+ * Clock in / out: the Timesheets buttons, and the "Clock in" button on an
+ * arrival notification.
  *  - the time is the tap (`clientTime`), even when it is sent later
- *  - offline, or the request fails to reach the server → offline queue
- *  - the server says no (4xx) → thrown, so the caller can say why
+ *  - offline, the request fails to reach the server, or the session ran out
+ *    → offline queue
+ *  - the server says no → thrown, so the caller can say why
+ *  - a clock-in that reached the server but whose answer was lost is sent
+ *    again under the same id, and the server doesn't start a second one
  */
 export type ClockResult = 'sent' | 'queued';
 
-const isNetworkFailure = (err: unknown) => !(err instanceof ApiError);
+/**
+ * Earlier clock-ins or clock-outs still to send? Then this one goes in line
+ * behind them: sent ahead, the server would see the day out of order.
+ */
+const mustWaitItsTurn = async (): Promise<boolean> => hasClockWaiting(await getQueue());
 
 export async function clockInNow(args: { projectId: string | null; costCodeId: string; clientTime?: string }): Promise<ClockResult> {
-  const payload = { projectId: args.projectId, costCodeId: args.costCodeId, clientTime: args.clientTime ?? new Date().toISOString() };
+  const payload = {
+    projectId: args.projectId,
+    costCodeId: args.costCodeId,
+    clientTime: args.clientTime ?? new Date().toISOString(),
+    clientRequestId: Crypto.randomUUID(),
+  };
   if (args.projectId) rememberCostCode(args.projectId, args.costCodeId).catch(() => {});
-  if (!(await isOnline())) {
+  const online = await isOnline();
+  if (!online || (await mustWaitItsTurn())) {
     await addToQueue({ type: 'clock-in', payload });
+    if (online) syncQueue();
     return 'queued';
   }
   try {
-    await apiRequest('/api/timesheets/clock-in', 'POST', payload);
+    const res = await apiRequest('/api/timesheets/clock-in', 'POST', payload);
+    const created = await res.json().catch(() => null);
+    if (created?.id && created.isActive !== false) {
+      await writeActiveTimesheet((await getOwnerId().catch(() => null)) ?? undefined, created);
+    }
     return 'sent';
   } catch (err) {
-    if (!isNetworkFailure(err)) throw err;
+    if (!canSendLater(err)) throw err;
     await addToQueue({ type: 'clock-in', payload });
     return 'queued';
   }
 }
 
-export async function clockOutNow(args: { timesheetId: string; clientTime?: string }): Promise<ClockResult> {
-  const payload = { timesheetId: args.timesheetId, clientTime: args.clientTime ?? new Date().toISOString() };
-  if (!(await isOnline())) {
+export async function clockOutNow(args: {
+  timesheetId: string;
+  /** When that timesheet started: finds it again if its clock-in is still to send. */
+  clockInTime?: string | null;
+  clientTime?: string;
+  breakDuration?: number;
+}): Promise<ClockResult> {
+  // Clocked in with no signal, and that has been sent since.
+  const timesheetId = sentClockInId(args.timesheetId) ?? args.timesheetId;
+  const payload = {
+    timesheetId,
+    clientTime: args.clientTime ?? new Date().toISOString(),
+    ...(args.breakDuration ? { breakDuration: args.breakDuration } : {}),
+    ...(isQueuedClockId(timesheetId) && args.clockInTime ? { clockInTime: args.clockInTime } : {}),
+  };
+  const online = await isOnline();
+  if (!online || isQueuedClockId(timesheetId) || (await mustWaitItsTurn())) {
     await addToQueue({ type: 'clock-out', payload });
+    if (online) syncQueue();
     return 'queued';
   }
   try {
     await apiRequest('/api/timesheets/clock-out', 'POST', payload);
+    await forgetActiveTimesheet((await getOwnerId().catch(() => null)) ?? undefined, timesheetId);
     return 'sent';
   } catch (err) {
-    if (!isNetworkFailure(err)) throw err;
+    if (!canSendLater(err)) throw err;
     await addToQueue({ type: 'clock-out', payload });
     return 'queued';
   }

@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppState, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
-import { useTheme, radius } from '../theme';
+import { useTheme, radius, fonts } from '../theme';
 import { haptic } from '../lib/haptics';
+import { useModalOrientations } from './ui/modalOrientations';
 import { authenticate, getBiometricSupport, RELOCK_AFTER_MS, setAppLockedNow, useAppLockEnabled } from '../lib/appLock';
 
 /**
@@ -25,7 +26,8 @@ import { authenticate, getBiometricSupport, RELOCK_AFTER_MS, setAppLockedNow, us
  */
 export function AppLockGate({ children }: { children: ReactNode }) {
   const theme = useTheme();
-  const { isAuthenticated, isLoading, logout } = useAuth();
+  const modalOrientations = useModalOrientations();
+  const { isAuthenticated, isLoading, restored, logout } = useAuth();
   const enabled = useAppLockEnabled();
   const [locked, setLocked] = useState(false);
   const [label, setLabel] = useState('Face ID');
@@ -39,6 +41,15 @@ export function AppLockGate({ children }: { children: ReactNode }) {
     coldStartChecked.current = true;
     if (enabled && isAuthenticated) setLocked(true);
   }, [enabled, isLoading, isAuthenticated]);
+
+  // No signal at launch, so the saved session was only confirmed later: that
+  // is still a cold start, nobody typed a password.
+  const wasSignedIn = useRef(isAuthenticated);
+  useEffect(() => {
+    const entered = isAuthenticated && !wasSignedIn.current;
+    wasSignedIn.current = isAuthenticated;
+    if (entered && restored && enabled) setLocked(true);
+  }, [isAuthenticated, restored, enabled]);
 
   // Signed out, or the setting switched off: never stay locked.
   useEffect(() => {
@@ -106,7 +117,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
   return (
     <View style={styles.root}>
       {children}
-      <Modal visible={covered} animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+      <Modal supportedOrientations={modalOrientations} visible={covered} animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
         <View style={[styles.cover, { backgroundColor: theme.background }]}>
           <Image source={require('../../assets/icon.png')} style={styles.logo} accessibilityIgnoresInvertColors />
           <Text style={[styles.title, { color: theme.textPrimary }]}>Morada is locked</Text>
@@ -144,7 +155,7 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   cover: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
   logo: { width: 88, height: 88, borderRadius: 20, marginBottom: 6 },
-  title: { fontSize: 20, fontWeight: '700' },
+  title: { fontSize: 20, fontFamily: fonts.bold },
   unlockBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -154,8 +165,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.xl,
     marginTop: 10,
   },
-  unlockText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  unlockText: { color: '#fff', fontSize: 16, fontFamily: fonts.semibold },
   hint: { fontSize: 13, textAlign: 'center' },
   signOut: { marginTop: 18 },
-  signOutText: { fontSize: 14, fontWeight: '600' },
+  signOutText: { fontSize: 14, fontFamily: fonts.semibold },
 });

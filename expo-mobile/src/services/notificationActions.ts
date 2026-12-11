@@ -69,7 +69,8 @@ export async function registerNotificationCategories(): Promise<void> {
   ]);
 }
 
-type Navigate = (name: string, params?: any) => void;
+/** Opens something in the builder's tabs (navigationRef.navigateMain). */
+type NavigateMain = (params: { screen: string; params?: any }) => void;
 
 const done = (title: string, message?: string) => {
   haptic.success();
@@ -78,9 +79,9 @@ const done = (title: string, message?: string) => {
 const failed = (title: string, err: unknown) =>
   Alert.alert(title, err instanceof Error ? err.message : 'Please try again.');
 
-const openTimesheets = (navigate: Navigate) => navigate('Main', { screen: 'More', params: { screen: 'Timesheets' } });
+const openTimesheets = (navigate: NavigateMain) => navigate({ screen: 'More', params: { screen: 'Timesheets' } });
 
-async function clockInTo(projectId: string, projectName: string | undefined, navigate: Navigate, clientTime: string) {
+async function clockInTo(projectId: string, projectName: string | undefined, navigate: NavigateMain, clientTime: string) {
   const costCodeId = await lastCostCodeFor(projectId);
   if (!costCodeId) {
     // No cost code on record for this job — ask on the Timesheets screen.
@@ -102,7 +103,7 @@ async function clockInTo(projectId: string, projectName: string | undefined, nav
  */
 export async function handleNotificationAction(
   response: Notifications.NotificationResponse,
-  navigate: Navigate,
+  navigate: NavigateMain,
 ): Promise<boolean> {
   const action = response.actionIdentifier;
   const data = (response.notification?.request?.content?.data || {}) as Record<string, any>;
@@ -124,7 +125,7 @@ export async function handleNotificationAction(
         return true;
       }
       if (action === ACTION.openDiary) {
-        navigate('Main', {
+        navigate({
           screen: 'Projects',
           params: { screen: 'SiteDiary', params: { projectId: data.projectId, projectName: data.projectName }, initial: false },
         });
@@ -173,7 +174,7 @@ export async function handleNotificationAction(
       const channelId = data.channelId || /[?&]channel=([^&#]+)/.exec(data.link || '')?.[1];
       if (!channelId) return false;
       if (!text) {
-        navigate('Main', { screen: 'Messages', params: { screen: 'MessageThread', params: { channelId }, initial: false } });
+        navigate({ screen: 'Messages', params: { screen: 'MessageThread', params: { channelId }, initial: false } });
         return true;
       }
       await apiRequest(`/api/channels/${decodeURIComponent(channelId)}/messages`, 'POST', { content: text, mentions: [] });

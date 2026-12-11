@@ -13,7 +13,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { apiFetch } from '../services/api';
 import { toLocalDateStr, dateStrOf } from '../lib/dates';
 
-import { useTheme } from '../theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { space, useTheme } from '../theme';
 import { useLayout } from '../lib/useLayout';
 interface Project {
   id: string;
@@ -39,6 +40,7 @@ const WIDE_COL_GAP = 16;
 
 export default function BusinessDashboardScreen({ navigation }: any) {
   const { width: screenWidth, isWide } = useLayout();
+  const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const [loading, setLoading] = useState(true);
@@ -132,7 +134,7 @@ const colors = {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
-      <View style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
+      <View style={[styles.header, { paddingTop: insets.top + space.screenTop, backgroundColor: colors.card, borderBottomColor: colors.border }]}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn} activeOpacity={0.7}>
           <Ionicons name="chevron-back" size={24} color={colors.text} />
         </TouchableOpacity>
@@ -178,7 +180,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 8,
-    paddingTop: 56,
     paddingBottom: 14,
     borderBottomWidth: 1,
   },

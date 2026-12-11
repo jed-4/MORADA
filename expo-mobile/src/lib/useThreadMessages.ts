@@ -1,8 +1,11 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useRef, type SetStateAction } from 'react';
 import { AppState } from 'react-native';
 import { apiFetch } from '../services/api';
 import { onSocketEvent, emitSocketEvent } from '../services/socket';
 import { usePolling } from './usePolling';
+import {
+  deliveredTempIds, onlyChannel, rememberUnsent, seenBefore, threadKey, unsentFor, updateUnsentOffScreen,
+} from './unsentMessages';
 import type { Message, MessageAttachment, MessageReaction } from '../components/messages/types';
 
 // The message data layer for MessageThreadScreen: initial load, history
@@ -18,6 +21,37 @@ export const PAGE_SIZE = 50;
 
 export const byCreatedAsc = (a: Message, b: Message) =>
   new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+
+/** A thread on screen. Its list here is the truth; React state mirrors it. */
+interface LiveThread {
+  key: string;
+  channelId: string;
+  userId?: string;
+  messages: Message[];
+  show: (messages: Message[]) => void;
+}
+
+const liveThreads = new Set<LiveThread>();
+
+const setLive = (live: LiveThread, next: Message[]) => {
+  const own = onlyChannel(next, live.channelId);
+  if (own === live.messages) return;
+  live.messages = own;
+  rememberUnsent(live.userId, live.channelId, own);
+  live.show(own);
+};
+
+/**
+ * The screen's setMessages. A send can finish after its thread was left or
+ * another channel opened, so a change is offered to every thread on screen and
+ * to the unsent messages kept for the rest; each takes only its own channel's
+ * messages. (Temp ids are unique, so a change finds just the one it is about.)
+ */
+const updateMessages = (action: SetStateAction<Message[]>) => {
+  const update = typeof action === 'function' ? action : () => action;
+  for (const live of liveThreads) setLive(live, update(live.messages));
+  updateUnsentOffScreen(update, new Set([...liveThreads].map(l => l.key)));
+};
 
 interface Options {
   channelId: string;
@@ -41,7 +75,7 @@ export function useThreadMessages({
   markRead,
   onNewest,
 }: Options) {
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [messages, showMessages] = useState<Message[]>(() => unsentFor(userId, channelId));
   const [reactionsMap, setReactionsMap] = useState<Record<string, MessageReaction[]>>({});
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -49,10 +83,39 @@ export function useThreadMessages({
   const latestMessageIdRef = useRef<string | null>(null);
   const hasMoreRef = useRef(true);
   const loadingOlderRef = useRef(false);
-  // Mirrors state for socket callbacks, which capture their closure at
-  // subscribe time and would otherwise read stale values.
-  const messagesRef = useRef<Message[]>(messages);
-  messagesRef.current = messages;
+  // The channel on screen changed on this same screen: start again with only
+  // that channel's unsent messages, before anything of the old one is drawn.
+  const key = threadKey(userId, channelId);
+  const [shownKey, setShownKey] = useState(key);
+  if (shownKey !== key) {
+    setShownKey(key);
+    showMessages(unsentFor(userId, channelId));
+    setReactionsMap({});
+    setLoading(true);
+    setLoadingOlder(false);
+  }
+  const liveRef = useRef<LiveThread | null>(null);
+  useLayoutEffect(() => {
+    const live: LiveThread = { key, channelId, userId, messages: unsentFor(userId, channelId), show: showMessages };
+    liveRef.current = live;
+    liveThreads.add(live);
+    // Anything that changed between the render and now.
+    showMessages(live.messages);
+    latestMessageIdRef.current = null;
+    hasMoreRef.current = true;
+    loadingOlderRef.current = false;
+    return () => {
+      liveThreads.delete(live);
+      if (liveRef.current === live) liveRef.current = null;
+    };
+  }, [key, channelId, userId]);
+  const setMessages = updateMessages;
+  /** Change this thread's own list. */
+  const change = useCallback((update: (prev: Message[]) => Message[]) => {
+    const live = liveRef.current;
+    if (live) setLive(live, update(live.messages));
+  }, []);
+
   const isFocusedRef = useRef(isFocused);
   isFocusedRef.current = isFocused;
   const onNewestRef = useRef(onNewest);
@@ -61,25 +124,28 @@ export function useThreadMessages({
   markReadRef.current = markRead;
 
   const fetchMessages = useCallback(async (initial = false) => {
+    // Which thread this answer is for: a late one must not touch the next.
+    const onScreen = () => liveRef.current?.key === threadKey(userId, channelId);
     try {
       const [msgs, reactions] = await Promise.all([
         apiFetch<Message[]>(`/api/channels/${channelId}/messages?limit=${PAGE_SIZE}`),
         apiFetch<Record<string, MessageReaction[]>>(`/api/channels/${channelId}/reactions`).catch(() => null),
       ]);
+      if (!onScreen()) return;
       const sorted = (msgs || []).sort(byCreatedAsc);
       if (reactions) setReactionsMap(reactions);
       // A short first page means there is no history behind it.
       if (initial) hasMoreRef.current = sorted.length >= PAGE_SIZE;
 
-      setMessages(prev => {
-        // Preserve optimistic messages the server doesn't know about yet
-        // (in-flight or failed sends), dropping any the server now returns.
-        // Image-only temps (empty content) are never matched by content — they
-        // are removed by id when their own POST resolves.
-        const locals = prev.filter(
-          m => (m.pending || m.failed) &&
-            !(m.content && sorted.some(s => s.userId === m.userId && s.content === m.content))
-        );
+      change(prev => {
+        // Keep unsent messages (in flight or failed) the server doesn't have
+        // yet. Image-only temps (empty content) are never matched by content —
+        // they are removed by id when their own POST resolves.
+        const unsent = prev.filter(m => m.pending || m.failed);
+        const seen = new Set(seenBefore(userId, channelId));
+        for (const m of prev) if (!m.pending && !m.failed) seen.add(m.id);
+        const delivered = deliveredTempIds(unsent, sorted, seen);
+        const locals = unsent.filter(m => !delivered.has(m.id));
         // This request only returns the most recent PAGE_SIZE messages, so any
         // older pages the user has scrolled back through must be retained —
         // otherwise a poll tick would silently discard their loaded history.
@@ -109,9 +175,9 @@ export function useThreadMessages({
     } catch {
       // silently fail on poll
     } finally {
-      if (initial) setLoading(false);
+      if (initial && onScreen()) setLoading(false);
     }
-  }, [channelId, userId]);
+  }, [channelId, userId, change]);
 
   // Older history. On an inverted list onEndReached fires when the user scrolls
   // UP past the oldest loaded message. The server's `before` param takes a
@@ -119,19 +185,21 @@ export function useThreadMessages({
   // returns the page ascending.
   const loadOlder = useCallback(async () => {
     if (loadingOlderRef.current || !hasMoreRef.current) return;
-    const oldest = messagesRef.current.find(m => !m.pending && !m.failed);
-    if (!oldest) return;
+    const live = liveRef.current;
+    const oldest = live?.messages.find(m => !m.pending && !m.failed);
+    if (!live || !oldest) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
       const page = await apiFetch<Message[]>(
         `/api/channels/${channelId}/messages?limit=${PAGE_SIZE}&before=${oldest.id}`
       );
+      if (liveRef.current !== live) return;
       const sorted = (page || []).sort(byCreatedAsc);
       // A short page means we've reached the start of the channel.
       if (sorted.length < PAGE_SIZE) hasMoreRef.current = false;
       if (sorted.length > 0) {
-        setMessages(prev => {
+        change(prev => {
           const existing = new Set(prev.map(m => m.id));
           const add = sorted.filter(m => !existing.has(m.id));
           if (add.length === 0) return prev;
@@ -142,18 +210,19 @@ export function useThreadMessages({
     } catch {
       // silent — scrolling up again retries
     } finally {
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
+      if (liveRef.current === live) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
     }
-  }, [channelId]);
+  }, [channelId, change]);
 
   const upsertMessage = useCallback((incoming: Message) => {
-    setMessages(prev => {
+    change(prev => {
       if (prev.some(m => m.id === incoming.id)) return prev;
-      // Replace a matching optimistic temp (same sender + content) if present.
-      const tempIdx = prev.findIndex(
-        m => m.pending && m.userId === incoming.userId && !!m.content && m.content === incoming.content
-      );
+      // Replace the message's own optimistic temp if present.
+      const [tempId] = deliveredTempIds(prev.filter(m => m.pending || m.failed), [incoming], new Set());
+      const tempIdx = tempId ? prev.findIndex(m => m.id === tempId) : -1;
       if (tempIdx >= 0) {
         const next = [...prev];
         next[tempIdx] = incoming;
@@ -162,7 +231,7 @@ export function useThreadMessages({
       // Socket messages are newer than everything loaded — append (ascending).
       return [...prev, incoming];
     });
-  }, []);
+  }, [change]);
 
   // The server only relays typing events from sockets already in the channel
   // room (socketManager.ts guards on socket.rooms). Connect auto-joins every
@@ -205,7 +274,7 @@ export function useThreadMessages({
     });
     const unsubUpdated = onSocketEvent('message_updated', (msg: Message) => {
       if (!msg || msg.channelId !== channelId) return;
-      setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, ...msg } : m)));
+      change(prev => prev.map(m => (m.id === msg.id ? { ...m, ...msg } : m)));
     });
     // Live reactions: server emits { messageId, reactions } to the channel room
     // (server/socketManager.ts emitReactionUpdated).
@@ -215,7 +284,7 @@ export function useThreadMessages({
     });
     const unsubAttachments = onSocketEvent('message_attachments_updated', (payload: { messageId?: string; attachment?: MessageAttachment }) => {
       if (!payload?.messageId || !payload.attachment) return;
-      setMessages(prev => prev.map(m => {
+      change(prev => prev.map(m => {
         if (m.id !== payload.messageId) return m;
         const existing = m.attachments || [];
         if (existing.some(a => a.id === payload.attachment!.id)) return m;
@@ -228,7 +297,7 @@ export function useThreadMessages({
       unsubReactions();
       unsubAttachments();
     };
-  }, [channelId, upsertMessage, userId]);
+  }, [channelId, upsertMessage, userId, change]);
 
   return {
     messages,

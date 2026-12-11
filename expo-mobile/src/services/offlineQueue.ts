@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
-import { apiRequest, uploadPhoto, uploadFileFromUri, attachFileToBill, isPermanentError } from './api';
+import { apiRequest, uploadPhoto, uploadFileFromUri, attachFileToBill, isPermanentError, getSessionId, ApiError } from './api';
 import { refreshWidgetSnapshot } from './widgetSnapshot';
 import { removeOfflineDiaryEntry } from './diaryOffline';
+import { getActiveUserId, getOwnerId, removeStashedDiaryEntry } from './localOwner';
+import {
+  applyOutcome, isQueuedClockId, isVisibleTo, mergeSavedQueue, nextToSend, queuedClockId, snapshotOf, withoutFailed,
+  type QueueSnapshot, type SendResult,
+} from './queueMerge';
+import { postDiaryEntry } from './diarySend';
+import type { SaveRequest } from './saveRequest';
+import { forgetActiveTimesheet, writeActiveTimesheet } from './activeTimesheet';
+import { momentISO } from '../lib/dates';
+import { withPhotoObjectsPreserved } from '../components/diary/diaryPhotoPath';
 import { deletePersistedPhoto } from '../lib/photos';
 import { storeDeliveryPO, type DeliveryPayload } from '../lib/deliveries';
 
@@ -15,6 +25,8 @@ export interface QueuedAction {
   type: 'clock-in' | 'clock-out' | 'log-hours' | 'edit-timesheet' | 'delete-timesheet' | 'create-diary-entry' | 'edit-diary-entry' | 'delete-diary-entry' | 'update-checklist-item' | 'complete-checklist' | 'create-receipt' | 'create-defect' | 'create-delivery' | 'site-arrive' | 'site-leave';
   payload: any;
   photoUri?: string;
+  /** Who created it; only they send it or see it. Missing on items from older versions. */
+  userId?: string;
   createdAt: string;
   retryCount: number;
   status: 'pending' | 'syncing' | 'failed';
@@ -30,6 +42,8 @@ export interface QueuedAction {
 export interface ReceiptPayload {
   /** POST /api/bills body, without objectPath. */
   bill: Record<string, any>;
+  /** Made once on the phone: the server makes one bill however often it is sent. */
+  clientRequestId?: string;
   /** One per page, in order. Local URIs should come from persistPhoto(). */
   photos: Array<{ uri: string; objectPath?: string }>;
   /** Set once the bill exists on the server. */
@@ -74,6 +88,7 @@ export const sendReceipt = async (
     const first = inlineFirst ? payload.photos[0]?.objectPath : undefined;
     const res = await apiRequest('/api/bills', 'POST', {
       ...payload.bill,
+      ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
       ...(first ? { objectPath: first } : {}),
     });
     const created = await res.json().catch(() => null);
@@ -237,49 +252,129 @@ const notifyListeners = () => {
   syncListeners.forEach(l => l());
 };
 
+// Every read-change-write of the stored queue goes through here, one at a
+// time, so two of them can never overwrite each other.
+let lock: Promise<unknown> = Promise.resolve();
+const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
+  const run = lock.then(fn, fn);
+  lock = run.catch(() => {});
+  return run;
+};
+
+/** Everyone's items. Throws if storage can't be read (never mistake that for empty). */
+const readAll = async (): Promise<QueuedAction[]> => {
+  const data = await AsyncStorage.getItem(QUEUE_KEY);
+  if (!data) return [];
+  try {
+    const parsed = JSON.parse(data);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // fall through
+  }
+  // Unreadable: keep the bytes rather than overwrite them.
+  await AsyncStorage.setItem(`${QUEUE_KEY}_unreadable`, data).catch(() => {});
+  return [];
+};
+
+const writeAll = (queue: QueuedAction[]) => AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+
+const changeQueue = async (change: (all: QueuedAction[]) => QueuedAction[]): Promise<void> => {
+  await withLock(async () => {
+    const all = await readAll();
+    const next = change(all);
+    if (next !== all) await writeAll(next);
+  });
+  notifyListeners();
+};
+
+// What each getQueue() caller was shown, so saveQueue can tell "they removed
+// it" from "they never saw it". Keyed by the list and by each action in it.
+const shown = new WeakMap<object, QueueSnapshot>();
+
+/** The signed-in person's queue (plus items from versions that didn't record who). */
 export const getQueue = async (): Promise<QueuedAction[]> => {
   try {
-    const data = await AsyncStorage.getItem(QUEUE_KEY);
-    return data ? JSON.parse(data) : [];
+    const uid = await getOwnerId();
+    const queue = (await withLock(readAll)).filter(a => isVisibleTo(a, uid));
+    const snapshot = snapshotOf(queue);
+    shown.set(queue, snapshot);
+    // `saveQueue(queue.filter(...))` is how screens remove an action; tag the
+    // result too, so it works even when nothing is left in it.
+    Object.defineProperty(queue, 'filter', {
+      value: (test: (a: QueuedAction, i: number, all: QueuedAction[]) => unknown) => {
+        const rest = Array.prototype.filter.call(queue, test) as QueuedAction[];
+        shown.set(rest, snapshot);
+        return rest;
+      },
+    });
+    for (const a of queue) shown.set(a, snapshot);
+    return queue;
   } catch {
     return [];
   }
 };
 
+/**
+ * Save a list got from getQueue(). Merged by id into what is stored now, so
+ * other people's items, items queued since, and items a drain has sent since
+ * are all respected. See mergeSavedQueue.
+ */
 export const saveQueue = async (queue: QueuedAction[]): Promise<void> => {
-  await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-  notifyListeners();
+  const base = shown.get(queue) ?? queue.map(a => shown.get(a)).find(Boolean) ?? null;
+  await changeQueue(all => mergeSavedQueue(base, queue, all));
 };
 
-export const addToQueue = async (action: Omit<QueuedAction, 'id' | 'createdAt' | 'retryCount' | 'status'>): Promise<void> => {
-  const queue = await getQueue();
+export const addToQueue = async (action: Omit<QueuedAction, 'id' | 'createdAt' | 'retryCount' | 'status' | 'userId'>): Promise<void> => {
+  const uid = await getOwnerId();
   const newAction: QueuedAction = {
     ...action,
+    ...(uid ? { userId: uid } : {}),
     id: `offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     createdAt: new Date().toISOString(),
     retryCount: 0,
     status: 'pending',
   };
-  queue.push(newAction);
-  await saveQueue(queue);
+  const offlineId = action.type === 'create-diary-entry' ? action.payload?._offlineId : undefined;
+  await changeQueue(all => {
+    // Someone else's diary entry, already waiting under their name.
+    if (offlineId && all.some(a => a.payload?._offlineId === offlineId && !isVisibleTo(a, uid))) return all;
+    return [...all, newAction];
+  });
 };
+
+/** Items from versions that didn't record who made them belong to whoever signs in. */
+export const adoptUntaggedActions = (userId: string): Promise<void> =>
+  changeQueue(all => (all.some(a => !a.userId) ? all.map(a => (a.userId ? a : { ...a, userId })) : all));
+
+/** Account deleted: their unsent changes can never be sent. */
+export const removeActionsOf = (userId: string): Promise<void> =>
+  changeQueue(all => all.filter(a => a.userId !== userId));
+
+/** The person who queued this is no longer signed in: stop, and leave it waiting. */
+class SignedOutError extends Error {}
 
 /**
  * Save one action's current state mid-drain. A multi-step action (a receipt:
  * upload pages, create the bill, attach pages) records each finished step
  * here, so the app being killed half-way can't make the next drain repeat a
- * step that already reached the server.
+ * step that already reached the server. Skipped when the action was edited
+ * meanwhile. Throws if its owner signed out, so the next step can't go out
+ * under someone else's session.
  */
-const checkpointAction = async (action: QueuedAction): Promise<void> => {
+const checkpointAction = async (action: QueuedAction, sending: Sending): Promise<void> => {
   try {
-    const queue = await getQueue();
-    const i = queue.findIndex(a => a.id === action.id);
-    if (i === -1) return;
-    queue[i] = action;
-    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+    await withLock(async () => {
+      const queue = await readAll();
+      const i = queue.findIndex(a => a.id === action.id);
+      if (i === -1 || JSON.stringify(queue[i].payload) !== sending.known) return;
+      queue[i] = { ...queue[i], payload: action.payload };
+      await writeAll(queue);
+      sending.known = JSON.stringify(action.payload);
+    });
   } catch {
-    // Best effort: the drain still saves the whole queue at the end.
+    // Best effort: the outcome is saved after the action anyway.
   }
+  if (getActiveUserId() !== sending.userId) throw new SignedOutError('Signed out');
 };
 
 export const isOnline = async (): Promise<boolean> => {
@@ -353,114 +448,182 @@ const uploadDiaryAssetsInPlace = async (
   }
 };
 
-/** Delete the permanent copies (persistPhoto) a queued diary entry kept. */
-const deleteDiaryPersistedPhotos = async (uris: unknown): Promise<void> => {
+/** Delete the permanent copies (persistPhoto) a queued action kept. */
+const deletePersistedPhotos = async (uris: unknown): Promise<void> => {
   if (!Array.isArray(uris)) return;
   await Promise.all(uris.filter((u): u is string => typeof u === 'string').map(deletePersistedPhoto));
 };
 
-type ProcessResult = 'success' | 'retry' | 'permanent';
+/** An entry queued by an older version holds a local time with no time zone. */
+const zonedEntry = (entry: any): any =>
+  typeof entry?.entryDateTime === 'string' ? { ...entry, entryDateTime: momentISO(entry.entryDateTime) } : entry;
 
-const processAction = async (action: QueuedAction): Promise<ProcessResult> => {
+/** Clock-ins sent since the app opened: stand-in id → the server's timesheet id. */
+const sentClockIns = new Map<string, string>();
+
+/** The server's id for a clock-in that was still waiting when you saw it. */
+export const sentClockInId = (timesheetId: string): string | undefined => sentClockIns.get(timesheetId);
+
+/** The timesheet a queued clock-out ends; undefined when there is none. */
+const clockOutTarget = async (payload: any): Promise<string | undefined> => {
+  if (!isQueuedClockId(payload.timesheetId)) return payload.timesheetId;
+  const sent = sentClockIns.get(payload.timesheetId);
+  if (sent) return sent;
+  // Its clock-in went, but the app closed before noting the id: it is the one
+  // that started at that moment.
+  const res = await apiRequest('/api/timesheets/active');
+  const active = await res.json().catch(() => null);
+  const same = active?.id && payload.clockInTime
+    && Math.abs(new Date(active.clockInTime).getTime() - new Date(payload.clockInTime).getTime()) < 1000;
+  return same ? active.id : undefined;
+};
+
+/** The drain's view of the action it is sending. */
+interface Sending {
+  userId: string;
+  /** The payload as last known stored (JSON): a difference means it was edited. */
+  known: string;
+}
+
+interface Processed {
+  result: SendResult;
+  /** Id of what was created, for an edit made while it was being sent. */
+  createdId?: string;
+  /** Local photo copies to delete once the action is off the queue. */
+  photos?: unknown[];
+}
+
+const processAction = async (action: QueuedAction, sending: Sending): Promise<Processed> => {
+  const checkpoint = () => checkpointAction(action, sending);
   try {
     switch (action.type) {
       case 'clock-in': {
-        await apiRequest('/api/timesheets/clock-in', 'POST', {
+        const res = await apiRequest('/api/timesheets/clock-in', 'POST', {
           projectId: action.payload.projectId,
           costCodeId: action.payload.costCodeId,
           // When the button was pressed — not when signal came back.
           clientTime: action.payload.clientTime ?? action.createdAt,
+          clientRequestId: action.payload.clientRequestId ?? action.id,
         });
-        return 'success';
+        const created = await res.json().catch(() => null);
+        if (created?.id && created.isActive !== false) await writeActiveTimesheet(action.userId, created);
+        return { result: 'success', createdId: created?.id };
       }
       case 'clock-out': {
+        const timesheetId = await clockOutTarget(action.payload);
+        if (!timesheetId) {
+          action.error = "The clock-in this belongs to wasn't found. Please enter these hours by hand.";
+          return { result: 'permanent' };
+        }
         await apiRequest('/api/timesheets/clock-out', 'POST', {
-          timesheetId: action.payload.timesheetId,
+          timesheetId,
           clientTime: action.payload.clientTime ?? action.createdAt,
+          ...(action.payload.breakDuration != null ? { breakDuration: action.payload.breakDuration } : {}),
         });
-        return 'success';
+        await forgetActiveTimesheet(action.userId, timesheetId);
+        return { result: 'success' };
       }
       case 'log-hours': {
-        const res = await apiRequest('/api/timesheets', 'POST', action.payload);
-        const created = await res.json();
-        if (action.payload.costCodeId && created?.id) {
-          await apiRequest(`/api/timesheets/${created.id}/cost-codes`, 'POST', {
+        // `_timesheetId`: the entry is on the server already (this drain, an
+        // earlier one, or the form) and only its cost code is still to go.
+        let costCodeSent = false;
+        if (action.payload._timesheetId) {
+          // Was the cost code saved but the answer lost? Don't add it twice.
+          if (action.payload.costCodeId) {
+            const res = await apiRequest(`/api/timesheets/${action.payload._timesheetId}/cost-codes`);
+            const rows = await res.json();
+            costCodeSent = Array.isArray(rows) && rows.some((r: any) => r?.costCodeId === action.payload.costCodeId);
+          }
+        } else {
+          const { _timesheetId, ...entry } = action.payload;
+          const res = await apiRequest('/api/timesheets', 'POST', { clientRequestId: action.id, ...entry });
+          const created = await res.json().catch(() => null);
+          if (!created?.id) return { result: 'success' };
+          action.payload._timesheetId = created.id;
+          await checkpoint();
+        }
+        if (action.payload.costCodeId && !costCodeSent) {
+          await apiRequest(`/api/timesheets/${action.payload._timesheetId}/cost-codes`, 'POST', {
             costCodeId: action.payload.costCodeId,
             duration: action.payload.duration || '0',
             hourlyRate: action.payload.hourlyRate || '0',
           });
         }
-        return 'success';
+        return { result: 'success' };
       }
       case 'edit-timesheet': {
         const { id, ...data } = action.payload;
         await apiRequest(`/api/timesheets/${id}`, 'PATCH', data);
-        return 'success';
+        return { result: 'success' };
       }
       case 'delete-timesheet': {
         await apiRequest(`/api/timesheets/${action.payload.id}`, 'DELETE');
-        return 'success';
+        return { result: 'success' };
       }
       case 'create-diary-entry': {
         // Photos go up one by one, each saved the moment it's on the server,
         // so a retry after a dropped signal only sends the rest.
-        await uploadDiaryAssetsInPlace(action.payload, () => checkpointAction(action));
-        const { localPhotos, _offlineId, _storageKey, _persistedPhotos, ...entryData } = action.payload;
-        const uploaded = await uploadDiaryAssets(entryData);
-        await apiRequest('/api/site-diary-entries', 'POST', uploaded);
+        await uploadDiaryAssetsInPlace(action.payload, checkpoint);
+        const { localPhotos, _offlineId, _storageKey, _persistedPhotos, _request, ...entryData } = action.payload;
+        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(zonedEntry(entryData)));
+        const request: SaveRequest = _request ?? { clientRequestId: _offlineId ?? action.id };
+        const created = await postDiaryEntry(uploaded, request, () => {
+          action.payload._request = request;
+          return checkpoint();
+        });
         // Entry is on the server — drop the local offline copy it mirrored.
         if (_offlineId && _storageKey) {
           await removeOfflineDiaryEntry(_storageKey, _offlineId);
+          await removeStashedDiaryEntry(action.userId, _storageKey, _offlineId).catch(() => {});
         }
-        await deleteDiaryPersistedPhotos(_persistedPhotos);
-        return 'success';
+        return { result: 'success', createdId: created?.id, photos: _persistedPhotos };
       }
       case 'edit-diary-entry': {
-        await uploadDiaryAssetsInPlace(action.payload, () => checkpointAction(action));
-        const { id, _offlineId, _storageKey, _persistedPhotos, ...data } = action.payload;
-        const uploaded = await uploadDiaryAssets(data);
+        await uploadDiaryAssetsInPlace(action.payload, checkpoint);
+        const { id, _offlineId, _storageKey, _persistedPhotos, _request, ...data } = action.payload;
+        const uploaded = withPhotoObjectsPreserved(await uploadDiaryAssets(zonedEntry(data)));
         await apiRequest(`/api/site-diary-entries/${id}`, 'PATCH', uploaded);
         if (_offlineId && _storageKey) {
           await removeOfflineDiaryEntry(_storageKey, _offlineId);
         }
-        await deleteDiaryPersistedPhotos(_persistedPhotos);
-        return 'success';
+        return { result: 'success', photos: _persistedPhotos };
       }
       case 'delete-diary-entry': {
         await apiRequest(`/api/site-diary-entries/${action.payload.id}`, 'DELETE');
-        return 'success';
+        return { result: 'success' };
       }
       case 'update-checklist-item': {
         const { id, ...data } = action.payload;
         await apiRequest(`/api/checklist-instance-items/${id}`, 'PATCH', data);
-        return 'success';
+        return { result: 'success' };
       }
       case 'complete-checklist': {
         const { id, ...data } = action.payload;
         await apiRequest(`/api/checklist-instances/${id}`, 'PATCH', data);
-        return 'success';
+        return { result: 'success' };
       }
       case 'create-receipt': {
         const payload = action.payload as ReceiptPayload;
-        await sendReceipt(payload, () => checkpointAction(action));
+        payload.clientRequestId ??= action.id;
+        await sendReceipt(payload, checkpoint);
         // Sent: the permanent copies made for the queue can go.
-        await Promise.all(payload.photos.map(p => deletePersistedPhoto(p.uri)));
-        return 'success';
+        return { result: 'success', photos: payload.photos.map(p => p.uri) };
       }
       case 'create-defect': {
         const payload = action.payload as DefectPayload;
-        await sendDefect(payload, () => checkpointAction(action));
-        await Promise.all(payload.photos.map(p => deletePersistedPhoto(p.uri)));
-        return 'success';
+        await sendDefect(payload, checkpoint);
+        return { result: 'success', photos: payload.photos.map(p => p.uri) };
       }
       case 'create-delivery': {
         const payload = action.payload as DeliveryPayload;
-        await sendDelivery(payload, () => checkpointAction(action));
-        await Promise.all([
-          ...payload.docketPhotos.map(p => deletePersistedPhoto(p.uri)),
-          ...payload.items.flatMap(item => item.photos.map(p => deletePersistedPhoto(p.uri))),
-        ]);
-        return 'success';
+        await sendDelivery(payload, checkpoint);
+        return {
+          result: 'success',
+          photos: [
+            ...payload.docketPhotos.map(p => p.uri),
+            ...payload.items.flatMap(item => item.photos.map(p => p.uri)),
+          ],
+        };
       }
       case 'site-arrive':
       case 'site-leave': {
@@ -476,25 +639,37 @@ const processAction = async (action: QueuedAction): Promise<ProcessResult> => {
             clientRequestId: action.payload.clientRequestId,
           });
         } catch (err) {
-          if (isPermanentError(err)) return 'success';
+          if (isPermanentError(err)) return { result: 'success' };
           throw err;
         }
-        return 'success';
+        return { result: 'success' };
       }
       default:
-        return 'permanent';
+        return { result: 'permanent' };
     }
   } catch (err) {
     console.warn(`[OfflineQueue] Failed to process action ${action.type}:`, err);
+    // Session gone: nothing wrong with the action. Stop here; it goes out
+    // after the person signs in again.
+    if (
+      err instanceof SignedOutError ||
+      (err instanceof ApiError && err.status === 401) ||
+      !getSessionId() ||
+      getActiveUserId() !== sending.userId
+    ) {
+      return { result: 'pause' };
+    }
     if (isPermanentError(err)) {
       action.error = err instanceof Error ? err.message : 'Rejected by server';
-      return 'permanent';
+      return { result: 'permanent' };
     }
-    return 'retry';
+    return { result: 'retry' };
   }
 };
 
 let syncInFlight: Promise<{ synced: number; failed: number }> | null = null;
+/** Whose drain that is. */
+let syncingFor: string | null = null;
 
 // Separate from syncListeners: screens that reload on every queue change
 // shouldn't also reload when a drain merely starts or stops.
@@ -510,71 +685,90 @@ export const isSyncing = () => syncInFlight != null;
  * screen-level sync fired together).
  */
 export const syncQueue = (): Promise<{ synced: number; failed: number }> => {
-  if (syncInFlight) return syncInFlight;
-  syncInFlight = doSyncQueue().finally(() => {
+  const uid = getActiveUserId();
+  if (syncInFlight) {
+    // The last person's is still finishing: run ours straight after it.
+    if (uid && syncingFor !== uid) return syncInFlight.then(syncQueue, syncQueue);
+    return syncInFlight;
+  }
+  if (!uid) return Promise.resolve({ synced: 0, failed: 0 });
+  syncingFor = uid;
+  syncInFlight = doSyncQueue(uid).catch(() => ({ synced: 0, failed: 0 })).finally(() => {
     syncInFlight = null;
+    syncingFor = null;
     notifySyncState();
   });
   notifySyncState();
   return syncInFlight;
 };
 
-const doSyncQueue = async (): Promise<{ synced: number; failed: number }> => {
+/** Queued diary entries sent since the app opened: local id → server id. */
+const sentDiaryEntries = new Map<string, string>();
+
+/** The server's id for an entry that was still waiting when its form was opened. */
+export const serverIdOfSentEntry = (offlineId: string): string | undefined => sentDiaryEntries.get(offlineId);
+
+const doSyncQueue = async (uid: string): Promise<{ synced: number; failed: number }> => {
   const online = await isOnline();
   if (!online) return { synced: 0, failed: 0 };
-
-  const queue = await getQueue();
-  if (queue.length === 0) return { synced: 0, failed: 0 };
 
   let synced = 0;
   let failed = 0;
   let clockSynced = false;
-  const remaining: QueuedAction[] = [];
+  // One try per action per drain. The queue is read again for each one, so
+  // things queued or changed meanwhile are seen as they are now.
+  const tried = new Set<string>();
 
-  for (const action of queue) {
-    if (action.status === 'failed') {
-      // Already exhausted or permanently rejected — keep for user review.
-      remaining.push(action);
-      continue;
+  while (getActiveUserId() === uid && getSessionId()) {
+    const action = nextToSend(await withLock(readAll), uid, tried);
+    if (!action) break;
+    tried.add(action.id);
+    const sending: Sending = { userId: uid, known: JSON.stringify(action.payload) };
+    const { result, createdId, photos } = await processAction(action, sending);
+    if (result === 'pause') break;
+
+    // Before the queue lets go of it, so a clock-out made right now finds one or the other.
+    if (result === 'success' && action.type === 'clock-in' && createdId) {
+      sentClockIns.set(queuedClockId(action), createdId);
     }
-    const result = await processAction(action);
+
+    // Saved straight away: the app being killed later in the drain can't send
+    // this one again.
+    let edited = false;
+    await withLock(async () => {
+      const all = await readAll();
+      const before = all.find(a => a.id === action.id);
+      edited = !!before && JSON.stringify(before.payload) !== sending.known;
+      const next = applyOutcome(all, action.id, {
+        result, createdId, knownPayload: sending.known, error: action.error, maxRetries: MAX_RETRIES,
+      });
+      await writeAll(next);
+      if (next.find(a => a.id === action.id)?.status === 'failed') failed++;
+    });
+
     if (result === 'success') {
       synced++;
-      if (action.type === 'clock-in' || action.type === 'clock-out') clockSynced = true;
-    } else if (result === 'permanent') {
-      // Server rejected it — retrying is pointless.
-      action.status = 'failed';
-      action.error = action.error || 'Rejected by server';
-      failed++;
-      remaining.push(action);
-    } else {
-      action.retryCount++;
-      if (action.retryCount >= MAX_RETRIES) {
-        action.status = 'failed';
-        action.error = 'Max retries exceeded';
-        failed++;
-      } else {
-        action.status = 'pending';
+      if (action.type === 'create-diary-entry' && createdId && action.payload?._offlineId) {
+        sentDiaryEntries.set(action.payload._offlineId, createdId);
       }
-      remaining.push(action);
+      if (action.type === 'clock-in' || action.type === 'clock-out') clockSynced = true;
+      // An edit made meanwhile may still use them.
+      if (photos?.length && !edited) await deletePersistedPhotos(photos);
     }
   }
 
-  // Keep anything queued WHILE this drain ran: it isn't in `queue`, and
-  // saving `remaining` alone used to drop it.
-  const known = new Set(queue.map(a => a.id));
-  const addedMeanwhile = (await getQueue()).filter(a => !known.has(a.id));
-  await saveQueue([...remaining, ...addedMeanwhile]);
+  // Once, at the end: screens reload from the server on every change.
+  if (tried.size > 0) notifyListeners();
   // A queued clock-in/out just reached the server: refresh the Home Screen
   // widgets and Live Activity from the server's view (fire-and-forget).
   if (clockSynced) refreshWidgetSnapshot();
   return { synced, failed };
 };
 
-export const clearFailedActions = async (): Promise<void> => {
-  const queue = await getQueue();
-  const remaining = queue.filter(a => a.status !== 'failed');
-  await saveQueue(remaining);
+/** Delete this person's failed actions of these types. Every other type stays. */
+export const clearFailedActions = async (types: readonly QueuedAction['type'][]): Promise<void> => {
+  const uid = await getOwnerId();
+  await changeQueue(all => withoutFailed(all, types, uid));
 };
 
 export const getFailedActions = async (): Promise<QueuedAction[]> => {
@@ -582,18 +776,17 @@ export const getFailedActions = async (): Promise<QueuedAction[]> => {
   return queue.filter(a => a.status === 'failed');
 };
 
-/** Re-queue failed actions for another round of retries. */
-export const retryFailedActions = async (): Promise<void> => {
-  const queue = await getQueue();
-  for (const action of queue) {
-    if (action.status === 'failed') {
-      action.status = 'pending';
-      action.retryCount = 0;
-      action.error = undefined;
-    }
-  }
-  await saveQueue(queue);
+const requeueFailed = async (wanted: (a: QueuedAction) => boolean): Promise<void> => {
+  const uid = await getOwnerId();
+  await changeQueue(all => all.map(a =>
+    a.status === 'failed' && isVisibleTo(a, uid) && wanted(a)
+      ? { ...a, status: 'pending' as const, retryCount: 0, error: undefined }
+      : a,
+  ));
 };
+
+/** Re-queue failed actions for another round of retries. */
+export const retryFailedActions = (): Promise<void> => requeueFailed(() => true);
 
 export const getQueueCount = async (): Promise<number> => {
   const queue = await getQueue();
@@ -603,15 +796,7 @@ export const getQueueCount = async (): Promise<number> => {
 /** Put specific failed actions back in line and try to send them now. */
 export const retryQueuedActions = async (ids: string[]): Promise<void> => {
   const wanted = new Set(ids);
-  const queue = await getQueue();
-  for (const action of queue) {
-    if (wanted.has(action.id) && action.status === 'failed') {
-      action.status = 'pending';
-      action.retryCount = 0;
-      action.error = undefined;
-    }
-  }
-  await saveQueue(queue);
+  await requeueFailed(a => wanted.has(a.id));
   await syncQueue();
 };
 
