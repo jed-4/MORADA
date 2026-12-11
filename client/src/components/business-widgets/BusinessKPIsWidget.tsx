@@ -56,17 +56,21 @@ function useXeroStatus() {
   });
 }
 
+/**
+ * Cash Position counts the accounts chosen under Business → Cashflow
+ * settings (all of them if none are), at their Xero balance — the same as
+ * the Financial Summary and the Cashflow page, so every screen shows one
+ * cash figure. This panel only shows which accounts that is.
+ */
 export function CashConfigPanel({
-  cashConfig,
-  onChange,
   xeroConnected,
 }: {
-  cashConfig: CashConfig;
-  onChange: (next: CashConfig) => void;
+  cashConfig?: CashConfig;
+  onChange?: (next: CashConfig) => void;
   xeroConnected: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const { data, isLoading, isError } = useQuery<CashKpiResponse>({
+  const { data, isLoading, isError } = useQuery<CashKpiResponse & { source?: "cashflow" | "all" }>({
     queryKey: ["/api/kpis/cash-xero"],
     queryFn: async () => {
       const r = await fetch("/api/kpis/cash-xero", { credentials: "include" });
@@ -81,16 +85,7 @@ export function CashConfigPanel({
   });
 
   if (!xeroConnected) return null;
-
   const accounts = data?.accounts ?? [];
-  const selected = new Set(cashConfig.accountIds);
-
-  const toggleAccount = (id: string, on: boolean) => {
-    const next = new Set(selected);
-    if (on) next.add(id);
-    else next.delete(id);
-    onChange({ ...cashConfig, accountIds: Array.from(next) });
-  };
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -100,81 +95,30 @@ export function CashConfigPanel({
           className="w-full flex items-center justify-between gap-2 px-2 py-1.5 border-t border-bp-border text-[11px] text-bp-muted hover-elevate"
           data-testid="kpi-cash-config-toggle"
         >
-          <span>Configure accounts &amp; balance type</span>
-          <ChevronDown
-            className={cn("h-3 w-3 transition-transform", open && "rotate-180")}
-          />
+          <span>Which bank accounts count</span>
+          <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="px-2 pb-2 pt-1 flex flex-col gap-2">
-          <div className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-wide text-bp-muted">
-              Bank accounts
-            </span>
-            {isLoading && <Skeleton className="h-12 w-full bg-bp-subtle" />}
-            {isError && (
-              <span className="text-[11px] text-bp-muted">
-                Couldn't load accounts.
-              </span>
-            )}
-            {!isLoading && !isError && data?.error === "xero_unavailable" && (
-              <span className="text-[11px] text-bp-muted">Xero unavailable.</span>
-            )}
-            {!isLoading && !isError && accounts.length === 0 && !data?.error && (
-              <span className="text-[11px] text-bp-muted">
-                No bank accounts found in Xero.
-              </span>
-            )}
-            <div className="flex flex-col gap-1">
-              {accounts.map((a) => {
-                const balance = cashConfig.balanceType === "xero"
-                  ? a.xeroBalance
-                  : a.statementBalance;
-                return (
-                  <label
-                    key={a.id}
-                    className="flex items-center gap-2 text-xs px-1.5 py-1 rounded hover-elevate"
-                    data-testid={`kpi-cash-account-${a.id}`}
-                  >
-                    <Checkbox
-                      checked={selected.has(a.id)}
-                      onCheckedChange={(v) => toggleAccount(a.id, !!v)}
-                    />
-                    <span className="flex-1 truncate">{a.name}</span>
-                    <span className="text-bp-muted tabular-nums">
-                      {formatKPIValue(balance, "currency")}
-                    </span>
-                  </label>
-                );
-              })}
+        <div className="px-2 pb-2 pt-1 flex flex-col gap-1.5">
+          {isLoading && <Skeleton className="h-12 w-full bg-bp-subtle" />}
+          {isError && <span className="text-[11px] text-bp-muted">Couldn't load accounts.</span>}
+          {!isLoading && !isError && data?.error === "xero_unavailable" && (
+            <span className="text-[11px] text-bp-muted">Xero unavailable.</span>
+          )}
+          {accounts.map((a) => (
+            <div key={a.id} className="flex items-center gap-2 text-xs px-1.5 py-0.5" data-testid={`kpi-cash-account-${a.id}`}>
+              <span className="flex-1 truncate">{a.name}</span>
+              <span className="text-bp-muted tabular-nums">{formatKPIValue(a.xeroBalance, "currency")}</span>
             </div>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-wide text-bp-muted">
-              Balance type
-            </span>
-            <RadioGroup
-              value={cashConfig.balanceType}
-              onValueChange={(v) =>
-                onChange({ ...cashConfig, balanceType: v as CashBalanceType })
-              }
-              className="flex flex-col gap-1"
-            >
-              <label className="flex items-center gap-2 text-xs">
-                <RadioGroupItem value="statement" data-testid="kpi-cash-radio-statement" />
-                Statement balance
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <RadioGroupItem value="xero" data-testid="kpi-cash-radio-xero" />
-                Xero balance
-              </label>
-            </RadioGroup>
-            <p className="text-[10px] text-bp-muted leading-snug">
-              Xero balance includes unreconciled transactions; statement balance
-              matches the bank.
-            </p>
-          </div>
+          ))}
+          <p className="text-[11px] text-bp-muted leading-snug">
+            {data?.source === "cashflow" ? "The accounts chosen in Cashflow settings" : "Every Xero bank account (none chosen in Cashflow settings)"}
+            , at their Xero balance — the same cash figure as the Financial Summary.{" "}
+            <a href="/business/cashflow" className="text-primary hover:underline" data-testid="kpi-cash-settings-link">
+              Change in Cashflow settings
+            </a>
+          </p>
         </div>
       </CollapsibleContent>
     </Collapsible>

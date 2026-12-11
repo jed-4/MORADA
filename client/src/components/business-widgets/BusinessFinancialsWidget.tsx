@@ -49,7 +49,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/use-permission";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import {
   ALL_FS_SECTIONS_ON,
@@ -152,7 +152,8 @@ export function readFsConfig(widget: Widget, legacySections?: unknown): { settin
 
 /** The settings the server needs (cashView is drawing only). */
 function serverSettings(s: FinancialSummarySettings) {
-  const { cashView: _v, ...rest } = s;
+  // Display-only choices stay out of the query key.
+  const { cashView: _v, showCashPosition: _p, ...rest } = s;
   return rest;
 }
 
@@ -261,11 +262,9 @@ function LowestLine({ f, short = false }: { f: FinancialSummaryFigures; short?: 
 type CountedAccount = FinancialSummaryFigures["cash"]["accounts"][number];
 
 const sourceNote = (f: FinancialSummaryFigures) =>
-  f.cash.accountSource === "widget"
-    ? "accounts chosen for this widget"
-    : f.cash.accountSource === "cashflow"
-    ? "accounts chosen under Cashflow settings"
-    : "every Xero bank account";
+  f.cash.accountSource === "cashflow"
+    ? "the operating accounts chosen under Cashflow settings"
+    : "every Xero bank account — choose operating accounts in Edit";
 
 /** "↑ $12k vs last Monday" for one account or the total. */
 function Delta({ now, then, f, className }: { now: number; then: number | null; f: FinancialSummaryFigures; className?: string }) {
@@ -318,11 +317,11 @@ function BufferBar({ f }: { f: FinancialSummaryFigures }) {
 
 /** "Cash position $182,460 ↑ $12k vs last Monday" — the tally under the accounts. */
 function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean }) {
-  const { totalCents, lastMondayCents, accounts } = f.cash;
+  const { totalCents, lastMondayCents } = f.cash;
   return (
     <div className={cn("flex flex-wrap items-baseline gap-x-2 gap-y-0.5", !big && "border-t border-bp-border pt-2")} data-testid="fs-cash-position">
       {!big && <span className="text-[12px] font-medium text-bp-card-foreground">Cash position</span>}
-      <Src tip={`Xero · ${plural(accounts.length, "bank account")} added up (${sourceNote(f)})`} className={cn(!big && "ml-auto")}>
+      <Src tip={`Xero · ${plural(f.cash.operatingCount, "bank account")} added up: ${sourceNote(f)}. The same cash figure as the KPIs and Cashflow.`} className={cn(!big && "ml-auto")}>
         <span
           className={cn(
             "font-semibold tabular-nums text-bp-card-foreground",
@@ -343,6 +342,9 @@ function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean })
 }
 
 const isBufferAcct = (f: FinancialSummaryFigures, a: CountedAccount) => f.cash.buffer.accountId === a.id;
+const NotCountedTag = () => (
+  <span className="ml-1 rounded bg-bp-subtle px-1 py-px text-[10px] text-bp-muted">not in cash position</span>
+);
 const BufferTag = () => (
   <span className="ml-1 rounded bg-primary/10 px-1 py-px text-[10px] font-medium text-primary">buffer</span>
 );
@@ -352,9 +354,10 @@ function AccountsList({ f }: { f: FinancialSummaryFigures }) {
     <div className="ap-col-scroll max-h-[180px] space-y-1 overflow-y-auto pr-1" data-testid="fs-cash-list">
       {f.cash.accounts.map((a) => (
         <div key={a.id} className="flex items-baseline gap-2 text-[13px]" data-testid={`fs-acct-${a.id}`}>
-          <span className="min-w-0 flex-1 truncate text-bp-card-foreground">
+          <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")} title={a.inCashPosition ? undefined : "Not in the cash position (not an operating account)"}>
             {a.name}
             {isBufferAcct(f, a) && <BufferTag />}
+            {!a.inCashPosition && <NotCountedTag />}
           </span>
           <Delta now={a.balanceCents} then={a.mondayCents} f={f} className="text-[11px]" />
           <span className={cn("w-[88px] shrink-0 text-right tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{money(a.balanceCents)}</span>
@@ -376,6 +379,7 @@ function AccountsTiles({ f }: { f: FinancialSummaryFigures }) {
           <div className="truncate text-[11px] text-bp-muted">
             {a.name}
             {isBufferAcct(f, a) && <BufferTag />}
+            {!a.inCashPosition && <NotCountedTag />}
           </div>
           <div className={cn("text-[17px] font-semibold tabular-nums", a.balanceCents < 0 ? "text-status-danger" : "text-bp-card-foreground")}>
             {moneyK(a.balanceCents)}
@@ -394,13 +398,14 @@ function AccountsBars({ f }: { f: FinancialSummaryFigures }) {
   return (
     <div className="ap-col-scroll max-h-[200px] space-y-2 overflow-y-auto pr-1" data-testid="fs-cash-bars">
       {f.cash.accounts.map((a) => {
-        const share = f.cash.totalCents > 0 && a.balanceCents > 0 ? Math.round((a.balanceCents / f.cash.totalCents) * 100) : null;
+        const share = a.inCashPosition && f.cash.totalCents > 0 && a.balanceCents > 0 ? Math.round((a.balanceCents / f.cash.totalCents) * 100) : null;
         return (
           <div key={a.id} className="space-y-1" data-testid={`fs-acct-${a.id}`}>
             <div className="flex items-baseline gap-2 text-[12px]">
-              <span className="min-w-0 flex-1 truncate text-bp-card-foreground">
+              <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")}>
                 {a.name}
                 {isBufferAcct(f, a) && <BufferTag />}
+                {!a.inCashPosition && <NotCountedTag />}
               </span>
               {share != null && <span className="text-[11px] tabular-nums text-bp-muted">{share}%</span>}
               <span className={cn("tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{moneyK(a.balanceCents)}</span>
@@ -439,7 +444,7 @@ function CashBlock({ f, fetchedAt, stale, view }: { f: FinancialSummaryFigures; 
         >
           <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-status-success-bg px-2 py-0.5 text-[11px] text-status-success">
             <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            Xero · {plural(accounts.length, "account")}
+            Xero · {plural(view === "total" ? f.cash.operatingCount : accounts.length, "account")}
           </span>
         </Src>
       </div>
@@ -448,7 +453,7 @@ function CashBlock({ f, fetchedAt, stale, view }: { f: FinancialSummaryFigures; 
       ) : (
         <>
           {view === "list" ? <AccountsList f={f} /> : view === "tiles" ? <AccountsTiles f={f} /> : <AccountsBars f={f} />}
-          <CashPosition f={f} />
+          {f.cash.showCashPosition && <CashPosition f={f} />}
         </>
       )}
       <div className="mt-1">
@@ -1176,16 +1181,50 @@ function EditPanel({
     pnl: "this month and FY to date, ex GST",
   };
 
-  // Accounts: "Same as Cashflow settings" (null) or this widget's own ticks.
-  const own = d.accountIds != null;
-  const counted = new Set(own ? d.accountIds! : cashflowCounted ?? accounts?.map((a) => a.id) ?? []);
-  const toggleAccount = (id: string, on: boolean) => {
-    const next = new Set(counted);
+  // Accounts LISTED: every one (null) or this widget's own ticks.
+  const listAll = d.accountIds == null;
+  const listed = new Set(listAll ? accounts?.map((a) => a.id) ?? [] : d.accountIds!);
+  const toggleListed = (id: string, on: boolean) => {
+    const next = new Set(listed);
     if (on) next.add(id);
     else next.delete(id);
-    // Never zero accounts: the last tick stays.
-    if (next.size === 0) return;
-    set({ accountIds: Array.from(next) });
+    const everyOne = accounts != null && accounts.every((a) => next.has(a.id));
+    set({ accountIds: everyOne ? null : Array.from(next) });
+  };
+
+  // Cash position = the operating accounts. Company-wide (Cashflow
+  // settings), so the KPIs, Cashflow page and every Financial Summary agree.
+  const canEditOperating = usePermission("business.cashflow", "edit");
+  const [operating, setOperating] = useState<Set<string>>(
+    () => new Set(cashflowCounted && cashflowCounted.length ? cashflowCounted : accounts?.map((a) => a.id) ?? []),
+  );
+  useEffect(() => {
+    if (cashflowCounted && cashflowCounted.length) setOperating(new Set(cashflowCounted));
+    else if (accounts) setOperating(new Set(accounts.map((a) => a.id)));
+  }, [cashflowCounted?.join(","), accounts?.length]);
+  const [savingOps, setSavingOps] = useState(false);
+  const toggleOperating = async (id: string, on: boolean) => {
+    const next = new Set(operating);
+    if (on) next.add(id);
+    else next.delete(id);
+    if (next.size === 0) return; // never zero accounts
+    const prev = operating;
+    setOperating(next);
+    setSavingOps(true);
+    try {
+      const everyOne = accounts != null && accounts.every((a) => next.has(a.id));
+      await apiRequest("/api/cashflow/settings", "PATCH", { bankAccountIds: everyOne ? null : Array.from(next) });
+      await queryClient.invalidateQueries({
+        predicate: (q) => {
+          const k = String(q.queryKey[0] ?? "");
+          return k.startsWith("/api/business/financial-summary") || k.startsWith("/api/kpis/cash-xero") || k.startsWith("/api/cashflow");
+        },
+      });
+    } catch {
+      setOperating(prev);
+    } finally {
+      setSavingOps(false);
+    }
   };
 
   return (
@@ -1250,22 +1289,8 @@ function EditPanel({
             />,
           )}
           <div className="py-2" data-testid="fs-edit-accounts">
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="text-[14px] text-bp-card-foreground">Accounts</div>
-                <div className="text-[12px] text-bp-muted">added up as the cash position</div>
-              </div>
-              <Segmented
-                value={own ? "own" : "cashflow"}
-                options={[
-                  { value: "cashflow", label: "Cashflow's" },
-                  { value: "own", label: "Pick" },
-                ]}
-                onChange={(v) => set({ accountIds: v === "own" ? Array.from(counted) : null })}
-                label="Which accounts"
-                testId="fs-edit-accounts-mode"
-              />
-            </div>
+            <div className="text-[14px] text-bp-card-foreground">Accounts shown</div>
+            <div className="text-[12px] text-bp-muted">tick the accounts to list; Cash position is the total row at the bottom</div>
             {accounts == null ? (
               <div className="pt-2 text-[12px] text-bp-muted">Loading accounts from Xero…</div>
             ) : (
@@ -1273,22 +1298,60 @@ function EditPanel({
                 {accounts.map((a) => (
                   <label
                     key={a.id}
-                    className={cn(
-                      "flex items-center gap-2 rounded px-1.5 py-1 text-[13px]",
-                      own ? "cursor-pointer hover:bg-bp-subtle" : "opacity-60",
-                    )}
+                    className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[13px] hover:bg-bp-subtle"
                     data-testid={`fs-edit-account-${a.id}`}
                   >
                     <Checkbox
-                      checked={counted.has(a.id)}
-                      disabled={!own || (counted.has(a.id) && counted.size === 1)}
-                      onCheckedChange={(v) => toggleAccount(a.id, v === true)}
+                      checked={listed.has(a.id)}
+                      disabled={listed.has(a.id) && listed.size === 1 && !d.showCashPosition}
+                      onCheckedChange={(v) => toggleListed(a.id, v === true)}
                     />
                     <span className="min-w-0 flex-1 truncate">{a.name}</span>
                     <span className="tabular-nums text-bp-muted">{moneyK(a.balanceCents)}</span>
                   </label>
                 ))}
-                {!own && <div className="px-1.5 pt-1 text-[11px] text-bp-muted">Following Business → Cashflow settings. Choose Pick to tick your own.</div>}
+                <label
+                  className="flex cursor-pointer items-center gap-2 rounded border-t border-bp-border px-1.5 pb-1 pt-1.5 text-[13px] font-medium hover:bg-bp-subtle"
+                  data-testid="fs-edit-show-cash-position"
+                >
+                  <Checkbox checked={d.showCashPosition} onCheckedChange={(v) => set({ showCashPosition: v === true })} />
+                  <span className="min-w-0 flex-1">Cash position</span>
+                  <span className="text-[11px] font-normal text-bp-muted">total of the operating accounts</span>
+                </label>
+              </div>
+            )}
+            {d.cashView === "total" && (
+              <div className="pt-1.5 text-[11px] text-bp-muted">“Show as Total” shows the cash position only; pick List, Tiles or Bars to see these accounts.</div>
+            )}
+          </div>
+          <div className="py-2" data-testid="fs-edit-operating">
+            <div className="text-[14px] text-bp-card-foreground">Operating accounts</div>
+            <div className="text-[12px] text-bp-muted">
+              added up as the cash position — for the whole company (KPIs, Cashflow and every Financial Summary)
+            </div>
+            {accounts != null && (
+              <div className={cn("mt-2 space-y-0.5 rounded-md border border-bp-border p-1.5", savingOps && "opacity-70")}>
+                {accounts.map((a) => (
+                  <label
+                    key={a.id}
+                    className={cn(
+                      "flex items-center gap-2 rounded px-1.5 py-1 text-[13px]",
+                      canEditOperating ? "cursor-pointer hover:bg-bp-subtle" : "opacity-60",
+                    )}
+                    data-testid={`fs-edit-operating-${a.id}`}
+                  >
+                    <Checkbox
+                      checked={operating.has(a.id)}
+                      disabled={!canEditOperating || savingOps || (operating.has(a.id) && operating.size === 1)}
+                      onCheckedChange={(v) => void toggleOperating(a.id, v === true)}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{a.name}</span>
+                    <span className="tabular-nums text-bp-muted">{moneyK(a.balanceCents)}</span>
+                  </label>
+                ))}
+                {!canEditOperating && (
+                  <div className="px-1.5 pt-1 text-[11px] text-bp-muted">Changing these needs the Cashflow edit permission.</div>
+                )}
               </div>
             )}
           </div>
@@ -1647,7 +1710,9 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
     body = (
       <div className="space-y-4">
         {stale && <StaleBanner fetchedAt={d.fetchedAt} error={d.error} onRefresh={() => void refresh()} refreshing={refreshing} />}
-        <div className={cn(d.stale && "opacity-60")}>{layout({ f: d.figures, fetchedAt: d.fetchedAt, stale })}</div>
+        <div className={cn(d.stale && "opacity-60")}>
+          {layout({ f: { ...d.figures, cash: { ...d.figures.cash, showCashPosition: settings.showCashPosition } }, fetchedAt: d.fetchedAt, stale })}
+        </div>
       </div>
     );
   }

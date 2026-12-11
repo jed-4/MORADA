@@ -176,11 +176,11 @@ export function readKpiSettings(config: Record<string, any> | undefined): KpiSet
     showChange: c.showChange !== false,
     showTarget: c.showTarget !== false,
     cash: {
-      accountIds: Array.isArray(rawCash.accountIds)
-        ? rawCash.accountIds.filter((s): s is string => typeof s === "string")
-        : [],
-      // Default is the reconciled Xero balance (Jed, 2026-10-23).
-      balanceType: rawCash.balanceType === "statement" ? "statement" : "xero",
+      // One cash figure everywhere (12-11): the accounts in Business →
+      // Cashflow settings and the Xero balance, as the Financial Summary
+      // uses. Old per-widget picks and "statement" are ignored.
+      accountIds: [],
+      balanceType: "xero",
       showAccounts: rawCash.showAccounts === true,
     },
     jobValues: Array.isArray(c.jobValues)

@@ -17265,32 +17265,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const connection = await storage.getXeroConnectionByCompanyId(companyId);
       if (!connection) return res.status(503).json({ error: "xero_unavailable" });
 
-      const rawAccountIds = typeof req.query.accountIds === "string" ? req.query.accountIds : "";
-      const requestedIds = rawAccountIds
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-      const sortedIds = [...new Set(requestedIds)].sort();
-      const cacheSuffix = sortedIds.length > 0 ? sortedIds.join(",") : "all";
-      const cacheKey = `${connection.id}:cash:${cacheSuffix}`;
-      const cached = xeroKpiCacheGet(cacheKey);
-      if (cached !== null) return res.json(cached);
+      // One cash figure everywhere: the accounts chosen under Business →
+      // Cashflow settings (all of them if none are chosen) — the same rule
+      // the Financial Summary and the Cashflow page use. The KPI no longer
+      // has its own account choice; any ?accountIds= is ignored.
+      const { getCashflowSettings } = await import("./services/cashflowService");
+      const cf = await getCashflowSettings(companyId);
+      const cashIds = cf.bankAccountIds && cf.bankAccountIds.length > 0 ? cf.bankAccountIds : null;
 
       // Use the Financial Summary's saved bank read (4am / 12pm + Refresh)
       // rather than a second Xero call; read live only if there's none yet.
       const { savedBankAccounts } = await import("./services/financialSummary");
       const saved = await savedBankAccounts(companyId);
-      const allAccounts = saved && saved.every((a) => a.statementCents != null)
-        ? saved.map((a) => ({
-            accountId: a.id,
-            name: a.name,
-            statementBalance: (a.statementCents ?? 0) / 100,
-            xeroBalance: a.balanceCents / 100,
-          }))
-        : await xeroService.getBankAccountBalances(connection.id);
-      const filtered = sortedIds.length > 0
-        ? allAccounts.filter((a) => sortedIds.includes(a.accountId))
-        : allAccounts;
+      const cacheKey = `${connection.id}:cash:all`;
+      let allAccounts: { accountId: string; name: string; statementBalance: number; xeroBalance: number }[];
+      if (saved && saved.every((a) => a.statementCents != null)) {
+        allAccounts = saved.map((a) => ({
+          accountId: a.id,
+          name: a.name,
+          statementBalance: (a.statementCents ?? 0) / 100,
+          xeroBalance: a.balanceCents / 100,
+        }));
+      } else {
+        const cached = xeroKpiCacheGet(cacheKey);
+        allAccounts = cached ?? (await xeroService.getBankAccountBalances(connection.id));
+        if (!cached) xeroKpiCacheSet(cacheKey, allAccounts, XERO_KPI_TTL.cash);
+      }
+      // Same fallback as the Financial Summary: chosen ids that match no
+      // account (closed in Xero) count as "none chosen".
+      const chosen = cashIds ? allAccounts.filter((a) => cashIds.includes(a.accountId)) : [];
+      const filtered = chosen.length > 0 ? chosen : allAccounts;
 
       const accounts = filtered.map((a) => ({
         id: a.accountId,
@@ -17300,8 +17304,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       const totalStatement = accounts.reduce((s, a) => s + (Number(a.statementBalance) || 0), 0);
       const totalXero = accounts.reduce((s, a) => s + (Number(a.xeroBalance) || 0), 0);
-      const payload = { accounts, totalStatement, totalXero };
-      xeroKpiCacheSet(cacheKey, payload, XERO_KPI_TTL.cash);
+      const payload = { accounts, totalStatement, totalXero, source: chosen.length > 0 ? "cashflow" : "all" };
       res.json(payload);
     } catch (err: any) {
       if (isXeroUnavailableError(err)) {

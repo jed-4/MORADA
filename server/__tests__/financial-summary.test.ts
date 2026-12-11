@@ -227,26 +227,31 @@ check("accrual basis: GST on documents dated in the period", () => {
 });
 
 console.log("accounts + buffer");
-check("counts the widget's accounts, else Cashflow's, else all", () => {
+check("cash position = Cashflow's operating accounts (else all); the widget only picks what's listed", () => {
   const all = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
   assert.strictEqual(all.cash.accountSource, "all");
   assert.strictEqual(all.cash.totalCents, 12_000_000);
   assert.strictEqual(all.cash.lastMondayCents, 11_000_000);
+  assert.strictEqual(all.cash.accounts.length, 2);
   const cf = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS, cashflowAccountIds: ["b"] });
   assert.strictEqual(cf.cash.accountSource, "cashflow");
   assert.strictEqual(cf.cash.totalCents, 2_000_000);
+  assert.strictEqual(cf.cash.operatingCount, 1);
+  // Both still listed; only "b" counts.
+  assert.deepStrictEqual(cf.cash.accounts.map((a) => [a.id, a.inCashPosition]), [["a", false], ["b", true]]);
+  // The widget's own ticks change what's LISTED, never the cash position.
   const w = buildFinancialSummary(raw(), {
     today: TODAY,
     settings: { ...DEFAULT_FS_SETTINGS, accountIds: ["a"] },
     cashflowAccountIds: ["b"],
   });
-  assert.strictEqual(w.cash.accountSource, "widget");
-  assert.strictEqual(w.cash.totalCents, 10_000_000);
-  assert.strictEqual(w.cash.lastMondayCents, 9_000_000);
+  assert.strictEqual(w.cash.totalCents, 2_000_000);
+  assert.deepStrictEqual(w.cash.accounts.map((a) => a.id), ["a"]);
   assert.strictEqual(w.cash.allAccounts.length, 2);
   // An account that's gone from Xero falls back rather than showing $0.
-  const gone = buildFinancialSummary(raw(), { today: TODAY, settings: { ...DEFAULT_FS_SETTINGS, accountIds: ["zz"] } });
+  const gone = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS, cashflowAccountIds: ["zz"] });
   assert.strictEqual(gone.cash.accountSource, "all");
+  assert.strictEqual(gone.cash.totalCents, 12_000_000);
 });
 check("buffer measures one account when chosen, else the cash position", () => {
   const t = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
@@ -259,6 +264,8 @@ check("account settings read defensively", () => {
   assert.deepStrictEqual(r.accountIds, ["a"]);
   assert.strictEqual(r.bufferAccountId, "b");
   assert.strictEqual(r.cashView, "tiles");
+  assert.strictEqual(r.showCashPosition, true);
+  assert.strictEqual(readFsSettings({ showCashPosition: false }).showCashPosition, false);
   assert.deepStrictEqual(readFsSettings({ accountIds: "a,b" }).accountIds, ["a", "b"]);
   assert.strictEqual(readFsSettings({ accountIds: [] }).accountIds, null);
   assert.strictEqual(readFsSettings({ cashView: "pie" }).cashView, "total");
