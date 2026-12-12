@@ -10,7 +10,7 @@
  * Two homes:
  *  - The Task templates page: All / Templates / Operational tabs, search,
  *    filter, columns and New in one header row (the Purchase Orders look).
- *  - Operations → Operational tasks (`operationalOnly`): just the repeating
+^ *  - Operations → Repeating tasks (`operationalOnly`): just the repeating
  *    ones. Operations' own header has the search and New buttons.
  */
 import { useMemo, useState, useImperativeHandle, forwardRef } from "react";
@@ -49,7 +49,7 @@ export interface TaskLibraryHandle {
 interface TaskLibraryProps {
   /** Search from a parent header (Operations). The page has its own search. */
   searchQuery?: string;
-  /** Operations → Operational tasks: only templates with Repeat on, no tabs. */
+  /** Operations → Repeating tasks: only templates with Repeat on, no tabs. */
   operationalOnly?: boolean;
 }
 
@@ -114,6 +114,10 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   const repeatLabel = (t: TaskTemplate) => (t.isRecurringTemplate ? repeatSummary(draftFromTemplate(t)) : "");
   const checklistCount = (t: TaskTemplate) => (Array.isArray(t.checklist) ? (t.checklist as unknown[]).length : 0);
   const categoryKey = (t: TaskTemplate) => (t.category ? t.category : NO_CATEGORY);
+  // On/off only means something for a repeating template: Off pauses its
+  // to-dos. A template that doesn't repeat is always usable, whatever its
+  // stored flag says (it may be left over from when it used to repeat).
+  const isPaused = (t: TaskTemplate) => !!t.isRecurringTemplate && t.isActive === false;
 
   // ---- rows -------------------------------------------------------------------
   const kindCounts = {
@@ -129,8 +133,8 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       if (q && !t.title.toLowerCase().includes(q) && !(t.description || "").toLowerCase().includes(q)) return false;
       if (filterCategory !== "all" && categoryKey(t) !== filterCategory) return false;
       if (filterRole !== "all" && t.defaultRoleId !== filterRole) return false;
-      if (filterActive === "on" && t.isActive === false) return false;
-      if (filterActive === "off" && t.isActive !== false) return false;
+      if (filterActive === "on" && (!t.isRecurringTemplate || isPaused(t))) return false;
+      if (filterActive === "off" && !isPaused(t)) return false;
       return true;
     });
   }, [templates, kind, search, filterCategory, filterRole, filterActive]);
@@ -167,7 +171,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       apiRequest(`/api/systems/task-templates/${id}`, "PATCH", { isActive }),
     onSuccess: (_d, { isActive }) => {
       queryClient.invalidateQueries({ queryKey: TEMPLATES_KEY });
-      toast({ title: isActive ? "Template switched on" : "Template switched off" });
+      toast({ title: isActive ? "Repeating task switched on" : "Repeating task switched off" });
     },
     onError: () => toast({ title: "Couldn't change that", variant: "destructive" }),
   });
@@ -228,7 +232,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
             {t.isRecurringTemplate
               ? <Repeat className="h-3.5 w-3.5 text-primary flex-shrink-0" aria-label="Repeats" />
               : <CheckSquare className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
-            <span className={`truncate text-sm ${t.isActive === false ? "text-muted-foreground" : "font-medium"}`}>{t.title}</span>
+            <span className={`truncate text-sm ${isPaused(t) ? "text-muted-foreground" : "font-medium"}`}>{t.title}</span>
           </span>
         );
       },
@@ -338,8 +342,10 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     {
       id: "active",
       header: "On",
-      accessorFn: (t) => (t.isActive === false ? 0 : 1),
-      cell: ({ row }) => row.original.isActive === false
+      accessorFn: (t) => (!t.isRecurringTemplate ? -1 : isPaused(t) ? 0 : 1),
+      cell: ({ row }) => !row.original.isRecurringTemplate
+        ? <span className="text-xs text-muted-foreground" title="Only repeating tasks switch on and off">—</span>
+        : isPaused(row.original)
         ? <span className="inline-flex items-center h-5 px-2 rounded-full text-xs bg-muted text-muted-foreground">Off</span>
         : <span className="inline-flex items-center h-5 px-2 rounded-full text-xs bg-status-success-bg text-status-success">On</span>,
       size: 70,
@@ -379,7 +385,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
                 <DropdownMenuItem onClick={() => openTemplate(t)} data-testid="menu-edit-template">
                   <Edit className="h-4 w-4 mr-2" />Edit
                 </DropdownMenuItem>
-                {canEdit && (
+                {canEdit && t.isRecurringTemplate && (
                   <DropdownMenuItem onClick={() => toggleActiveMutation.mutate({ id: t.id, isActive: t.isActive === false })}>
                     {t.isActive === false ? <><Power className="h-4 w-4 mr-2" />Switch on</> : <><PowerOff className="h-4 w-4 mr-2" />Switch off</>}
                   </DropdownMenuItem>
@@ -418,7 +424,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   // ---- render ---------------------------------------------------------------------
   const emptyText = kindCounts[kind] === 0
     ? kind === "operational"
-      ? "No operational tasks yet. Make a template and turn on Repeat to have it make to-dos by itself."
+      ? "No repeating tasks yet. Make a template and turn on Repeat to have it make to-dos by itself."
       : "No task templates yet. Make one for a job you do again and again, like preparing contract documents."
     : "Nothing matches your search or filters.";
 
@@ -431,7 +437,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
             {([
               { id: "all", label: "All", hint: "Every task template" },
               { id: "tasks", label: "Templates", hint: "Tasks you add to a job: Use template, Add Task ▾ on a task list, or a workflow" },
-              { id: "operational", label: "Operational", hint: "Templates with Repeat on: they make their own to-dos and show in the Default Diary" },
+              { id: "operational", label: "Repeating", hint: "Templates with Repeat on: they make their own to-dos and show in the Default Diary" },
             ] as const).map((t) => {
               const on = kind === t.id;
               return (
@@ -519,7 +525,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">On / off</Label>
+              <Label className="text-xs text-muted-foreground">Repeating: on / off</Label>
               <Select value={filterActive} onValueChange={(v) => v && setFilterActive(v)}>
                 <SelectTrigger className="h-7 text-xs" data-testid="filter-active"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -580,7 +586,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
             rowKey={(t) => t.id}
             onRowClick={openTemplate}
             groupBy={groupBy}
-            rowClassName={(t) => (t.isActive === false ? "opacity-60" : "")}
+            rowClassName={(t) => (isPaused(t) ? "opacity-60" : "")}
             emptyState={
               <div className="py-12 text-center text-sm text-muted-foreground" data-testid="text-no-templates">
                 {emptyText}

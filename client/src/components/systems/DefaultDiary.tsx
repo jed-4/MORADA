@@ -589,8 +589,8 @@ export const DefaultDiary = forwardRef<DefaultDiaryHandle, DefaultDiaryProps>(
               <h3 className="text-sm font-medium mb-1">No Recurring Templates</h3>
               <p className="text-xs text-muted-foreground max-w-xs">
                 {effectiveUserId !== "all" 
-                  ? "No operational tasks for this person yet. Make one in Task templates and turn on Repeat."
-                  : "No operational tasks yet. Make a task template and turn on Repeat to see it here."}
+                  ? "No repeating tasks for this person yet. Make one in Task templates and turn on Repeat."
+                  : "No repeating tasks yet. Make a task template and turn on Repeat to see it here."}
               </p>
             </div>
           </div>

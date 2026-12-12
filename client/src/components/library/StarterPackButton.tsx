@@ -93,7 +93,7 @@ export function StarterPackButton({
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>
-                  Adds {plural(docs, "document")} to your Library and {plural(tasks, "operational task")}: bills review,
+                  Adds {plural(docs, "document")} to your Library and {plural(tasks, "repeating task")}: bills review,
                   timesheet approval, site inspections and diary, toolbox talks, site induction, client updates and variations.
                 </p>
                 <p>
