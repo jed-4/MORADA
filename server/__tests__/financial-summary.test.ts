@@ -253,6 +253,27 @@ check("cash position = Cashflow's operating accounts (else all); the widget only
   assert.strictEqual(gone.cash.accountSource, "all");
   assert.strictEqual(gone.cash.totalCents, 12_000_000);
 });
+check("open cash adjustments move the counted balance; Xero's stays beside it; done ones don't count", () => {
+  const adj = (id: string, accountId: string, amountCents: number, doneAt: string | null = null) =>
+    ({ id, accountId, amountCents, note: "to offset", createdAt: "2026-12-10T00:00:00Z", doneAt });
+  const f = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: DEFAULT_FS_SETTINGS,
+    adjustments: [adj("1", "a", -3_000_000), adj("2", "a", -500_000), adj("3", "b", -1_000_000, "2026-12-11T00:00:00Z")],
+  });
+  const a = f.cash.accounts.find((x) => x.id === "a")!;
+  assert.strictEqual(a.balanceCents, 6_500_000);
+  assert.strictEqual(a.bankCents, 10_000_000);
+  assert.strictEqual(a.adjustCents, -3_500_000);
+  const b = f.cash.accounts.find((x) => x.id === "b")!;
+  assert.strictEqual(b.balanceCents, 2_000_000); // done = Xero covers it
+  assert.strictEqual(f.cash.totalCents, 8_500_000);
+  assert.strictEqual(f.cash.bankTotalCents, 12_000_000);
+  assert.strictEqual(f.cash.adjustments.length, 2);
+  assert.strictEqual(f.cash.adjustments[0].accountName, "Everyday");
+  // The forecast starts from the adjusted cash position.
+  assert.strictEqual(f.forecast.weeks[0].closeCents - f.forecast.weeks[0].inCents + f.forecast.weeks[0].outCents, 8_500_000);
+});
 check("buffer measures one account when chosen, else the cash position", () => {
   const t = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
   assert.deepStrictEqual(t.cash.buffer, { accountId: null, name: "Cash position", balanceCents: 12_000_000 });

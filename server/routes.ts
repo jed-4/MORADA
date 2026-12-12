@@ -17312,12 +17312,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const chosen = cashIds ? allAccounts.filter((a) => cashIds.includes(a.accountId)) : [];
       const filtered = chosen.length > 0 ? chosen : allAccounts;
 
-      const accounts = filtered.map((a) => ({
-        id: a.accountId,
-        name: a.name,
-        statementBalance: a.statementBalance,
-        xeroBalance: a.xeroBalance,
-      }));
+      // Open cash adjustments (0161) count here too, so the KPI matches the
+      // Financial Summary's cash position.
+      const { openAdjustments } = await import("./services/cashAdjustments");
+      const { adjustmentTotals } = await import("@shared/financialSummary");
+      const adjBy = adjustmentTotals(await openAdjustments(companyId));
+      const accounts = filtered.map((a) => {
+        const adj = (adjBy.get(a.accountId) ?? 0) / 100;
+        return {
+          id: a.accountId,
+          name: a.name,
+          statementBalance: a.statementBalance + adj,
+          xeroBalance: a.xeroBalance + adj,
+          bankBalance: a.xeroBalance,
+          adjustment: adj,
+        };
+      });
       const totalStatement = accounts.reduce((s, a) => s + (Number(a.statementBalance) || 0), 0);
       const totalXero = accounts.reduce((s, a) => s + (Number(a.xeroBalance) || 0), 0);
       const payload = { accounts, totalStatement, totalXero, source: chosen.length > 0 ? "cashflow" : "all" };
@@ -17328,6 +17338,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       console.error("[/api/kpis/cash-xero] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
+    }
+  });
+
+  // ── Cash adjustments (0161) ─────────────────────────────────────────────
+  // Money spoken for on a Xero bank account but not moved yet. Read with the
+  // financial dashboard permission; changed with Cashflow edit. Morada-only:
+  // nothing is written to Xero.
+  app.get("/api/business/cash-adjustments", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { listAdjustments } = await import("./services/cashAdjustments");
+      res.json(await listAdjustments(companyId));
+    } catch (err) {
+      console.error("[/api/business/cash-adjustments] error:", err);
+      res.status(500).json({ error: "Failed to load adjustments" });
+    }
+  });
+
+  app.post("/api/business/cash-adjustments", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { accountId, amountCents, note } = req.body ?? {};
+      const amount = Number(amountCents);
+      if (typeof accountId !== "string" || !accountId || accountId.length > 64) return res.status(400).json({ error: "Pick an account" });
+      if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 100_000_000_000) return res.status(400).json({ error: "Enter an amount" });
+      const { addAdjustment } = await import("./services/cashAdjustments");
+      const row = await addAdjustment(companyId, user.id ?? null, {
+        accountId,
+        amountCents: amount,
+        note: typeof note === "string" && note.trim() ? note.trim().slice(0, 200) : null,
+      });
+      res.json(row);
+    } catch (err) {
+      console.error("[POST /api/business/cash-adjustments] error:", err);
+      res.status(500).json({ error: "Failed to save" });
+    }
+  });
+
+  app.post("/api/business/cash-adjustments/:id/done", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const done = req.body?.done !== false;
+      const { setAdjustmentDone } = await import("./services/cashAdjustments");
+      const ok = await setAdjustmentDone(companyId, String(req.params.id), done);
+      if (!ok) return res.status(404).json({ error: "Not found" });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[/api/business/cash-adjustments/:id/done] error:", err);
+      res.status(500).json({ error: "Failed to save" });
+    }
+  });
+
+  app.delete("/api/business/cash-adjustments/:id", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { deleteAdjustment } = await import("./services/cashAdjustments");
+      const ok = await deleteAdjustment(companyId, String(req.params.id));
+      if (!ok) return res.status(404).json({ error: "Not found" });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[DELETE /api/business/cash-adjustments/:id] error:", err);
+      res.status(500).json({ error: "Failed to delete" });
     }
   });
 
