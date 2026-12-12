@@ -349,6 +349,7 @@
     "server/routes.ts GET /api/estimates",
     "server/routes.ts GET /api/estimates/:estimateId/po-links",
     "server/routes.ts GET /api/estimates/:id",
+    "server/routes.ts GET /api/estimates/:id/contract-preflight",
     "server/routes.ts GET /api/estimates/:id/enotes",
     "server/routes.ts GET /api/estimates/:id/enotes/attachment-counts",
     "server/routes.ts GET /api/estimates/:id/full",
