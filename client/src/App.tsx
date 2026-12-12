@@ -366,7 +366,7 @@ function Router() {
       <Route path="/rfi-templates/:templateId" component={RfiTemplateDetail} />
       <Route path="/checklist-templates/:id" component={ChecklistTemplateDetail} />
       <Route path="/checklist-templates" component={ChecklistTemplates} />
-      {/* Every task template. Operations → Operational tasks shows the repeating ones. */}
+      {/* Every task template. Operations → Repeating tasks shows the repeating ones. */}
       <Route path="/task-templates" component={TaskTemplates} />
       <Route path="/takeoff-templates" component={TakeoffTemplates} />
       <Route path="/takeoff-templates/:id" component={TakeoffTemplateDetail} />

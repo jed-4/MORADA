@@ -58,7 +58,7 @@ const templateTypes = [
   {
     id: "tasks",
     title: "Task Templates",
-    description: "Standard tasks to add to a job, and repeating operational tasks",
+    description: "Standard tasks to add to a job, and repeating tasks",
     icon: CheckSquare,
     url: "/task-templates",
     color: "text-coral",
