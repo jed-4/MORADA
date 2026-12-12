@@ -194,10 +194,38 @@ export interface PnlSummary {
   fy: PnlFigures;
 }
 
+/** 0161: money spoken for on an account that hasn't moved yet. */
+export interface CashAdjustment {
+  id: string;
+  /** Xero bank AccountID. */
+  accountId: string;
+  /** Signed: negative = leaving the account. */
+  amountCents: number;
+  note: string | null;
+  createdAt: string;
+  /** Set by "Transferred"; open while null. */
+  doneAt: string | null;
+}
+
+/** Each account's OPEN adjustments added up, by Xero account id. */
+export function adjustmentTotals(adjs: CashAdjustment[] | undefined): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const a of adjs ?? []) if (!a.doneAt) m.set(a.accountId, (m.get(a.accountId) ?? 0) + a.amountCents);
+  return m;
+}
+
+/** An open adjustment still there after this many days gets a reminder. */
+export const ADJUSTMENT_REMIND_DAYS = 14;
+
 export interface BankAccount {
   id: string;
   name: string;
+  /** What the cash position counts: Xero's balance plus any open adjustments. */
   balanceCents: number;
+  /** Xero's own balance (set when the account has an open adjustment, or always in figures). */
+  bankCents?: number;
+  /** Open adjustments added up (0 = none). */
+  adjustCents?: number;
   /** The bank statement balance (for the KPI widget's Cash Position). */
   statementCents?: number;
 }
@@ -258,6 +286,10 @@ export interface FinancialSummaryFigures {
     accountSource: "cashflow" | "all";
     /** Accounts chosen under Cashflow settings (null = none chosen there). */
     cashflowAccountIds: string[] | null;
+    /** Open adjustments (0161), with the account's name. */
+    adjustments: (CashAdjustment & { accountName: string })[];
+    /** The cash position before adjustments (Xero's balances). */
+    bankTotalCents: number;
     lastMondayCents: number | null;
     lastMonday: DateKey;
     /** What the buffer is measured against. */
@@ -357,6 +389,8 @@ export function buildFinancialSummary(
     settings: FinancialSummarySettings;
     /** Accounts chosen under Business → Cashflow settings. */
     cashflowAccountIds?: string[] | null;
+    /** Open cash adjustments (0161); they change what each account counts. */
+    adjustments?: CashAdjustment[];
     claims?: ExtraEvent[];
     overheads?: ExtraEvent[];
     gst?: { frequency: BasFrequency; viaAgent: boolean; basis: "cash" | "accrual" };
@@ -375,17 +409,25 @@ export function buildFinancialSummary(
   // The cash position: the operating accounts chosen under Cashflow
   // settings (every account if none are). Company-wide, so the KPIs, the
   // Cashflow page and every copy of this widget show the same figure.
-  const operating = pickAccounts(raw.bankAccounts, null, opts.cashflowAccountIds ?? null);
+  // Open adjustments move each account's counted balance; Xero's own
+  // balance is kept beside it (bankCents).
+  const adjBy = adjustmentTotals(opts.adjustments);
+  const bankAccounts: BankAccount[] = raw.bankAccounts.map((a) => {
+    const adj = adjBy.get(a.id) ?? 0;
+    return { ...a, bankCents: a.balanceCents, adjustCents: adj, balanceCents: a.balanceCents + adj };
+  });
+  const operating = pickAccounts(bankAccounts, null, opts.cashflowAccountIds ?? null);
   const operatingIds = new Set(operating.accounts.map((a) => a.id));
   const monday = (id: string) => (raw.mondayCents ? raw.mondayCents[id] ?? 0 : null);
   const totalCents = operating.accounts.reduce((s, a) => s + a.balanceCents, 0);
+  const bankTotalCents = operating.accounts.reduce((s, a) => s + (a.bankCents ?? a.balanceCents), 0);
   const lastMondayCents = raw.mondayCents ? operating.accounts.reduce((s, a) => s + (monday(a.id) ?? 0), 0) : null;
   // What this widget lists: its own ticks, else every account.
-  const listed = pickAccounts(raw.bankAccounts, settings.accountIds, null).accounts;
+  const listed = pickAccounts(bankAccounts, settings.accountIds, null).accounts;
   const accounts = listed
     .map((a) => ({ ...a, mondayCents: monday(a.id), inCashPosition: operatingIds.has(a.id) }))
     .sort((a, b) => b.balanceCents - a.balanceCents);
-  const bufferAccount = settings.bufferAccountId ? raw.bankAccounts.find((a) => a.id === settings.bufferAccountId) : undefined;
+  const bufferAccount = settings.bufferAccountId ? bankAccounts.find((a) => a.id === settings.bufferAccountId) : undefined;
   const buffer = bufferAccount
     ? { accountId: bufferAccount.id, name: bufferAccount.name, balanceCents: bufferAccount.balanceCents }
     : { accountId: null, name: "Cash position", balanceCents: totalCents };
@@ -531,9 +573,13 @@ export function buildFinancialSummary(
       accounts,
       operatingCount: operating.accounts.length,
       showCashPosition: settings.showCashPosition,
-      allAccounts: raw.bankAccounts,
+      allAccounts: bankAccounts,
       accountSource: operating.source === "cashflow" ? "cashflow" : "all",
       cashflowAccountIds: opts.cashflowAccountIds ?? null,
+      adjustments: (opts.adjustments ?? [])
+        .filter((a) => !a.doneAt)
+        .map((a) => ({ ...a, accountName: raw.bankAccounts.find((b) => b.id === a.accountId)?.name ?? "Account no longer in Xero" })),
+      bankTotalCents,
       lastMondayCents,
       lastMonday: lastMondayOf(today),
       buffer,
