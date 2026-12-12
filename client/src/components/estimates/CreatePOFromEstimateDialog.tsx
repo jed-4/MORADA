@@ -102,7 +102,9 @@ export function CreatePOFromEstimateDialog({
     }
   };
 
-  const { data: costCodes = [] } = useQuery<CostCode[]>({
+  // Each PO line takes its estimate line's exact cost code, so wait for the
+  // list before creating: without it every code would be dropped.
+  const { data: costCodes = [], isSuccess: costCodesLoaded } = useQuery<CostCode[]>({
     queryKey: ["/api/cost-codes"],
     enabled: open,
   });
@@ -384,7 +386,7 @@ export function CreatePOFromEstimateDialog({
           </Button>
           <Button
             onClick={() => createPOMutation.mutate()}
-            disabled={createPOMutation.isPending || selectedEstimateItems.length === 0}
+            disabled={createPOMutation.isPending || selectedEstimateItems.length === 0 || !costCodesLoaded}
           >
             {createPOMutation.isPending ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
