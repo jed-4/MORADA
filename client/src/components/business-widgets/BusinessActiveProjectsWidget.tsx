@@ -3,7 +3,8 @@
  *
  * A short, full-width mini board of every active job (Pre-construction +
  * Construction, not archived — the same rule as the In Construction and
- * Pre-Construction KPIs), one column per construction stage. Each column
+ * Pre-Construction KPIs), one column per project status (Field Settings →
+ * Project Status, the same list as the Projects board). Each column
  * scrolls on its own inside a fixed-height widget; the widget never grows.
  * Narrow widths fall back to a one-line-per-job list; phones swipe between
  * stage columns.
@@ -12,10 +13,10 @@
  * Pipeline Value; money (values, sources, column totals, claimed %) is only
  * in the response for users with dashboard.financial.
  *
- * No dragging cards between columns: a stage move can trigger a progress
- * claim, so it's done on the project. Click a card to open the job.
+ * No dragging cards between columns: a status change can trigger
+ * workflows, so it's done on the project. Click a card to open the job.
  *
- * Settings (view, group by, Pre-con column, card fields) live in the widget's
+ * Settings (view, group by, Pre-construction, card fields) live in the widget's
  * config — per dashboard view, like every other widget. Folded is drawn by
  * BusinessOverview (ActiveProjectsFoldedRow).
  */
@@ -76,14 +77,14 @@ export const AP_FIELD_LABELS: Record<ApField, string> = {
   value: "Job value",
   progress: "Progress",
   client: "Client",
-  stageChip: "Stage chip",
+  stageChip: "Status chip",
   overdue: "Overdue tasks",
 };
 const AP_FIELD_HINTS: Record<ApField, string> = {
   value: "compact $ · source on hover",
   progress: "claimed to date ÷ job value, ex GST",
   client: "muted, under the name",
-  stageChip: "hidden when grouping by stage",
+  stageChip: "hidden when grouping by status",
   overdue: "optional · off by default",
 };
 // "Next milestone" is left out on purpose: there's no data for it yet.
@@ -157,25 +158,34 @@ function buildColumns(data: ActiveProjectsResponse, s: ApSettings): Column[] {
       { id: "construction", title: "Construction", color: null, jobs: building },
     ];
   }
+  // One column per project status (Field Settings → Project Status), in
+  // order. A job whose status isn't a column gets "No status" at the start
+  // of its phase.
   const cols: Column[] = [];
-  if (s.showPrecon) cols.push({ id: "precon", title: "Pre-con", color: null, jobs: precon });
-  const noStage = building.filter((j) => !j.stage);
-  // "No stage" sits at the start until every job has one.
-  if (noStage.length > 0) cols.push({ id: NO_STAGE, title: "No stage", color: null, jobs: noStage });
-  for (const st of data.stages) {
-    cols.push({ id: st.key, title: st.name, color: st.color, jobs: building.filter((j) => j.stage === st.key) });
-  }
+  const phaseCols = (phase: BoardJob["phase"], jobs: BoardJob[]) => {
+    const none = jobs.filter((j) => !j.stage);
+    if (none.length > 0) {
+      cols.push({ id: `${NO_STAGE}${phase}`, title: phase === "pre_construction" ? "Pre-con · no status" : "No status", color: null, jobs: none });
+    }
+    for (const st of data.stages.filter((x) => x.phase === phase)) {
+      cols.push({ id: st.key, title: st.name, color: st.color, jobs: jobs.filter((j) => j.stage === st.key) });
+    }
+  };
+  if (s.showPrecon) phaseCols("pre_construction", precon);
+  phaseCols("construction", building);
   return cols;
 }
 
+function stageOf(job: BoardJob, stages: BoardStage[]): BoardStage | undefined {
+  return job.stage ? stages.find((s) => s.key === job.stage) : undefined;
+}
+
 function stageName(job: BoardJob, stages: BoardStage[]): string {
-  if (job.phase === "pre_construction") return "Pre-construction";
-  return stages.find((s) => s.key === job.stage)?.name ?? "No stage";
+  return stageOf(job, stages)?.name ?? (job.phase === "pre_construction" ? "Pre-construction" : "No status");
 }
 
 function stageColor(job: BoardJob, stages: BoardStage[]): string {
-  if (job.phase === "pre_construction") return "hsl(var(--muted-foreground))";
-  return stages.find((s) => s.key === job.stage)?.color ?? "hsl(var(--muted-foreground))";
+  return stageOf(job, stages)?.color ?? "hsl(var(--muted-foreground))";
 }
 
 // ── Small pieces ────────────────────────────────────────────────────────────
@@ -588,7 +598,7 @@ function PhoneBoard({
             <div className="flex flex-col rounded-md bg-bp-subtle" style={{ height: BOARD_HEIGHT }}>
               <ColumnHeader col={col} canMoney={data.canMoney} />
               <ColumnBody testId={`ap-phone-col-${col.id}`}>
-                {col.jobs.length === 0 && <div className="py-6 text-center text-[12px] text-bp-muted">No jobs at this stage</div>}
+                {col.jobs.length === 0 && <div className="py-6 text-center text-[12px] text-bp-muted">No jobs at this status</div>}
                 {col.jobs.map((j) => (
                   <Card
                     key={j.id}
@@ -605,7 +615,7 @@ function PhoneBoard({
         ))}
       </div>
       <div className="mt-2 text-[11px] text-bp-muted">
-        {cols[at]?.title ?? ""} · {at + 1} of {cols.length} · swipe for the next stage
+        {cols[at]?.title ?? ""} · {at + 1} of {cols.length} · swipe for the next status
       </div>
     </div>
   );
@@ -803,14 +813,14 @@ function EditPanel({
           testId="ap-edit-group"
           options={[
             { value: "phase", label: "Phase" },
-            { value: "stage", label: "Stage" },
+            { value: "stage", label: "Status" },
           ]}
           onChange={(v) => change({ ...draft, groupBy: v })}
         />,
       )}
       {row(
-        "Pre-con column",
-        "show Pre-construction jobs",
+        "Pre-construction",
+        "show Pre-construction jobs (their statuses as columns)",
         <Switch checked={draft.showPrecon} onCheckedChange={(v) => change({ ...draft, showPrecon: v })} data-testid="ap-edit-precon" />,
       )}
 
@@ -942,7 +952,7 @@ export function ActiveProjectsMenuItems({
         onValueChange={(v) => saveAp(widget, onUpdate, { ap: { ...s, groupBy: v as ApSettings["groupBy"] } })}
       >
         <DropdownMenuRadioItem value="stage" data-testid="ap-menu-group-stage">
-          Stage
+          Status
         </DropdownMenuRadioItem>
         <DropdownMenuRadioItem value="phase" data-testid="ap-menu-group-phase">
           Phase

@@ -21,32 +21,29 @@ import {
 import type {
   ActiveProjectsResponse,
   BoardJob,
-  BoardStage,
   JobMoney,
   LeadRow,
   LeadsPeriod,
   LeadsResponse,
 } from "@shared/dashboardJobs";
+import { boardStagesFromStatuses } from "@shared/dashboardJobs";
 
 function moneyOf(r: JobValueRow): JobMoney | null {
   if (r.exGstCents == null || r.incGstCents == null) return null;
   return { exGstCents: r.exGstCents, incGstCents: r.incGstCents, sourceLabel: describeJobValueSource(r.source) ?? "" };
 }
 
-async function loadStages(companyId: string): Promise<BoardStage[]> {
-  const cat = await storage.getFieldCategoryWithOptions("project.construction_stage", companyId);
-  return (cat?.options ?? [])
-    .filter((o: any) => o.isActive !== false)
-    .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
-    .map((o: any) => ({ key: o.key, name: o.name, color: o.color ?? null }));
-}
-
 export async function loadActiveProjectsBoard(companyId: string, canMoney: boolean): Promise<ActiveProjectsResponse> {
-  const [rows, stages] = await Promise.all([
+  // Columns are the company's project statuses (Field Settings → Project
+  // Status), the same list the Projects board uses — moving a job means
+  // changing its status, nothing else to keep up.
+  const [rows, statusCat] = await Promise.all([
     loadJobValues(companyId, ["pre_construction", "construction"]),
-    loadStages(companyId),
+    storage.getFieldCategoryWithOptions("project.status", companyId),
   ]);
-  const stageKeys = new Set(stages.map((s) => s.key));
+  const held = new Set(rows.map((r) => r.projectSubStatus).filter((k): k is string => !!k));
+  const stages = boardStagesFromStatuses((statusCat?.options ?? []) as any[], held);
+  const stageByKey = new Map(stages.map((s) => [s.key, s]));
   const claimed = canMoney ? await loadClaimedExGstCents(rows.map((r) => r.id)) : new Map<string, number>();
 
   const jobs: BoardJob[] = rows
@@ -55,9 +52,9 @@ export async function loadActiveProjectsBoard(companyId: string, canMoney: boole
         id: r.id,
         name: r.name,
         phase: r.phase === "construction" ? "construction" : "pre_construction",
-        // A stage only means something on a Construction job, and only if it
-        // is still in the company's list (a deleted stage = "No stage").
-        stage: r.phase === "construction" && r.constructionStage && stageKeys.has(r.constructionStage) ? r.constructionStage : null,
+        // Its status, when that's a column in the job's own phase (a status
+        // that was deleted or sits under another phase = "No status").
+        stage: r.projectSubStatus && stageByKey.get(r.projectSubStatus)?.phase === r.phase ? r.projectSubStatus : null,
         clientName: r.clientName,
       };
       if (canMoney) {

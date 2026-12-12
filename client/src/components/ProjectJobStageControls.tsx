@@ -1,6 +1,4 @@
 // Project header extras (migration 0156):
-//   • Construction-phase jobs: a small chip to set the construction stage
-//     (the company's "Construction Stages" list in Field Settings).
 //   • Lead-phase jobs: a "Lead details" chip — source, last contact, won/lost
 //     and lost reason — which feed the dashboard's Leads widget.
 // Other phases render nothing.
@@ -22,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 
 type ProjectPatch = Partial<
-  Pick<Project, "constructionStage" | "leadSource" | "leadOutcome" | "leadLostReason">
+  Pick<Project, "leadSource" | "leadOutcome" | "leadLostReason">
 > & { leadLastContactAt?: string | null };
 
 /** Every dashboard figure that reads these fields. */
@@ -48,62 +46,8 @@ const chip =
   "inline-flex items-center gap-1 h-6 rounded-md px-2 text-xs font-medium border border-border bg-card hover-elevate text-foreground";
 
 export function ProjectJobStageControls({ project }: { project: Project }) {
-  if (project.currentSystemPhase === "construction") return <StageChip project={project} />;
   if (project.currentSystemPhase === "lead") return <LeadChip project={project} />;
   return null;
-}
-
-function StageChip({ project }: { project: Project }) {
-  const { data: categories = [] } = useQuery<FieldCategoryWithOptions[]>({ queryKey: ["/api/field-categories"] });
-  const patch = useProjectPatch(project.id);
-  const stages = (categories.find((c) => c.key === "project.construction_stage")?.options ?? [])
-    .filter((o: any) => o.isActive !== false)
-    .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-  const current = stages.find((o: any) => o.key === project.constructionStage);
-  const pending = patch.isPending ? patch.variables?.constructionStage : undefined;
-  const shown = pending !== undefined ? stages.find((o: any) => o.key === pending) : current;
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className={chip} data-testid="chip-construction-stage">
-          {shown ? (
-            <>
-              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: (shown as any).color || "hsl(var(--primary))" }} />
-              {(shown as any).name}
-            </>
-          ) : (
-            <span className="text-muted-foreground">Set stage</span>
-          )}
-          <ChevronDown className="h-3 w-3 text-muted-foreground" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-48">
-        {stages.map((o: any) => (
-          <DropdownMenuItem
-            key={o.key}
-            onSelect={() => patch.mutate({ constructionStage: o.key })}
-            data-testid={`stage-option-${o.key}`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full mr-2" style={{ backgroundColor: o.color || "hsl(var(--primary))" }} />
-            <span className="flex-1">{o.name}</span>
-            {o.key === project.constructionStage && <Check className="h-3.5 w-3.5" />}
-          </DropdownMenuItem>
-        ))}
-        {stages.length === 0 && (
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">No stages yet — add them in Field Settings.</div>
-        )}
-        {project.constructionStage && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => patch.mutate({ constructionStage: null })} className="text-muted-foreground">
-              Clear stage
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }
 
 function toDateInput(v: unknown): string {

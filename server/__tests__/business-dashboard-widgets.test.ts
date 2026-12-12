@@ -11,6 +11,7 @@ import { buildVariationsPending, variationWidgetStatus } from "@shared/dashboard
 import { summariseWeek, missingBreak } from "@shared/dashboardTimesheets";
 import { migrateRetiredWidgets } from "@shared/dashboardRetired";
 import { buildAlerts, filterAlerts, labelFor, type AlertItem } from "@shared/dashboardAlerts";
+import { boardStagesFromStatuses } from "@shared/dashboardJobs";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -18,6 +19,33 @@ function check(name: string, fn: () => void) {
   passed++;
   console.log(`  ✓ ${name}`);
 }
+
+check("Active Projects columns are the project statuses, in Field Settings order", () => {
+  const opts = [
+    { id: "p-con", key: "construction", name: "Construction", sortOrder: 2 },
+    { id: "p-lead", key: "lead", name: "Lead", sortOrder: 0 },
+    { id: "p-pre", key: "pre_construction", name: "Pre-Construction", sortOrder: 1 },
+    { id: "p-post", key: "post_construction", name: "Post Construction", sortOrder: 3 },
+    { id: "a", parentId: "p-con", key: "frame", name: "Frame", sortOrder: 1 },
+    { id: "b", parentId: "p-con", key: "slab", name: "Slab", sortOrder: 0 },
+    { id: "c", parentId: "p-pre", key: "fdp", name: "FDP", sortOrder: 0 },
+    { id: "d", parentId: "p-lead", key: "lead_new", name: "New", sortOrder: 0 },
+    { id: "e", parentId: "p-post", key: "defects", name: "Defects", sortOrder: 0 },
+    { id: "f", parentId: "p-con", key: "old", name: "Old", sortOrder: 2, isActive: false },
+    // Renamed parent key: its own systemPhase still places it.
+    { id: "g", parentId: "p-con", key: "lockup", name: "Lock-up", sortOrder: 3, systemPhase: "construction" },
+  ];
+  const cols = boardStagesFromStatuses(opts);
+  assert.deepStrictEqual(cols.map((c) => `${c.phase}:${c.key}`), [
+    "pre_construction:fdp",
+    "construction:slab",
+    "construction:frame",
+    "construction:lockup",
+  ]);
+  // An inactive status stays a column while a job still holds it.
+  assert.ok(boardStagesFromStatuses(opts, new Set(["old"])).some((c) => c.key === "old"));
+});
+
 
 const now = new Date("2026-12-11T10:00:00Z");
 const rows = [
