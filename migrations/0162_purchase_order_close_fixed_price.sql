@@ -1,4 +1,4 @@
--- 0160 — Purchase orders: Close PO, and the fixed-price quote flag.
+-- 0162 — Purchase orders: Close PO, and the fixed-price quote flag.
 --
 -- closed_at / closed_by_id: a closed (finalised) PO commits nothing more. Its
 -- Committed Remaining on the Budget Forecast (and the cash flow forecast) is
