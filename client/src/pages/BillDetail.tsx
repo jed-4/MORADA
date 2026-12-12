@@ -2913,9 +2913,11 @@ export default function BillDetail() {
       if (close) await apiRequest(`/api/purchase-orders/${purchaseOrderId}/close`, "POST");
       return { purchaseOrderId, close };
     },
-    onSuccess: ({ purchaseOrderId, close }) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
-      invalidateAfterPOClose(currentProjectId || undefined, purchaseOrderId);
+    onSuccess: async ({ purchaseOrderId, close }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/bills"] }),
+        invalidateAfterPOClose(currentProjectId || undefined, purchaseOrderId),
+      ]);
       if (close) toast({ title: "PO linked and closed", description: "It commits nothing more on the Forecast." });
     },
     onError: () => {
@@ -2927,8 +2929,8 @@ export default function BillDetail() {
   const closeMatchedPOMutation = useMutation({
     mutationFn: async ({ poId, close }: { poId: string; close: boolean }) =>
       apiRequest(`/api/purchase-orders/${poId}/${close ? "close" : "reopen"}`, "POST"),
-    onSuccess: (_r, { poId, close }) => {
-      invalidateAfterPOClose(currentProjectId || undefined, poId);
+    onSuccess: async (_r, { poId, close }) => {
+      await invalidateAfterPOClose(currentProjectId || undefined, poId);
       toast({ title: close ? "PO closed" : "PO reopened" });
     },
     onError: (e: any) => toast({ title: "Couldn't update the PO", description: e?.message, variant: "destructive" }),

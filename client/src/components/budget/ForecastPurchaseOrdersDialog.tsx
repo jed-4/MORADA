@@ -33,14 +33,18 @@ export interface CostRowPurchaseOrder {
 }
 
 /** After a PO is closed / reopened, everything that shows committed cost. */
-export function invalidateAfterPOClose(projectId: string | undefined, poId: string) {
-  queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
-  queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders", poId] });
+export function invalidateAfterPOClose(projectId: string | undefined, poId: string): Promise<unknown> {
+  // Returned so a mutation can await it: the button keeps its spinner until
+  // the refetched figures are on screen (Neon round trips take a few seconds).
+  const keys: unknown[][] = [["/api/purchase-orders"], ["/api/purchase-orders", poId]];
   if (projectId) {
-    queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "cost-summary"] });
-    queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "cost-forecast"] });
-    queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/committed-costs`] });
+    keys.push(
+      ["/api/projects", projectId, "cost-summary"],
+      ["/api/projects", projectId, "cost-forecast"],
+      [`/api/projects/${projectId}/committed-costs`],
+    );
   }
+  return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 }
 
 export function ForecastPurchaseOrdersDialog({
@@ -65,8 +69,8 @@ export function ForecastPurchaseOrdersDialog({
   const toggle = useMutation({
     mutationFn: ({ id, close }: { id: string; close: boolean }) =>
       apiRequest(`/api/purchase-orders/${id}/${close ? "close" : "reopen"}`, "POST"),
-    onSuccess: (_po, { id, close }) => {
-      invalidateAfterPOClose(projectId, id);
+    onSuccess: async (_po, { id, close }) => {
+      await invalidateAfterPOClose(projectId, id);
       toast({ title: close ? "PO closed" : "PO reopened", description: close ? "Its remaining commitment is now $0." : undefined });
     },
     onError: (e: any) =>

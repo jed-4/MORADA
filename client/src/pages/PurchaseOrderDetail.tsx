@@ -1374,8 +1374,8 @@ export default function PurchaseOrderDetail() {
   // Forecast even if its bills came in under it. Never blocks bill matching.
   const closePoMutation = useMutation({
     mutationFn: async (close: boolean) => apiRequest(`/api/purchase-orders/${poId}/${close ? "close" : "reopen"}`, "POST"),
-    onSuccess: (_po, close) => {
-      invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
+    onSuccess: async (_po, close) => {
+      await invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
       toast({ title: close ? "PO closed" : "PO reopened", description: close ? "Anything it didn't bill now counts as a saving on the Forecast." : undefined });
     },
     onError: (error: any) => toast({ title: "Failed to update", description: error?.message, variant: "destructive" }),
@@ -1385,8 +1385,8 @@ export default function PurchaseOrderDetail() {
   // Forecast uses this PO's value instead of the budget.
   const fixedPriceMutation = useMutation({
     mutationFn: async (isFixedPrice: boolean) => apiRequest(`/api/purchase-orders/${poId}`, "PATCH", { isFixedPrice }),
-    onSuccess: (_po, isFixedPrice) => {
-      invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
+    onSuccess: async (_po, isFixedPrice) => {
+      await invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
       toast({ title: isFixedPrice ? "Marked as a fixed-price quote" : "No longer a fixed-price quote" });
     },
     onError: (error: any) => toast({ title: "Failed to update", description: error?.message, variant: "destructive" }),
