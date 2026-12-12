@@ -120,7 +120,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { matchSupplier, type SupplierMatch } from "@shared/supplierMatcher";
-import { clampRoundingCents, MAX_ROUNDING_CENTS, detectBillTaxMode, computeBillTotalsCents, billLinesGapCents, billLinesDisagree } from "@shared/billTotals";
+import { clampRoundingCents, roundingForDocumentGap, MAX_ROUNDING_CENTS, detectBillTaxMode, computeBillTotalsCents, billLinesGapCents, billLinesDisagree } from "@shared/billTotals";
 import { computeDueDate, describePaymentTerms, PAYMENT_TERMS_OPTIONS } from "@shared/paymentTerms";
 import { formatCents } from "@shared/money";
 import { DatePicker } from "@/components/DatePicker";
@@ -1439,7 +1439,7 @@ export default function BillDetail() {
       : 0;
   useEffect(() => {
     if (documentTotalCents == null) return;
-    setRoundingCents(clampRoundingCents(documentTotalCents - Math.round(calculateTotalBeforeRounding() * 100)));
+    setRoundingCents(roundingForDocumentGap(documentTotalCents - Math.round(calculateTotalBeforeRounding() * 100)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentTotalCents, lineItems, taxMode]);
 

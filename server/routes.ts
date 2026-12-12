@@ -357,7 +357,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { AI_TOOLS } from "./ai/tools";
 import { AI_MODEL, buildSystemPrompt, buildCircuitStartMessage } from "./ai/prompts";
 import { executeTool } from "./ai/executor";
-import { computeBillTotalsCents, billLineExGstCents, clampRoundingCents, detectBillTaxMode, MAX_ROUNDING_CENTS, isXeroRoundingLine } from "@shared/billTotals";
+import { computeBillTotalsCents, billLineExGstCents, clampRoundingCents, roundingForDocumentGap, detectBillTaxMode, MAX_ROUNDING_CENTS, isXeroRoundingLine } from "@shared/billTotals";
 
 import {
   PAID_BILL_LOCK_MESSAGE,
@@ -34529,7 +34529,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 0,
               );
               const drift = docTotalCents - pre.total;
-              await storage.updateBill(billId, { roundingCents: clampRoundingCents(drift) });
+              await storage.updateBill(billId, { roundingCents: roundingForDocumentGap(drift) });
               if (Math.abs(drift) > MAX_ROUNDING_CENTS) {
                 console.warn(
                   `[bulk-ai-read] bill ${billNumber} lines total ${pre.total}c but the document says ${docTotalCents}c — flagged for review`,

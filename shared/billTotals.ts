@@ -100,6 +100,18 @@ export function clampRoundingCents(cents: number): number {
   return n;
 }
 
+// The rounding to add so a bill's lines meet the invoice's printed total.
+//
+// Only a gap of 5c or less is rounding. Anything bigger means the lines and the
+// invoice disagree (a line the AI missed, the wrong tax mode), and that gap
+// must be left whole for the "invoice says X" warning to show. This used to
+// clamp instead, so a $3 gap still put +5c on the bill: rounding nobody asked
+// for, on top of a real mismatch.
+export function roundingForDocumentGap(gapCents: number): number {
+  const n = Math.round(Number(gapCents) || 0);
+  return Math.abs(n) <= MAX_ROUNDING_CENTS ? n : 0;
+}
+
 // Ex-GST value (in cents) of a single bill line, honouring the parent bill's
 // taxMode. Mirrors computeBillTotalsCents' per-line subtotal contribution:
 //   - exclusive bills: the stored line total is already ex-GST.
