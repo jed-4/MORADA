@@ -46270,6 +46270,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Task Templates
+  //
+  // A failed template query used to be swallowed with a bare "Failed to fetch"
+  // and nothing in the log, so a missing column (a migration not applied on
+  // that database) looked like a mystery 500. Log what Postgres said: message,
+  // SQLSTATE code and the column/table it names. No request body or
+  // connection details go in the log. A missing column (42703) or table
+  // (42P01) also tells the caller the database needs its migration.
+  const taskTemplateDbFailure = (route: string, error: any, fallback: string) => {
+    const code: string | undefined = error?.code ?? error?.cause?.code;
+    const message: string = error?.cause?.message ?? error?.message ?? String(error);
+    console.error(`[${route}] ${fallback}:`, { code, message, column: error?.column, table: error?.table });
+    if (code === "42703" || code === "42P01") {
+      return { error: fallback, details: `The database is missing part of the task templates table (${message}). Apply the pending task template migration.` };
+    }
+    return { error: fallback };
+  };
+
   app.get("/api/systems/task-templates", requireAuth, requireTeamMember, requirePermission("operations.tasks", "view"), async (req, res) => {
     try {
       const companyId = req.user!.companyId!;
@@ -46280,7 +46297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.json(templates);
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch task templates" });
+      res.status(500).json(taskTemplateDbFailure("GET /api/systems/task-templates", error, "Failed to fetch task templates"));
     }
   });
 
@@ -46308,7 +46325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(template);
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch task template" });
+      res.status(500).json(taskTemplateDbFailure("GET /api/systems/task-templates/:id", error, "Failed to fetch task template"));
     }
   });
 
@@ -46420,8 +46437,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/systems/task-templates", requireAuth, requireTeamMember, requirePermission("operations.tasks", "add"), async (req, res) => {
     try {
-      console.log("[POST /api/systems/task-templates] Request body:", JSON.stringify(req.body, null, 2));
-      
       const validationResult = insertTaskTemplateSchema.safeParse(req.body);
       if (!validationResult.success) {
         console.error("[POST /api/systems/task-templates] Validation failed:", fromZodError(validationResult.error).toString());
@@ -46461,12 +46476,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.status(201).json(template);
     } catch (error: any) {
-      console.error("[POST /api/systems/task-templates] Error creating task template:", error);
-      console.error("[POST /api/systems/task-templates] Error stack:", error.stack);
-      res.status(500).json({ 
-        error: "Failed to create task template",
-        details: error.message 
-      });
+      res.status(500).json(taskTemplateDbFailure("POST /api/systems/task-templates", error, "Failed to create task template"));
     }
   });
 
@@ -46505,7 +46515,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(template);
     } catch (error) {
-      res.status(500).json({ error: "Failed to update task template" });
+      res.status(500).json(taskTemplateDbFailure("PATCH /api/systems/task-templates/:id", error, "Failed to update task template"));
     }
   });
 
@@ -46515,7 +46525,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.deleteTaskTemplate(req.params.id, companyId);
       res.status(204).send();
     } catch (error) {
-      res.status(500).json({ error: "Failed to delete task template" });
+      res.status(500).json(taskTemplateDbFailure("DELETE /api/systems/task-templates/:id", error, "Failed to delete task template"));
     }
   });
 
