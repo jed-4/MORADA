@@ -7085,6 +7085,15 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // shared/deliveries.ts computeDeliveryStatus; never written by a client.
   deliveryStatus: text("delivery_status").notNull().default("none"),
 
+  // Fixed-price quote (migration 0160). Accepted + fixed-price + below the
+  // cost code's budget → the Forecast uses the PO value, not the budget.
+  isFixedPrice: boolean("is_fixed_price").notNull().default(false),
+  // Closed / finalised (migration 0160). A closed PO commits $0 more even if
+  // its bills came in under it. Reopen clears both. Never set by a client
+  // PATCH — only POST /api/purchase-orders/:id/close and /reopen.
+  closedAt: timestamp("closed_at"),
+  closedById: varchar("closed_by_id").references(() => users.id, { onDelete: "set null" }),
+
   // Creator
   createdById: varchar("created_by_id").notNull().references(() => users.id),
   
@@ -7104,6 +7113,8 @@ export const insertPurchaseOrderSchema = createInsertSchema(purchaseOrders).omit
   createdAt: true,
   updatedAt: true,
   deliveryStatus: true, // derived from check-ins, never sent by a client
+  closedAt: true, // Close / Reopen endpoints only
+  closedById: true,
 }).extend({
   poType: z.enum(["main", "site"]).default("main"),
   status: z.enum(["draft", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),
@@ -7184,6 +7195,7 @@ export const updatePurchaseOrderSchema = insertPurchaseOrderSchema.pick({
   supplierId: true, supplierUserId: true, supplierName: true,
   scopeStageId: true, costCodeId: true,
   status: true, gstMode: true, internalNotes: true,
+  isFixedPrice: true,
 }).partial();
 
 // A line stays on its PO and keeps its provenance.

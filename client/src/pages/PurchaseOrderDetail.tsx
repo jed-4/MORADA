@@ -57,7 +57,9 @@ import {
   CreditCard,
   Pencil,
   Lock,
+  LockOpen,
 } from "lucide-react";
+import { invalidateAfterPOClose } from "@/components/budget/ForecastPurchaseOrdersDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/EmptyState";
@@ -1368,6 +1370,28 @@ export default function PurchaseOrderDetail() {
   });
 
   // For when the trade accepts by phone or email instead of the link.
+  // Close / Reopen (finalise). A closed PO commits $0 more on the Budget
+  // Forecast even if its bills came in under it. Never blocks bill matching.
+  const closePoMutation = useMutation({
+    mutationFn: async (close: boolean) => apiRequest(`/api/purchase-orders/${poId}/${close ? "close" : "reopen"}`, "POST"),
+    onSuccess: (_po, close) => {
+      invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
+      toast({ title: close ? "PO closed" : "PO reopened", description: close ? "Anything it didn't bill now counts as a saving on the Forecast." : undefined });
+    },
+    onError: (error: any) => toast({ title: "Failed to update", description: error?.message, variant: "destructive" }),
+  });
+
+  // Fixed-price quote: once accepted and under the code's budget, the
+  // Forecast uses this PO's value instead of the budget.
+  const fixedPriceMutation = useMutation({
+    mutationFn: async (isFixedPrice: boolean) => apiRequest(`/api/purchase-orders/${poId}`, "PATCH", { isFixedPrice }),
+    onSuccess: (_po, isFixedPrice) => {
+      invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
+      toast({ title: isFixedPrice ? "Marked as a fixed-price quote" : "No longer a fixed-price quote" });
+    },
+    onError: (error: any) => toast({ title: "Failed to update", description: error?.message, variant: "destructive" }),
+  });
+
   const markAcceptedMutation = useMutation({
     mutationFn: async () => apiRequest(`/api/purchase-orders/${poId}`, "PATCH", { status: "accepted" }),
     onSuccess: () => {
@@ -1774,6 +1798,20 @@ export default function PurchaseOrderDetail() {
               {isTimesheetPO && (
                 <Badge variant="outline" className="text-xs">Sub PO</Badge>
               )}
+              {(purchaseOrder as any).isFixedPrice && (
+                <Badge variant="outline" className="text-xs" title="Fixed-price quote" data-testid="badge-po-fixed-price">Fixed price</Badge>
+              )}
+              {(purchaseOrder as any).closedAt && (
+                <Badge
+                  variant="secondary"
+                  className="text-xs gap-1"
+                  title={`Closed ${new Date((purchaseOrder as any).closedAt).toLocaleDateString("en-AU")} — commits nothing more`}
+                  data-testid="badge-po-closed"
+                >
+                  <Lock className="w-3 h-3" />
+                  Closed
+                </Badge>
+              )}
               {(purchaseOrder as any).xeroPurchaseOrderId && (
                 <Badge variant="outline" className="text-xs gap-1" data-testid="badge-in-xero">
                   <SiXero className="w-3 h-3" />
@@ -1831,6 +1869,23 @@ export default function PurchaseOrderDetail() {
                 >
                   {markPaidMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <CreditCard className="w-3 h-3" />}
                   <span>Mark Paid</span>
+                </button>
+              )}
+              {!["draft", "pending_approval", "cancelled"].includes(purchaseOrder.status) && (
+                <button
+                  type="button"
+                  onClick={() => closePoMutation.mutate(!(purchaseOrder as any).closedAt)}
+                  disabled={closePoMutation.isPending}
+                  className={btnQuiet}
+                  title={(purchaseOrder as any).closedAt
+                    ? "Reopen: its unbilled value counts as committed again"
+                    : "Close: nothing more to come on this PO, so its unbilled value stops counting as committed"}
+                  data-testid={(purchaseOrder as any).closedAt ? "button-reopen-po" : "button-close-po"}
+                >
+                  {closePoMutation.isPending
+                    ? <Loader2 className="w-3 h-3 animate-spin" />
+                    : (purchaseOrder as any).closedAt ? <LockOpen className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                  <span>{(purchaseOrder as any).closedAt ? "Reopen PO" : "Close PO"}</span>
                 </button>
               )}
             </>
@@ -1935,6 +1990,16 @@ export default function PurchaseOrderDetail() {
                       Mark as Paid
                     </DropdownMenuItem>
                   )}
+                  <DropdownMenuItem
+                    onClick={() => fixedPriceMutation.mutate(!(purchaseOrder as any).isFixedPrice)}
+                    disabled={fixedPriceMutation.isPending}
+                    data-testid="action-toggle-fixed-price"
+                  >
+                    {(purchaseOrder as any).isFixedPrice
+                      ? <CheckCircle2 className="w-3.5 h-3.5 mr-2 text-[hsl(var(--sage))]" />
+                      : <CheckCircle2 className="w-3.5 h-3.5 mr-2 text-muted-foreground/40" />}
+                    Fixed-price quote
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => duplicatePoMutation.mutate()} data-testid="action-duplicate-po">
                     <Copy className="w-3.5 h-3.5 mr-2" />
                     Duplicate

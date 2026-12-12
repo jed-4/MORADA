@@ -18,7 +18,11 @@
  *   spent            = bills + labour
  *   committed        = open PO value not yet billed + subbie hours awaiting a PO
  *   remaining        = revised − spent − committed
- *   forecast final   = the larger of revised, and spent + committed
+ *   fixed price      = accepted, open, fixed-price PO value on that code (ex GST)
+ *   forecast final   = the larger of revised, and spent + committed — except
+ *                      where accepted fixed-price POs come in UNDER the budget:
+ *                      then their value stands in for the budget (a Day-1
+ *                      saving), never below spent + committed
  *
  * Things that do NOT have a cost code land in fixed rows:
  *   "cat:<id>"         estimate lines coded to a category only
@@ -64,6 +68,11 @@ export interface ProjectCostRow {
   committedCents: number;
   remainingCents: number;
   /**
+   * Accepted, open, fixed-price PO value on this row, ex GST (0 = none). When
+   * it is below the revised budget it replaces the budget in the forecast.
+   */
+  fixedPriceCents: number;
+  /**
    * What this row is expected to cost in the end. Not complete: the larger of
    * its budget and spent + committed (work still to come is assumed to use the
    * budget). Complete: spent + committed — what it actually cost, so an
@@ -106,6 +115,8 @@ export interface ProjectCostInputs {
   labour: { costCodeId: string | null; cents: number }[];
   /** Committed cents per cost code (null = no code). */
   committed: { costCodeId: string | null; cents: number }[];
+  /** Accepted, open, fixed-price PO value per cost code, ex GST (null = no code). */
+  fixedPrice?: { costCodeId: string | null; cents: number }[];
   /** Row keys ticked Complete on the Forecast tab. */
   completeKeys?: Iterable<string>;
 }
@@ -183,6 +194,35 @@ export function timesheetLabourCents(ts: { total: string | number | null; poStat
   return Math.round((Number(ts.total) || 0) * 100);
 }
 
+/**
+ * PO statuses at which a fixed-price quote counts as accepted: the supplier
+ * has accepted it, or it has moved on to delivery / billing / payment.
+ */
+export const FIXED_PRICE_ACCEPTED_PO_STATUSES: readonly string[] = [
+  "accepted", "partially_received", "completed", "billed", "invoiced", "partially_paid", "paid",
+];
+
+/**
+ * One row's forecast final cost.
+ *   Complete:   spent + committed (what it actually cost; savings count).
+ *   Otherwise:  the larger of its floor and spent + committed, where the floor
+ *               is the revised budget — or, when accepted fixed-price POs on
+ *               the code total LESS than the budget, those POs' value.
+ */
+export function forecastFinalCents(r: {
+  revisedBudgetCents: number;
+  spentCents: number;
+  committedCents: number;
+  fixedPriceCents?: number;
+  complete?: boolean;
+}): number {
+  const toDate = r.spentCents + r.committedCents;
+  if (r.complete) return toDate;
+  const fixed = r.fixedPriceCents ?? 0;
+  const floor = fixed > 0 && fixed < r.revisedBudgetCents ? fixed : r.revisedBudgetCents;
+  return Math.max(floor, toDate);
+}
+
 export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
   const codeById = new Map(input.costCodes.map((c) => [c.id, c]));
   const variationKey = variationRowKeyResolver(input.costCodes);
@@ -197,7 +237,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
 
   const blank = (key: string, kind: ProjectCostRowKind, costCodeId: string | null, label: string, categoryId: string | null): Acc => ({
     key, kind, costCodeId, label, categoryId, categoryLabel: catLabel(categoryId),
-    originalBudgetCents: 0, variationsCents: 0, billsCents: 0, labourCents: 0, committedCents: 0,
+    originalBudgetCents: 0, variationsCents: 0, billsCents: 0, labourCents: 0, committedCents: 0, fixedPriceCents: 0,
   });
 
   const codeRow = (costCodeId: string): Acc => {
@@ -261,6 +301,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
 
   for (const l of input.labour) rowFor(l.costCodeId).labourCents += l.cents;
   for (const c of input.committed) rowFor(c.costCodeId).committedCents += c.cents;
+  for (const f of input.fixedPrice ?? []) rowFor(f.costCodeId).fixedPriceCents += f.cents;
 
   const complete = new Set(input.completeKeys ?? []);
   const totals = ZERO_TOTALS();
@@ -274,15 +315,16 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
       revisedBudgetCents,
       spentCents,
       remainingCents: revisedBudgetCents - spentCents - r.committedCents,
-      forecastFinalCents: isComplete
-        ? spentCents + r.committedCents
-        : Math.max(revisedBudgetCents, spentCents + r.committedCents),
+      forecastFinalCents: forecastFinalCents({
+        revisedBudgetCents, spentCents, committedCents: r.committedCents,
+        fixedPriceCents: r.fixedPriceCents, complete: isComplete,
+      }),
       complete: isComplete,
     };
     // Drop rows with nothing in them at all.
     if (
       row.originalBudgetCents === 0 && row.variationsCents === 0 && row.billsCents === 0 &&
-      row.labourCents === 0 && row.committedCents === 0
+      row.labourCents === 0 && row.committedCents === 0 && row.fixedPriceCents === 0
     ) continue;
     out.push(row);
     for (const k of Object.keys(totals) as (keyof ProjectCostTotals)[]) totals[k] += row[k];
