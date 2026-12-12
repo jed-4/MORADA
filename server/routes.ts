@@ -434,7 +434,8 @@ import { extractTemplateOptions } from "@shared/templateOptions";
 import { eq, and, asc, desc, or, isNull, isNotNull, sql, min, max, gte, lte, inArray, gt, ne, notExists, arrayContains } from "drizzle-orm";
 import { appendPoint, copyScheduleItems, createTemplateSchedule, ensureTemplateSchedule, getTemplateSchedule, templateCompanyId } from "./services/scheduleTemplates";
 import { PasswordUtils } from "./utils/auth";
-import { followedDates, invoiceDateChanged, itemClaimDate, shiftedDueDate } from "@shared/invoiceScheduleDates";
+import { dueDateFromTerms, followedDates, invoiceDateChanged, itemClaimDate, shiftedDueDate } from "@shared/invoiceScheduleDates";
+import { defaultInvoiceTerms } from "./services/invoiceTerms";
 import { contractClaimWipedMessage } from "@shared/invoiceSavedContract";
 import { syncInvoice, syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 import { PO_MOUNT, PO_MOUNTS, PO_SERVER_MANAGED_FIELDS, decidePOAccess, narrowPOList, poActionFor } from "./poAccessPolicy";
@@ -30563,12 +30564,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
       .limit(1);
     const claim = item ? itemClaimDate(item) : null;
     const next = claim
-      ? followedDates({ invoiceDate: data.invoiceDate ?? owned.invoiceDate, dueDate: data.dueDate !== undefined ? data.dueDate : owned.dueDate }, claim)
+      ? followedDates({
+          invoiceDate: data.invoiceDate ?? owned.invoiceDate,
+          dueDate: data.dueDate !== undefined ? data.dueDate : owned.dueDate,
+          paymentTerms: data.paymentTerms !== undefined ? data.paymentTerms : owned.paymentTerms,
+        }, claim)
       : null;
     if (next) {
       data.invoiceDate = next.invoiceDate;
       data.dueDate = next.dueDate;
     }
+  };
+
+  // Payment terms set = the due date is the invoice date + terms, always
+  // (shared/paymentTerms). Runs after the schedule rules, so a linked draft on
+  // a 31 Aug item with Net 7 is due 7 Sep. An issued invoice's due date only
+  // moves when this save changes its terms or its date. Mutates `data`.
+  const applyInvoiceTermsDueDate = (owned: any | null, data: any): void => {
+    const terms = data.paymentTerms !== undefined ? data.paymentTerms : owned?.paymentTerms;
+    if (!terms) return;
+    if (owned && owned.status !== "draft" && data.paymentTerms === undefined && data.invoiceDate === undefined) return;
+    const due = dueDateFromTerms(data.invoiceDate ?? owned?.invoiceDate, terms);
+    if (due) data.dueDate = due;
   };
 
   // The job's invoices that are linked to schedule items — for the schedule's
@@ -30757,11 +30774,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await scheduleItemInProject(data.scheduleItemId, data.projectId))) {
         return res.status(400).json({ error: "That schedule item isn't on this job" });
       }
+      // No terms and no due date given: the client's terms, else the
+      // company's invoice default (Settings → Payment Terms).
+      if ((data as any).paymentTerms === undefined && data.dueDate == null) {
+        (data as any).paymentTerms = await defaultInvoiceTerms((req as any).user?.companyId, data.projectId);
+      }
       // Created already linked: it follows the item from the start.
       await applyInvoiceScheduleDateRules(
-        { status: (data as any).status ?? "draft", scheduleItemId: null, invoiceDate: data.invoiceDate, dueDate: data.dueDate ?? null, datePinned: false },
+        { status: (data as any).status ?? "draft", scheduleItemId: null, invoiceDate: data.invoiceDate, dueDate: data.dueDate ?? null, datePinned: false, paymentTerms: (data as any).paymentTerms ?? null },
         data,
       );
+      applyInvoiceTermsDueDate(null, data);
 
       const totalsMismatch = invoiceTotalsBreakdownMismatch(data);
       if (totalsMismatch) {
@@ -30881,6 +30904,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "That schedule item isn't on this job" });
       }
       await applyInvoiceScheduleDateRules(owned, data);
+      applyInvoiceTermsDueDate(owned, data);
 
       // Leaving draft locks the invoice to the contract price at that moment
       // (once only — a re-send never re-stamps).
@@ -30981,6 +31005,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         clientId: (original as any).clientId,
         invoiceDate: new Date(),
         invoicingMethod: (original as any).invoicingMethod,
+        // Same terms, so the copy is due the same number of days after today.
+        paymentTerms: (original as any).paymentTerms ?? null,
+        dueDate: dueDateFromTerms(new Date(), (original as any).paymentTerms),
         markupPercent: (original as any).markupPercent,
         introductionText: (original as any).introductionText,
         closingText: (original as any).closingText,
@@ -31320,11 +31347,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await scheduleItemInProject(data.scheduleItemId, data.projectId))) {
         return res.status(400).json({ error: "That schedule item isn't on this job" });
       }
+      // No terms and no due date given: the client's terms, else the
+      // company's invoice default (Settings → Payment Terms).
+      if ((data as any).paymentTerms === undefined && data.dueDate == null) {
+        (data as any).paymentTerms = await defaultInvoiceTerms((req as any).user?.companyId, data.projectId);
+      }
       // Created already linked: it follows the item from the start.
       await applyInvoiceScheduleDateRules(
-        { status: (data as any).status ?? "draft", scheduleItemId: null, invoiceDate: data.invoiceDate, dueDate: data.dueDate ?? null, datePinned: false },
+        { status: (data as any).status ?? "draft", scheduleItemId: null, invoiceDate: data.invoiceDate, dueDate: data.dueDate ?? null, datePinned: false, paymentTerms: (data as any).paymentTerms ?? null },
         data,
       );
+      applyInvoiceTermsDueDate(null, data);
       const totalsMismatch = invoiceTotalsBreakdownMismatch(data);
       if (totalsMismatch) return res.status(400).json({ error: totalsMismatch });
       if (!(await verifyInvoiceChildrenOwnership(req, res, children))) return;
@@ -31385,6 +31418,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "That schedule item isn't on this job" });
       }
       await applyInvoiceScheduleDateRules(owned, data);
+      applyInvoiceTermsDueDate(owned, data);
       const children = childrenResult.data;
 
       const totalsMismatch = invoiceTotalsBreakdownMismatch(data);

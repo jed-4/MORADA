@@ -3181,6 +3181,11 @@ export const clientInvoices = pgTable("client_invoices", {
   // The invoice date was set by hand, so it no longer follows the schedule
   // item (migration 0098). Drafts only — approval locks the dates anyway.
   datePinned: boolean("date_pinned").notNull().default(false),
+  // Payment terms (migration 0160) — a terms string shared/paymentTerms reads:
+  // "net_7", "on_receipt", "eom", "end_of_next_month", "day_20_of_next_month".
+  // Set = due date is always invoice date + terms (also when the schedule moves
+  // the invoice date). Null = custom: the due date stays as typed.
+  paymentTerms: text("payment_terms"),
   invoicingMethod: text("invoicing_method").notNull().default("progress_payments"),
   markupPercent: doublePrecision("markup_percent"), // Markup percentage (e.g. 7.5)
   introductionText: text("introduction_text"),
