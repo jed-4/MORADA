@@ -357,7 +357,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { AI_TOOLS } from "./ai/tools";
 import { AI_MODEL, buildSystemPrompt, buildCircuitStartMessage } from "./ai/prompts";
 import { executeTool } from "./ai/executor";
-import { computeBillTotalsCents, billLineExGstCents, clampRoundingCents, detectBillTaxMode, MAX_ROUNDING_CENTS, isXeroRoundingLine } from "@shared/billTotals";
+import { computeBillTotalsCents, billLineExGstCents, clampRoundingCents, roundingForDocumentGap, detectBillTaxMode, MAX_ROUNDING_CENTS, isXeroRoundingLine } from "@shared/billTotals";
 
 import {
   PAID_BILL_LOCK_MESSAGE,
@@ -1914,6 +1914,11 @@ async function syncBillFromXeroInternal(
         : await xeroService.getInvoice(connection.id, bill.xeroInvoiceId);
       if (!invoice) return { ok: false, error: billIsCredit ? "Xero credit note not found" : "Xero invoice not found" };
     }
+    // Credit notes carry no AmountPaid — Xero settles them by allocation and
+    // reports RemainingCredit. Shaped here, every path (webhook, manual sync,
+    // nightly sweep) reads a used credit as paid instead of wiping it to 0.
+    // Already-shaped input (the sweep) keeps its AmountPaid.
+    if (billIsCredit) invoice = creditNoteAsInvoice(invoice);
 
     const amountPaidCents = Math.round((invoice.AmountPaid || 0) * 100);
     const subtotalCents = Math.round((invoice.SubTotal || 0) * 100);
@@ -11311,6 +11316,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // "Mark as Contract" pre-flight: how many costed lines have no cost code
+  // (they fall into Uncategorised / a category row on the Budget). Read only;
+  // the confirm dialog warns, it never blocks. See shared/contractPreflight.ts.
+  app.get("/api/estimates/:id/contract-preflight", async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id))) return;
+      res.set('Cache-Control', 'no-store');
+      const { contractPreflight } = await import("@shared/contractPreflight");
+      const items = await storage.getEstimateItems(req.params.id);
+      res.json(contractPreflight(items as any));
+    } catch (error) {
+      console.error("[GET /api/estimates/:id/contract-preflight] Error:", error);
+      res.status(500).json({ error: "Failed to check estimate" });
+    }
+  });
+
   // Get full estimate data (estimate + groups + items) for proposals
   app.get("/api/estimates/:id/full", async (req, res) => {
     try {
@@ -17314,12 +17335,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const chosen = cashIds ? allAccounts.filter((a) => cashIds.includes(a.accountId)) : [];
       const filtered = chosen.length > 0 ? chosen : allAccounts;
 
-      const accounts = filtered.map((a) => ({
-        id: a.accountId,
-        name: a.name,
-        statementBalance: a.statementBalance,
-        xeroBalance: a.xeroBalance,
-      }));
+      // Open cash adjustments (0161) count here too, so the KPI matches the
+      // Financial Summary's cash position.
+      const { openAdjustments } = await import("./services/cashAdjustments");
+      const { adjustmentTotals } = await import("@shared/financialSummary");
+      const adjBy = adjustmentTotals(await openAdjustments(companyId));
+      const accounts = filtered.map((a) => {
+        const adj = (adjBy.get(a.accountId) ?? 0) / 100;
+        return {
+          id: a.accountId,
+          name: a.name,
+          statementBalance: a.statementBalance + adj,
+          xeroBalance: a.xeroBalance + adj,
+          bankBalance: a.xeroBalance,
+          adjustment: adj,
+        };
+      });
       const totalStatement = accounts.reduce((s, a) => s + (Number(a.statementBalance) || 0), 0);
       const totalXero = accounts.reduce((s, a) => s + (Number(a.xeroBalance) || 0), 0);
       const payload = { accounts, totalStatement, totalXero, source: chosen.length > 0 ? "cashflow" : "all" };
@@ -17330,6 +17361,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       console.error("[/api/kpis/cash-xero] error:", err);
       res.status(500).json({ error: "Failed to compute KPI" });
+    }
+  });
+
+  // ── Cash adjustments (0161) ─────────────────────────────────────────────
+  // Money spoken for on a Xero bank account but not moved yet. Read with the
+  // financial dashboard permission; changed with Cashflow edit. Morada-only:
+  // nothing is written to Xero.
+  app.get("/api/business/cash-adjustments", requireAuth, requirePermission("dashboard.financial", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { listAdjustments } = await import("./services/cashAdjustments");
+      res.json(await listAdjustments(companyId));
+    } catch (err) {
+      console.error("[/api/business/cash-adjustments] error:", err);
+      res.status(500).json({ error: "Failed to load adjustments" });
+    }
+  });
+
+  app.post("/api/business/cash-adjustments", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { accountId, amountCents, note } = req.body ?? {};
+      const amount = Number(amountCents);
+      if (typeof accountId !== "string" || !accountId || accountId.length > 64) return res.status(400).json({ error: "Pick an account" });
+      if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 100_000_000_000) return res.status(400).json({ error: "Enter an amount" });
+      const { addAdjustment } = await import("./services/cashAdjustments");
+      const row = await addAdjustment(companyId, user.id ?? null, {
+        accountId,
+        amountCents: amount,
+        note: typeof note === "string" && note.trim() ? note.trim().slice(0, 200) : null,
+      });
+      res.json(row);
+    } catch (err) {
+      console.error("[POST /api/business/cash-adjustments] error:", err);
+      res.status(500).json({ error: "Failed to save" });
+    }
+  });
+
+  app.post("/api/business/cash-adjustments/:id/done", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const done = req.body?.done !== false;
+      const { setAdjustmentDone } = await import("./services/cashAdjustments");
+      const ok = await setAdjustmentDone(companyId, String(req.params.id), done);
+      if (!ok) return res.status(404).json({ error: "Not found" });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[/api/business/cash-adjustments/:id/done] error:", err);
+      res.status(500).json({ error: "Failed to save" });
+    }
+  });
+
+  app.delete("/api/business/cash-adjustments/:id", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { deleteAdjustment } = await import("./services/cashAdjustments");
+      const ok = await deleteAdjustment(companyId, String(req.params.id));
+      if (!ok) return res.status(404).json({ error: "Not found" });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[DELETE /api/business/cash-adjustments/:id] error:", err);
+      res.status(500).json({ error: "Failed to delete" });
     }
   });
 
@@ -29115,6 +29213,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Close (finalise) / Reopen a PO. A closed PO commits $0 more on the Budget
+  // Forecast and the cash flow forecast, even when its matched bills came in
+  // under it — the underrun becomes a saving. Status is untouched (bill
+  // matching keeps driving it), and nothing is blocked: bills can still be
+  // matched to a closed PO. Reopen clears the stamp. Idempotent both ways.
+  app.post("/api/purchase-orders/:id/close", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      if (po.closedAt) return res.json(po);
+      const updated = await storage.updatePurchaseOrder(po.id, {
+        closedAt: new Date(),
+        closedById: (req.user as any)?.id ?? null,
+      } as any);
+      res.json(updated);
+    } catch (error) {
+      console.error("Failed to close purchase order:", error);
+      res.status(500).json({ error: "Failed to close purchase order" });
+    }
+  });
+
+  app.post("/api/purchase-orders/:id/reopen", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      if (!po.closedAt) return res.json(po);
+      const updated = await storage.updatePurchaseOrder(po.id, { closedAt: null, closedById: null } as any);
+      res.json(updated);
+    } catch (error) {
+      console.error("Failed to reopen purchase order:", error);
+      res.status(500).json({ error: "Failed to reopen purchase order" });
+    }
+  });
+
   // Delete purchase order
   // Put subcontractor timesheets back in the "Awaiting PO" queue when the PO
   // they were pushed onto goes away. Without this the timesheet keeps
@@ -29653,18 +29789,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const { estimateId } = req.params;
       
+      // Matched by the PO LINE's source estimate line, not the PO header's
+      // source estimate, so a line added to an existing PO still shows its
+      // pill. One row per (estimate line, PO), even when a PO has two lines
+      // from the same estimate line.
       const result = await db.execute(sql`
-        SELECT 
+        SELECT DISTINCT
           poi.source_estimate_item_id as "estimateItemId",
           po.id as "poId",
           po.po_number as "poNumber",
           po.status as "poStatus"
         FROM purchase_order_items poi
         JOIN purchase_orders po ON poi.purchase_order_id = po.id
-        WHERE po.source_estimate_id = ${estimateId}
-          AND poi.source_estimate_item_id IS NOT NULL
+        JOIN estimate_items ei ON ei.id = poi.source_estimate_item_id
+        WHERE ei.estimate_id = ${estimateId}
           AND po.company_id = ${req.user.companyId}
           AND po.status != 'cancelled'
+        ORDER BY po.po_number
       `);
       
       res.json(result.rows || []);
@@ -34571,7 +34712,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 0,
               );
               const drift = docTotalCents - pre.total;
-              await storage.updateBill(billId, { roundingCents: clampRoundingCents(drift) });
+              await storage.updateBill(billId, { roundingCents: roundingForDocumentGap(drift) });
               if (Math.abs(drift) > MAX_ROUNDING_CENTS) {
                 console.warn(
                   `[bulk-ai-read] bill ${billNumber} lines total ${pre.total}c but the document says ${docTotalCents}c — flagged for review`,
@@ -38595,9 +38736,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const complete = req.body?.complete === true;
       const projectId = req.params.projectId;
       if (complete) {
+        // Ticking an already-complete row again re-confirms it: completedAt
+        // moves to now, which clears its "Changed — re-confirm" alert.
+        const completedAt = new Date();
+        const completedById = (req as any).user?.id ?? null;
         await db.insert(schema.projectCostCompletions)
-          .values({ projectId, rowKey: key, completedById: (req as any).user?.id ?? null })
-          .onConflictDoNothing();
+          .values({ projectId, rowKey: key, completedAt, completedById })
+          .onConflictDoUpdate({
+            target: [schema.projectCostCompletions.projectId, schema.projectCostCompletions.rowKey],
+            set: { completedAt, completedById },
+          });
       } else {
         await db.delete(schema.projectCostCompletions)
           .where(and(eq(schema.projectCostCompletions.projectId, projectId), eq(schema.projectCostCompletions.rowKey, key)));
@@ -38606,6 +38754,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("[PUT /api/projects/:projectId/cost-forecast/complete] Error:", error);
       res.status(500).json({ error: "Failed to update cost row" });
+    }
+  });
+
+  // Forecast tab: the POs behind one row (Close POs modal). ?key= is a cost
+  // row key from cost-summary (a cost code id, or "uncategorised"). Open and
+  // closed POs, with what each still commits on that row. Ex GST cents.
+  app.get("/api/projects/:projectId/cost-forecast/purchase-orders", requireAuth, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const key = typeof req.query.key === "string" ? req.query.key.trim() : "";
+      if (!key || key.length > 200) return res.status(400).json({ error: "key is required" });
+      const companyId = (req as any).user?.companyId as string;
+      const { loadPurchaseOrdersForCostRow } = await import("./services/projectCostService");
+      const purchaseOrders = await loadPurchaseOrdersForCostRow(req.params.projectId, companyId, key);
+      res.json({ projectId: req.params.projectId, key, purchaseOrders });
+    } catch (error: any) {
+      console.error("[GET /api/projects/:projectId/cost-forecast/purchase-orders] Error:", error);
+      res.status(500).json({ error: "Failed to load purchase orders" });
     }
   });
 
@@ -46230,6 +46396,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Task Templates
+  //
+  // A failed template query used to be swallowed with a bare "Failed to fetch"
+  // and nothing in the log, so a missing column (a migration not applied on
+  // that database) looked like a mystery 500. Log what Postgres said: message,
+  // SQLSTATE code and the column/table it names. No request body or
+  // connection details go in the log. A missing column (42703) or table
+  // (42P01) also tells the caller the database needs its migration.
+  const taskTemplateDbFailure = (route: string, error: any, fallback: string) => {
+    const code: string | undefined = error?.code ?? error?.cause?.code;
+    const message: string = error?.cause?.message ?? error?.message ?? String(error);
+    console.error(`[${route}] ${fallback}:`, { code, message, column: error?.column, table: error?.table });
+    if (code === "42703" || code === "42P01") {
+      return { error: fallback, details: `The database is missing part of the task templates table (${message}). Apply the pending task template migration.` };
+    }
+    return { error: fallback };
+  };
+
   app.get("/api/systems/task-templates", requireAuth, requireTeamMember, requirePermission("operations.tasks", "view"), async (req, res) => {
     try {
       const companyId = req.user!.companyId!;
@@ -46240,7 +46423,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.json(templates);
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch task templates" });
+      res.status(500).json(taskTemplateDbFailure("GET /api/systems/task-templates", error, "Failed to fetch task templates"));
     }
   });
 
@@ -46268,7 +46451,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(template);
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch task template" });
+      res.status(500).json(taskTemplateDbFailure("GET /api/systems/task-templates/:id", error, "Failed to fetch task template"));
     }
   });
 
@@ -46380,8 +46563,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/systems/task-templates", requireAuth, requireTeamMember, requirePermission("operations.tasks", "add"), async (req, res) => {
     try {
-      console.log("[POST /api/systems/task-templates] Request body:", JSON.stringify(req.body, null, 2));
-      
       const validationResult = insertTaskTemplateSchema.safeParse(req.body);
       if (!validationResult.success) {
         console.error("[POST /api/systems/task-templates] Validation failed:", fromZodError(validationResult.error).toString());
@@ -46421,12 +46602,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.status(201).json(template);
     } catch (error: any) {
-      console.error("[POST /api/systems/task-templates] Error creating task template:", error);
-      console.error("[POST /api/systems/task-templates] Error stack:", error.stack);
-      res.status(500).json({ 
-        error: "Failed to create task template",
-        details: error.message 
-      });
+      res.status(500).json(taskTemplateDbFailure("POST /api/systems/task-templates", error, "Failed to create task template"));
     }
   });
 
@@ -46465,7 +46641,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(template);
     } catch (error) {
-      res.status(500).json({ error: "Failed to update task template" });
+      res.status(500).json(taskTemplateDbFailure("PATCH /api/systems/task-templates/:id", error, "Failed to update task template"));
     }
   });
 
@@ -46475,7 +46651,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.deleteTaskTemplate(req.params.id, companyId);
       res.status(204).send();
     } catch (error) {
-      res.status(500).json({ error: "Failed to delete task template" });
+      res.status(500).json(taskTemplateDbFailure("DELETE /api/systems/task-templates/:id", error, "Failed to delete task template"));
     }
   });
 

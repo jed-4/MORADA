@@ -2,10 +2,51 @@
 // widget (server/services/dashboardJobs.ts). Every money field is OPTIONAL:
 // the server leaves it out entirely for users without dashboard.financial.
 
+/** A board column: one project sub-status (Field Settings → Project Status). */
 export interface BoardStage {
   key: string;
   name: string;
   color: string | null;
+  /** The phase its parent status belongs to. */
+  phase: "pre_construction" | "construction";
+}
+
+type StatusOption = {
+  id: string;
+  key: string;
+  name: string;
+  color?: string | null;
+  parentId?: string | null;
+  systemPhase?: string | null;
+  isActive?: boolean | null;
+  sortOrder?: number | null;
+};
+
+/** A status option's phase: its own, else its parent's, else read from the parent's key. */
+function phaseOfStatus(o: StatusOption, byId: Map<string, StatusOption>): string | null {
+  if (o.systemPhase) return o.systemPhase;
+  const parent = o.parentId ? byId.get(o.parentId) : undefined;
+  if (parent?.systemPhase) return parent.systemPhase;
+  const k = (parent?.key ?? "").toLowerCase().replace(/-/g, "_");
+  if (k === "pre_construction" || k === "preconstruction" || k.startsWith("precon")) return "pre_construction";
+  if (k === "construction" || k.startsWith("const")) return "construction";
+  return null;
+}
+
+/**
+ * The board's columns: the company's project sub-statuses in Pre-Construction
+ * and Construction, in Field Settings order (parent order, then each
+ * sub-status's order). Inactive ones are left out unless a job still holds it.
+ */
+export function boardStagesFromStatuses(options: StatusOption[], heldKeys: Set<string> = new Set()): BoardStage[] {
+  const byId = new Map(options.map((o) => [o.id, o]));
+  const parentOrder = (o: StatusOption) => (o.parentId ? byId.get(o.parentId)?.sortOrder ?? 0 : o.sortOrder ?? 0);
+  return options
+    .filter((o) => o.parentId && (o.isActive !== false || heldKeys.has(o.key)))
+    .map((o) => ({ o, phase: phaseOfStatus(o, byId) }))
+    .filter((x): x is { o: StatusOption; phase: "pre_construction" | "construction" } => x.phase === "pre_construction" || x.phase === "construction")
+    .sort((a, b) => parentOrder(a.o) - parentOrder(b.o) || (a.o.sortOrder ?? 0) - (b.o.sortOrder ?? 0))
+    .map(({ o, phase }) => ({ key: o.key, name: o.name, color: o.color ?? null, phase }));
 }
 
 export interface JobMoney {
@@ -19,7 +60,7 @@ export interface BoardJob {
   id: string;
   name: string;
   phase: "pre_construction" | "construction";
-  /** Construction-stage KEY for construction jobs whose key is in the list; else null. */
+  /** The job's project sub-status KEY when it's one of the board's columns; else null. */
   stage: string | null;
   clientName: string | null;
   /** Only with the financial permission; null = the job has no value. */

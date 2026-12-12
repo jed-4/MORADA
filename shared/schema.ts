@@ -7090,6 +7090,15 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // shared/deliveries.ts computeDeliveryStatus; never written by a client.
   deliveryStatus: text("delivery_status").notNull().default("none"),
 
+  // Fixed-price quote (migration 0162). Accepted + fixed-price + below the
+  // cost code's budget → the Forecast uses the PO value, not the budget.
+  isFixedPrice: boolean("is_fixed_price").notNull().default(false),
+  // Closed / finalised (migration 0162). A closed PO commits $0 more even if
+  // its bills came in under it. Reopen clears both. Never set by a client
+  // PATCH — only POST /api/purchase-orders/:id/close and /reopen.
+  closedAt: timestamp("closed_at"),
+  closedById: varchar("closed_by_id").references(() => users.id, { onDelete: "set null" }),
+
   // Creator
   createdById: varchar("created_by_id").notNull().references(() => users.id),
   
@@ -7109,6 +7118,8 @@ export const insertPurchaseOrderSchema = createInsertSchema(purchaseOrders).omit
   createdAt: true,
   updatedAt: true,
   deliveryStatus: true, // derived from check-ins, never sent by a client
+  closedAt: true, // Close / Reopen endpoints only
+  closedById: true,
 }).extend({
   poType: z.enum(["main", "site"]).default("main"),
   status: z.enum(["draft", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),
@@ -7189,6 +7200,7 @@ export const updatePurchaseOrderSchema = insertPurchaseOrderSchema.pick({
   supplierId: true, supplierUserId: true, supplierName: true,
   scopeStageId: true, costCodeId: true,
   status: true, gstMode: true, internalNotes: true,
+  isFixedPrice: true,
 }).partial();
 
 // A line stays on its PO and keeps its provenance.
@@ -10565,6 +10577,23 @@ export type ProjectFile = typeof projectFiles.$inferSelect;
 // Alerts & Reminders widget (0158): per-user Snooze 7d / Dismiss. alert_key
 // names the thing ("asset_compliance:<id>"…); fingerprint is what it was
 // about when dismissed (its due date), so a renewal brings it back.
+// 0161: money spoken for on a Xero bank account but not moved yet. Open
+// (doneAt null) adjustments change the balance the cash position counts.
+export const bankBalanceAdjustments = pgTable("bank_balance_adjustments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  accountId: text("account_id").notNull(),
+  /** Signed: negative = leaving the account. */
+  amountCents: integer("amount_cents").notNull(),
+  note: text("note"),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  doneAt: timestamp("done_at"),
+}, (t) => ({
+  companyIdx: index("bank_balance_adjustments_company_idx").on(t.companyId),
+}));
+export type BankBalanceAdjustment = typeof bankBalanceAdjustments.$inferSelect;
+
 // 0159: the Financial Summary's last Xero read, so restarts don't re-read Xero.
 // raw = FinancialSummaryRaw; partAt = { [part]: epoch ms }.
 export const xeroDashboardSnapshots = pgTable("xero_dashboard_snapshots", {

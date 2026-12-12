@@ -10,7 +10,9 @@ import assert from "node:assert";
 import {
   allocateLabourCents,
   budgetTone,
+  completionStatusOf,
   computeProjectCost,
+  forecastFinalCents,
   summariseProjectCost,
   UNCATEGORISED_KEY,
   VARIATIONS_KEY,
@@ -302,7 +304,8 @@ function summaryRow(over: Partial<ProjectCostRow>): ProjectCostRow {
   return {
     key: "k", kind: "costCode", costCodeId: "k", label: "L", categoryId: null, categoryLabel: "",
     originalBudgetCents: 0, variationsCents: 0, revisedBudgetCents: 0, billsCents: 0, labourCents: 0,
-    spentCents: 0, committedCents: 0, remainingCents: 0, forecastFinalCents: 0, complete: false, ...over,
+    spentCents: 0, committedCents: 0, remainingCents: 0, fixedPriceCents: 0, forecastFinalCents: 0, complete: false,
+    completedAt: null, completionStatus: "open", lastChange: null, ...over,
   };
 }
 
@@ -338,6 +341,80 @@ check("summary only: % used by category (spent only — no POs), Other last, no 
   const json = JSON.stringify(out);
   assert.ok(!/Cents/.test(json), "summary must not carry any cents field");
   assert.ok(!json.includes("31700") && !json.includes("40000"), "summary must not carry totals");
+});
+
+check("fixed price: an accepted fixed-price PO under budget replaces the budget in the forecast", () => {
+  // Budget $10,000, fixed-price PO $8,000, nothing spent yet → forecast $8,000 (Day-1 saving).
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 0, committedCents: 800_000, fixedPriceCents: 800_000 }), 800_000);
+  // Same, before the PO is committed (e.g. matched bills already): floor is still the PO.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 300_000, committedCents: 0, fixedPriceCents: 800_000 }), 800_000);
+  // Never below spent + committed: extras pushed it past the PO.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 700_000, committedCents: 200_000, fixedPriceCents: 800_000 }), 900_000);
+  // A fixed price AT or OVER budget changes nothing: the budget stays the floor.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 0, committedCents: 0, fixedPriceCents: 1_200_000 }), 1_000_000);
+  // Complete wins: what it actually cost.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 600_000, committedCents: 0, fixedPriceCents: 800_000, complete: true }), 600_000);
+});
+
+check("fixed price flows through computeProjectCost onto its cost code row", () => {
+  const cost = computeProjectCost(inputs({
+    estimateItems: [{ unitCostExTax: 10000, quantity: 1, wastagePercent: 0, priceIncTax: 0, taxAmount: 0, costCode: CARP }],
+    variationItems: [], bills: [], billLines: [], labour: [],
+    committed: [{ costCodeId: CARP, cents: 800_000 }],
+    fixedPrice: [{ costCodeId: CARP, cents: 800_000 }],
+  }));
+  const carp = cost.rows.find((r) => r.key === CARP)!;
+  assert.strictEqual(carp.fixedPriceCents, 800_000);
+  assert.strictEqual(carp.forecastFinalCents, 800_000);
+  assert.strictEqual(cost.totals.forecastFinalCents, 800_000);
+});
+
+check("completion status: open / complete / changed after complete (strictly later only)", () => {
+  assert.deepStrictEqual(completionStatusOf(null, [{ at: "2026-12-01T00:00:00Z", source: "bill" }]), { status: "open", lastChange: null });
+  const done = "2026-12-10T00:00:00.000Z";
+  assert.strictEqual(completionStatusOf(done, []).status, "complete");
+  // Saved before, or at the same instant as, the tick: still complete.
+  assert.strictEqual(completionStatusOf(done, [{ at: "2026-12-09T23:59:59Z", source: "bill" }, { at: done, source: "po" }]).status, "complete");
+  // Anything after: changed, reporting the latest one.
+  const changed = completionStatusOf(done, [
+    { at: "2026-12-11T00:00:00Z", source: "bill" },
+    { at: new Date("2026-12-12T00:00:00Z"), source: "timesheet" },
+  ]);
+  assert.deepStrictEqual(changed, { status: "changed_after_complete", lastChange: { source: "timesheet", at: "2026-12-12T00:00:00.000Z" } });
+});
+
+check("changed after complete lands on the right row; forecast stays at actual", () => {
+  const done = new Date("2026-12-10T00:00:00Z");
+  const cost = computeProjectCost(inputs({
+    estimateItems: [{ costCode: CARP, quantity: 1, unitCostExTax: 1000, wastagePercent: 0, priceIncTax: 0, taxAmount: 0 } as any],
+    labour: [{ costCodeId: CARP, cents: 60000 }, { costCodeId: null, cents: 5000 }],
+    completions: [{ key: CARP, completedAt: done }, { key: UNCATEGORISED_KEY, completedAt: done }],
+    changes: [
+      { costCodeId: CARP, at: "2026-12-09T00:00:00Z", source: "bill" },
+      { costCodeId: null, at: "2026-12-11T00:00:00Z", source: "po" },
+      { costCodeId: ELEC, at: "2026-12-11T00:00:00Z", source: "bill" },
+    ],
+  }));
+  const carp = row(cost, CARP);
+  assert.strictEqual(carp.completionStatus, "complete");
+  assert.strictEqual(carp.completedAt, "2026-12-10T00:00:00.000Z");
+  assert.strictEqual(carp.forecastFinalCents, 60000);
+  const unc = row(cost, UNCATEGORISED_KEY);
+  assert.strictEqual(unc.completionStatus, "changed_after_complete");
+  assert.strictEqual(unc.lastChange?.source, "po");
+  // Still complete for the money — the alert never changes a figure.
+  assert.strictEqual(unc.complete, true);
+  assert.strictEqual(unc.forecastFinalCents, 5000);
+});
+
+check("older callers passing completeKeys get complete, never changed", () => {
+  const cost = computeProjectCost(inputs({
+    labour: [{ costCodeId: CARP, cents: 100 }],
+    completeKeys: [CARP],
+    changes: [{ costCodeId: CARP, at: "2030-01-01T00:00:00Z", source: "bill" }],
+  }));
+  assert.strictEqual(row(cost, CARP).completionStatus, "complete");
+  assert.strictEqual(row(cost, CARP).completedAt, null);
 });
 
 console.log(`\n${passed} passed`);

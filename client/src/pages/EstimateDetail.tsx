@@ -58,8 +58,9 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { 
-  ArrowLeft, 
-  Lock, 
+  ArrowLeft,
+  Lock,
+  AlertTriangle,
   LockOpen,
   Unlock, 
   FileText, 
@@ -129,6 +130,7 @@ import {
 import { useUndoStack } from "@/hooks/useUndoStack";
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
+import type { ContractPreflight } from "@shared/contractPreflight";
 import { Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { formatCents } from "@shared/money";
@@ -2545,6 +2547,14 @@ export default function EstimateDetail() {
     queryKey: ["/api/estimates", contractDialogRevisionId, "summary"],
     enabled: contractDialogRevisionId !== null,
   });
+  // Pre-flight: costed lines with no cost code. They still count in the
+  // contract, but land in Uncategorised on the Budget and Forecast.
+  const { data: contractPreflight, isFetching: contractPreflightLoading } = useQuery<ContractPreflight>({
+    queryKey: ["/api/estimates", contractDialogRevisionId, "contract-preflight"],
+    enabled: contractDialogRevisionId !== null,
+    staleTime: 0,
+  });
+  const uncodedForContract = contractPreflight?.uncodedCount ?? 0;
 
   // Archive confirmation dialog state. Archiving sets the estimate's status
   // to "archived" via PATCH. We gate it behind a confirmation dialog so the
@@ -7901,7 +7911,10 @@ export default function EstimateDetail() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={estimate?.isLocked}
+                // POs are raised FROM the contract: creating one never edits
+                // the estimate, so a locked contract still allows it. Other
+                // locked estimates (superseded revisions) do not.
+                disabled={!!estimate?.isLocked && estimate?.status !== "contract"}
                 data-testid="button-create-from-estimate"
               >
                 <Plus className="w-3 h-3 mr-1" />
@@ -7914,7 +7927,7 @@ export default function EstimateDetail() {
                 <ShoppingCart className="w-3.5 h-3.5 mr-2" />
                 Purchase Order
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)}>
+              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)} disabled={!!estimate?.isLocked}>
                 <Package className="w-3.5 h-3.5 mr-2" />
                 RFQ
               </DropdownMenuItem>
@@ -8043,7 +8056,53 @@ export default function EstimateDetail() {
               </span>
             </div>
           </div>
+          {uncodedForContract > 0 && contractPreflight && (
+            <div
+              className="flex gap-3 rounded-md border border-[hsl(var(--amber))] bg-[hsl(var(--amber-light))] p-3 text-sm"
+              data-testid="contract-uncoded-warning"
+            >
+              <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0 text-[hsl(var(--amber))]" />
+              <div className="space-y-1">
+                <p className="font-medium" data-testid="contract-uncoded-count">
+                  {uncodedForContract === 1 ? "1 line has" : `${uncodedForContract} lines have`} no cost code
+                  {" "}({formatCurrency(contractPreflight.uncodedCostCents / 100)} ex GST)
+                </p>
+                <p className="text-muted-foreground">
+                  {contractPreflight.categoryOnlyCount > 0
+                    ? `They still count in the contract price, but the Budget and Forecast can't track them against a cost code: lines with a category land on that category's row (${contractPreflight.categoryOnlyCount}), the rest in Uncategorised.`
+                    : "They still count in the contract price, but on the Budget and Forecast screens they fall into Uncategorised instead of their own cost code."}
+                </p>
+              </div>
+            </div>
+          )}
           <DialogFooter>
+            {uncodedForContract > 0 ? (
+              <>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    const id = contractDialogRevisionId;
+                    if (!id) return;
+                    contractMutation.mutate(id, {
+                      onSuccess: () => setContractDialogRevisionId(null),
+                    });
+                  }}
+                  disabled={contractMutation.isPending}
+                  data-testid="button-contract-confirm-anyway"
+                >
+                  {contractMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Locking…</>) : "Mark as Contract anyway"}
+                </Button>
+                <Button
+                  variant="default"
+                  onClick={() => setContractDialogRevisionId(null)}
+                  disabled={contractMutation.isPending}
+                  data-testid="button-contract-go-back"
+                >
+                  Go back &amp; fix
+                </Button>
+              </>
+            ) : (
+            <>
             <Button
               variant="ghost"
               onClick={() => setContractDialogRevisionId(null)}
@@ -8061,11 +8120,13 @@ export default function EstimateDetail() {
                   onSuccess: () => setContractDialogRevisionId(null),
                 });
               }}
-              disabled={contractMutation.isPending}
+              disabled={contractMutation.isPending || (contractPreflightLoading && !contractPreflight)}
               data-testid="button-contract-confirm"
             >
               {contractMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Locking…</>) : "Mark as Contract"}
             </Button>
+            </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
