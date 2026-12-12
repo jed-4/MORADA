@@ -52,6 +52,7 @@ import { usePermission } from "@/hooks/use-permission";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import {
+  ADJUSTMENT_REMIND_DAYS,
   ALL_FS_SECTIONS_ON,
   DEFAULT_FS_SETTINGS,
   FS_CASH_VIEW_LABELS,
@@ -334,9 +335,31 @@ function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean })
       </Src>
       {lastMondayCents != null && (
         <span className={cn("text-[12px]", big ? "basis-full pt-1" : "")}>
-          <Delta now={totalCents} then={lastMondayCents} f={f} /> <span className="text-bp-muted">vs last Monday</span>
+          {/* Real balances against real balances: an adjustment isn't a movement. */}
+          <Delta now={f.cash.bankTotalCents} then={lastMondayCents} f={f} /> <span className="text-bp-muted">vs last Monday</span>
         </span>
       )}
+      {totalCents !== f.cash.bankTotalCents && (
+        <span className="basis-full text-[11px] text-bp-muted" data-testid="fs-cash-adjusted-note">
+          Bank {money(f.cash.bankTotalCents)} · adjusted {signedMoney(totalCents - f.cash.bankTotalCents)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const signedMoney = (cents: number) => `${cents < 0 ? "−" : "+"}${money(Math.abs(cents))}`;
+const bankOf = (a: CountedAccount) => a.bankCents ?? a.balanceCents;
+
+/** "Bank $260,000 · −$100,000 to home loan offset" under an adjusted account. */
+function AdjustLine({ f, a, className }: { f: FinancialSummaryFigures; a: CountedAccount; className?: string }) {
+  if (!a.adjustCents) return null;
+  const notes = f.cash.adjustments.filter((x) => x.accountId === a.id);
+  const what = notes.length === 1 && notes[0].note ? ` ${notes[0].note}` : notes.length > 1 ? ` (${notes.length} adjustments)` : "";
+  return (
+    <div className={cn("truncate text-[11px] text-bp-muted", className)} data-testid={`fs-acct-adjust-${a.id}`}>
+      Bank {money(bankOf(a))} · <span className="text-bp-amber">{signedMoney(a.adjustCents)}</span>
+      {what}
     </div>
   );
 }
@@ -353,14 +376,17 @@ function AccountsList({ f }: { f: FinancialSummaryFigures }) {
   return (
     <div className="ap-col-scroll max-h-[180px] space-y-1 overflow-y-auto pr-1" data-testid="fs-cash-list">
       {f.cash.accounts.map((a) => (
-        <div key={a.id} className="flex items-baseline gap-2 text-[13px]" data-testid={`fs-acct-${a.id}`}>
-          <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")} title={a.inCashPosition ? undefined : "Not in the cash position (not an operating account)"}>
-            {a.name}
-            {isBufferAcct(f, a) && <BufferTag />}
-            {!a.inCashPosition && <NotCountedTag />}
-          </span>
-          <Delta now={a.balanceCents} then={a.mondayCents} f={f} className="text-[11px]" />
-          <span className={cn("w-[88px] shrink-0 text-right tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{money(a.balanceCents)}</span>
+        <div key={a.id} data-testid={`fs-acct-${a.id}`}>
+          <div className="flex items-baseline gap-2 text-[13px]">
+            <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")} title={a.inCashPosition ? undefined : "Not in the cash position (not an operating account)"}>
+              {a.name}
+              {isBufferAcct(f, a) && <BufferTag />}
+              {!a.inCashPosition && <NotCountedTag />}
+            </span>
+            <Delta now={bankOf(a)} then={a.mondayCents} f={f} className="text-[11px]" />
+            <span className={cn("w-[88px] shrink-0 text-right tabular-nums", a.balanceCents < 0 && "text-status-danger")}>{money(a.balanceCents)}</span>
+          </div>
+          <AdjustLine f={f} a={a} className="text-right" />
         </div>
       ))}
     </div>
@@ -385,8 +411,9 @@ function AccountsTiles({ f }: { f: FinancialSummaryFigures }) {
             {moneyK(a.balanceCents)}
           </div>
           <div className="text-[11px]">
-            <Delta now={a.balanceCents} then={a.mondayCents} f={f} />
+            <Delta now={bankOf(a)} then={a.mondayCents} f={f} />
           </div>
+          <AdjustLine f={f} a={a} />
         </div>
       ))}
     </div>
@@ -416,9 +443,75 @@ function AccountsBars({ f }: { f: FinancialSummaryFigures }) {
                 style={{ width: `${Math.max(2, (Math.abs(a.balanceCents) / max) * 100)}%` }}
               />
             </div>
+            <AdjustLine f={f} a={a} />
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ── Cash adjustments (0161) ────────────────────────────────────────────────
+
+/** Refetch everything that shows the cash position. */
+async function invalidateCash() {
+  await queryClient.invalidateQueries({
+    predicate: (q) => {
+      const k = String(q.queryKey[0] ?? "");
+      return k.startsWith("/api/business/financial-summary") || k.startsWith("/api/kpis/cash-xero") || k.startsWith("/api/business/cash-adjustments");
+    },
+  });
+}
+
+function useAdjustmentActions() {
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      await invalidateCash();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return {
+    busy,
+    add: (accountId: string, amountCents: number, note: string) =>
+      run(() => apiRequest("/api/business/cash-adjustments", "POST", { accountId, amountCents, note })),
+    done: (id: string, done = true) => run(() => apiRequest(`/api/business/cash-adjustments/${id}/done`, "POST", { done })),
+    remove: (id: string) => run(() => apiRequest(`/api/business/cash-adjustments/${id}`, "DELETE")),
+  };
+}
+
+const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+
+/** Adjustments open for 14+ days: "Still not transferred?" with a Transferred button. */
+function AdjustReminders({ f }: { f: FinancialSummaryFigures }) {
+  const canEdit = usePermission("business.cashflow", "edit");
+  const { busy, done } = useAdjustmentActions();
+  const old = f.cash.adjustments.filter((a) => daysSince(a.createdAt) >= ADJUSTMENT_REMIND_DAYS);
+  if (!old.length) return null;
+  return (
+    <div className="space-y-1" data-testid="fs-adjust-reminders">
+      {old.map((a) => (
+        <div key={a.id} className="flex items-center gap-2 rounded-md bg-status-warning-bg px-2 py-1 text-[11px] text-status-warning">
+          <span className="min-w-0 flex-1 truncate">
+            {signedMoney(a.amountCents)} {a.accountName}
+            {a.note ? ` (${a.note})` : ""} · {daysSince(a.createdAt)} days — still not transferred?
+          </span>
+          {canEdit && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void done(a.id)}
+              className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-50"
+              data-testid={`fs-adjust-done-${a.id}`}
+            >
+              Transferred
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -459,6 +552,7 @@ function CashBlock({ f, fetchedAt, stale, view }: { f: FinancialSummaryFigures; 
       <div className="mt-1">
         <BufferBar f={f} />
       </div>
+      <AdjustReminders f={f} />
       <div className="mt-auto flex items-center gap-1.5 pt-2 text-[11px] text-bp-muted">
         <span className={cn("h-1.5 w-1.5 rounded-full", stale ? "bg-bp-amber" : "bg-status-success")} />
         as at {clock(fetchedAt)} · Xero balances{stale && <span className="text-status-warning"> · stale</span>}
@@ -1138,6 +1232,7 @@ function EditPanel({
   title,
   accounts,
   cashflowCounted,
+  adjustments,
   onChange,
   onClose,
 }: {
@@ -1147,6 +1242,8 @@ function EditPanel({
   accounts: BankAccount[] | null;
   /** Ids Cashflow settings count (what "Same as Cashflow" means right now). */
   cashflowCounted: string[] | null;
+  /** Open cash adjustments (0161). */
+  adjustments: FinancialSummaryFigures["cash"]["adjustments"];
   onChange: (next: EditDraft) => void;
   onClose: () => void;
 }) {
@@ -1355,6 +1452,9 @@ function EditPanel({
               </div>
             )}
           </div>
+          {accounts != null && accounts.length > 0 && (
+            <AdjustmentsEditor accounts={accounts} adjustments={adjustments} canEdit={canEditOperating} />
+          )}
         </>
       )}
 
@@ -1453,6 +1553,139 @@ function EditPanel({
 }
 
 /** Popover under the ⋮ menu (desktop) or bottom sheet (phone). */
+/** Edit → Cash adjustments: money spoken for but not moved yet. */
+function AdjustmentsEditor({
+  accounts,
+  adjustments,
+  canEdit,
+}: {
+  accounts: BankAccount[];
+  adjustments: FinancialSummaryFigures["cash"]["adjustments"];
+  canEdit: boolean;
+}) {
+  const { busy, add, done, remove } = useAdjustmentActions();
+  const [accountId, setAccountId] = useState("");
+  const [dir, setDir] = useState<"out" | "in">("out");
+  const [amountText, setAmountText] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const amount = Math.round(Number(amountText.replace(/[$,\s]/g, "")) * 100);
+  const valid = !!accountId && Number.isFinite(amount) && amount > 0;
+  const submit = async () => {
+    if (!valid) return;
+    setError(null);
+    try {
+      await add(accountId, dir === "out" ? -amount : amount, note);
+      setAmountText("");
+      setNote("");
+    } catch {
+      setError("Couldn't save — try again");
+    }
+  };
+  return (
+    <div className="py-2" data-testid="fs-edit-adjustments">
+      <div className="text-[14px] text-bp-card-foreground">Cash adjustments</div>
+      <div className="text-[12px] text-bp-muted">
+        money spoken for but not moved yet, e.g. a transfer to the home loan offset. The cash position counts the adjusted
+        balance; press Transferred once it's gone through so it isn't taken off twice.
+      </div>
+      {adjustments.length > 0 && (
+        <div className="mt-2 space-y-1 rounded-md border border-bp-border p-1.5">
+          {adjustments.map((a) => (
+            <div key={a.id} className="flex items-center gap-2 px-1.5 py-1 text-[13px]" data-testid={`fs-edit-adjustment-${a.id}`}>
+              <div className="min-w-0 flex-1">
+                <div className="truncate">
+                  <span className={cn("tabular-nums", a.amountCents < 0 ? "text-status-danger" : "text-status-success")}>
+                    {signedMoney(a.amountCents)}
+                  </span>{" "}
+                  {a.accountName}
+                </div>
+                <div className="truncate text-[11px] text-bp-muted">
+                  {a.note ? `${a.note} · ` : ""}added {dayMonth(a.createdAt.slice(0, 10))}
+                </div>
+              </div>
+              {canEdit && (
+                <>
+                  <Button size="sm" variant="outline" className="h-7 px-2 text-[12px]" disabled={busy} onClick={() => void done(a.id)} data-testid={`fs-edit-adjustment-done-${a.id}`}>
+                    Transferred
+                  </Button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void remove(a.id)}
+                    className="rounded p-1 text-bp-muted hover:bg-bp-subtle hover:text-destructive disabled:opacity-50"
+                    aria-label="Delete adjustment"
+                    data-testid={`fs-edit-adjustment-delete-${a.id}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {canEdit ? (
+        <div className="mt-2 space-y-2 rounded-md border border-dashed border-bp-border p-2" data-testid="fs-edit-adjustment-new">
+          <div className="flex gap-2">
+            <Select value={accountId} onValueChange={(v) => v && setAccountId(v)}>
+              <SelectTrigger className="h-9 min-w-0 flex-1" data-testid="fs-edit-adjustment-account">
+                <SelectValue placeholder="Account" />
+              </SelectTrigger>
+              <SelectContent>
+                {accounts.map((a) => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Segmented
+              value={dir}
+              options={[
+                { value: "out", label: "Out" },
+                { value: "in", label: "In" },
+              ]}
+              onChange={(v) => setDir(v)}
+              label="Money out of or into the account"
+              testId="fs-edit-adjustment-dir"
+            />
+          </div>
+          <div className="flex gap-2">
+            <div className="relative w-[130px] shrink-0">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-bp-muted">$</span>
+              <Input
+                value={amountText}
+                onChange={(e) => setAmountText(e.target.value)}
+                inputMode="decimal"
+                placeholder="100,000"
+                className="h-9 pl-6 text-right tabular-nums"
+                data-testid="fs-edit-adjustment-amount"
+              />
+            </div>
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Note, e.g. to home loan offset"
+              maxLength={200}
+              className="h-9 min-w-0 flex-1"
+              data-testid="fs-edit-adjustment-note"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-status-danger">{error}</span>
+            <Button size="sm" className="h-8" disabled={!valid || busy} onClick={() => void submit()} data-testid="fs-edit-adjustment-add">
+              Add adjustment
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="pt-1.5 text-[11px] text-bp-muted">Adding adjustments needs the Cashflow edit permission.</div>
+      )}
+    </div>
+  );
+}
+
 function EditSurface({
   open,
   onClose,
@@ -1681,6 +1914,7 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
         // on (and loaded) the picker says it's loading.
         accounts: q.data?.status === "ok" && q.data.figures.cash.allAccounts.length ? q.data.figures.cash.allAccounts : cash ? [] : null,
         cashflowCounted: q.data?.status === "ok" ? q.data.figures.cash.cashflowAccountIds : null,
+        adjustments: q.data?.status === "ok" ? q.data.figures.cash.adjustments : [],
         onChange: (next) => saveFs(next.s, next.title.trim() || "Financial Summary"),
       }}
       phone={isMobile}

@@ -5,7 +5,7 @@
  *
  * Which templates show: Repeat off and switched on, and meant for here — in a
  * project, templates for "Any project" or pinned to this one; in the business,
- * business templates. Operational (repeating) ones make their own to-dos, so
+ * business templates. Repeating ones make their own to-dos, so
  * they aren't offered.
  */
 import { useState } from "react";
@@ -23,7 +23,8 @@ import type { TaskTemplate } from "@shared/schema";
 
 export function templatesFor(templates: TaskTemplate[], projectId: string | null | undefined): TaskTemplate[] {
   return templates
-    .filter((t) => !t.isRecurringTemplate && t.isActive !== false)
+    // On/off only pauses repeats; a non-repeating template is always offered.
+    .filter((t) => !t.isRecurringTemplate)
     .filter((t) => (projectId
       ? t.scope === "project" && (!t.projectId || t.projectId === projectId)
       : t.scope !== "project"))

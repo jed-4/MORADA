@@ -311,7 +311,7 @@ interface TaskTemplateModalProps {
   templateId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** For a new template: start with Repeat on (from the Operational view). */
+  /** For a new template: start with Repeat on (from the Repeating view). */
   defaultRepeat?: boolean;
   /** For a new template: where it's for. Defaults to any project (or the business when repeating). */
   defaultUseIn?: "business" | "project";
@@ -455,7 +455,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
       // Carry on in the same window, now saving as you go. (The window stays
       // "loaded" for this opening, so it isn't reset to a blank template.)
       setTemplateId(created.id);
-      toast({ title: created.isRecurringTemplate ? "Operational task created" : "Task template created" });
+      toast({ title: created.isRecurringTemplate ? "Repeating task created" : "Task template created" });
     },
     onError: (e: any) => toast({ title: "Couldn't create the template", description: e?.message, variant: "destructive" }),
   });
@@ -537,8 +537,8 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
 
   const bannerText = repeat
     ? draft.isActive
-      ? "Operational task template. It makes a fresh to-do on each repeat day, shows faded on the calendar ahead, and appears in Operations and the Default Diary."
-      : "Operational task template, paused. Turn it back on to start making to-dos again."
+      ? "Repeating task. It makes a fresh to-do on each repeat day, shows faded on the calendar ahead, and appears in Operations and the Default Diary."
+      : "Repeating task, paused. Turn it back on to start making to-dos again."
     : "Task template. Use it to add this task to a job, or a workflow adds it for you. Changes here don't touch tasks already made from it.";
 
   const UseTemplateMenu = (
@@ -575,7 +575,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
           className="max-w-4xl p-0 gap-0 rounded-lg overflow-hidden flex flex-col max-h-[85vh]"
           data-testid="task-template-modal"
         >
-          <DialogTitle className="sr-only">{repeat ? "Operational task template" : "Task template"}</DialogTitle>
+          <DialogTitle className="sr-only">{repeat ? "Repeating task" : "Task template"}</DialogTitle>
           <DialogDescription className="sr-only">Edit a task template: what every task made from it starts with.</DialogDescription>
 
           {/* Header — the task window's, with a template's actions. Right
@@ -584,7 +584,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
             <div className="flex items-center gap-2">
               {repeat ? <Repeat className="h-4 w-4 text-muted-foreground" /> : <LayoutTemplate className="h-4 w-4 text-muted-foreground" />}
               <span className="text-sm font-medium text-muted-foreground">
-                {isNew ? (repeat ? "New operational task" : "New task template") : repeat ? "Operational task" : "Task template"}
+                {isNew ? (repeat ? "New repeating task" : "New task template") : repeat ? "Repeating task" : "Task template"}
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -976,7 +976,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                   </div>
                 </div>
 
-                {/* Repeat — the switch that makes it an operational task */}
+                {/* Repeat — the switch that makes it a repeating task */}
                 <div className="space-y-3 pt-3 border-t">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-medium flex items-center gap-1.5">
@@ -996,7 +996,8 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                             ...(draft.scope === "project" && !draft.projectId ? { scope: "business" as const } : {}),
                           });
                         } else {
-                          change({ isRecurringTemplate: false, frequency: "once", recurringDays: [], recurringSchedule: [] });
+                          // Off/paused only applies to repeats; don't leave a not-repeating template stuck off.
+                          change({ isRecurringTemplate: false, isActive: true, frequency: "once", recurringDays: [], recurringSchedule: [] });
                         }
                       }}
                       data-testid="switch-template-repeat"

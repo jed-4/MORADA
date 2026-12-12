@@ -560,7 +560,7 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
     category: "projects",
     sizeTag: "Wide",
     name: "Active Projects",
-    description: "Every Pre-con and Construction job on a mini board by construction stage",
+    description: "Every Pre-con and Construction job on a mini board by project status",
     icon: Building2,
     component: BusinessActiveProjectsWidget,
     defaultSize: "xl",

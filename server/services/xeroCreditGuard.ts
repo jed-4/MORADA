@@ -36,7 +36,7 @@ export function isVendorCredit(billType: string | null | undefined): boolean {
  *   are left alone — the sweep never takes figures from those.
  */
 export function creditNoteAsInvoice(cn: any): any {
-  const out: any = { ...cn, InvoiceID: cn.CreditNoteID };
+  const out: any = { ...cn, InvoiceID: cn.CreditNoteID ?? cn.InvoiceID };
   const status = String(cn.Status || "").toUpperCase();
   const dead = status === "VOIDED" || status === "DELETED";
   if (cn.AmountPaid == null && !dead && typeof cn.RemainingCredit === "number") {
