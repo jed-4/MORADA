@@ -10560,6 +10560,23 @@ export type ProjectFile = typeof projectFiles.$inferSelect;
 // Alerts & Reminders widget (0158): per-user Snooze 7d / Dismiss. alert_key
 // names the thing ("asset_compliance:<id>"…); fingerprint is what it was
 // about when dismissed (its due date), so a renewal brings it back.
+// 0161: money spoken for on a Xero bank account but not moved yet. Open
+// (doneAt null) adjustments change the balance the cash position counts.
+export const bankBalanceAdjustments = pgTable("bank_balance_adjustments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  accountId: text("account_id").notNull(),
+  /** Signed: negative = leaving the account. */
+  amountCents: integer("amount_cents").notNull(),
+  note: text("note"),
+  createdById: varchar("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  doneAt: timestamp("done_at"),
+}, (t) => ({
+  companyIdx: index("bank_balance_adjustments_company_idx").on(t.companyId),
+}));
+export type BankBalanceAdjustment = typeof bankBalanceAdjustments.$inferSelect;
+
 // 0159: the Financial Summary's last Xero read, so restarts don't re-read Xero.
 // raw = FinancialSummaryRaw; partAt = { [part]: epoch ms }.
 export const xeroDashboardSnapshots = pgTable("xero_dashboard_snapshots", {
