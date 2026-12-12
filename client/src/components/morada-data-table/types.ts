@@ -32,6 +32,12 @@ export interface MoradaColumn<T> {
   isEmpty?: (row: T) => boolean;
   /** Small note in Properties, e.g. "Empty on all 71 templates". Worked out when isEmpty is set. */
   hint?: string;
+  /**
+   * The group-by option this column repeats (e.g. a Category column for
+   * Group: Category). While the table is grouped by it, the group rows already
+   * say it, so the column steps out; under any other grouping it comes back.
+   */
+  groupedBy?: string;
 }
 
 export interface MoradaGroupOption<T> {

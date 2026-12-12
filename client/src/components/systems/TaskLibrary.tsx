@@ -320,6 +320,13 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         ),
       },
       {
+        id: "category", label: "Category", icon: Layers, width: 118, groupedBy: "category",
+        cell: (t) => {
+          const info = t.category ? getCategoryInfo(t.category) : null;
+          return info ? <TonePill color={info.color || undefined} className="max-w-full"><span className="truncate">{info.name}</span></TonePill> : <Dash />;
+        },
+      },
+      {
         id: "assignee", label: "Assignee", icon: User, width: 168,
         cell: (t) => {
           const a = assignee(t);
@@ -353,7 +360,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         },
       },
       {
-        id: "steps", label: "Steps", icon: ListChecks, width: 84, align: "right",
+        id: "steps", label: "Steps", icon: ListChecks, width: 72, align: "right",
         cell: (t) => {
           const n = steps(t);
           return n
@@ -362,7 +369,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         },
       },
       {
-        id: "active", label: "Active", icon: ToggleRight, width: 76, align: "center",
+        id: "active", label: "Active", icon: ToggleRight, width: 64, align: "center",
         cell: (t) => (
           <span className="flex justify-center">
             <MoradaSwitch
@@ -384,13 +391,6 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         cell: (t) => {
           const d = t.sopDocId ? docById.get(t.sopDocId) : undefined;
           return d ? <span className="block truncate">{d.title || "Untitled"}</span> : <Dash />;
-        },
-      },
-      {
-        id: "category", label: "Category", icon: Tag, width: 140, hiddenByDefault: true,
-        cell: (t) => {
-          const info = t.category ? getCategoryInfo(t.category) : null;
-          return info ? <TonePill color={info.color || undefined}>{info.name}</TonePill> : <Dash />;
         },
       },
       {
@@ -645,7 +645,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         </div>
       )}
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 overflow-y-auto px-8 pt-4 pb-24"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
           <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div>
         ) : (
@@ -659,7 +659,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
             onRowClick={openTemplate}
             rowMuted={isOff}
             testId="templates-table"
-            addLabel="Add template"
+            addLabel={state.groupBy === "none" ? "New template" : "Add template"}
             onAdd={canAdd ? (k) => openNewTemplateDialog(state.groupBy === "category" && k && k !== NO_CATEGORY ? k : undefined) : undefined}
             hoverActions={(t) => (
               <>
@@ -721,8 +721,10 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
                 const a = assignee(t);
                 const who = a.names.length ? a.names[0].split(" ")[0] : "Unassigned";
                 const n = steps(t);
+                const info = state.groupBy !== "category" && t.category ? getCategoryInfo(t.category) : null;
                 return (
                   <>
+                    {info && <TonePill color={info.color || undefined} className="flex-shrink-0">{info.name}</TonePill>}
                     {a.names.length > 0 && !a.isRole && <InitialsAvatar name={a.names[0]} size={16} />}
                     <span className="truncate">{[who, compactRepeat(t) || "No repeat", n ? `${n} step${n === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}</span>
                   </>

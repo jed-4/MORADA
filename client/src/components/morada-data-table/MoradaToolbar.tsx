@@ -187,8 +187,11 @@ export function PropertiesPanel<T>({ columns, state }: { columns: MoradaColumn<T
   const match = (c: MoradaColumn<T>) => !q || c.label.toLowerCase().includes(q.toLowerCase());
   const ordered = state.order.map((id) => byId.get(id)).filter(Boolean) as MoradaColumn<T>[];
   const primary = ordered.filter((c) => c.primary);
-  const shown = ordered.filter((c) => !c.primary && !state.hidden.has(c.id));
-  const hidden = ordered.filter((c) => !c.primary && state.hidden.has(c.id));
+  // A column the table is grouped by lives in the group rows for now.
+  const inGroups = ordered.filter((c) => !c.primary && c.groupedBy && c.groupedBy === state.groupBy);
+  const free = ordered.filter((c) => !c.primary && !inGroups.includes(c));
+  const shown = free.filter((c) => !state.hidden.has(c.id));
+  const hidden = free.filter((c) => state.hidden.has(c.id));
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -234,6 +237,13 @@ export function PropertiesPanel<T>({ columns, state }: { columns: MoradaColumn<T
           <span className="w-3.5" />
           {label(c)}
           <span className="flex items-center gap-1 text-[11px] text-[hsl(var(--mdt-faint))]"><Lock className="h-3 w-3" />Always</span>
+        </div>
+      ))}
+      {inGroups.filter(match).map((c) => (
+        <div key={c.id} className={panelRow} data-testid={`mdt-prop-${c.id}-grouped`}>
+          <span className="w-3.5" />
+          {label(c)}
+          <span className="text-[11px] text-[hsl(var(--mdt-faint))] whitespace-nowrap">In group rows</span>
         </div>
       ))}
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>

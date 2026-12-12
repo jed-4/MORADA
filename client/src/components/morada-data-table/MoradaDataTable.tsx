@@ -1,10 +1,13 @@
 /**
- * MoradaDataTable — collapsible ClickUp-style groups of quiet Notion-style rows.
+ * MoradaDataTable — one continuous Notion/ClickUp-style table.
  *
- * Desktop: each open group has its own header row, 36px rows on hairlines and a
- * ghost "+ Add" row. The left gutter (checkbox) and the far-right ⋮ menu only
- * show on hover or while rows are selected. Selecting rows (Shift+click for a
- * range, Esc to clear) brings up a floating bulk bar.
+ * Desktop: a single sticky column header, then rows on hairlines. Grouped, the
+ * groups are 34px inline divider rows (chevron, pill, count, + to add) in the
+ * same grid — no repeated headers, no gaps. Ungrouped, one flat list with a
+ * quiet "+ Add" row at the foot. A column marked groupedBy steps out while the
+ * table is grouped by it. The left gutter (checkbox) and the ⋮ menu show on
+ * hover or while rows are selected; selecting (Shift+click for a range, Esc to
+ * clear) brings up a floating bulk bar.
  *
  * Phone (< 768px): the same groups as 2-line cards.
  *
@@ -64,8 +67,9 @@ export function MoradaDataTable<T>({
   // ── columns ─────────────────────────────────────────────────────────────
   const byId = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
   const visible = useMemo(
-    () => state.order.map((id) => byId.get(id)).filter((c): c is MoradaColumn<T> => !!c && (c.primary || !state.hidden.has(c.id))),
-    [state.order, state.hidden, byId],
+    () => state.order.map((id) => byId.get(id)).filter((c): c is MoradaColumn<T> =>
+      !!c && (c.primary || (!state.hidden.has(c.id) && !(c.groupedBy && c.groupedBy === state.groupBy)))),
+    [state.order, state.hidden, state.groupBy, byId],
   );
   const template = [
     `${GUTTER}px`,
@@ -191,178 +195,200 @@ export function MoradaDataTable<T>({
     );
   }
 
+  const headerCells = (
+    <div
+      className="sticky top-0 z-10 grid items-center h-[33px] border-b border-border bg-card text-xs text-muted-foreground"
+      style={{ gridTemplateColumns: template }}
+      role="row"
+    >
+      <span />
+      {visible.map((c) => {
+        const Icon = c.icon;
+        const sortHere = sort?.columnId === c.id;
+        // Narrow columns: the sort arrow takes the icon's place so the label fits.
+        const narrow = typeof c.width === "number" && c.width <= 80;
+        return (
+          <span
+            key={c.id}
+            role="columnheader"
+            className={cn(
+              "flex items-center gap-1 min-w-0",
+              narrow ? "px-1" : "px-2",
+              c.align === "right" && "justify-end",
+              c.align === "center" && "justify-center",
+            )}
+          >
+            {Icon && !(narrow && sortHere) && <Icon className="h-3.5 w-3.5 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />}
+            <span className="truncate">{c.label}</span>
+            {sortHere && (sort?.descending
+              ? <ArrowDown className="h-3 w-3 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />
+              : <ArrowUp className="h-3 w-3 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />)}
+          </span>
+        );
+      })}
+      <button
+        type="button"
+        onClick={() => state.setPropertiesOpen(true)}
+        className="h-6 w-6 mx-auto flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
+        aria-label="Show or hide columns"
+        title="Properties"
+      >
+        <Plus className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+
+  const renderRow = (r: T) => {
+    const id = rowKey(r);
+    const isSel = selected.has(id);
+    const muted = rowMuted?.(r);
+    return (
+      <div
+        key={id}
+        role="row"
+        aria-selected={isSel}
+        onClick={(e) => {
+          if (selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) { toggleRow(id, e.shiftKey); return; }
+          onRowClick?.(r);
+        }}
+        className={cn(
+          "group/row grid items-center h-9 border-b border-border text-[13px] transition-colors",
+          onRowClick && "cursor-pointer",
+          isSel ? "bg-[hsl(var(--mdt-selected))]" : "hover:bg-[hsl(var(--mdt-hover))]",
+          muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
+        )}
+        style={{ gridTemplateColumns: template }}
+        data-testid={`${testId}-row-${id}`}
+        data-selected={isSel || undefined}
+      >
+        {/* Gutter: grip-less checkbox on hover / while selecting */}
+        <span
+          className={cn("flex items-center justify-center", selecting || isSel ? "opacity-100" : "opacity-0 group-hover/row:opacity-100 focus-within:opacity-100")}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />
+        </span>
+        {visible.map((c) => (
+          <span
+            key={c.id}
+            role="cell"
+            className={cn(
+              "min-w-0 overflow-hidden whitespace-nowrap",
+              typeof c.width === "number" && c.width <= 80 ? "px-1" : "px-2",
+              c.align === "right" && "text-right tabular-nums",
+              c.align === "center" && "text-center",
+              c.primary && "flex items-center gap-2",
+            )}
+          >
+            {c.primary ? (
+              <>
+                <span className="min-w-0 truncate flex items-center gap-2">{c.cell(r)}</span>
+                {hoverActions && (
+                  <span className="hidden group-hover/row:flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                    {hoverActions(r)}
+                  </span>
+                )}
+              </>
+            ) : c.cell(r)}
+          </span>
+        ))}
+        <span className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+          {rowMenu && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="h-6 w-6 rounded flex items-center justify-center text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 hover:bg-black/5"
+                  aria-label="Row actions"
+                  data-testid={`${testId}-menu-${id}`}
+                >
+                  <MoreVertical className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">{rowMenu(r)}</DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </span>
+      </div>
+    );
+  };
+
+  const pager = (g: Group<T>, shown: T[]) => g.rows.length > pageSize && (
+    <div className="flex items-center gap-3 h-8 border-b border-border text-xs" style={{ paddingLeft: GUTTER + 8 }}>
+      <span className="text-[hsl(var(--mdt-faint))]">Showing {shown.length} of {g.rows.length}</span>
+      <button
+        type="button"
+        className="text-primary hover:underline"
+        onClick={() => setExpandedGroups((p) => ({ ...p, [g.key]: !p[g.key] }))}
+        data-testid={`${testId}-show-all-${g.key}`}
+      >
+        {expandedGroups[g.key] ? "Show fewer" : "Show all"}
+      </button>
+    </div>
+  );
+
   return (
-    <div className="mdt overflow-x-auto" data-testid={testId}>
-      <div style={{ minWidth }}>
-        {grouped.map((g, gi) => {
-          const collapsed = !!group && state.isCollapsed(g.key);
+    // One continuous table: a single sticky header, groups as inline divider rows.
+    // The box scrolls itself (both ways) so the header stays put.
+    <div className="mdt min-h-0 max-h-full overflow-auto rounded-lg border border-border bg-card" data-testid={testId}>
+      <div style={{ minWidth }} className="[&>*:last-child]:border-b-0">
+        {headerCells}
+        {grouped.map((g) => {
+          if (!group) {
+            const shown = shownRows(g);
+            return (
+              <Fragment key={g.key}>
+                {shown.map(renderRow)}
+                {pager(g, shown)}
+              </Fragment>
+            );
+          }
+          const collapsed = state.isCollapsed(g.key);
           const shown = shownRows(g);
           const groupIds = g.rows.map(rowKey);
           const allSelected = groupIds.length > 0 && groupIds.every((id) => selected.has(id));
           return (
-            <section key={g.key} className={cn(gi > 0 && "mt-5")} data-testid={`${testId}-group-${g.key}`}>
-              {group && (
-                <GroupHeader
-                  g={g}
-                  collapsed={collapsed}
-                  onToggle={() => state.toggleCollapsed(g.key)}
-                  right={selecting && g.rows.length > 0 ? (
-                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-                      <RowCheckbox
-                        checked={allSelected}
-                        onChange={() => setSelected((prev) => {
-                          const next = new Set(prev);
-                          groupIds.forEach((id) => (allSelected ? next.delete(id) : next.add(id)));
-                          return next;
-                        })}
-                        label={`Select all ${g.rows.length}`}
-                      />
-                      Select all {g.rows.length}
-                    </label>
-                  ) : undefined}
-                />
-              )}
-              {!collapsed && (
-                <>
-                  {/* Column header row */}
-                  <div className="grid items-center h-8 border-b border-border text-xs text-muted-foreground" style={{ gridTemplateColumns: template }} role="row">
-                    <span />
-                    {visible.map((c) => {
-                      const Icon = c.icon;
-                      const sortHere = sort?.columnId === c.id;
-                      return (
-                        <span
-                          key={c.id}
-                          role="columnheader"
-                          className={cn("flex items-center gap-1 px-2 min-w-0", c.align === "right" && "justify-end", c.align === "center" && "justify-center")}
-                        >
-                          {Icon && <Icon className="h-3.5 w-3.5 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />}
-                          <span className="truncate">{c.label}</span>
-                          {sortHere && (sort?.descending
-                            ? <ArrowDown className="h-3 w-3 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />
-                            : <ArrowUp className="h-3 w-3 flex-shrink-0 text-[hsl(var(--mdt-faint))]" />)}
-                        </span>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => state.setPropertiesOpen(true)}
-                      className="h-6 w-6 mx-auto flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
-                      aria-label="Show or hide columns"
-                      title="Properties"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  {shown.map((r) => {
-                    const id = rowKey(r);
-                    const isSel = selected.has(id);
-                    const muted = rowMuted?.(r);
-                    return (
-                      <div
-                        key={id}
-                        role="row"
-                        aria-selected={isSel}
-                        onClick={(e) => {
-                          if (selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) { toggleRow(id, e.shiftKey); return; }
-                          onRowClick?.(r);
-                        }}
-                        className={cn(
-                          "group/row grid items-center h-9 border-b border-border text-[13px] transition-colors",
-                          onRowClick && "cursor-pointer",
-                          isSel ? "bg-[hsl(var(--mdt-selected))]" : "hover:bg-[hsl(var(--mdt-hover))]",
-                          muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
-                        )}
-                        style={{ gridTemplateColumns: template }}
-                        data-testid={`${testId}-row-${id}`}
-                        data-selected={isSel || undefined}
-                      >
-                        {/* Gutter: checkbox on hover / while selecting */}
-                        <span
-                          className={cn("flex items-center justify-center", selecting || isSel ? "opacity-100" : "opacity-0 group-hover/row:opacity-100 focus-within:opacity-100")}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />
-                        </span>
-                        {visible.map((c) => (
-                          <span
-                            key={c.id}
-                            role="cell"
-                            className={cn(
-                              "px-2 min-w-0 overflow-hidden whitespace-nowrap",
-                              c.align === "right" && "text-right tabular-nums",
-                              c.align === "center" && "text-center",
-                              c.primary && "flex items-center gap-2",
-                            )}
-                          >
-                            {c.primary ? (
-                              <>
-                                <span className="min-w-0 truncate flex items-center gap-2">{c.cell(r)}</span>
-                                {hoverActions && (
-                                  <span className="hidden group-hover/row:flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-                                    {hoverActions(r)}
-                                  </span>
-                                )}
-                              </>
-                            ) : c.cell(r)}
-                          </span>
-                        ))}
-                        <span className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
-                          {rowMenu && (
-                            <DropdownMenu modal={false}>
-                              <DropdownMenuTrigger asChild>
-                                <button
-                                  type="button"
-                                  className="h-6 w-6 rounded flex items-center justify-center text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 hover:bg-black/5"
-                                  aria-label="Row actions"
-                                  data-testid={`${testId}-menu-${id}`}
-                                >
-                                  <MoreVertical className="h-3.5 w-3.5" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">{rowMenu(r)}</DropdownMenuContent>
-                            </DropdownMenu>
-                          )}
-                        </span>
-                      </div>
-                    );
-                  })}
-
-                  {/* Ghost add row + paging */}
-                  {(onAdd || g.rows.length > shown.length) && (
-                    <div className="grid items-center h-9 text-[13px]" style={{ gridTemplateColumns: `${GUTTER}px 1fr auto` }}>
-                      <span />
-                      {onAdd ? (
-                        <button
-                          type="button"
-                          onClick={() => onAdd(group ? g.key : null)}
-                          className="justify-self-start flex items-center gap-1.5 px-2 h-7 rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
-                          data-testid={`${testId}-add-${g.key}`}
-                        >
-                          <Plus className="h-3.5 w-3.5" />{addLabel}
-                        </button>
-                      ) : <span />}
-                      {g.rows.length > pageSize && (
-                        <span className="flex items-center gap-3 pr-4 text-xs">
-                          <span className="text-[hsl(var(--mdt-faint))]">Showing {shown.length} of {g.rows.length}</span>
-                          <button
-                            type="button"
-                            className="text-primary hover:underline"
-                            onClick={() => setExpandedGroups((p) => ({ ...p, [g.key]: !p[g.key] }))}
-                            data-testid={`${testId}-show-all-${g.key}`}
-                          >
-                            {expandedGroups[g.key] ? "Show fewer" : "Show all"}
-                          </button>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
+            <Fragment key={g.key}>
+              <GroupRow
+                g={g}
+                collapsed={collapsed}
+                onToggle={() => state.toggleCollapsed(g.key)}
+                onAdd={onAdd ? () => onAdd(g.key) : undefined}
+                addLabel={addLabel}
+                testId={testId}
+                selectAll={selecting && g.rows.length > 0 ? (
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                    <RowCheckbox
+                      checked={allSelected}
+                      onChange={() => setSelected((prev) => {
+                        const next = new Set(prev);
+                        groupIds.forEach((id) => (allSelected ? next.delete(id) : next.add(id)));
+                        return next;
+                      })}
+                      label={`Select all ${g.rows.length}`}
+                    />
+                    Select all {g.rows.length}
+                  </label>
+                ) : undefined}
+              />
+              {!collapsed && shown.map(renderRow)}
+              {!collapsed && pager(g, shown)}
+            </Fragment>
           );
         })}
+        {!group && onAdd && (
+          <button
+            type="button"
+            onClick={() => onAdd(null)}
+            className="w-full flex items-center gap-1.5 h-9 text-[13px] text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
+            style={{ paddingLeft: GUTTER + 8 }}
+            data-testid={`${testId}-add`}
+          >
+            <Plus className="h-3.5 w-3.5" />{addLabel}
+          </button>
+        )}
+        {/* Room so the floating bulk bar never covers the last row. */}
+        {selecting && bulkActions.length > 0 && <div className="h-16 border-0" aria-hidden />}
       </div>
 
       {selecting && bulkActions.length > 0 && (
@@ -373,12 +399,56 @@ export function MoradaDataTable<T>({
 }
 
 // ── pieces ──────────────────────────────────────────────────────────────────
-function GroupHeader<T>({ g, collapsed, onToggle, right }: {
+/** A 34px full-width divider row inside the table: chevron, pill, count, + on the right. */
+function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, testId }: {
   g: Group<T>;
   collapsed: boolean;
   onToggle: () => void;
-  right?: React.ReactNode;
+  onAdd?: () => void;
+  addLabel: string;
+  selectAll?: React.ReactNode;
+  testId: string;
 }) {
+  return (
+    <div
+      className="grid items-center h-[34px] border-b border-border bg-[hsl(var(--mdt-hover))]"
+      style={{ gridTemplateColumns: `${GUTTER}px 1fr auto ${MENU}px` }}
+      role="row"
+      data-testid={`${testId}-group-${g.key}`}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? `Open ${g.label}` : `Collapse ${g.label}`}
+        className="h-6 w-6 mx-auto flex items-center justify-center rounded text-muted-foreground hover:bg-black/5"
+        data-testid={`mdt-toggle-${g.key}`}
+      >
+        {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+      </button>
+      <button type="button" onClick={onToggle} className="justify-self-start flex items-center gap-2.5 px-2 min-w-0">
+        <TonePill caps color={g.tone}>{g.label}</TonePill>
+        <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]">{g.rows.length}</span>
+      </button>
+      <span className="pr-2">{selectAll}</span>
+      {onAdd ? (
+        <button
+          type="button"
+          onClick={onAdd}
+          className="h-6 w-6 mx-auto flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-black/5"
+          aria-label={`${addLabel} to ${g.label}`}
+          title={`${addLabel} to ${g.label}`}
+          data-testid={`${testId}-add-${g.key}`}
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      ) : <span />}
+    </div>
+  );
+}
+
+/** Phone section header. */
+function GroupHeader<T>({ g, collapsed, onToggle }: { g: Group<T>; collapsed: boolean; onToggle: () => void }) {
   return (
     <div className={cn("flex items-center gap-2.5 h-10", collapsed && "border-b border-border")}>
       <button
@@ -395,8 +465,6 @@ function GroupHeader<T>({ g, collapsed, onToggle, right }: {
         <TonePill caps color={g.tone}>{g.label}</TonePill>
         <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]">{g.rows.length}</span>
       </button>
-      <span className="flex-1" />
-      {right}
     </div>
   );
 }
