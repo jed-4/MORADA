@@ -22,6 +22,7 @@ import {
   computeProjectCost,
   variationLineCostCents,
   variationRowKeyResolver,
+  type CostChange,
   type ProjectCost,
   type ProjectCostRow,
 } from "@shared/projectCost";
@@ -50,7 +51,7 @@ export async function loadProjectCost(
 
   const approvedTs = and(eq(schema.timesheets.projectId, projectId), eq(schema.timesheets.status, "approved"));
 
-  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions, fixedPrice] =
+  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions, fixedPrice, recordChanges] =
     await Promise.all([
       // ALL of the company's codes, inactive included, so old lines still get a name.
       exec
@@ -114,6 +115,7 @@ export async function loadProjectCost(
           costCodeId: schema.timesheets.costCodeId,
           workItemId: schema.timesheets.workItemId,
           poStatus: schema.timesheets.poStatus,
+          updatedAt: schema.timesheets.updatedAt,
         })
         .from(schema.timesheets)
         .where(approvedTs),
@@ -129,10 +131,11 @@ export async function loadProjectCost(
         .where(approvedTs),
       opts.includeCommitted ? loadCommitted(companyId, projectId) : Promise.resolve({ lines: [], pos: [] }),
       exec
-        .select({ rowKey: schema.projectCostCompletions.rowKey })
+        .select({ rowKey: schema.projectCostCompletions.rowKey, completedAt: schema.projectCostCompletions.completedAt })
         .from(schema.projectCostCompletions)
         .where(eq(schema.projectCostCompletions.projectId, projectId)),
       loadFixedPrice(exec, companyId, projectId),
+      loadCostChanges(exec, companyId, projectId),
     ]);
   const committed = committedData.lines;
 
@@ -152,8 +155,21 @@ export async function loadProjectCost(
     for (const it of items) if (it.costCode) workItemCostCode.set(it.id, it.costCode);
   }
 
-  const labour = allocateLabourCents({ timesheets, splits, workItemCostCode })
-    .map((l) => ({ costCodeId: l.costCodeId, cents: l.cents }));
+  const labourAlloc = allocateLabourCents({ timesheets, splits, workItemCostCode });
+  const labour = labourAlloc.map((l) => ({ costCodeId: l.costCodeId, cents: l.cents }));
+
+  // Changed-after-complete: only look for changes when something is Complete,
+  // and only after the earliest completedAt.
+  const completionRows = completions as { rowKey: string; completedAt: Date }[];
+  let changes: CostChange[] = [];
+  if (completionRows.length > 0) {
+    const since = new Date(Math.min(...completionRows.map((c) => new Date(c.completedAt).getTime())));
+    const tsUpdated = new Map((timesheets as { id: string; updatedAt: Date }[]).map((t) => [t.id, t.updatedAt]));
+    const labourChanges: CostChange[] = labourAlloc
+      .map((l) => ({ costCodeId: l.costCodeId, at: tsUpdated.get(l.timesheetId) as Date, source: "timesheet" as const }))
+      .filter((c) => c.at && new Date(c.at) > since);
+    changes = [...labourChanges, ...recordChanges];
+  }
 
   const cost = computeProjectCost({
     costCodes,
@@ -165,9 +181,51 @@ export async function loadProjectCost(
     labour,
     committed,
     fixedPrice,
-    completeKeys: (completions as { rowKey: string }[]).map((c) => c.rowKey),
+    completions: completionRows.map((c) => ({ key: c.rowKey, completedAt: c.completedAt })),
+    changes,
   });
   return { ...cost, projectId, companyId, committedPos: committedData.pos };
+}
+
+/**
+ * Bills and POs on a project changed after its earliest Complete tick, per cost code, for the
+ * Complete → "Changed — re-confirm" alert. A bill counts when it or one of
+ * its lines was saved after that (every status, as cost does); a PO when
+ * it or a line was, unless it is still a draft / awaiting approval. Lines with
+ * no code, and records with no lines, land on Uncategorized (null).
+ */
+async function loadCostChanges(exec: Exec, companyId: string, projectId: string): Promise<CostChange[]> {
+  // Runs alongside the other cost reads, so the cutoff — the project's
+  // earliest completedAt — is worked out in SQL. No completions → NULL → no rows.
+  // timestamp columns hold UTC wall-clock time with no zone: read them back
+  // through the column's own mapping.
+  const billAt = sql<Date>`GREATEST(${schema.bills.updatedAt}, COALESCE(${schema.billLineItems.createdAt}, ${schema.bills.updatedAt}))`.mapWith(schema.bills.updatedAt);
+  const poAt = sql<Date>`GREATEST(${schema.purchaseOrders.updatedAt}, COALESCE(${schema.purchaseOrderItems.updatedAt}, ${schema.purchaseOrders.updatedAt}))`.mapWith(schema.purchaseOrders.updatedAt);
+  const since = sql`(SELECT MIN(${schema.projectCostCompletions.completedAt}) FROM ${schema.projectCostCompletions} WHERE ${schema.projectCostCompletions.projectId} = ${projectId})`;
+  const [billRows, poRows] = await Promise.all([
+    exec
+      .select({ costCodeId: schema.billLineItems.costCodeId, at: billAt })
+      .from(schema.bills)
+      .leftJoin(schema.billLineItems, eq(schema.billLineItems.billId, schema.bills.id))
+      .where(and(eq(schema.bills.projectId, projectId), eq(schema.bills.companyId, companyId), sql`${billAt} > ${since}`)),
+    exec
+      .select({
+        costCodeId: sql<string | null>`COALESCE(${schema.purchaseOrderItems.costCodeId}, ${schema.purchaseOrders.costCodeId})`,
+        at: poAt,
+      })
+      .from(schema.purchaseOrders)
+      .leftJoin(schema.purchaseOrderItems, eq(schema.purchaseOrderItems.purchaseOrderId, schema.purchaseOrders.id))
+      .where(and(
+        eq(schema.purchaseOrders.projectId, projectId),
+        eq(schema.purchaseOrders.companyId, companyId),
+        notInArray(schema.purchaseOrders.status, ["draft", "pending_approval"]),
+        sql`${poAt} > ${since}`,
+      )),
+  ]);
+  return [
+    ...(billRows as { costCodeId: string | null; at: Date }[]).map((r) => ({ costCodeId: r.costCodeId, at: r.at, source: "bill" as const })),
+    ...(poRows as { costCodeId: string | null; at: Date }[]).map((r) => ({ costCodeId: r.costCodeId, at: r.at, source: "po" as const })),
+  ];
 }
 
 /**

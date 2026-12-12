@@ -1,6 +1,6 @@
 import { useParams, Link } from "wouter";
 import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurchaseOrdersDialog";
-import { useMemo, useState, useEffect, useRef } from "react";
+import { useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
@@ -19,7 +19,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import { RefreshCw, DollarSign, AlertCircle, AlertTriangle, Clock, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns3, Eye, EyeOff, ArrowUp, ArrowDown, ArrowUpDown, TrendingUp, ClipboardCheck } from "lucide-react";
+import { RefreshCw, DollarSign, AlertCircle, AlertTriangle, Clock, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns3, Eye, EyeOff, ArrowUp, ArrowDown, ArrowUpDown, TrendingUp, ClipboardCheck, Check } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNowStrict, differenceInCalendarDays } from "date-fns";
@@ -52,6 +52,15 @@ type ForecastMeta = {
   /** Rows with any PO, open or closed (older servers omit it). */
   purchaseOrderRowKeys?: string[];
 };
+
+const CHANGE_SOURCE_LABEL = { bill: "A bill", po: "A purchase order", timesheet: "An approved timesheet" } as const;
+
+/** Hover text for the orange "Changed — re-confirm" badge. */
+function changedTitle(item: ProjectCostRow): string {
+  const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString("en-AU") : "?");
+  const what = item.lastChange ? CHANGE_SOURCE_LABEL[item.lastChange.source] : "Something";
+  return `${what} on this code changed on ${when(item.lastChange?.at)}, after it was marked complete on ${when(item.completedAt)}. Check it, then click to re-confirm.`;
+}
 
 /** A forecast older than this many days gets an amber "review due" chip. */
 const FORECAST_REVIEW_DUE_DAYS = 30;
@@ -240,9 +249,12 @@ export default function BudgetPage() {
     queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "cost-summary"] });
 
   const completeMutation = useMutation({
-    mutationFn: ({ key, complete }: { key: string; complete: boolean }) =>
+    mutationFn: ({ key, complete }: { key: string; complete: boolean; reconfirm?: boolean }) =>
       apiRequest(`/api/projects/${projectId}/cost-forecast/complete`, "PUT", { key, complete }),
-    onSuccess: invalidateCost,
+    onSuccess: async (_r, { reconfirm }) => {
+      await invalidateCost();
+      if (reconfirm) toast({ title: "Re-confirmed complete", description: "Forecast stays at what it actually cost." });
+    },
     onError: (e: Error) => toast({ title: "Couldn't update", description: e.message, variant: "destructive" }),
   });
 
@@ -578,7 +590,7 @@ export default function BudgetPage() {
     "originalBudgetCents" | "variationsCents" | "revisedBudgetCents" | "billsCents" | "labourCents" | "spentCents" | "committedCents" | "remainingCents" | "forecastFinalCents"
   >;
   type CostRow =
-    | ({ kind: "category"; id: string; groupKey: string; label: string; count: number; completeCount: number } & CostSums)
+    | ({ kind: "category"; id: string; groupKey: string; label: string; count: number; completeCount: number; changedCount: number } & CostSums)
     | { kind: "item"; id: string; item: ProjectCostRow; zebra: boolean };
 
   const costRows = useMemo<CostRow[]>(() => {
@@ -606,6 +618,7 @@ export default function BudgetPage() {
         label,
         count: items.length,
         completeCount: items.filter((i) => i.complete).length,
+        changedCount: items.filter((i) => i.completionStatus === "changed_after_complete").length,
         originalBudgetCents: sum(items, "originalBudgetCents"),
         variationsCents: sum(items, "variationsCents"),
         revisedBudgetCents: sum(items, "revisedBudgetCents"),
@@ -659,6 +672,8 @@ export default function BudgetPage() {
       const r = row.original;
       const value = sumsOf(r)[field];
       if (r.kind === "category") return renderCategoryAmountChip(value);
+      // A finished (Complete) code reads as settled: grey figures.
+      const done = r.item.completionStatus === "complete";
       if (opts.onDrill && (value !== 0 || opts.drillWhenZero?.(r.item))) {
         return (
           <button
@@ -667,7 +682,10 @@ export default function BudgetPage() {
               e.stopPropagation();
               opts.onDrill!(r.item);
             }}
-            className="text-xs tabular-nums text-[hsl(var(--bp-purple))] underline-offset-2 hover:underline"
+            className={cn(
+              "text-xs tabular-nums underline-offset-2 hover:underline",
+              done ? "text-muted-foreground/60" : "text-[hsl(var(--bp-purple))]",
+            )}
             data-testid={`button-${id}-${r.id}`}
           >
             {formatCurrency(value)}
@@ -678,8 +696,8 @@ export default function BudgetPage() {
         <span
           className={cn(
             "text-xs tabular-nums",
-            value === 0 ? "text-muted-foreground" : opts.tone,
-            opts.strong && value !== 0 && "font-semibold",
+            done ? "text-muted-foreground/60" : value === 0 ? "text-muted-foreground" : opts.tone,
+            opts.strong && value !== 0 && !done && "font-semibold",
           )}
           data-testid={`text-${id}-${r.id}`}
         >
@@ -690,6 +708,57 @@ export default function BudgetPage() {
     size: opts.width ?? 110,
     meta: { defaultWidth: opts.width ?? 110, align: "right", headerLabel: label },
   });
+
+  /**
+   * Complete — one status per cost code, shared by the Costs and Forecast
+   * tabs. Ticked, the code is forecast at what it actually cost. It never
+   * blocks a bill, PO or timesheet; one saved after the tick shows an orange
+   * "Changed — re-confirm" badge beside the code instead.
+   */
+  const completeColumn: ColumnDef<CostRow, unknown> = {
+    id: "complete",
+    header: "Complete",
+    enableSorting: false,
+    cell: ({ row }) => {
+      const r = row.original;
+      if (r.kind === "category") {
+        return (
+          <span className="text-[10px] tabular-nums text-muted-foreground">
+            {r.completeCount}/{r.count}
+            {r.changedCount > 0 && (
+              <span
+                className="ml-1.5 inline-flex items-center gap-0.5 font-medium text-[hsl(30_70%_38%)]"
+                title={`${r.changedCount} changed since marked complete — re-confirm`}
+                data-testid={`text-changed-count-${r.id}`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[hsl(var(--amber))]" />
+                {r.changedCount}
+              </span>
+            )}
+          </span>
+        );
+      }
+      return (
+        <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
+          <Checkbox
+            checked={r.item.complete}
+            disabled={completeMutation.isPending}
+            onCheckedChange={(v) => completeMutation.mutate({ key: r.item.key, complete: v === true })}
+            aria-label={`Mark ${r.item.label} complete`}
+            title={
+              r.item.completedAt
+                ? `Complete since ${new Date(r.item.completedAt).toLocaleDateString("en-AU")} — forecast at what it actually cost`
+                : "Complete: forecast this code at what it actually cost"
+            }
+            className={cn(r.item.completionStatus === "changed_after_complete" && "border-[hsl(var(--amber))] data-[state=checked]:bg-[hsl(var(--amber))]")}
+            data-testid={`checkbox-complete-${r.id}`}
+          />
+        </div>
+      );
+    },
+    size: 90,
+    meta: { defaultWidth: 90, align: "center", headerLabel: "Complete" },
+  };
 
   const costColumns = useMemo<ColumnDef<CostRow, unknown>[]>(() => [
     {
@@ -712,7 +781,39 @@ export default function BudgetPage() {
             </div>
           );
         }
-        return <div className="text-xs pl-5 font-medium">{r.item.label}</div>;
+        const item = r.item;
+        const done = item.completionStatus === "complete";
+        const changed = item.completionStatus === "changed_after_complete";
+        return (
+          <div className="flex min-w-0 items-center gap-1.5 pl-5 text-xs">
+            <span className={cn("truncate font-medium", done && "text-muted-foreground/70")}>{item.label}</span>
+            {done && (
+              <Check
+                className="h-3 w-3 flex-shrink-0 text-muted-foreground/70"
+                aria-label="Complete"
+                data-testid={`icon-complete-${r.id}`}
+              />
+            )}
+            {changed && (
+              // Amber dot: something on this code changed after it was ticked
+              // Complete. Hover says what; click re-confirms.
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  completeMutation.mutate({ key: item.key, complete: true, reconfirm: true });
+                }}
+                disabled={completeMutation.isPending}
+                className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full hover:bg-[hsl(var(--amber))]/25 disabled:opacity-60"
+                title={changedTitle(item)}
+                aria-label={`Changed — re-confirm ${item.label}`}
+                data-testid={`button-reconfirm-${r.id}`}
+              >
+                <span className="h-2 w-2 rounded-full bg-[hsl(var(--amber))]" />
+              </button>
+            )}
+          </div>
+        );
       },
       size: 260,
       meta: { defaultWidth: 260, flex: true, headerLabel: "Cost Code" },
@@ -757,13 +858,15 @@ export default function BudgetPage() {
       enableSorting: false,
       cell: ({ row }) => {
         const s = sumsOf(row.original);
-        return renderStatusChip(s.revisedBudgetCents, s.spentCents);
+        const done = row.original.kind === "item" && row.original.item.completionStatus === "complete";
+        return <span className={cn(done && "opacity-50")}>{renderStatusChip(s.revisedBudgetCents, s.spentCents)}</span>;
       },
       size: 90,
       meta: { defaultWidth: 90, align: "right", headerLabel: "Status" },
     },
+    completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories]);
+  ], [collapsedCategories, completeMutation.isPending]);
 
   // ── Forecast table ─────────────────────────────────────────────────────────
   // Same rows, read forward: what each code is expected to cost in the end.
@@ -806,37 +909,9 @@ export default function BudgetPage() {
       size: 110,
       meta: { defaultWidth: 110, align: "right", headerLabel: "Over / under" },
     },
-    {
-      id: "f-complete",
-      header: "Complete",
-      enableSorting: false,
-      cell: ({ row }) => {
-        const r = row.original;
-        if (r.kind === "category") {
-          return (
-            <span className="text-[10px] text-muted-foreground tabular-nums">
-              {r.completeCount}/{r.count}
-            </span>
-          );
-        }
-        return (
-          <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={r.item.complete}
-              disabled={completeMutation.isPending}
-              onCheckedChange={(v) => completeMutation.mutate({ key: r.item.key, complete: v === true })}
-              aria-label={`Mark ${r.item.label} complete`}
-              title="Complete: forecast this code at what it actually cost"
-              data-testid={`checkbox-complete-${r.id}`}
-            />
-          </div>
-        );
-      },
-      size: 80,
-      meta: { defaultWidth: 80, align: "center", headerLabel: "Complete" },
-    },
+    completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories, completeMutation.isPending, poRowKeys]);
+  ], [costColumns, completeMutation.isPending, poRowKeys]);
 
   const filteredLabourHours = hideEmptyCostCodes
     ? labourHours.filter(item => {
@@ -1328,6 +1403,23 @@ export default function BudgetPage() {
   // Row banding tints — warm muted in light mode, subtle foreground overlay in
   // dark mode (where --muted ≈ --card). Shared with the Monthly Actuals view.
   const rowTints = financialRowTints(isDark);
+  /**
+   * Costs / Forecast row background. A Complete code that changed after its
+   * tick is tinted amber with an amber left edge until it's re-confirmed.
+   */
+  const costRowStyle = (row: CostRow): CSSProperties => {
+    if (row.kind === "category") return financialRowBgStyle(rowTints.category);
+    if (row.item.completionStatus === "changed_after_complete") {
+      const tint = isDark ? "hsl(var(--amber) / 0.2)" : "hsl(var(--amber) / 0.2)";
+      // --dt-row-bg also paints the sticky first column, which would cover a
+      // row box-shadow — so the amber left edge is drawn into it instead.
+      return {
+        backgroundColor: tint,
+        ["--dt-row-bg"]: `linear-gradient(to right, hsl(var(--amber)) 0 3px, transparent 3px), linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
+      } as CSSProperties;
+    }
+    return financialRowBgStyle(row.zebra ? rowTints.zebra : null);
+  };
 
   // ── Financial header figures (ex GST) ──────────────────────────────────────
   // Two bands that never mix: COST (budget vs spend, no margin anywhere) and
@@ -1467,6 +1559,7 @@ export default function BudgetPage() {
                       { id: "spent", label: "Spent" },
                       { id: "remaining", label: "Remaining" },
                       { id: "status", label: "Status" },
+                      { id: "complete", label: "Complete" },
                     ]}
                   />
                 ) : activeTab === "forecast" ? (
@@ -1479,7 +1572,7 @@ export default function BudgetPage() {
                       { id: "f-committed", label: "Committed (POs)" },
                       { id: "f-forecast", label: "Forecast cost" },
                       { id: "f-variance", label: "Over / under" },
-                      { id: "f-complete", label: "Complete" },
+                      { id: "complete", label: "Complete" },
                     ]}
                   />
                 ) : (
@@ -1976,11 +2069,7 @@ export default function BudgetPage() {
                             });
                           }
                         }}
-                        rowStyle={(row) =>
-                          row.kind === "category"
-                            ? financialRowBgStyle(rowTints.category)
-                            : financialRowBgStyle(row.zebra ? rowTints.zebra : null)
-                        }
+                        rowStyle={costRowStyle}
                       />
                     </div>
                     <FinancialTotalsBar
@@ -2120,11 +2209,7 @@ export default function BudgetPage() {
                           });
                         }
                       }}
-                      rowStyle={(row) =>
-                        row.kind === "category"
-                          ? financialRowBgStyle(rowTints.category)
-                          : financialRowBgStyle(row.zebra ? rowTints.zebra : null)
-                      }
+                      rowStyle={costRowStyle}
                     />
                   </div>
                   <FinancialTotalsBar
