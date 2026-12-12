@@ -38612,9 +38612,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const complete = req.body?.complete === true;
       const projectId = req.params.projectId;
       if (complete) {
+        // Ticking an already-complete row again re-confirms it: completedAt
+        // moves to now, which clears its "Changed — re-confirm" alert.
+        const completedAt = new Date();
+        const completedById = (req as any).user?.id ?? null;
         await db.insert(schema.projectCostCompletions)
-          .values({ projectId, rowKey: key, completedById: (req as any).user?.id ?? null })
-          .onConflictDoNothing();
+          .values({ projectId, rowKey: key, completedAt, completedById })
+          .onConflictDoUpdate({
+            target: [schema.projectCostCompletions.projectId, schema.projectCostCompletions.rowKey],
+            set: { completedAt, completedById },
+          });
       } else {
         await db.delete(schema.projectCostCompletions)
           .where(and(eq(schema.projectCostCompletions.projectId, projectId), eq(schema.projectCostCompletions.rowKey, key)));
