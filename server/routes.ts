@@ -29129,6 +29129,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Close (finalise) / Reopen a PO. A closed PO commits $0 more on the Budget
+  // Forecast and the cash flow forecast, even when its matched bills came in
+  // under it — the underrun becomes a saving. Status is untouched (bill
+  // matching keeps driving it), and nothing is blocked: bills can still be
+  // matched to a closed PO. Reopen clears the stamp. Idempotent both ways.
+  app.post("/api/purchase-orders/:id/close", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      if (po.closedAt) return res.json(po);
+      const updated = await storage.updatePurchaseOrder(po.id, {
+        closedAt: new Date(),
+        closedById: (req.user as any)?.id ?? null,
+      } as any);
+      res.json(updated);
+    } catch (error) {
+      console.error("Failed to close purchase order:", error);
+      res.status(500).json({ error: "Failed to close purchase order" });
+    }
+  });
+
+  app.post("/api/purchase-orders/:id/reopen", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      if (!po.closedAt) return res.json(po);
+      const updated = await storage.updatePurchaseOrder(po.id, { closedAt: null, closedById: null } as any);
+      res.json(updated);
+    } catch (error) {
+      console.error("Failed to reopen purchase order:", error);
+      res.status(500).json({ error: "Failed to reopen purchase order" });
+    }
+  });
+
   // Delete purchase order
   // Put subcontractor timesheets back in the "Awaiting PO" queue when the PO
   // they were pushed onto goes away. Without this the timesheet keeps
@@ -38585,6 +38623,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("[PUT /api/projects/:projectId/cost-forecast/complete] Error:", error);
       res.status(500).json({ error: "Failed to update cost row" });
+    }
+  });
+
+  // Forecast tab: the POs behind one row (Close POs modal). ?key= is a cost
+  // row key from cost-summary (a cost code id, or "uncategorised"). Open and
+  // closed POs, with what each still commits on that row. Ex GST cents.
+  app.get("/api/projects/:projectId/cost-forecast/purchase-orders", requireAuth, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const key = typeof req.query.key === "string" ? req.query.key.trim() : "";
+      if (!key || key.length > 200) return res.status(400).json({ error: "key is required" });
+      const companyId = (req as any).user?.companyId as string;
+      const { loadPurchaseOrdersForCostRow } = await import("./services/projectCostService");
+      const purchaseOrders = await loadPurchaseOrdersForCostRow(req.params.projectId, companyId, key);
+      res.json({ projectId: req.params.projectId, key, purchaseOrders });
+    } catch (error: any) {
+      console.error("[GET /api/projects/:projectId/cost-forecast/purchase-orders] Error:", error);
+      res.status(500).json({ error: "Failed to load purchase orders" });
     }
   });
 

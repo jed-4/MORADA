@@ -1,4 +1,5 @@
 import { useParams, Link } from "wouter";
+import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurchaseOrdersDialog";
 import { useMemo, useState, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
@@ -48,6 +49,8 @@ type ForecastMeta = {
     note: string | null;
   } | null;
   possibleDoubleCounts: { billId: string; billNumber: string; billTotalIncCents: number; poId: string; poLabel: string }[];
+  /** Rows with any PO, open or closed (older servers omit it). */
+  purchaseOrderRowKeys?: string[];
 };
 
 /** A forecast older than this many days gets an amber "review due" chip. */
@@ -227,6 +230,7 @@ export default function BudgetPage() {
   const summaryOnly = costSummary?.access === "summary";
   const fullCost = costSummary && costSummary.access !== "summary" ? costSummary : undefined;
   const forecastMeta = fullCost?.forecast;
+  const poRowKeys = useMemo(() => new Set(forecastMeta?.purchaseOrderRowKeys ?? []), [forecastMeta?.purchaseOrderRowKeys]);
   // The Forecast tab is dollars throughout — never for a Summary Only role.
   useEffect(() => {
     if (activeTab === "forecast" && summaryOnly) setActiveTab("costs");
@@ -372,6 +376,8 @@ export default function BudgetPage() {
   // Drill-down: which row's Variations are being inspected (null = closed).
   // `key` is the cost-summary row key (a cost code id, or "variations").
   const [variationDrill, setVariationDrill] = useState<{ key: string; title: string } | null>(null);
+  // Forecast → Committed: the POs behind a row, with Close / Reopen.
+  const [poDrill, setPoDrill] = useState<{ key: string; title: string } | null>(null);
   const { data: variationDrillData, isLoading: variationDrillLoading } = useQuery<{
     total: number;
     lines: Array<{
@@ -639,7 +645,12 @@ export default function BudgetPage() {
     id: string,
     label: string,
     field: keyof CostSums,
-    opts: { width?: number; strong?: boolean; tone?: string; onDrill?: (item: ProjectCostRow) => void } = {},
+    opts: {
+      width?: number; strong?: boolean; tone?: string;
+      onDrill?: (item: ProjectCostRow) => void;
+      /** Also link a $0 cell when this says so (e.g. a row whose POs are all closed). */
+      drillWhenZero?: (item: ProjectCostRow) => boolean;
+    } = {},
   ): ColumnDef<CostRow, unknown> => ({
     id,
     header: label,
@@ -648,7 +659,7 @@ export default function BudgetPage() {
       const r = row.original;
       const value = sumsOf(r)[field];
       if (r.kind === "category") return renderCategoryAmountChip(value);
-      if (opts.onDrill && value !== 0) {
+      if (opts.onDrill && (value !== 0 || opts.drillWhenZero?.(r.item))) {
         return (
           <button
             type="button"
@@ -763,7 +774,16 @@ export default function BudgetPage() {
     moneyColumn("f-revised", "Budget", "revisedBudgetCents", { strong: true }),
     moneyColumn("f-spent", "Spent", "spentCents", { width: 120 }),
     // Open POs not yet billed + subbie hours waiting for a PO.
-    moneyColumn("f-committed", "Committed (POs)", "committedCents", { width: 120, tone: "text-[hsl(var(--amber))] font-medium" }),
+    moneyColumn("f-committed", "Committed (POs)", "committedCents", {
+      width: 120,
+      tone: "text-[hsl(var(--amber))] font-medium",
+      // POs sit on a cost code, or on Uncategorized (no code / no lines).
+      onDrill: (item) =>
+        (item.kind === "costCode" || item.kind === "uncategorised") &&
+        setPoDrill({ key: item.key, title: item.label }),
+      // Closed POs commit $0 — still openable, so they can be reopened.
+      drillWhenZero: (item) => poRowKeys.has(item.key),
+    }),
     moneyColumn("f-forecast", "Forecast cost", "forecastFinalCents", { width: 120, strong: true }),
     {
       id: "f-variance",
@@ -816,7 +836,7 @@ export default function BudgetPage() {
       meta: { defaultWidth: 80, align: "center", headerLabel: "Complete" },
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories, completeMutation.isPending]);
+  ], [collapsedCategories, completeMutation.isPending, poRowKeys]);
 
   const filteredLabourHours = hideEmptyCostCodes
     ? labourHours.filter(item => {
@@ -2249,6 +2269,10 @@ export default function BudgetPage() {
           </>
         )}
       </div>
+
+      {projectId && (
+        <ForecastPurchaseOrdersDialog projectId={projectId} row={poDrill} onClose={() => setPoDrill(null)} />
+      )}
 
       <Dialog open={!!actualDrill} onOpenChange={(o) => { if (!o) setActualDrill(null); }}>
         <DialogContent className="max-w-2xl gap-0 p-0 overflow-hidden" data-testid="dialog-actual-drill">

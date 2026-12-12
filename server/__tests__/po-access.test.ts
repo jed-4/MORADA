@@ -18,6 +18,9 @@ check("each write maps to its permission action", () => {
   assert.equal(poActionFor("POST", PO_MOUNT, "/"), "add");
   assert.equal(poActionFor("POST", PO_MOUNT, "/abc/duplicate"), "add");
   assert.equal(poActionFor("POST", PO_MOUNT, "/abc/send"), "send");
+  // Close / Reopen a PO need PO edit permission, like any other change.
+  assert.equal(poActionFor("POST", PO_MOUNT, "/abc/close"), "edit");
+  assert.equal(poActionFor("POST", PO_MOUNT, "/abc/reopen"), "edit");
   assert.equal(poActionFor("POST", PO_MOUNT, "/bulk-status"), "edit");
   assert.equal(poActionFor("POST", PO_MOUNT, "/abc/items"), "edit");
   assert.equal(poActionFor("PATCH", PO_MOUNT, "/abc"), "edit");
