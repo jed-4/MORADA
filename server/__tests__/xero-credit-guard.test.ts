@@ -103,6 +103,25 @@ test("a used credit reads its allocated part as paid, not zero", () => {
   assert.strictEqual(full.AmountPaid, 20.84);
 });
 
+// syncBillFromXeroInternal now shapes every credit it is handed — the raw one
+// from the CREDITNOTE webhook, and one the nightly sweep already shaped.
+
+test("the webhook's raw credit note reads its used part as paid", () => {
+  const raw = { CreditNoteID: "cn-1", Type: "ACCPAYCREDIT", Status: "PAID", Total: 46.74, RemainingCredit: 0 };
+  assert.strictEqual(creditNoteAsInvoice(raw).AmountPaid, 46.74, "used to arrive as 0 and wipe the paid figure");
+});
+
+test("shaping twice changes nothing", () => {
+  const once = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "AUTHORISED", Total: 197.8, RemainingCredit: 97.8 });
+  const twice = creditNoteAsInvoice(once);
+  assert.strictEqual(twice.AmountPaid, 100);
+  assert.strictEqual(twice.InvoiceID, "cn-1");
+});
+
+test("a credit with no CreditNoteID keeps whatever InvoiceID it had", () => {
+  assert.strictEqual(creditNoteAsInvoice({ InvoiceID: "inv-1", Status: "AUTHORISED", Total: 5 }).InvoiceID, "inv-1");
+});
+
 test("a voided credit gets no paid figure — its numbers are not trusted", () => {
   const x = creditNoteAsInvoice({ CreditNoteID: "cn-1", Status: "VOIDED", Total: 10.42, RemainingCredit: 0 });
   assert.strictEqual(x.AmountPaid, undefined);

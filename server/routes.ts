@@ -1912,6 +1912,11 @@ async function syncBillFromXeroInternal(
         : await xeroService.getInvoice(connection.id, bill.xeroInvoiceId);
       if (!invoice) return { ok: false, error: billIsCredit ? "Xero credit note not found" : "Xero invoice not found" };
     }
+    // Credit notes carry no AmountPaid — Xero settles them by allocation and
+    // reports RemainingCredit. Shaped here, every path (webhook, manual sync,
+    // nightly sweep) reads a used credit as paid instead of wiping it to 0.
+    // Already-shaped input (the sweep) keeps its AmountPaid.
+    if (billIsCredit) invoice = creditNoteAsInvoice(invoice);
 
     const amountPaidCents = Math.round((invoice.AmountPaid || 0) * 100);
     const subtotalCents = Math.round((invoice.SubTotal || 0) * 100);
