@@ -11309,6 +11309,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // "Mark as Contract" pre-flight: how many costed lines have no cost code
+  // (they fall into Uncategorised / a category row on the Budget). Read only;
+  // the confirm dialog warns, it never blocks. See shared/contractPreflight.ts.
+  app.get("/api/estimates/:id/contract-preflight", async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id))) return;
+      res.set('Cache-Control', 'no-store');
+      const { contractPreflight } = await import("@shared/contractPreflight");
+      const items = await storage.getEstimateItems(req.params.id);
+      res.json(contractPreflight(items as any));
+    } catch (error) {
+      console.error("[GET /api/estimates/:id/contract-preflight] Error:", error);
+      res.status(500).json({ error: "Failed to check estimate" });
+    }
+  });
+
   // Get full estimate data (estimate + groups + items) for proposals
   app.get("/api/estimates/:id/full", async (req, res) => {
     try {
@@ -29651,18 +29667,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const { estimateId } = req.params;
       
+      // Matched by the PO LINE's source estimate line, not the PO header's
+      // source estimate, so a line added to an existing PO still shows its
+      // pill. One row per (estimate line, PO), even when a PO has two lines
+      // from the same estimate line.
       const result = await db.execute(sql`
-        SELECT 
+        SELECT DISTINCT
           poi.source_estimate_item_id as "estimateItemId",
           po.id as "poId",
           po.po_number as "poNumber",
           po.status as "poStatus"
         FROM purchase_order_items poi
         JOIN purchase_orders po ON poi.purchase_order_id = po.id
-        WHERE po.source_estimate_id = ${estimateId}
-          AND poi.source_estimate_item_id IS NOT NULL
+        JOIN estimate_items ei ON ei.id = poi.source_estimate_item_id
+        WHERE ei.estimate_id = ${estimateId}
           AND po.company_id = ${req.user.companyId}
           AND po.status != 'cancelled'
+        ORDER BY po.po_number
       `);
       
       res.json(result.rows || []);

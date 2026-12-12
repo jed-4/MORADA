@@ -12,6 +12,7 @@
  * grid container when an editor closes).
  */
 import React from "react";
+import { Link } from "wouter";
 import type { DropPosition, DropTarget } from "./estimateDragTypes";
 import { useSortable } from "@dnd-kit/sortable";
 import { Button } from "@/components/ui/button";
@@ -287,7 +288,7 @@ export interface EstimateGridCtx {
   costCodeMutation?: { mutate: (vars: { itemIds: string[]; costCode: string | null }) => void };
   costCategories: CostCategory[];
   priceListItemMap: Map<string, any>;
-  poLinkMap: Map<string, { poNumber: string }[]>;
+  poLinkMap: Map<string, { poId?: string; poNumber: string }[]>;
   selectionByEstimateItemId: Map<string, { id: string }>;
   estimateItemStatusCategory: FieldCategoryWithOptions | undefined;
   estimateItemUnitCategory: FieldCategoryWithOptions | undefined;
@@ -735,16 +736,42 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   </TooltipContent>
                 </Tooltip>
               )}
-              {poLinkMap.has(item.id) && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <ShoppingCart className="w-3 h-3 text-muted-foreground flex-shrink-0" />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    <p className="text-xs">{poLinkMap.get(item.id)!.map(l => l.poNumber).join(', ')}</p>
-                  </TooltipContent>
-                </Tooltip>
-              )}
+              {poLinkMap.has(item.id) && (() => {
+                // "PO created" pill: the first PO's number, opening that PO;
+                // any others are counted, with every number in the tooltip.
+                const links = poLinkMap.get(item.id)!;
+                const first = links[0];
+                const label = (
+                  <>
+                    <ShoppingCart className="w-2.5 h-2.5 flex-shrink-0" />
+                    <span className="truncate">{first.poNumber}</span>
+                    {links.length > 1 && <span className="opacity-70">+{links.length - 1}</span>}
+                  </>
+                );
+                const pillClass = "inline-flex max-w-[9rem] flex-shrink-0 items-center gap-1 rounded-full bg-[hsl(var(--primary-light))] px-1.5 py-px text-[10px] font-medium leading-4 text-primary hover:bg-primary/15";
+                return (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      {first.poId ? (
+                        <Link
+                          href={`/purchase-orders/${first.poId}`}
+                          className={pillClass}
+                          onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                          onDoubleClick={(e: React.MouseEvent) => e.stopPropagation()}
+                          data-testid={`pill-po-${item.id}`}
+                        >
+                          {label}
+                        </Link>
+                      ) : (
+                        <span className={pillClass} data-testid={`pill-po-${item.id}`}>{label}</span>
+                      )}
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      <p className="text-xs">PO created: {links.map(l => l.poNumber).join(', ')}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              })()}
             </div>
           </div>
         );
