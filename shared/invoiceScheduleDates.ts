@@ -11,6 +11,18 @@
 //   unlinked no schedule item.
 
 import { addDays, daysBetween, toDateKey, type DateKey } from "./cashflow/dates";
+import { dueKeyFromTerms } from "./paymentTerms";
+
+/**
+ * The due date an invoice's stored payment terms give for its invoice date.
+ * Null when it has no recognised terms (a custom due date stays as typed).
+ */
+export function dueDateFromTerms(invoiceDate: Date | string | null | undefined, terms: string | null | undefined): Date | null {
+  const key = toDateKey(invoiceDate ?? null);
+  if (!key) return null;
+  const due = dueKeyFromTerms(key, terms);
+  return due ? dateOnly(due) : null;
+}
 
 export type InvoiceDateMode = "follows" | "pinned" | "locked" | "unlinked";
 
@@ -40,10 +52,17 @@ export function dateOnly(key: DateKey): Date {
  * stays no due date. Null when nothing needs to change.
  */
 export function followedDates(
-  inv: { invoiceDate: Date | string; dueDate?: Date | string | null },
+  inv: { invoiceDate: Date | string; dueDate?: Date | string | null; paymentTerms?: string | null },
   claimDate: DateKey,
 ): { invoiceDate: Date; dueDate: Date | null } | null {
   const current = toDateKey(inv.invoiceDate);
+  // Stored terms win: due = the claim date + terms (31 Aug on Net 7 → 7 Sep),
+  // even when the invoice never had a due date.
+  const termsDue = dueKeyFromTerms(claimDate, inv.paymentTerms);
+  if (termsDue) {
+    if (current === claimDate && toDateKey(inv.dueDate ?? null) === termsDue) return null;
+    return { invoiceDate: dateOnly(claimDate), dueDate: dateOnly(termsDue) };
+  }
   if (current === claimDate) return null;
   const due = toDateKey(inv.dueDate ?? null);
   // Terms can't be negative: a due date before the invoice date means "due now".

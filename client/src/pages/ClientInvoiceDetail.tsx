@@ -9,6 +9,9 @@ import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDial
 import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
+import { savedContractRowCents } from "@shared/invoiceSavedContract";
+import { describePaymentTerms, dueKeyFromTerms, parsePaymentTerms, PAYMENT_TERMS_OPTIONS, termsFromOption } from "@shared/paymentTerms";
+import { parseKey, toDateKey } from "@shared/cashflow/dates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
 import { billSubtotalCostExGstCents } from "@shared/billTotals";
 import { EmptyState } from "@/components/EmptyState";
@@ -371,6 +374,10 @@ function ClientInvoiceDetailInner() {
   const [invoiceDateOpen, setInvoiceDateOpen] = useState(false);
   const [dueDateOpen, setDueDateOpen] = useState(false);
   const [dueDateCustom, setDueDateCustom] = useState(false);
+  // Stored payment terms (shared/paymentTerms). Set = due date is always
+  // invoice date + terms; null = custom due date as typed.
+  const [paymentTerms, setPaymentTerms] = useState<string | null>(null);
+  const termsTouched = useRef(false);
   const [billsModalOpen, setBillsModalOpen] = useState(false);
   const [labourModalOpen, setLabourModalOpen] = useState(false);
   const [selectionsModalOpen, setSelectionsModalOpen] = useState(false);
@@ -581,6 +588,41 @@ function ClientInvoiceDetailInner() {
     enabled: !!(currentProject as any)?.clientId,
   });
 
+  // ── payment terms ──────────────────────────────────────────────────────────
+  // The picker lists the company's terms (Settings → Payment Terms), else the
+  // standard set. A new invoice — or a draft with no terms and no due date —
+  // starts on the client's terms, else the company's invoice default (the
+  // server applies the same default when an invoice is created elsewhere).
+  const { data: termsOptions = [] } = useQuery<Array<{ id: string; name: string; dueValue: number; dueType: string; isInvoiceDefault: boolean; isActive: boolean }>>({
+    queryKey: ["/api/payment-terms-options"],
+  });
+  const termsChoices: Array<{ label: string; terms: string }> = useMemo(() => {
+    const active = termsOptions.filter((o) => o.isActive !== false);
+    return active.length
+      ? active.map((o) => ({ label: o.name, terms: termsFromOption(o) }))
+      : PAYMENT_TERMS_OPTIONS.map((o) => ({ label: o.label, terms: o.value }));
+  }, [termsOptions]);
+  const defaultTerms = useMemo((): string | null => {
+    const stored = ((clientContact as any)?.paymentTerms ?? "").trim();
+    if (stored && stored !== "__none__") {
+      const opt = termsOptions.find((o) => o.name.trim().toLowerCase() === stored.toLowerCase());
+      if (opt) return termsFromOption(opt);
+      if (parsePaymentTerms(stored).kind !== "unknown") return stored;
+    }
+    const def = termsOptions.find((o) => o.isInvoiceDefault && o.isActive !== false);
+    return def ? termsFromOption(def) : null;
+  }, [clientContact, termsOptions]);
+  const termsLabel = (t: string | null) =>
+    !t ? null : termsChoices.find((c) => c.terms === t)?.label ?? describePaymentTerms(t) ?? t;
+  /** The due date these terms give for this invoice date (a local Date for the form). */
+  const dueFor = (invoiceDate: Date | undefined, t: string | null): Date | null => {
+    const key = toDateKey(invoiceDate ?? null);
+    const due = key ? dueKeyFromTerms(key, t) : null;
+    if (!due) return null;
+    const { year, month, day } = parseKey(due);
+    return new Date(year, month - 1, day);
+  };
+
   const { data: estimates = [] } = useQuery<Estimate[]>({
     queryKey: [`/api/estimates?projectId=${selectedProjectId}`],
     enabled: !!selectedProjectId,
@@ -702,6 +744,25 @@ function ClientInvoiceDetailInner() {
 
   // ── effects ───────────────────────────────────────────────────────────────────
 
+  // Start a blank invoice on the default terms (see defaultTerms).
+  useEffect(() => {
+    if (termsTouched.current || paymentTerms || !defaultTerms) return;
+    const blank = !isEditMode || (!!invoice && invoice.status === "draft" && !(invoice as any).paymentTerms && !invoice.dueDate);
+    if (blank) setPaymentTerms(defaultTerms);
+  }, [defaultTerms, isEditMode, invoice, paymentTerms]);
+
+  // Terms set = due date follows the invoice date (and the server re-derives
+  // it on save, including when the schedule moves the invoice date).
+  const watchedInvoiceDate = form.watch("invoiceDate");
+  useEffect(() => {
+    if (isViewOnly) return;
+    const due = dueFor(watchedInvoiceDate, paymentTerms);
+    if (!due) return;
+    const cur = form.getValues("dueDate");
+    if (!cur || toDateKey(cur) !== toDateKey(due)) form.setValue("dueDate", due, { shouldDirty: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedInvoiceDate?.getTime?.(), paymentTerms, isViewOnly]);
+
   useEffect(() => {
     if (invoice && isEditMode) {
       form.reset({
@@ -715,6 +776,7 @@ function ClientInvoiceDetailInner() {
         markupPercent: invoice.markupPercent || undefined,
         scheduleItemId: (invoice as any).scheduleItemId ?? null,
       });
+      if (!termsTouched.current) setPaymentTerms((invoice as any).paymentTerms ?? null);
       // Restore column config
       if ((invoice as any).columnConfig) {
         setColumnConfig(mergeColumnConfig((invoice as any).columnConfig));
@@ -928,6 +990,16 @@ function ClientInvoiceDetailInner() {
 
   const baseContractCents = getEffectiveContractPrice() ?? 0;
 
+  // A saved draft with no live contract price (no estimate marked Contract —
+  // e.g. a revision is only "approved") keeps the contract amounts it was
+  // SAVED with instead of re-pricing every claim to $0 — shared/invoiceSavedContract.
+  // Claim rows are read-only meanwhile: there's no price to re-price them against.
+  const savedContractRowCentsMap =
+    !!invoice && invoice.status === "draft" && !baseContractCents
+      ? savedContractRowCents(contractClaimRows, (invoice as any).lineBreakdown)
+      : null;
+  const showingSavedContract = !!savedContractRowCentsMap;
+
   // Percent + cents already billed for the contract on the OTHER invoices.
   const otherInvoicesUsedPercent = projectInvoices
     .filter(inv => inv.id !== effectiveInvoiceId)
@@ -972,6 +1044,7 @@ function ClientInvoiceDetailInner() {
   // contract, the rounding residual is absorbed into the last claimed row so the
   // rows and the total reconcile exactly to the remaining contract balance.
   const getContractClaimRowCents = (): Record<string, number> => {
+    if (savedContractRowCentsMap) return { ...savedContractRowCentsMap };
     const result: Record<string, number> = {};
     contractClaimRows.forEach(r => {
       result[r.id] = baseContractCents
@@ -1234,7 +1307,7 @@ function ClientInvoiceDetailInner() {
     if (invoiceType === "progress_payments") {
       const contractRowCents = getContractClaimRowCents();
       for (const row of contractClaimRows) {
-        if (!baseContractCents || !row.claimPercent) continue;
+        if ((!baseContractCents && !showingSavedContract) || !row.claimPercent) continue;
         const inc = contractRowCents[row.id] ?? 0;
         const taxable = taxableFor("contract", row.id);
         const { ex, gst } = splitInc(inc, taxable);
@@ -1495,6 +1568,7 @@ function ClientInvoiceDetailInner() {
       name: data.name,
       invoiceDate: data.invoiceDate,
       dueDate: data.dueDate,
+      paymentTerms,
       invoicingMethod: invoiceType,
       markupPercent: data.markupPercent,
       introductionText: data.introductionText,
@@ -2246,7 +2320,7 @@ function ClientInvoiceDetailInner() {
     claimPercentCell: ReactNode;
     /** Dollars, inc GST — the ex/tax columns derive from this. */
     claimAmt: number;
-    onRemove: () => void;
+    onRemove?: () => void;
   };
 
   // ── Shared Xero posting controls ────────────────────────────────────────────
@@ -2561,7 +2635,7 @@ function ClientInvoiceDetailInner() {
       rowKey={(l) => l.key}
       testId={testId}
       rowTestId={(l) => `row-${testId}-${l.key}`}
-      actions={(l) => (
+      actions={(l) => !l.onRemove ? null : (
         <button
           type="button"
           onClick={l.onRemove}
@@ -2597,6 +2671,12 @@ function ClientInvoiceDetailInner() {
                 context={[form.watch("name"), currentProject?.name].filter(Boolean).join(" · ") || null}
                 strip={[
                   { label: "Total", value: formatCurrency(total) },
+                  // A draft re-reads the live contract, variations and bills, so
+                  // its total can differ from the saved one the invoices list
+                  // shows. Say so, instead of two screens silently disagreeing.
+                  ...(!isViewOnly && invoice && Math.round(total * 100) !== (invoice.totalAmount ?? 0)
+                    ? [{ label: "Last saved", value: formatCurrency((invoice.totalAmount ?? 0) / 100), className: "text-muted-foreground" }]
+                    : []),
                   { label: "Paid", value: formatCurrency(paid), className: paid ? "text-sage" : "text-muted-foreground/60" },
                   ...(form.watch("dueDate") ? [{ label: "Due date", value: format(form.watch("dueDate") as Date, "d MMM yyyy") }] : []),
                 ]}
@@ -3088,30 +3168,39 @@ function ClientInvoiceDetailInner() {
                                     >
                                       <CalendarIcon className="mr-1.5 h-3 w-3" />
                                       {field.value ? format(field.value, "d MMM yyyy") : "Pick a date"}
+                                      {field.value && (
+                                        <span className="ml-1.5 text-muted-foreground truncate" data-testid="text-due-terms">
+                                          · {termsLabel(paymentTerms) ?? "Custom"}
+                                        </span>
+                                      )}
                                     </Button>
                                   </FormControl>
                                 </PopoverTrigger>
                                 <PopoverContent className="w-auto p-0" align="start">
                                   {!dueDateCustom ? (
                                     <div className="p-1 w-52">
-                                      {[
-                                        { label: "Due on receipt", days: 0 },
-                                        { label: "7 days", days: 7 },
-                                        { label: "14 days", days: 14 },
-                                        { label: "30 days", days: 30 },
-                                      ].map((opt) => {
-                                        const base = form.getValues("invoiceDate") || new Date();
-                                        const target = opt.days === 0 ? base : addDays(base, opt.days);
+                                      <div className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">Payment terms</div>
+                                      {termsChoices.map((opt) => {
+                                        const target = dueFor(form.getValues("invoiceDate") || new Date(), opt.terms);
+                                        const selected = paymentTerms === opt.terms;
                                         return (
                                           <button
-                                            key={opt.label}
+                                            key={`${opt.label}-${opt.terms}`}
                                             type="button"
-                                            className="w-full h-8 px-2 text-sm rounded-md hover-elevate flex items-center justify-between gap-3"
-                                            onClick={() => { field.onChange(target); setDueDateOpen(false); }}
-                                            data-testid={`button-due-preset-${opt.days}`}
+                                            className={cn(
+                                              "w-full h-8 px-2 text-sm rounded-md hover-elevate flex items-center justify-between gap-3",
+                                              selected && "bg-primary-light",
+                                            )}
+                                            onClick={() => {
+                                              termsTouched.current = true;
+                                              setPaymentTerms(opt.terms);
+                                              if (target) field.onChange(target);
+                                              setDueDateOpen(false);
+                                            }}
+                                            data-testid={`button-due-terms-${opt.terms}`}
                                           >
                                             <span>{opt.label}</span>
-                                            <span className="text-xs text-muted-foreground">{format(target, "d MMM")}</span>
+                                            <span className="text-xs text-muted-foreground">{target ? format(target, "d MMM") : ""}</span>
                                           </button>
                                         );
                                       })}
@@ -3129,7 +3218,7 @@ function ClientInvoiceDetailInner() {
                                         <button
                                           type="button"
                                           className="w-full h-8 px-2 text-sm rounded-md text-muted-foreground hover-elevate text-left"
-                                          onClick={() => { field.onChange(undefined); setDueDateOpen(false); }}
+                                          onClick={() => { termsTouched.current = true; setPaymentTerms(null); field.onChange(undefined); setDueDateOpen(false); }}
                                         >
                                           Clear
                                         </button>
@@ -3150,7 +3239,7 @@ function ClientInvoiceDetailInner() {
                                       <Calendar
                                         mode="single"
                                         selected={field.value}
-                                        onSelect={(d) => { field.onChange(d); setDueDateOpen(false); setDueDateCustom(false); }}
+                                        onSelect={(d) => { termsTouched.current = true; setPaymentTerms(null); field.onChange(d); setDueDateOpen(false); setDueDateCustom(false); }}
                                         initialFocus
                                       />
                                     </div>
@@ -3458,7 +3547,21 @@ function ClientInvoiceDetailInner() {
                       <div className="px-4 py-3 space-y-3">
                         {/* Progress claims need a contract: gate on the project's
                             selected estimate being marked as Contract. */}
-                        {!hasContractEstimate && (
+                        {showingSavedContract && (
+                          <div
+                            className="flex items-start gap-2 rounded-md border px-3 py-2 text-sm"
+                            style={{ borderColor: "hsl(var(--amber))", backgroundColor: "hsl(var(--amber-light))" }}
+                            data-testid="banner-saved-contract-claim"
+                          >
+                            <Lock className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "hsl(var(--amber))" }} />
+                            <span>
+                              No estimate is marked <strong>Contract</strong>, so this draft is showing the
+                              contract claim it was saved with ({formatCurrency(calculateContractPrice() / 100)}).
+                              Claim % is locked until an estimate is marked as Contract in the Estimates tab.
+                            </span>
+                          </div>
+                        )}
+                        {!hasContractEstimate && !showingSavedContract && (
                           <div
                             className="flex items-start gap-2 rounded-md border px-3 py-2 text-sm"
                             style={{ borderColor: "hsl(var(--amber))", backgroundColor: "hsl(var(--amber-light))" }}
@@ -3566,6 +3669,7 @@ function ClientInvoiceDetailInner() {
                                   claimPercentCell: (
                                     <NumericInput
                                       min={0}
+                                      disabled={showingSavedContract}
                                       value={row.claimPercent}
                                       onCommit={(v) => updateContractClaimRow(row.id, "claimPercent", v ?? 0)}
                                       emptyValue={0}
@@ -3573,7 +3677,7 @@ function ClientInvoiceDetailInner() {
                                     />
                                   ),
                                   claimAmt: (contractRowCents[row.id] ?? 0) / 100,
-                                  onRemove: () => removeContractClaimRow(row.id),
+                                  onRemove: showingSavedContract ? undefined : () => removeContractClaimRow(row.id),
                                 })),
                                 "contract-claim-lines",
                               );
@@ -3588,7 +3692,7 @@ function ClientInvoiceDetailInner() {
                         )}
 
                         <div className="mt-1 flex items-center gap-3">
-                          {contractClaimRows.length < 5 && (
+                          {contractClaimRows.length < 5 && !showingSavedContract && (
                             <button
                               type="button"
                               onClick={addContractClaimRow}

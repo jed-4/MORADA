@@ -17,6 +17,7 @@ export async function syncInvoicesForItems(itemIds: string[]): Promise<number> {
       id: clientInvoices.id,
       invoiceDate: clientInvoices.invoiceDate,
       dueDate: clientInvoices.dueDate,
+      paymentTerms: clientInvoices.paymentTerms,
       endDate: scheduleItems.endDate,
       actualEndDate: scheduleItems.actualEndDate,
     })
