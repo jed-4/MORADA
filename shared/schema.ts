@@ -7085,10 +7085,10 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // shared/deliveries.ts computeDeliveryStatus; never written by a client.
   deliveryStatus: text("delivery_status").notNull().default("none"),
 
-  // Fixed-price quote (migration 0160). Accepted + fixed-price + below the
+  // Fixed-price quote (migration 0162). Accepted + fixed-price + below the
   // cost code's budget → the Forecast uses the PO value, not the budget.
   isFixedPrice: boolean("is_fixed_price").notNull().default(false),
-  // Closed / finalised (migration 0160). A closed PO commits $0 more even if
+  // Closed / finalised (migration 0162). A closed PO commits $0 more even if
   // its bills came in under it. Reopen clears both. Never set by a client
   // PATCH — only POST /api/purchase-orders/:id/close and /reopen.
   closedAt: timestamp("closed_at"),
