@@ -11,6 +11,7 @@ import {
   allocateLabourCents,
   budgetTone,
   computeProjectCost,
+  forecastFinalCents,
   summariseProjectCost,
   UNCATEGORISED_KEY,
   VARIATIONS_KEY,
@@ -302,7 +303,7 @@ function summaryRow(over: Partial<ProjectCostRow>): ProjectCostRow {
   return {
     key: "k", kind: "costCode", costCodeId: "k", label: "L", categoryId: null, categoryLabel: "",
     originalBudgetCents: 0, variationsCents: 0, revisedBudgetCents: 0, billsCents: 0, labourCents: 0,
-    spentCents: 0, committedCents: 0, remainingCents: 0, forecastFinalCents: 0, complete: false, ...over,
+    spentCents: 0, committedCents: 0, remainingCents: 0, fixedPriceCents: 0, forecastFinalCents: 0, complete: false, ...over,
   };
 }
 
@@ -338,6 +339,32 @@ check("summary only: % used by category (spent only — no POs), Other last, no 
   const json = JSON.stringify(out);
   assert.ok(!/Cents/.test(json), "summary must not carry any cents field");
   assert.ok(!json.includes("31700") && !json.includes("40000"), "summary must not carry totals");
+});
+
+check("fixed price: an accepted fixed-price PO under budget replaces the budget in the forecast", () => {
+  // Budget $10,000, fixed-price PO $8,000, nothing spent yet → forecast $8,000 (Day-1 saving).
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 0, committedCents: 800_000, fixedPriceCents: 800_000 }), 800_000);
+  // Same, before the PO is committed (e.g. matched bills already): floor is still the PO.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 300_000, committedCents: 0, fixedPriceCents: 800_000 }), 800_000);
+  // Never below spent + committed: extras pushed it past the PO.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 700_000, committedCents: 200_000, fixedPriceCents: 800_000 }), 900_000);
+  // A fixed price AT or OVER budget changes nothing: the budget stays the floor.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 0, committedCents: 0, fixedPriceCents: 1_200_000 }), 1_000_000);
+  // Complete wins: what it actually cost.
+  assert.strictEqual(forecastFinalCents({ revisedBudgetCents: 1_000_000, spentCents: 600_000, committedCents: 0, fixedPriceCents: 800_000, complete: true }), 600_000);
+});
+
+check("fixed price flows through computeProjectCost onto its cost code row", () => {
+  const cost = computeProjectCost(inputs({
+    estimateItems: [{ unitCostExTax: 10000, quantity: 1, wastagePercent: 0, priceIncTax: 0, taxAmount: 0, costCode: CARP }],
+    variationItems: [], bills: [], billLines: [], labour: [],
+    committed: [{ costCodeId: CARP, cents: 800_000 }],
+    fixedPrice: [{ costCodeId: CARP, cents: 800_000 }],
+  }));
+  const carp = cost.rows.find((r) => r.key === CARP)!;
+  assert.strictEqual(carp.fixedPriceCents, 800_000);
+  assert.strictEqual(carp.forecastFinalCents, 800_000);
+  assert.strictEqual(cost.totals.forecastFinalCents, 800_000);
 });
 
 console.log(`\n${passed} passed`);

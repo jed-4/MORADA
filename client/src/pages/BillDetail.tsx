@@ -58,6 +58,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { invalidateAfterPOClose } from "@/components/budget/ForecastPurchaseOrdersDialog";
 import {
   Form,
   FormControl,
@@ -535,6 +536,9 @@ export default function BillDetail() {
   const [accountDefaultDismissed, setAccountDefaultDismissed] = useState(false);
   const [showUpdateDefaultsPrompt, setShowUpdateDefaultsPrompt] = useState(false);
   const [poSearchOpen, setPoSearchOpen] = useState(false);
+  // "Final bill — close PO": link this bill and close the PO in one go, so
+  // whatever the PO didn't bill stops counting as committed on the Forecast.
+  const [finalBillClosePO, setFinalBillClosePO] = useState(false);
   const [poSearchText, setPoSearchText] = useState("");
 
   const { data: bill, isLoading: billLoading } = useQuery<Bill>({
@@ -2904,16 +2908,32 @@ export default function BillDetail() {
   const deliveryNeedsWarning = matchedPODelivery?.deliveryStatus === "partial" || matchedPODelivery?.deliveryStatus === "issues";
 
   const linkSitePOMutation = useMutation({
-    mutationFn: async (purchaseOrderId: string) => {
+    mutationFn: async ({ purchaseOrderId, close }: { purchaseOrderId: string; close?: boolean }) => {
       await apiRequest(`/api/bills/${id}/link-po`, "POST", { purchaseOrderId });
+      if (close) await apiRequest(`/api/purchase-orders/${purchaseOrderId}/close`, "POST");
+      return { purchaseOrderId, close };
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/bills"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
+    onSuccess: async ({ purchaseOrderId, close }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/bills"] }),
+        invalidateAfterPOClose(currentProjectId || undefined, purchaseOrderId),
+      ]);
+      if (close) toast({ title: "PO linked and closed", description: "It commits nothing more on the Forecast." });
     },
     onError: () => {
       toast({ title: "Failed to link PO", variant: "destructive" });
     },
+  });
+
+  // Close / reopen the already-linked PO from the bill.
+  const closeMatchedPOMutation = useMutation({
+    mutationFn: async ({ poId, close }: { poId: string; close: boolean }) =>
+      apiRequest(`/api/purchase-orders/${poId}/${close ? "close" : "reopen"}`, "POST"),
+    onSuccess: async (_r, { poId, close }) => {
+      await invalidateAfterPOClose(currentProjectId || undefined, poId);
+      toast({ title: close ? "PO closed" : "PO reopened" });
+    },
+    onError: (e: any) => toast({ title: "Couldn't update the PO", description: e?.message, variant: "destructive" }),
   });
 
   const unlinkSitePOMutation = useMutation({
@@ -3478,6 +3498,20 @@ export default function BillDetail() {
                 autoFocus
               />
             </div>
+            <label className="flex items-start gap-2 text-sm cursor-pointer" data-testid="label-final-bill-close-po">
+              <Checkbox
+                checked={finalBillClosePO}
+                onCheckedChange={(v) => setFinalBillClosePO(v === true)}
+                className="mt-0.5"
+                data-testid="checkbox-final-bill-close-po"
+              />
+              <span>
+                <span className="font-medium">Final bill — close PO</span>
+                <span className="block text-xs text-muted-foreground">
+                  Nothing more to come on this PO. Whatever it didn't bill stops counting as committed and shows as a saving on the Forecast.
+                </span>
+              </span>
+            </label>
             <div className="border rounded-md overflow-hidden max-h-80 overflow-y-auto">
               {(() => {
                 const q = poSearchText.toLowerCase();
@@ -3533,8 +3567,9 @@ export default function BillDetail() {
                             key={po.id}
                             className={`cursor-pointer hover-elevate border-t border-border ${matched ? "bg-primary/10" : idx % 2 === 0 ? "" : "bg-muted/20"}`}
                             onClick={() => {
-                              linkSitePOMutation.mutate(po.id);
+                              linkSitePOMutation.mutate({ purchaseOrderId: po.id, close: finalBillClosePO });
                               setPoSearchOpen(false);
+                              setFinalBillClosePO(false);
                               setPoSearchText("");
                             }}
                             data-testid={`row-po-${po.id}`}
@@ -3915,6 +3950,20 @@ export default function BillDetail() {
                               <Badge variant="secondary" className="ml-auto flex-shrink-0">Match</Badge>
                             )}
                           </button>
+                        )}
+                        {matchedSitePOId && matchedSitePO && (
+                          <label className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground cursor-pointer" data-testid="label-matched-po-closed">
+                            <Checkbox
+                              checked={!!(matchedSitePO as any).closedAt}
+                              disabled={closeMatchedPOMutation.isPending}
+                              onCheckedChange={(v) => closeMatchedPOMutation.mutate({ poId: matchedSitePO.id, close: v === true })}
+                              className="h-3.5 w-3.5"
+                              data-testid="checkbox-matched-po-closed"
+                            />
+                            <span title="Closed: nothing more to come on this PO, so its unbilled value stops counting as committed">
+                              Final bill — close PO
+                            </span>
+                          </label>
                         )}
                         {/* Part delivered / delivery problem: warn, never block approval. */}
                         {matchedSitePOId && <BillDeliveryWarning poId={matchedSitePOId} />}

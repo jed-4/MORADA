@@ -8,12 +8,15 @@
  * parallel. Pass `exec` (a transaction) when called from inside a write so the
  * calculation sees that write's uncommitted rows.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import type { CommittedPo } from "@shared/cashflow/jobCosts";
 import * as schema from "@shared/schema";
+import { poLineExCents } from "@shared/poTotals";
 import {
   BUDGET_VARIATION_STATUSES,
+  FIXED_PRICE_ACCEPTED_PO_STATUSES,
+  UNCATEGORISED_KEY,
   allocateLabourCents,
   isPoCostedTimesheet,
   computeProjectCost,
@@ -47,7 +50,7 @@ export async function loadProjectCost(
 
   const approvedTs = and(eq(schema.timesheets.projectId, projectId), eq(schema.timesheets.status, "approved"));
 
-  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions] =
+  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions, fixedPrice] =
     await Promise.all([
       // ALL of the company's codes, inactive included, so old lines still get a name.
       exec
@@ -129,6 +132,7 @@ export async function loadProjectCost(
         .select({ rowKey: schema.projectCostCompletions.rowKey })
         .from(schema.projectCostCompletions)
         .where(eq(schema.projectCostCompletions.projectId, projectId)),
+      loadFixedPrice(exec, companyId, projectId),
     ]);
   const committed = committedData.lines;
 
@@ -160,6 +164,7 @@ export async function loadProjectCost(
     billLines,
     labour,
     committed,
+    fixedPrice,
     completeKeys: (completions as { rowKey: string }[]).map((c) => c.rowKey),
   });
   return { ...cost, projectId, companyId, committedPos: committedData.pos };
@@ -196,6 +201,51 @@ export async function loadVariationLinesForRow(projectId: string, companyId: str
     .filter((l) => keyOf(l.costCode) === rowKey)
     .map(({ costCode: _c, ...l }) => ({ ...l, costCents: variationLineCostCents(l) }));
   return { total: matched.reduce((s, l) => s + l.costCents, 0), lines: matched };
+}
+
+/**
+ * Accepted, open (not closed) fixed-price POs: their full ex-GST value per
+ * cost code, split by line like committed cost. A PO with no lines counts
+ * against no code, the same as its committed value.
+ */
+async function loadFixedPrice(exec: Exec, companyId: string, projectId: string): Promise<{ costCodeId: string | null; cents: number }[]> {
+  const pos: { id: string; total: number; gstAmount: number; gstMode: string }[] = await exec
+    .select({
+      id: schema.purchaseOrders.id,
+      total: schema.purchaseOrders.total,
+      gstAmount: schema.purchaseOrders.gstAmount,
+      gstMode: schema.purchaseOrders.gstMode,
+    })
+    .from(schema.purchaseOrders)
+    .where(and(
+      eq(schema.purchaseOrders.companyId, companyId),
+      eq(schema.purchaseOrders.projectId, projectId),
+      eq(schema.purchaseOrders.isFixedPrice, true),
+      isNull(schema.purchaseOrders.closedAt),
+      inArray(schema.purchaseOrders.status, FIXED_PRICE_ACCEPTED_PO_STATUSES as any),
+    ));
+  if (pos.length === 0) return [];
+  const items: { purchaseOrderId: string; costCodeId: string | null; total: number; quantity: string; unitPrice: number; isGstFree: boolean }[] = await exec
+    .select({
+      purchaseOrderId: schema.purchaseOrderItems.purchaseOrderId,
+      costCodeId: schema.purchaseOrderItems.costCodeId,
+      total: schema.purchaseOrderItems.total,
+      quantity: schema.purchaseOrderItems.quantity,
+      unitPrice: schema.purchaseOrderItems.unitPrice,
+      isGstFree: schema.purchaseOrderItems.isGstFree,
+    })
+    .from(schema.purchaseOrderItems)
+    .where(inArray(schema.purchaseOrderItems.purchaseOrderId, pos.map((p) => p.id)));
+  const out: { costCodeId: string | null; cents: number }[] = [];
+  for (const po of pos) {
+    const lines = items.filter((i) => i.purchaseOrderId === po.id);
+    if (lines.length === 0) {
+      out.push({ costCodeId: null, cents: (po.total || 0) - (po.gstAmount || 0) });
+      continue;
+    }
+    for (const l of lines) out.push({ costCodeId: l.costCodeId, cents: poLineExCents(l as any, po.gstMode) });
+  }
+  return out;
 }
 
 /** Open PO value not yet billed, plus subbie hours awaiting a PO — per cost code. */
@@ -289,6 +339,9 @@ export async function saveProjectCostSnapshot(
 
 // ── Forecast tab ─────────────────────────────────────────────────────────────
 
+/** PO statuses never listed on the Forecast: nothing promised yet, or withdrawn. */
+const UNLISTED_PO_STATUSES = ["draft", "pending_approval", "cancelled"];
+
 export interface ForecastReviewView {
   reviewedAt: string;
   reviewedByName: string | null;
@@ -333,8 +386,10 @@ export async function loadForecastMeta(cost: LoadedProjectCost): Promise<{
   completeKeys: string[];
   lastReview: ForecastReviewView | null;
   possibleDoubleCounts: PossibleDoubleCount[];
+  /** Row keys with any listed PO, open or closed — their Committed cell opens the Close POs modal even at $0. */
+  purchaseOrderRowKeys: string[];
 }> {
-  const [reviews, unmatchedBills] = await Promise.all([
+  const [reviews, unmatchedBills, poLines] = await Promise.all([
     db
       .select({
         reviewedAt: schema.projectForecastReviews.reviewedAt,
@@ -356,7 +411,19 @@ export async function loadForecastMeta(cost: LoadedProjectCost): Promise<{
           .select({ id: schema.bills.id, billNumber: schema.bills.billNumber, total: schema.bills.total, billType: schema.bills.billType })
           .from(schema.bills)
           .where(and(eq(schema.bills.projectId, cost.projectId), sql`${schema.bills.matchedSitePOId} IS NULL`)),
+    db
+      .select({ costCodeId: schema.purchaseOrderItems.costCodeId })
+      .from(schema.purchaseOrders)
+      .leftJoin(schema.purchaseOrderItems, eq(schema.purchaseOrderItems.purchaseOrderId, schema.purchaseOrders.id))
+      .where(and(
+        eq(schema.purchaseOrders.companyId, cost.companyId),
+        eq(schema.purchaseOrders.projectId, cost.projectId),
+        notInArray(schema.purchaseOrders.status, UNLISTED_PO_STATUSES as any),
+      )),
   ]);
+  const purchaseOrderRowKeys = Array.from(new Set(
+    (poLines as { costCodeId: string | null }[]).map((l) => l.costCodeId ?? UNCATEGORISED_KEY),
+  ));
 
   const possibleDoubleCounts: PossibleDoubleCount[] = [];
   const usedPos = new Set<string>();
@@ -382,5 +449,113 @@ export async function loadForecastMeta(cost: LoadedProjectCost): Promise<{
         }
       : null,
     possibleDoubleCounts,
+    purchaseOrderRowKeys,
   };
+}
+
+// ── Forecast tab: Close POs modal ───────────────────────────────────────────
+
+export interface CostRowPurchaseOrder {
+  id: string;
+  poNumber: string;
+  supplierName: string | null;
+  status: string;
+  isFixedPrice: boolean;
+  closedAt: string | null;
+  closedByName: string | null;
+  /** The whole PO, ex GST. */
+  totalExCents: number;
+  /** Bills matched to it so far (credits excluded, as committed does), ex GST. */
+  billedExCents: number;
+  /** Its lines on THIS cost row, ex GST. */
+  rowExCents: number;
+  /** What it still commits on THIS row — exactly the Forecast's Committed share. 0 when closed. */
+  committedRowCents: number;
+}
+
+
+/**
+ * The POs behind one Forecast row (a cost code id, or "uncategorised" for
+ * lines with no code and POs with no lines), open and closed, with what each
+ * still commits on that row. The committed share comes from the same loader
+ * as the Forecast's Committed column, so the modal and the table agree.
+ */
+export async function loadPurchaseOrdersForCostRow(projectId: string, companyId: string, rowKey: string): Promise<CostRowPurchaseOrder[]> {
+  const isUncategorised = rowKey === UNCATEGORISED_KEY;
+  const pos = await db
+    .select({
+      id: schema.purchaseOrders.id,
+      poNumber: schema.purchaseOrders.poNumber,
+      supplierName: schema.purchaseOrders.supplierName,
+      status: schema.purchaseOrders.status,
+      isFixedPrice: schema.purchaseOrders.isFixedPrice,
+      closedAt: schema.purchaseOrders.closedAt,
+      total: schema.purchaseOrders.total,
+      gstAmount: schema.purchaseOrders.gstAmount,
+      gstMode: schema.purchaseOrders.gstMode,
+      closedByFirst: schema.users.firstName,
+      closedByLast: schema.users.lastName,
+    })
+    .from(schema.purchaseOrders)
+    .leftJoin(schema.users, eq(schema.purchaseOrders.closedById, schema.users.id))
+    .where(and(
+      eq(schema.purchaseOrders.companyId, companyId),
+      eq(schema.purchaseOrders.projectId, projectId),
+      notInArray(schema.purchaseOrders.status, UNLISTED_PO_STATUSES as any),
+    ))
+    .orderBy(schema.purchaseOrders.poNumber);
+  if (pos.length === 0) return [];
+  const ids = pos.map((p) => p.id);
+
+  const [items, bills, committed] = await Promise.all([
+    db.select({
+      purchaseOrderId: schema.purchaseOrderItems.purchaseOrderId,
+      costCodeId: schema.purchaseOrderItems.costCodeId,
+      total: schema.purchaseOrderItems.total,
+      quantity: schema.purchaseOrderItems.quantity,
+      unitPrice: schema.purchaseOrderItems.unitPrice,
+      isGstFree: schema.purchaseOrderItems.isGstFree,
+    })
+      .from(schema.purchaseOrderItems)
+      .where(inArray(schema.purchaseOrderItems.purchaseOrderId, ids)),
+    db.select({ poId: schema.bills.matchedSitePOId, total: schema.bills.total, tax: schema.bills.tax, billType: schema.bills.billType })
+      .from(schema.bills)
+      .where(and(eq(schema.bills.companyId, companyId), inArray(schema.bills.matchedSitePOId, ids))),
+    loadCommitted(companyId, projectId),
+  ]);
+
+  const committedById = new Map(committed.pos.map((p) => [p.id, p]));
+  const onRow = (costCodeId: string | null) => (isUncategorised ? !costCodeId : costCodeId === rowKey);
+  const out: CostRowPurchaseOrder[] = [];
+  for (const po of pos) {
+    const lines = items.filter((i) => i.purchaseOrderId === po.id);
+    const touches = lines.length === 0 ? isUncategorised : lines.some((l) => onRow(l.costCodeId));
+    if (!touches) continue;
+    const rowExCents = lines.length === 0
+      ? (po.total || 0) - (po.gstAmount || 0)
+      : lines.filter((l) => onRow(l.costCodeId)).reduce((s, l) => s + poLineExCents(l as any, po.gstMode), 0);
+    let billedExCents = 0;
+    for (const b of bills) {
+      if (b.poId !== po.id || b.billType === "credit") continue;
+      billedExCents += (b.total || 0) - (b.tax || 0);
+    }
+    const c = committedById.get(po.id);
+    const committedRowCents = c
+      ? c.byKey.filter((k) => onRow(k.key.startsWith("other:") ? null : k.key)).reduce((s, k) => s + k.exCents, 0)
+      : 0;
+    out.push({
+      id: po.id,
+      poNumber: po.poNumber,
+      supplierName: po.supplierName ?? null,
+      status: po.status,
+      isFixedPrice: !!po.isFixedPrice,
+      closedAt: po.closedAt ? new Date(po.closedAt).toISOString() : null,
+      closedByName: [po.closedByFirst, po.closedByLast].filter(Boolean).join(" ") || null,
+      totalExCents: (po.total || 0) - (po.gstAmount || 0),
+      billedExCents,
+      rowExCents,
+      committedRowCents,
+    });
+  }
+  return out;
 }

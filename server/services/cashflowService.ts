@@ -5,7 +5,7 @@
 // Every query is company-scoped and they all run at once: Neon is ~400 ms a
 // round trip from Australia, so nothing is queried per job in a loop.
 
-import { and, asc, desc, eq, inArray, ne, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, notInArray, sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import { storage } from "../storage";
 import { xeroService } from "./xeroService";
@@ -237,6 +237,8 @@ export async function loadJobCostInputs(companyId: string, projectId?: string): 
       .where(and(
         eq(purchaseOrders.companyId, companyId),
         notInArray(purchaseOrders.status, [...NOT_COMMITTED_PO_STATUSES]),
+        // A closed (finalised) PO commits nothing more, even under-billed.
+        isNull(purchaseOrders.closedAt),
         projectId ? eq(purchaseOrders.projectId, projectId) : undefined,
       )),
     db
@@ -254,6 +256,8 @@ export async function loadJobCostInputs(companyId: string, projectId?: string): 
       .where(and(
         eq(purchaseOrders.companyId, companyId),
         notInArray(purchaseOrders.status, [...NOT_COMMITTED_PO_STATUSES]),
+        // A closed (finalised) PO commits nothing more, even under-billed.
+        isNull(purchaseOrders.closedAt),
         projectId ? eq(purchaseOrders.projectId, projectId) : undefined,
       )),
     db
