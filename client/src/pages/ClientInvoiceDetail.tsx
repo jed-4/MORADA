@@ -9,6 +9,7 @@ import { XeroInvoiceLinkDialog } from "@/components/invoices/XeroInvoiceLinkDial
 import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
+import { savedContractRowCents } from "@shared/invoiceSavedContract";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
 import { billSubtotalCostExGstCents } from "@shared/billTotals";
 import { EmptyState } from "@/components/EmptyState";
@@ -928,6 +929,16 @@ function ClientInvoiceDetailInner() {
 
   const baseContractCents = getEffectiveContractPrice() ?? 0;
 
+  // A saved draft with no live contract price (no estimate marked Contract —
+  // e.g. a revision is only "approved") keeps the contract amounts it was
+  // SAVED with instead of re-pricing every claim to $0 — shared/invoiceSavedContract.
+  // Claim rows are read-only meanwhile: there's no price to re-price them against.
+  const savedContractRowCentsMap =
+    !!invoice && invoice.status === "draft" && !baseContractCents
+      ? savedContractRowCents(contractClaimRows, (invoice as any).lineBreakdown)
+      : null;
+  const showingSavedContract = !!savedContractRowCentsMap;
+
   // Percent + cents already billed for the contract on the OTHER invoices.
   const otherInvoicesUsedPercent = projectInvoices
     .filter(inv => inv.id !== effectiveInvoiceId)
@@ -972,6 +983,7 @@ function ClientInvoiceDetailInner() {
   // contract, the rounding residual is absorbed into the last claimed row so the
   // rows and the total reconcile exactly to the remaining contract balance.
   const getContractClaimRowCents = (): Record<string, number> => {
+    if (savedContractRowCentsMap) return { ...savedContractRowCentsMap };
     const result: Record<string, number> = {};
     contractClaimRows.forEach(r => {
       result[r.id] = baseContractCents
@@ -1234,7 +1246,7 @@ function ClientInvoiceDetailInner() {
     if (invoiceType === "progress_payments") {
       const contractRowCents = getContractClaimRowCents();
       for (const row of contractClaimRows) {
-        if (!baseContractCents || !row.claimPercent) continue;
+        if ((!baseContractCents && !showingSavedContract) || !row.claimPercent) continue;
         const inc = contractRowCents[row.id] ?? 0;
         const taxable = taxableFor("contract", row.id);
         const { ex, gst } = splitInc(inc, taxable);
@@ -2246,7 +2258,7 @@ function ClientInvoiceDetailInner() {
     claimPercentCell: ReactNode;
     /** Dollars, inc GST — the ex/tax columns derive from this. */
     claimAmt: number;
-    onRemove: () => void;
+    onRemove?: () => void;
   };
 
   // ── Shared Xero posting controls ────────────────────────────────────────────
@@ -2561,7 +2573,7 @@ function ClientInvoiceDetailInner() {
       rowKey={(l) => l.key}
       testId={testId}
       rowTestId={(l) => `row-${testId}-${l.key}`}
-      actions={(l) => (
+      actions={(l) => !l.onRemove ? null : (
         <button
           type="button"
           onClick={l.onRemove}
@@ -2597,6 +2609,12 @@ function ClientInvoiceDetailInner() {
                 context={[form.watch("name"), currentProject?.name].filter(Boolean).join(" · ") || null}
                 strip={[
                   { label: "Total", value: formatCurrency(total) },
+                  // A draft re-reads the live contract, variations and bills, so
+                  // its total can differ from the saved one the invoices list
+                  // shows. Say so, instead of two screens silently disagreeing.
+                  ...(!isViewOnly && invoice && Math.round(total * 100) !== (invoice.totalAmount ?? 0)
+                    ? [{ label: "Last saved", value: formatCurrency((invoice.totalAmount ?? 0) / 100), className: "text-muted-foreground" }]
+                    : []),
                   { label: "Paid", value: formatCurrency(paid), className: paid ? "text-sage" : "text-muted-foreground/60" },
                   ...(form.watch("dueDate") ? [{ label: "Due date", value: format(form.watch("dueDate") as Date, "d MMM yyyy") }] : []),
                 ]}
@@ -3458,7 +3476,21 @@ function ClientInvoiceDetailInner() {
                       <div className="px-4 py-3 space-y-3">
                         {/* Progress claims need a contract: gate on the project's
                             selected estimate being marked as Contract. */}
-                        {!hasContractEstimate && (
+                        {showingSavedContract && (
+                          <div
+                            className="flex items-start gap-2 rounded-md border px-3 py-2 text-sm"
+                            style={{ borderColor: "hsl(var(--amber))", backgroundColor: "hsl(var(--amber-light))" }}
+                            data-testid="banner-saved-contract-claim"
+                          >
+                            <Lock className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "hsl(var(--amber))" }} />
+                            <span>
+                              No estimate is marked <strong>Contract</strong>, so this draft is showing the
+                              contract claim it was saved with ({formatCurrency(calculateContractPrice() / 100)}).
+                              Claim % is locked until an estimate is marked as Contract in the Estimates tab.
+                            </span>
+                          </div>
+                        )}
+                        {!hasContractEstimate && !showingSavedContract && (
                           <div
                             className="flex items-start gap-2 rounded-md border px-3 py-2 text-sm"
                             style={{ borderColor: "hsl(var(--amber))", backgroundColor: "hsl(var(--amber-light))" }}
@@ -3566,6 +3598,7 @@ function ClientInvoiceDetailInner() {
                                   claimPercentCell: (
                                     <NumericInput
                                       min={0}
+                                      disabled={showingSavedContract}
                                       value={row.claimPercent}
                                       onCommit={(v) => updateContractClaimRow(row.id, "claimPercent", v ?? 0)}
                                       emptyValue={0}
@@ -3573,7 +3606,7 @@ function ClientInvoiceDetailInner() {
                                     />
                                   ),
                                   claimAmt: (contractRowCents[row.id] ?? 0) / 100,
-                                  onRemove: () => removeContractClaimRow(row.id),
+                                  onRemove: showingSavedContract ? undefined : () => removeContractClaimRow(row.id),
                                 })),
                                 "contract-claim-lines",
                               );
@@ -3588,7 +3621,7 @@ function ClientInvoiceDetailInner() {
                         )}
 
                         <div className="mt-1 flex items-center gap-3">
-                          {contractClaimRows.length < 5 && (
+                          {contractClaimRows.length < 5 && !showingSavedContract && (
                             <button
                               type="button"
                               onClick={addContractClaimRow}
