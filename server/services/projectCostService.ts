@@ -18,11 +18,13 @@ import {
   FIXED_PRICE_ACCEPTED_PO_STATUSES,
   UNCATEGORISED_KEY,
   allocateLabourCents,
+  allocateStaffHours,
   isPoCostedTimesheet,
   computeProjectCost,
   variationLineCostCents,
   variationRowKeyResolver,
   type CostChange,
+  type LabourForecastInput,
   type ProjectCost,
   type ProjectCostRow,
 } from "@shared/projectCost";
@@ -51,7 +53,7 @@ export async function loadProjectCost(
 
   const approvedTs = and(eq(schema.timesheets.projectId, projectId), eq(schema.timesheets.status, "approved"));
 
-  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions, fixedPrice, recordChanges] =
+  const [costCodes, categories, estimateItems, variationItems, bills, billLines, timesheets, splits, committedData, completions, fixedPrice, recordChanges, labourRoles, labourInputs] =
     await Promise.all([
       // ALL of the company's codes, inactive included, so old lines still get a name.
       exec
@@ -60,6 +62,8 @@ export async function loadProjectCost(
           code: schema.costCodes.code,
           title: schema.costCodes.title,
           categoryId: schema.costCodes.categoryId,
+          isLabour: schema.costCodes.isLabour,
+          labourRoleId: schema.costCodes.labourRoleId,
         })
         .from(schema.costCodes)
         .where(eq(schema.costCodes.companyId, companyId)),
@@ -116,6 +120,7 @@ export async function loadProjectCost(
           workItemId: schema.timesheets.workItemId,
           poStatus: schema.timesheets.poStatus,
           updatedAt: schema.timesheets.updatedAt,
+          duration: schema.timesheets.duration,
         })
         .from(schema.timesheets)
         .where(approvedTs),
@@ -136,6 +141,20 @@ export async function loadProjectCost(
         .where(eq(schema.projectCostCompletions.projectId, projectId)),
       loadFixedPrice(exec, companyId, projectId),
       loadCostChanges(exec, companyId, projectId),
+      // Archived roles too: a code may still point at one.
+      exec
+        .select({ id: schema.labourCostRoles.id, name: schema.labourCostRoles.name, hourlyRateCents: schema.labourCostRoles.hourlyRateCents })
+        .from(schema.labourCostRoles)
+        .where(eq(schema.labourCostRoles.companyId, companyId)),
+      exec
+        .select({
+          costCodeId: schema.projectLabourForecasts.costCodeId,
+          labourRoleId: schema.projectLabourForecasts.labourRoleId,
+          percentComplete: schema.projectLabourForecasts.percentComplete,
+          remainingHours: schema.projectLabourForecasts.remainingHours,
+        })
+        .from(schema.projectLabourForecasts)
+        .where(eq(schema.projectLabourForecasts.projectId, projectId)),
     ]);
   const committed = committedData.lines;
 
@@ -156,6 +175,10 @@ export async function loadProjectCost(
   }
 
   const labourAlloc = allocateLabourCents({ timesheets, splits, workItemCostCode });
+  const labourCodes = buildLabourInputs({
+    costCodes, estimateItems, labourRoles, labourInputs,
+    staffHours: allocateStaffHours({ timesheets, splits, workItemCostCode }),
+  });
   const labour = labourAlloc.map((l) => ({ costCodeId: l.costCodeId, cents: l.cents }));
 
   // Changed-after-complete: only look for changes when something is Complete,
@@ -183,8 +206,47 @@ export async function loadProjectCost(
     fixedPrice,
     completions: completionRows.map((c) => ({ key: c.rowKey, completedAt: c.completedAt })),
     changes,
+    labourCodes,
   });
   return { ...cost, projectId, companyId, committedPos: committedData.pos };
+}
+
+/**
+ * Each labour-flagged cost code's forecasting inputs: budgeted hours (Contract
+ * estimate quantity), approved staff hours, and its role — this project's
+ * override, else the code's own — with that role's hourly cost rate.
+ */
+function buildLabourInputs(input: {
+  costCodes: { id: string; isLabour: boolean; labourRoleId: string | null }[];
+  estimateItems: { costCode?: string | null; quantity?: number | null }[];
+  labourRoles: { id: string; name: string; hourlyRateCents: number }[];
+  labourInputs: { costCodeId: string; labourRoleId: string | null; percentComplete: string | null; remainingHours: string | null }[];
+  staffHours: Map<string | null, number>;
+}): LabourForecastInput[] {
+  const roleById = new Map(input.labourRoles.map((r) => [r.id, r]));
+  const inputByCode = new Map(input.labourInputs.map((i) => [i.costCodeId, i]));
+  const budgetHours = new Map<string, number>();
+  for (const it of input.estimateItems) {
+    if (it.costCode) budgetHours.set(it.costCode, (budgetHours.get(it.costCode) || 0) + (Number(it.quantity) || 0));
+  }
+  const num = (v: string | null | undefined) => (v == null || v === "" ? null : Number(v));
+  return input.costCodes.filter((c) => c.isLabour).map((c) => {
+    const typed = inputByCode.get(c.id);
+    const roleId = typed?.labourRoleId ?? c.labourRoleId ?? null;
+    const role = roleId ? roleById.get(roleId) : undefined;
+    return {
+      costCodeId: c.id,
+      budgetedHours: Math.round((budgetHours.get(c.id) || 0) * 100) / 100,
+      hoursSpent: Math.round((input.staffHours.get(c.id) || 0) * 100) / 100,
+      roleId: role?.id ?? null,
+      roleName: role?.name ?? null,
+      roleSource: role ? (typed?.labourRoleId ? "project" : "code") : null,
+      // A role with no rate yet ($0) can't forecast anything — ordinary rule.
+      rateCents: role && role.hourlyRateCents > 0 ? role.hourlyRateCents : null,
+      percentComplete: num(typed?.percentComplete),
+      remainingHours: num(typed?.remainingHours),
+    };
+  });
 }
 
 /**

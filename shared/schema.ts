@@ -1802,6 +1802,21 @@ export type InsertCostCategory = z.infer<typeof insertCostCategorySchema>;
 export type CostCategory = typeof costCategories.$inferSelect;
 
 // Cost Codes (company-specific cost codes that can belong to categories)
+// Settings → Budget (migration 0163). A named labour role with an hourly COST
+// rate in cents ex GST. Labour cost codes are costed at their role's rate on
+// the Budget → Forecast tab. Archived, never deleted.
+export const labourCostRoles = pgTable("labour_cost_roles", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  hourlyRateCents: integer("hourly_rate_cents").notNull().default(0),
+  isArchived: boolean("is_archived").notNull().default(false),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type LabourCostRole = typeof labourCostRoles.$inferSelect;
+
 export const costCodes = pgTable("cost_codes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id), // Multi-tenant isolation
@@ -1812,6 +1827,8 @@ export const costCodes = pgTable("cost_codes", {
   // When true, contract-estimate items referencing this cost code feed the
   // project's labour-hours budget (sum of qty per cost code).
   isLabour: boolean("is_labour").notNull().default(false),
+  // The labour role this code is costed at on the Forecast tab (0163).
+  labourRoleId: varchar("labour_role_id").references((): AnyPgColumn => labourCostRoles.id, { onDelete: "set null" }),
   isSynced: boolean("is_synced").notNull().default(false), // Synced with Xero tracking category
   xeroTrackingCategoryId: text("xero_tracking_category_id"), // Xero tracking category ID (TC1 for cost codes)
   xeroTrackingOptionId: text("xero_tracking_option_id"), // Mapped Xero tracking option within TC1
@@ -4392,6 +4409,23 @@ export const projectCostCompletions = pgTable("project_cost_completions", {
   projectRowKey: uniqueIndex("project_cost_completions_project_row_key").on(t.projectId, t.rowKey),
 }));
 export type ProjectCostCompletion = typeof projectCostCompletions.$inferSelect;
+
+// Budget → Forecast labour inputs per project + labour cost code (0163): an
+// optional role override, and % complete OR remaining hours — whichever was
+// typed last (the other is derived from staff hours spent).
+export const projectLabourForecasts = pgTable("project_labour_forecasts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  costCodeId: varchar("cost_code_id").notNull().references(() => costCodes.id, { onDelete: "cascade" }),
+  labourRoleId: varchar("labour_role_id").references(() => labourCostRoles.id, { onDelete: "set null" }),
+  percentComplete: numeric("percent_complete", { precision: 5, scale: 2 }),
+  remainingHours: numeric("remaining_hours", { precision: 10, scale: 2 }),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  updatedById: varchar("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+}, (t) => ({
+  projectCode: uniqueIndex("project_labour_forecasts_project_code").on(t.projectId, t.costCodeId),
+}));
+export type ProjectLabourForecast = typeof projectLabourForecasts.$inferSelect;
 
 // "Mark reviewed" on the Forecast tab: a stamp of the forecast at that moment
 // (ex GST cents), so the tab can show how far it has moved since.
