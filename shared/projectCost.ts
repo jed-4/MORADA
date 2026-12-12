@@ -79,8 +79,51 @@ export interface ProjectCostRow {
    * underspend on a finished code counts as a saving.
    */
   forecastFinalCents: number;
-  /** Ticked Complete on the Forecast tab. */
+  /** Ticked Complete (Costs or Forecast tab — one shared status). */
   complete: boolean;
+  /** When it was ticked Complete (ISO), or null. */
+  completedAt: string | null;
+  /**
+   * open / complete / changed_after_complete. Derived, never stored: a
+   * Complete row turns "changed" when a bill, PO or approved timesheet on it
+   * was created or edited after completedAt. It never blocks anything — it
+   * asks someone to look again and re-confirm.
+   */
+  completionStatus: CompletionStatus;
+  /** The latest change after completedAt (only when changed_after_complete). */
+  lastChange: { source: CostChangeSource; at: string } | null;
+}
+
+export type CompletionStatus = "open" | "complete" | "changed_after_complete";
+export type CostChangeSource = "bill" | "po" | "timesheet";
+
+/** A bill, PO or approved timesheet touching a cost code, and when it last changed. */
+export interface CostChange {
+  costCodeId: string | null;
+  at: Date | string;
+  source: CostChangeSource;
+}
+
+const toMs = (d: Date | string) => (d instanceof Date ? d.getTime() : new Date(d).getTime());
+
+/**
+ * A row's completion status. `changes` are the changes on that row; any one
+ * strictly after completedAt flips a Complete row to changed_after_complete.
+ */
+export function completionStatusOf(
+  completedAt: Date | string | null | undefined,
+  changes: { at: Date | string; source: CostChangeSource }[] = [],
+): { status: CompletionStatus; lastChange: { source: CostChangeSource; at: string } | null } {
+  if (!completedAt) return { status: "open", lastChange: null };
+  const done = toMs(completedAt);
+  let latest: { source: CostChangeSource; ms: number } | null = null;
+  for (const c of changes) {
+    const ms = toMs(c.at);
+    if (!Number.isFinite(ms) || ms <= done) continue;
+    if (!latest || ms > latest.ms) latest = { source: c.source, ms };
+  }
+  if (!latest) return { status: "complete", lastChange: null };
+  return { status: "changed_after_complete", lastChange: { source: latest.source, at: new Date(latest.ms).toISOString() } };
 }
 
 export interface ProjectCostTotals {
@@ -117,8 +160,16 @@ export interface ProjectCostInputs {
   committed: { costCodeId: string | null; cents: number }[];
   /** Accepted, open, fixed-price PO value per cost code, ex GST (null = no code). */
   fixedPrice?: { costCodeId: string | null; cents: number }[];
-  /** Row keys ticked Complete on the Forecast tab. */
+  /** Row keys ticked Complete (older callers; no completedAt, so never "changed"). */
   completeKeys?: Iterable<string>;
+  /** Rows ticked Complete, with when. Used instead of completeKeys when given. */
+  completions?: { key: string; completedAt: Date | string }[];
+  /**
+   * Bills, POs and approved timesheets per cost code and when each last
+   * changed (null code = Uncategorized). Only needed after the earliest
+   * completedAt.
+   */
+  changes?: CostChange[];
 }
 
 const ZERO_TOTALS = (): ProjectCostTotals => ({
@@ -232,7 +283,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     return cat ? `${cat.code} - ${cat.title}` : "";
   };
 
-  type Acc = Omit<ProjectCostRow, "revisedBudgetCents" | "spentCents" | "remainingCents" | "forecastFinalCents" | "complete">;
+  type Acc = Omit<ProjectCostRow, "revisedBudgetCents" | "spentCents" | "remainingCents" | "forecastFinalCents" | "complete" | "completedAt" | "completionStatus" | "lastChange">;
   const rows = new Map<string, Acc>();
 
   const blank = (key: string, kind: ProjectCostRowKind, costCodeId: string | null, label: string, categoryId: string | null): Acc => ({
@@ -303,13 +354,27 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
   for (const c of input.committed) rowFor(c.costCodeId).committedCents += c.cents;
   for (const f of input.fixedPrice ?? []) rowFor(f.costCodeId).fixedPriceCents += f.cents;
 
-  const complete = new Set(input.completeKeys ?? []);
+  const completedAtByKey = new Map<string, Date | string | null>();
+  if (input.completions) for (const c of input.completions) completedAtByKey.set(c.key, c.completedAt);
+  else for (const k of Array.from(input.completeKeys ?? [])) completedAtByKey.set(k, null);
+  // Changes per row key: a cost code id, or Uncategorized when there's none.
+  const changesByKey = new Map<string, CostChange[]>();
+  for (const c of input.changes ?? []) {
+    const key = c.costCodeId || UNCATEGORISED_KEY;
+    const arr = changesByKey.get(key) || [];
+    arr.push(c);
+    changesByKey.set(key, arr);
+  }
   const totals = ZERO_TOTALS();
   const out: ProjectCostRow[] = [];
   for (const r of Array.from(rows.values())) {
     const revisedBudgetCents = r.originalBudgetCents + r.variationsCents;
     const spentCents = r.billsCents + r.labourCents;
-    const isComplete = complete.has(r.key);
+    const isComplete = completedAtByKey.has(r.key);
+    const completedAtRaw = completedAtByKey.get(r.key) ?? null;
+    const completion = isComplete
+      ? (completedAtRaw ? completionStatusOf(completedAtRaw, changesByKey.get(r.key)) : { status: "complete" as const, lastChange: null })
+      : { status: "open" as const, lastChange: null };
     const row: ProjectCostRow = {
       ...r,
       revisedBudgetCents,
@@ -320,6 +385,9 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
         fixedPriceCents: r.fixedPriceCents, complete: isComplete,
       }),
       complete: isComplete,
+      completedAt: completedAtRaw ? new Date(toMs(completedAtRaw)).toISOString() : null,
+      completionStatus: completion.status,
+      lastChange: completion.lastChange,
     };
     // Drop rows with nothing in them at all.
     if (

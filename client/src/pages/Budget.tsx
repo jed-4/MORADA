@@ -53,6 +53,15 @@ type ForecastMeta = {
   purchaseOrderRowKeys?: string[];
 };
 
+const CHANGE_SOURCE_LABEL = { bill: "A bill", po: "A purchase order", timesheet: "An approved timesheet" } as const;
+
+/** Hover text for the orange "Changed — re-confirm" badge. */
+function changedTitle(item: ProjectCostRow): string {
+  const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString("en-AU") : "?");
+  const what = item.lastChange ? CHANGE_SOURCE_LABEL[item.lastChange.source] : "Something";
+  return `${what} on this code changed on ${when(item.lastChange?.at)}, after it was marked complete on ${when(item.completedAt)}. Check it, then click to re-confirm.`;
+}
+
 /** A forecast older than this many days gets an amber "review due" chip. */
 const FORECAST_REVIEW_DUE_DAYS = 30;
 
@@ -240,9 +249,12 @@ export default function BudgetPage() {
     queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "cost-summary"] });
 
   const completeMutation = useMutation({
-    mutationFn: ({ key, complete }: { key: string; complete: boolean }) =>
+    mutationFn: ({ key, complete }: { key: string; complete: boolean; reconfirm?: boolean }) =>
       apiRequest(`/api/projects/${projectId}/cost-forecast/complete`, "PUT", { key, complete }),
-    onSuccess: invalidateCost,
+    onSuccess: async (_r, { reconfirm }) => {
+      await invalidateCost();
+      if (reconfirm) toast({ title: "Re-confirmed complete", description: "Forecast stays at what it actually cost." });
+    },
     onError: (e: Error) => toast({ title: "Couldn't update", description: e.message, variant: "destructive" }),
   });
 
@@ -578,7 +590,7 @@ export default function BudgetPage() {
     "originalBudgetCents" | "variationsCents" | "revisedBudgetCents" | "billsCents" | "labourCents" | "spentCents" | "committedCents" | "remainingCents" | "forecastFinalCents"
   >;
   type CostRow =
-    | ({ kind: "category"; id: string; groupKey: string; label: string; count: number; completeCount: number } & CostSums)
+    | ({ kind: "category"; id: string; groupKey: string; label: string; count: number; completeCount: number; changedCount: number } & CostSums)
     | { kind: "item"; id: string; item: ProjectCostRow; zebra: boolean };
 
   const costRows = useMemo<CostRow[]>(() => {
@@ -606,6 +618,7 @@ export default function BudgetPage() {
         label,
         count: items.length,
         completeCount: items.filter((i) => i.complete).length,
+        changedCount: items.filter((i) => i.completionStatus === "changed_after_complete").length,
         originalBudgetCents: sum(items, "originalBudgetCents"),
         variationsCents: sum(items, "variationsCents"),
         revisedBudgetCents: sum(items, "revisedBudgetCents"),
@@ -691,6 +704,57 @@ export default function BudgetPage() {
     meta: { defaultWidth: opts.width ?? 110, align: "right", headerLabel: label },
   });
 
+  /**
+   * Complete — one status per cost code, shared by the Costs and Forecast
+   * tabs. Ticked, the code is forecast at what it actually cost. It never
+   * blocks a bill, PO or timesheet; one saved after the tick shows an orange
+   * "Changed — re-confirm" badge beside the code instead.
+   */
+  const completeColumn: ColumnDef<CostRow, unknown> = {
+    id: "complete",
+    header: "Complete",
+    enableSorting: false,
+    cell: ({ row }) => {
+      const r = row.original;
+      if (r.kind === "category") {
+        return (
+          <span className="text-[10px] tabular-nums text-muted-foreground">
+            {r.completeCount}/{r.count}
+            {r.changedCount > 0 && (
+              <span
+                className="ml-1.5 inline-flex items-center gap-0.5 font-medium text-[hsl(30_70%_38%)]"
+                title={`${r.changedCount} changed since marked complete — re-confirm`}
+                data-testid={`text-changed-count-${r.id}`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[hsl(var(--amber))]" />
+                {r.changedCount}
+              </span>
+            )}
+          </span>
+        );
+      }
+      return (
+        <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
+          <Checkbox
+            checked={r.item.complete}
+            disabled={completeMutation.isPending}
+            onCheckedChange={(v) => completeMutation.mutate({ key: r.item.key, complete: v === true })}
+            aria-label={`Mark ${r.item.label} complete`}
+            title={
+              r.item.completedAt
+                ? `Complete since ${new Date(r.item.completedAt).toLocaleDateString("en-AU")} — forecast at what it actually cost`
+                : "Complete: forecast this code at what it actually cost"
+            }
+            className={cn(r.item.completionStatus === "changed_after_complete" && "border-[hsl(var(--amber))] data-[state=checked]:bg-[hsl(var(--amber))]")}
+            data-testid={`checkbox-complete-${r.id}`}
+          />
+        </div>
+      );
+    },
+    size: 90,
+    meta: { defaultWidth: 90, align: "center", headerLabel: "Complete" },
+  };
+
   const costColumns = useMemo<ColumnDef<CostRow, unknown>[]>(() => [
     {
       id: "category",
@@ -712,7 +776,27 @@ export default function BudgetPage() {
             </div>
           );
         }
-        return <div className="text-xs pl-5 font-medium">{r.item.label}</div>;
+        const item = r.item;
+        return (
+          <div className="flex min-w-0 items-center gap-2 pl-5 text-xs">
+            <span className="truncate font-medium">{item.label}</span>
+            {item.completionStatus === "changed_after_complete" && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  completeMutation.mutate({ key: item.key, complete: true, reconfirm: true });
+                }}
+                disabled={completeMutation.isPending}
+                className="flex-shrink-0 rounded-full bg-[hsl(var(--amber-light))] px-2 py-0.5 text-[10px] font-medium text-[hsl(30_70%_38%)] ring-1 ring-[hsl(var(--amber))] hover:bg-[hsl(var(--amber))]/30 disabled:opacity-60"
+                title={changedTitle(item)}
+                data-testid={`button-reconfirm-${r.id}`}
+              >
+                Changed — re-confirm
+              </button>
+            )}
+          </div>
+        );
       },
       size: 260,
       meta: { defaultWidth: 260, flex: true, headerLabel: "Cost Code" },
@@ -762,8 +846,9 @@ export default function BudgetPage() {
       size: 90,
       meta: { defaultWidth: 90, align: "right", headerLabel: "Status" },
     },
+    completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories]);
+  ], [collapsedCategories, completeMutation.isPending]);
 
   // ── Forecast table ─────────────────────────────────────────────────────────
   // Same rows, read forward: what each code is expected to cost in the end.
@@ -806,37 +891,9 @@ export default function BudgetPage() {
       size: 110,
       meta: { defaultWidth: 110, align: "right", headerLabel: "Over / under" },
     },
-    {
-      id: "f-complete",
-      header: "Complete",
-      enableSorting: false,
-      cell: ({ row }) => {
-        const r = row.original;
-        if (r.kind === "category") {
-          return (
-            <span className="text-[10px] text-muted-foreground tabular-nums">
-              {r.completeCount}/{r.count}
-            </span>
-          );
-        }
-        return (
-          <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={r.item.complete}
-              disabled={completeMutation.isPending}
-              onCheckedChange={(v) => completeMutation.mutate({ key: r.item.key, complete: v === true })}
-              aria-label={`Mark ${r.item.label} complete`}
-              title="Complete: forecast this code at what it actually cost"
-              data-testid={`checkbox-complete-${r.id}`}
-            />
-          </div>
-        );
-      },
-      size: 80,
-      meta: { defaultWidth: 80, align: "center", headerLabel: "Complete" },
-    },
+    completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories, completeMutation.isPending, poRowKeys]);
+  ], [costColumns, completeMutation.isPending, poRowKeys]);
 
   const filteredLabourHours = hideEmptyCostCodes
     ? labourHours.filter(item => {
@@ -1467,6 +1524,7 @@ export default function BudgetPage() {
                       { id: "spent", label: "Spent" },
                       { id: "remaining", label: "Remaining" },
                       { id: "status", label: "Status" },
+                      { id: "complete", label: "Complete" },
                     ]}
                   />
                 ) : activeTab === "forecast" ? (
@@ -1479,7 +1537,7 @@ export default function BudgetPage() {
                       { id: "f-committed", label: "Committed (POs)" },
                       { id: "f-forecast", label: "Forecast cost" },
                       { id: "f-variance", label: "Over / under" },
-                      { id: "f-complete", label: "Complete" },
+                      { id: "complete", label: "Complete" },
                     ]}
                   />
                 ) : (
