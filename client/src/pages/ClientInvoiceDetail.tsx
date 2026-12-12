@@ -10,6 +10,8 @@ import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { savedContractRowCents } from "@shared/invoiceSavedContract";
+import { describePaymentTerms, dueKeyFromTerms, parsePaymentTerms, PAYMENT_TERMS_OPTIONS, termsFromOption } from "@shared/paymentTerms";
+import { parseKey, toDateKey } from "@shared/cashflow/dates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
 import { billSubtotalCostExGstCents } from "@shared/billTotals";
 import { EmptyState } from "@/components/EmptyState";
@@ -372,6 +374,10 @@ function ClientInvoiceDetailInner() {
   const [invoiceDateOpen, setInvoiceDateOpen] = useState(false);
   const [dueDateOpen, setDueDateOpen] = useState(false);
   const [dueDateCustom, setDueDateCustom] = useState(false);
+  // Stored payment terms (shared/paymentTerms). Set = due date is always
+  // invoice date + terms; null = custom due date as typed.
+  const [paymentTerms, setPaymentTerms] = useState<string | null>(null);
+  const termsTouched = useRef(false);
   const [billsModalOpen, setBillsModalOpen] = useState(false);
   const [labourModalOpen, setLabourModalOpen] = useState(false);
   const [selectionsModalOpen, setSelectionsModalOpen] = useState(false);
@@ -582,6 +588,41 @@ function ClientInvoiceDetailInner() {
     enabled: !!(currentProject as any)?.clientId,
   });
 
+  // ── payment terms ──────────────────────────────────────────────────────────
+  // The picker lists the company's terms (Settings → Payment Terms), else the
+  // standard set. A new invoice — or a draft with no terms and no due date —
+  // starts on the client's terms, else the company's invoice default (the
+  // server applies the same default when an invoice is created elsewhere).
+  const { data: termsOptions = [] } = useQuery<Array<{ id: string; name: string; dueValue: number; dueType: string; isInvoiceDefault: boolean; isActive: boolean }>>({
+    queryKey: ["/api/payment-terms-options"],
+  });
+  const termsChoices: Array<{ label: string; terms: string }> = useMemo(() => {
+    const active = termsOptions.filter((o) => o.isActive !== false);
+    return active.length
+      ? active.map((o) => ({ label: o.name, terms: termsFromOption(o) }))
+      : PAYMENT_TERMS_OPTIONS.map((o) => ({ label: o.label, terms: o.value }));
+  }, [termsOptions]);
+  const defaultTerms = useMemo((): string | null => {
+    const stored = ((clientContact as any)?.paymentTerms ?? "").trim();
+    if (stored && stored !== "__none__") {
+      const opt = termsOptions.find((o) => o.name.trim().toLowerCase() === stored.toLowerCase());
+      if (opt) return termsFromOption(opt);
+      if (parsePaymentTerms(stored).kind !== "unknown") return stored;
+    }
+    const def = termsOptions.find((o) => o.isInvoiceDefault && o.isActive !== false);
+    return def ? termsFromOption(def) : null;
+  }, [clientContact, termsOptions]);
+  const termsLabel = (t: string | null) =>
+    !t ? null : termsChoices.find((c) => c.terms === t)?.label ?? describePaymentTerms(t) ?? t;
+  /** The due date these terms give for this invoice date (a local Date for the form). */
+  const dueFor = (invoiceDate: Date | undefined, t: string | null): Date | null => {
+    const key = toDateKey(invoiceDate ?? null);
+    const due = key ? dueKeyFromTerms(key, t) : null;
+    if (!due) return null;
+    const { year, month, day } = parseKey(due);
+    return new Date(year, month - 1, day);
+  };
+
   const { data: estimates = [] } = useQuery<Estimate[]>({
     queryKey: [`/api/estimates?projectId=${selectedProjectId}`],
     enabled: !!selectedProjectId,
@@ -703,6 +744,25 @@ function ClientInvoiceDetailInner() {
 
   // ── effects ───────────────────────────────────────────────────────────────────
 
+  // Start a blank invoice on the default terms (see defaultTerms).
+  useEffect(() => {
+    if (termsTouched.current || paymentTerms || !defaultTerms) return;
+    const blank = !isEditMode || (!!invoice && invoice.status === "draft" && !(invoice as any).paymentTerms && !invoice.dueDate);
+    if (blank) setPaymentTerms(defaultTerms);
+  }, [defaultTerms, isEditMode, invoice, paymentTerms]);
+
+  // Terms set = due date follows the invoice date (and the server re-derives
+  // it on save, including when the schedule moves the invoice date).
+  const watchedInvoiceDate = form.watch("invoiceDate");
+  useEffect(() => {
+    if (isViewOnly) return;
+    const due = dueFor(watchedInvoiceDate, paymentTerms);
+    if (!due) return;
+    const cur = form.getValues("dueDate");
+    if (!cur || toDateKey(cur) !== toDateKey(due)) form.setValue("dueDate", due, { shouldDirty: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedInvoiceDate?.getTime?.(), paymentTerms, isViewOnly]);
+
   useEffect(() => {
     if (invoice && isEditMode) {
       form.reset({
@@ -716,6 +776,7 @@ function ClientInvoiceDetailInner() {
         markupPercent: invoice.markupPercent || undefined,
         scheduleItemId: (invoice as any).scheduleItemId ?? null,
       });
+      if (!termsTouched.current) setPaymentTerms((invoice as any).paymentTerms ?? null);
       // Restore column config
       if ((invoice as any).columnConfig) {
         setColumnConfig(mergeColumnConfig((invoice as any).columnConfig));
@@ -1507,6 +1568,7 @@ function ClientInvoiceDetailInner() {
       name: data.name,
       invoiceDate: data.invoiceDate,
       dueDate: data.dueDate,
+      paymentTerms,
       invoicingMethod: invoiceType,
       markupPercent: data.markupPercent,
       introductionText: data.introductionText,
@@ -3106,30 +3168,39 @@ function ClientInvoiceDetailInner() {
                                     >
                                       <CalendarIcon className="mr-1.5 h-3 w-3" />
                                       {field.value ? format(field.value, "d MMM yyyy") : "Pick a date"}
+                                      {field.value && (
+                                        <span className="ml-1.5 text-muted-foreground truncate" data-testid="text-due-terms">
+                                          · {termsLabel(paymentTerms) ?? "Custom"}
+                                        </span>
+                                      )}
                                     </Button>
                                   </FormControl>
                                 </PopoverTrigger>
                                 <PopoverContent className="w-auto p-0" align="start">
                                   {!dueDateCustom ? (
                                     <div className="p-1 w-52">
-                                      {[
-                                        { label: "Due on receipt", days: 0 },
-                                        { label: "7 days", days: 7 },
-                                        { label: "14 days", days: 14 },
-                                        { label: "30 days", days: 30 },
-                                      ].map((opt) => {
-                                        const base = form.getValues("invoiceDate") || new Date();
-                                        const target = opt.days === 0 ? base : addDays(base, opt.days);
+                                      <div className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">Payment terms</div>
+                                      {termsChoices.map((opt) => {
+                                        const target = dueFor(form.getValues("invoiceDate") || new Date(), opt.terms);
+                                        const selected = paymentTerms === opt.terms;
                                         return (
                                           <button
-                                            key={opt.label}
+                                            key={`${opt.label}-${opt.terms}`}
                                             type="button"
-                                            className="w-full h-8 px-2 text-sm rounded-md hover-elevate flex items-center justify-between gap-3"
-                                            onClick={() => { field.onChange(target); setDueDateOpen(false); }}
-                                            data-testid={`button-due-preset-${opt.days}`}
+                                            className={cn(
+                                              "w-full h-8 px-2 text-sm rounded-md hover-elevate flex items-center justify-between gap-3",
+                                              selected && "bg-primary-light",
+                                            )}
+                                            onClick={() => {
+                                              termsTouched.current = true;
+                                              setPaymentTerms(opt.terms);
+                                              if (target) field.onChange(target);
+                                              setDueDateOpen(false);
+                                            }}
+                                            data-testid={`button-due-terms-${opt.terms}`}
                                           >
                                             <span>{opt.label}</span>
-                                            <span className="text-xs text-muted-foreground">{format(target, "d MMM")}</span>
+                                            <span className="text-xs text-muted-foreground">{target ? format(target, "d MMM") : ""}</span>
                                           </button>
                                         );
                                       })}
@@ -3147,7 +3218,7 @@ function ClientInvoiceDetailInner() {
                                         <button
                                           type="button"
                                           className="w-full h-8 px-2 text-sm rounded-md text-muted-foreground hover-elevate text-left"
-                                          onClick={() => { field.onChange(undefined); setDueDateOpen(false); }}
+                                          onClick={() => { termsTouched.current = true; setPaymentTerms(null); field.onChange(undefined); setDueDateOpen(false); }}
                                         >
                                           Clear
                                         </button>
@@ -3168,7 +3239,7 @@ function ClientInvoiceDetailInner() {
                                       <Calendar
                                         mode="single"
                                         selected={field.value}
-                                        onSelect={(d) => { field.onChange(d); setDueDateOpen(false); setDueDateCustom(false); }}
+                                        onSelect={(d) => { termsTouched.current = true; setPaymentTerms(null); field.onChange(d); setDueDateOpen(false); setDueDateCustom(false); }}
                                         initialFocus
                                       />
                                     </div>
