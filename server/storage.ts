@@ -2065,7 +2065,7 @@ export class MemStorage implements IStorage {
       { key: "leave.manage", name: "Leave", description: "Manage employee leave requests and balances", category: "operations", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       // Operations screen (/systems). Before these existed every team member
       // could read and change all of it; see backfillOperationsGrants.
-      { key: "operations.tasks", name: "Operational Tasks", description: "Recurring task templates that generate the team's To-Dos", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "operations.tasks", name: "Task Templates & Repeating Tasks", description: "Task templates, including repeating tasks that make the team's to-dos", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "operations.library", name: "Library", description: "SOPs, policies, templates and other company documents", category: "operations", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "operations.workflows", name: "Workflows", description: "Automations that create tasks when something happens", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
 
@@ -7340,7 +7340,7 @@ export class DbStorage implements IStorage {
       { key: "leave.manage", name: "Leave", description: "Manage employee leave requests and balances", category: "operations", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       // Operations screen (/systems). Before these existed every team member
       // could read and change all of it; see backfillOperationsGrants.
-      { key: "operations.tasks", name: "Operational Tasks", description: "Recurring task templates that generate the team's To-Dos", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "operations.tasks", name: "Task Templates & Repeating Tasks", description: "Task templates, including repeating tasks that make the team's to-dos", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "operations.library", name: "Library", description: "SOPs, policies, templates and other company documents", category: "operations", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "operations.workflows", name: "Workflows", description: "Automations that create tasks when something happens", category: "operations", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
 
