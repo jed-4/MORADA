@@ -92,6 +92,137 @@ export interface ProjectCostRow {
   completionStatus: CompletionStatus;
   /** The latest change after completedAt (only when changed_after_complete). */
   lastChange: { source: CostChangeSource; at: string } | null;
+  /** Labour forecasting — only on cost codes flagged labour, else null. */
+  labour: LabourForecast | null;
+}
+
+// ─── Labour forecasting (Budget → Forecast) ────────────────────────────────
+/**
+ * not_started — no approved STAFF hours yet. Forecast = budgeted hours × the
+ *               role's hourly cost rate (never below spent + committed).
+ * active      — the first approved staff timesheet moves it here, on its own.
+ *               Forecast = spent + committed + remaining hours × rate; with no
+ *               % complete / remaining hours typed, max(not-started, spent +
+ *               committed).
+ * complete    — the shared Complete tick: spent + committed, as any code.
+ * A code with no role (so no rate) keeps the ordinary budget-floor rule.
+ */
+export type LabourStatus = "not_started" | "active" | "complete";
+
+export interface LabourForecastInput {
+  costCodeId: string;
+  /** Contract estimate quantity on this labour code. */
+  budgetedHours: number;
+  /** Approved staff hours (subcontractor / PO-costed timesheets left out). */
+  hoursSpent: number;
+  roleId: string | null;
+  roleName: string | null;
+  /** Where the role came from: this project's override, or the cost code. */
+  roleSource: "project" | "code" | null;
+  /** Hourly cost rate in cents ex GST; null = no role. */
+  rateCents: number | null;
+  /** What the forecaster typed — at most one is used, % first. */
+  percentComplete: number | null;
+  remainingHours: number | null;
+}
+
+export interface LabourForecast extends Omit<LabourForecastInput, "costCodeId" | "percentComplete" | "remainingHours"> {
+  status: LabourStatus;
+  /** Both derived when either was typed (they stay in step); else null. */
+  percentComplete: number | null;
+  remainingHours: number | null;
+  /** Which one was typed. */
+  inputMode: "percent" | "hours" | null;
+  /** budgetedHours × rate, or null with no rate. */
+  notStartedCents: number | null;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * % complete ⇄ remaining hours, from staff hours spent.
+ *   %  → remaining = spent × (100 − %) / %   (no hours yet: budget × (100 − %) / 100)
+ *   hrs → %        = spent / (spent + remaining) × 100
+ * A % of 0 or less, or blanks, give nulls.
+ */
+export function labourProgress(
+  hoursSpent: number,
+  budgetedHours: number,
+  typed: { percentComplete: number | null; remainingHours: number | null },
+): { percentComplete: number | null; remainingHours: number | null; inputMode: "percent" | "hours" | null } {
+  const p = typed.percentComplete;
+  if (p != null && Number.isFinite(p) && p > 0) {
+    const pc = Math.min(p, 100);
+    const remaining = hoursSpent > 0 ? (hoursSpent * (100 - pc)) / pc : (budgetedHours * (100 - pc)) / 100;
+    return { percentComplete: round2(pc), remainingHours: round2(Math.max(remaining, 0)), inputMode: "percent" };
+  }
+  const r = typed.remainingHours;
+  if (r != null && Number.isFinite(r) && r >= 0) {
+    const total = hoursSpent + r;
+    return { percentComplete: total > 0 ? round2((hoursSpent / total) * 100) : 0, remainingHours: round2(r), inputMode: "hours" };
+  }
+  return { percentComplete: null, remainingHours: null, inputMode: null };
+}
+
+/** Status + progress for one labour code. `complete` is the shared tick. */
+export function buildLabourForecast(input: LabourForecastInput, complete: boolean): LabourForecast {
+  const { costCodeId: _id, percentComplete: _p, remainingHours: _r, ...rest } = input;
+  const status: LabourStatus = complete ? "complete" : input.hoursSpent > 0 ? "active" : "not_started";
+  const progress = status === "active"
+    ? labourProgress(input.hoursSpent, input.budgetedHours, input)
+    : { percentComplete: null, remainingHours: null, inputMode: null };
+  return {
+    ...rest,
+    status,
+    ...progress,
+    notStartedCents: input.rateCents != null ? Math.round(input.budgetedHours * input.rateCents) : null,
+  };
+}
+
+/** A labour code's forecast, or null to fall back to the ordinary rule. */
+export function labourForecastCents(l: LabourForecast, toDateCents: number): number | null {
+  if (l.status === "complete" || l.rateCents == null || l.notStartedCents == null) return null;
+  if (l.status === "not_started") return Math.max(l.notStartedCents, toDateCents);
+  if (l.remainingHours != null) return toDateCents + Math.round(l.remainingHours * l.rateCents);
+  return Math.max(l.notStartedCents, toDateCents);
+}
+
+/**
+ * Approved STAFF hours per cost code. Subcontractor (PO-costed) timesheets are
+ * left out. Splits carry their own hours; without splits the timesheet's
+ * hours go to its code, then its estimate line's code, then none.
+ */
+export function allocateStaffHours(input: {
+  timesheets: { id: string; duration: string | number | null; costCodeId: string | null; workItemId: string | null; poStatus?: string | null }[];
+  splits: { timesheetId: string; costCodeId: string; duration: string | number | null }[];
+  workItemCostCode: Map<string, string>;
+}): Map<string | null, number> {
+  const splitsByTs = new Map<string, typeof input.splits>();
+  for (const sp of input.splits) {
+    const arr = splitsByTs.get(sp.timesheetId) || [];
+    arr.push(sp);
+    splitsByTs.set(sp.timesheetId, arr);
+  }
+  const out = new Map<string | null, number>();
+  const add = (code: string | null, h: number) => out.set(code, (out.get(code) || 0) + h);
+  for (const ts of input.timesheets) {
+    if (isPoCostedTimesheet(ts)) continue;
+    const hours = Number(ts.duration) || 0;
+    const tsSplits = splitsByTs.get(ts.id) || [];
+    const splitHours = tsSplits.reduce((a, sp) => a + (Number(sp.duration) || 0), 0);
+    if (tsSplits.length > 0 && splitHours > 0) {
+      for (const sp of tsSplits) add(sp.costCodeId, Number(sp.duration) || 0);
+      continue;
+    }
+    if (hours <= 0) continue;
+    if (tsSplits.length > 0) {
+      // Splits with no hours of their own: share the timesheet's evenly.
+      for (const sp of tsSplits) add(sp.costCodeId, hours / tsSplits.length);
+      continue;
+    }
+    add(ts.costCodeId || (ts.workItemId ? input.workItemCostCode.get(ts.workItemId) : undefined) || null, hours);
+  }
+  return out;
 }
 
 export type CompletionStatus = "open" | "complete" | "changed_after_complete";
@@ -170,6 +301,8 @@ export interface ProjectCostInputs {
    * completedAt.
    */
   changes?: CostChange[];
+  /** Labour codes' forecasting inputs (codes flagged labour only). */
+  labourCodes?: LabourForecastInput[];
 }
 
 const ZERO_TOTALS = (): ProjectCostTotals => ({
@@ -283,7 +416,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     return cat ? `${cat.code} - ${cat.title}` : "";
   };
 
-  type Acc = Omit<ProjectCostRow, "revisedBudgetCents" | "spentCents" | "remainingCents" | "forecastFinalCents" | "complete" | "completedAt" | "completionStatus" | "lastChange">;
+  type Acc = Omit<ProjectCostRow, "revisedBudgetCents" | "spentCents" | "remainingCents" | "forecastFinalCents" | "complete" | "completedAt" | "completionStatus" | "lastChange" | "labour">;
   const rows = new Map<string, Acc>();
 
   const blank = (key: string, kind: ProjectCostRowKind, costCodeId: string | null, label: string, categoryId: string | null): Acc => ({
@@ -365,6 +498,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     arr.push(c);
     changesByKey.set(key, arr);
   }
+  const labourByCode = new Map((input.labourCodes ?? []).map((l) => [l.costCodeId, l]));
   const totals = ZERO_TOTALS();
   const out: ProjectCostRow[] = [];
   for (const r of Array.from(rows.values())) {
@@ -375,19 +509,25 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     const completion = isComplete
       ? (completedAtRaw ? completionStatusOf(completedAtRaw, changesByKey.get(r.key)) : { status: "complete" as const, lastChange: null })
       : { status: "open" as const, lastChange: null };
+    const labourIn = r.kind === "costCode" && r.costCodeId ? labourByCode.get(r.costCodeId) : undefined;
+    const labour = labourIn ? buildLabourForecast(labourIn, isComplete) : null;
+    const ordinary = forecastFinalCents({
+      revisedBudgetCents, spentCents, committedCents: r.committedCents,
+      fixedPriceCents: r.fixedPriceCents, complete: isComplete,
+    });
     const row: ProjectCostRow = {
       ...r,
       revisedBudgetCents,
       spentCents,
       remainingCents: revisedBudgetCents - spentCents - r.committedCents,
-      forecastFinalCents: forecastFinalCents({
-        revisedBudgetCents, spentCents, committedCents: r.committedCents,
-        fixedPriceCents: r.fixedPriceCents, complete: isComplete,
-      }),
+      // A labour code with a role rate is forecast from hours; anything else
+      // (or a labour code with no role) keeps the ordinary rule.
+      forecastFinalCents: (labour && labourForecastCents(labour, spentCents + r.committedCents)) ?? ordinary,
       complete: isComplete,
       completedAt: completedAtRaw ? new Date(toMs(completedAtRaw)).toISOString() : null,
       completionStatus: completion.status,
       lastChange: completion.lastChange,
+      labour,
     };
     // Drop rows with nothing in them at all.
     if (

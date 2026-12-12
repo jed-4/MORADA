@@ -9,6 +9,8 @@
 import assert from "node:assert";
 import {
   allocateLabourCents,
+  allocateStaffHours,
+  labourProgress,
   budgetTone,
   completionStatusOf,
   computeProjectCost,
@@ -305,7 +307,7 @@ function summaryRow(over: Partial<ProjectCostRow>): ProjectCostRow {
     key: "k", kind: "costCode", costCodeId: "k", label: "L", categoryId: null, categoryLabel: "",
     originalBudgetCents: 0, variationsCents: 0, revisedBudgetCents: 0, billsCents: 0, labourCents: 0,
     spentCents: 0, committedCents: 0, remainingCents: 0, fixedPriceCents: 0, forecastFinalCents: 0, complete: false,
-    completedAt: null, completionStatus: "open", lastChange: null, ...over,
+    completedAt: null, completionStatus: "open", lastChange: null, labour: null, ...over,
   };
 }
 
@@ -415,6 +417,79 @@ check("older callers passing completeKeys get complete, never changed", () => {
   }));
   assert.strictEqual(row(cost, CARP).completionStatus, "complete");
   assert.strictEqual(row(cost, CARP).completedAt, null);
+});
+
+const RATE = 6000; // $60/h ex GST, in cents
+const labourIn = (over: Partial<import("@shared/projectCost").LabourForecastInput> = {}) => ({
+  costCodeId: CARP, budgetedHours: 100, hoursSpent: 0, roleId: "r1", roleName: "Carpenter",
+  roleSource: "code" as const, rateCents: RATE, percentComplete: null, remainingHours: null, ...over,
+});
+// Carpentry: $10,000 budget at estimate charge-out.
+const carpBudget = { estimateItems: [{ costCode: CARP, quantity: 1, unitCostExTax: 10000, wastagePercent: 0, priceIncTax: 0, taxAmount: 0 } as any] };
+
+check("labour: % complete ⇄ remaining hours stay in step (from staff hours spent)", () => {
+  // 40 h spent, 50 % complete → 40 h to go.
+  assert.deepStrictEqual(labourProgress(40, 100, { percentComplete: 50, remainingHours: null }), { percentComplete: 50, remainingHours: 40, inputMode: "percent" });
+  // 40 h spent, 60 h to go → 40 %.
+  assert.deepStrictEqual(labourProgress(40, 100, { percentComplete: null, remainingHours: 60 }), { percentComplete: 40, remainingHours: 60, inputMode: "hours" });
+  // % wins when both are present; 100 % → nothing left; 0 % / blanks → nulls.
+  assert.strictEqual(labourProgress(40, 100, { percentComplete: 100, remainingHours: 999 }).remainingHours, 0);
+  assert.strictEqual(labourProgress(40, 100, { percentComplete: 0, remainingHours: null }).inputMode, null);
+  assert.strictEqual(labourProgress(40, 100, { percentComplete: null, remainingHours: null }).remainingHours, null);
+});
+
+check("labour: not started = budgeted hours × role rate (shows the Day-1 margin)", () => {
+  const cost = computeProjectCost(inputs({ ...carpBudget, labourCodes: [labourIn()] }));
+  const carp = row(cost, CARP);
+  assert.strictEqual(carp.labour?.status, "not_started");
+  assert.strictEqual(carp.labour?.notStartedCents, 600_000);
+  // $10,000 charged, $6,000 to do it → forecast $6,000, not the $10,000 budget.
+  assert.strictEqual(carp.forecastFinalCents, 600_000);
+  assertTotalsAreSumOfRows(cost);
+});
+
+check("labour: active with remaining hours = spent + committed + remaining × rate", () => {
+  const cost = computeProjectCost(inputs({
+    ...carpBudget,
+    labour: [{ costCodeId: CARP, cents: 240_000 }], // 40 h × $60
+    labourCodes: [labourIn({ hoursSpent: 40, remainingHours: 30 })],
+  }));
+  const carp = row(cost, CARP);
+  assert.strictEqual(carp.labour?.status, "active");
+  assert.strictEqual(carp.labour?.percentComplete, 57.14);
+  assert.strictEqual(carp.forecastFinalCents, 240_000 + 30 * RATE);
+});
+
+check("labour: active with nothing typed = max(not-started forecast, spent + committed)", () => {
+  const under = computeProjectCost(inputs({ ...carpBudget, labour: [{ costCodeId: CARP, cents: 240_000 }], labourCodes: [labourIn({ hoursSpent: 40 })] }));
+  assert.strictEqual(row(under, CARP).forecastFinalCents, 600_000);
+  const over = computeProjectCost(inputs({ ...carpBudget, labour: [{ costCodeId: CARP, cents: 700_000 }], labourCodes: [labourIn({ hoursSpent: 110 })] }));
+  assert.strictEqual(row(over, CARP).forecastFinalCents, 700_000);
+});
+
+check("labour: complete = spent + committed; no role = the ordinary budget rule", () => {
+  const done = computeProjectCost(inputs({ ...carpBudget, labour: [{ costCodeId: CARP, cents: 240_000 }], labourCodes: [labourIn({ hoursSpent: 40, remainingHours: 30 })], completeKeys: [CARP] }));
+  assert.strictEqual(row(done, CARP).labour?.status, "complete");
+  assert.strictEqual(row(done, CARP).forecastFinalCents, 240_000);
+  const noRole = computeProjectCost(inputs({ ...carpBudget, labourCodes: [labourIn({ rateCents: null, roleId: null, roleName: null, roleSource: null })] }));
+  assert.strictEqual(row(noRole, CARP).forecastFinalCents, 1_000_000);
+  // Not a labour code at all → no labour block.
+  assert.strictEqual(row(noRole, CARP).labour?.notStartedCents, null);
+});
+
+check("staff hours: subcontractor timesheets left out; splits carry their own hours", () => {
+  const hours = allocateStaffHours({
+    timesheets: [
+      { id: "t1", duration: "8", costCodeId: CARP, workItemId: null, poStatus: null },
+      { id: "t2", duration: "6", costCodeId: CARP, workItemId: null, poStatus: "on_po" }, // subbie
+      { id: "t3", duration: "5", costCodeId: null, workItemId: null, poStatus: null },
+      { id: "t4", duration: "4", costCodeId: null, workItemId: "w1", poStatus: null },
+    ],
+    splits: [{ timesheetId: "t3", costCodeId: ELEC, duration: "3" }, { timesheetId: "t3", costCodeId: CARP, duration: "2" }],
+    workItemCostCode: new Map([["w1", ELEC]]),
+  });
+  assert.strictEqual(hours.get(CARP), 10);
+  assert.strictEqual(hours.get(ELEC), 7);
 });
 
 console.log(`\n${passed} passed`);

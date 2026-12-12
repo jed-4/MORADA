@@ -1,4 +1,6 @@
 import { useParams, Link } from "wouter";
+import { LabourHoursCell, LabourProgressInput, LabourRoleCell, LabourStatusChip, useLabourRoles } from "@/components/budget/LabourForecastCells";
+import { ForecastSetupPopover } from "@/components/budget/ForecastSetupPopover";
 import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurchaseOrdersDialog";
 import { useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -565,6 +567,10 @@ export default function BudgetPage() {
   // uncoded-variation and Uncategorized rows), already labelled. The page only
   // groups them — by category ID, never by a label it builds itself.
   const costItems = fullCost?.rows ?? [];
+  // Labour codes forecast from hours (Settings → Budget roles).
+  const hasLabour = costItems.some((r) => r.labour);
+  const { data: labourRolesData } = useLabourRoles(activeTab === "forecast" && hasLabour);
+  const labourRoles = labourRolesData?.roles ?? [];
   const costTotals: ProjectCostTotals = fullCost?.totals ?? {
     originalBudgetCents: 0,
     variationsCents: 0,
@@ -787,6 +793,7 @@ export default function BudgetPage() {
         return (
           <div className="flex min-w-0 items-center gap-1.5 pl-5 text-xs">
             <span className={cn("truncate font-medium", done && "text-muted-foreground/70")}>{item.label}</span>
+            {activeTab === "forecast" && <LabourStatusChip row={item} />}
             {done && (
               <Check
                 className="h-3 w-3 flex-shrink-0 text-muted-foreground/70"
@@ -866,7 +873,7 @@ export default function BudgetPage() {
     },
     completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [collapsedCategories, completeMutation.isPending]);
+  ], [collapsedCategories, completeMutation.isPending, activeTab]);
 
   // ── Forecast table ─────────────────────────────────────────────────────────
   // Same rows, read forward: what each code is expected to cost in the end.
@@ -887,6 +894,46 @@ export default function BudgetPage() {
       // Closed POs commit $0 — still openable, so they can be reopened.
       drillWhenZero: (item) => poRowKeys.has(item.key),
     }),
+    // Labour codes only: role (project override), hours, and the linked
+    // % done ⇄ hours-to-go inputs that drive their Forecast cost.
+    ...(hasLabour ? ([
+      {
+        id: "f-role",
+        header: "Role",
+        enableSorting: false,
+        cell: ({ row }) => (row.original.kind === "item" ? <LabourRoleCell row={row.original.item} projectId={projectId!} roles={labourRoles} /> : null),
+        size: 150,
+        meta: { defaultWidth: 150, headerLabel: "Role" },
+      },
+      {
+        id: "f-hours",
+        header: "Hours",
+        enableSorting: false,
+        cell: ({ row }) => (row.original.kind === "item" ? <LabourHoursCell row={row.original.item} /> : null),
+        size: 100,
+        meta: { defaultWidth: 100, align: "right", headerLabel: "Hours (spent / budget)" },
+      },
+      {
+        id: "f-pct",
+        header: "% done",
+        enableSorting: false,
+        cell: ({ row }) => (row.original.kind === "item" && row.original.item.labour
+          ? <LabourProgressInput row={row.original.item} projectId={projectId!} field="percentComplete" />
+          : null),
+        size: 74,
+        meta: { defaultWidth: 74, align: "right", headerLabel: "% done" },
+      },
+      {
+        id: "f-togo",
+        header: "Hrs to go",
+        enableSorting: false,
+        cell: ({ row }) => (row.original.kind === "item" && row.original.item.labour
+          ? <LabourProgressInput row={row.original.item} projectId={projectId!} field="remainingHours" />
+          : null),
+        size: 84,
+        meta: { defaultWidth: 84, align: "right", headerLabel: "Hrs to go" },
+      },
+    ] as ColumnDef<CostRow, unknown>[]) : []),
     moneyColumn("f-forecast", "Forecast cost", "forecastFinalCents", { width: 120, strong: true }),
     {
       id: "f-variance",
@@ -911,7 +958,7 @@ export default function BudgetPage() {
     },
     completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [costColumns, completeMutation.isPending, poRowKeys]);
+  ], [costColumns, completeMutation.isPending, poRowKeys, hasLabour, labourRoles, projectId]);
 
   const filteredLabourHours = hideEmptyCostCodes
     ? labourHours.filter(item => {
@@ -1570,6 +1617,12 @@ export default function BudgetPage() {
                       { id: "f-revised", label: "Budget" },
                       { id: "f-spent", label: "Spent" },
                       { id: "f-committed", label: "Committed (POs)" },
+                      ...(hasLabour ? [
+                        { id: "f-role", label: "Role" },
+                        { id: "f-hours", label: "Hours" },
+                        { id: "f-pct", label: "% done" },
+                        { id: "f-togo", label: "Hrs to go" },
+                      ] : []),
                       { id: "f-forecast", label: "Forecast cost" },
                       { id: "f-variance", label: "Over / under" },
                       { id: "complete", label: "Complete" },
@@ -2128,6 +2181,15 @@ export default function BudgetPage() {
                   )}
                 </div>
                 <div className="flex items-center gap-1">
+                  <ForecastSetupPopover
+                    state={{
+                      labourCodes: costItems.filter((r) => r.labour).length,
+                      labourCodesCosted: costItems.filter((r) => r.labour?.rateCents != null).length,
+                      hasPurchaseOrders: poRowKeys.size > 0,
+                      hasFixedPrice: costItems.some((r) => r.fixedPriceCents > 0),
+                      reviewed: !!lastReview,
+                    }}
+                  />
                   <Button
                     size="sm"
                     variant="outline"

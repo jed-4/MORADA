@@ -1,6 +1,6 @@
 import { MORADA_PALETTE_HEXES } from '@/lib/colors';
 import { LibraryPropertiesManager } from "@/components/library/LibraryProperties";
-import { BookOpen } from "lucide-react";
+import { BookOpen, Calculator } from "lucide-react";
 import { VariationRemindersSettings } from "@/components/variations/VariationRemindersSettings";
 import { NotificationSettings } from "@/components/NotificationSettings";
 import { ArrivingOnSiteSettings } from "@/components/settings/ArrivingOnSiteSettings";
@@ -98,6 +98,7 @@ import { z } from "zod";
 import type { CompanySettings, CustomFieldDef, InsertCustomFieldDef, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { insertCustomFieldDefSchema } from "@shared/schema";
 import { FALLBACK_SALES_TAX_RATES } from "@shared/xeroSalesTax";
+import { BudgetSettingsSection } from "@/components/settings/BudgetSettingsSection";
 
 // Company Settings categories - organized to match sidebar and BuildPro workflow
 const SETTINGS_CATEGORIES = [
@@ -167,6 +168,13 @@ const SETTINGS_CATEGORIES = [
     icon: Calendar,
     description: "Working days, hours, holidays, and calendar defaults",
     group: "schedule"
+  },
+  {
+    id: "budget",
+    label: "Budget",
+    icon: Calculator,
+    description: "Labour cost roles and rates for the project Forecast",
+    group: "defaults"
   },
   // Default Values section
   {
@@ -2267,9 +2275,10 @@ export default function Settings() {
               </Card>
             )}
             {activeSection === "variation-reminders" && <VariationRemindersSettings />}
+            {activeSection === "budget" && <BudgetSettingsSection />}
             
             {/* Coming Soon placeholder for unimplemented sections */}
-            {!["branding", "timesheet-settings", "arriving-on-site", "field-settings", "integrations", "schedule-settings", "default-values", "terms-conditions", "activity", "maintenance", "billing", "library", "variation-reminders"].includes(activeSection) && (
+            {!["branding", "timesheet-settings", "arriving-on-site", "field-settings", "integrations", "schedule-settings", "default-values", "terms-conditions", "activity", "maintenance", "billing", "library", "variation-reminders", "budget"].includes(activeSection) && (
               <Card className="border-2">
                 <CardContent className="text-center py-16">
                   <div className="mx-auto w-16 h-16 bg-muted rounded-full flex items-center justify-center mb-4">

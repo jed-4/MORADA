@@ -38651,6 +38651,164 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Forecast tab: a labour code's inputs on this project — a role override
+  // (null clears it), and % complete OR remaining hours. Typing one clears
+  // the other; the other is derived from staff hours spent.
+  app.put("/api/projects/:projectId/labour-forecast", requireAuth, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const user = (req as any).user as { id: string; companyId: string };
+      const companyId = user.companyId;
+      const projectId = req.params.projectId;
+      const costCodeId = typeof req.body?.costCodeId === "string" ? req.body.costCodeId : "";
+      const [code] = await db.select({ id: schema.costCodes.id, isLabour: schema.costCodes.isLabour })
+        .from(schema.costCodes)
+        .where(and(eq(schema.costCodes.id, costCodeId), eq(schema.costCodes.companyId, companyId)))
+        .limit(1);
+      if (!code) return res.status(404).json({ error: "Cost code not found" });
+      if (!code.isLabour) return res.status(400).json({ error: "Not a labour cost code" });
+
+      const set: Record<string, unknown> = { updatedAt: new Date(), updatedById: user.id };
+      if ("labourRoleId" in (req.body ?? {})) {
+        const roleId = req.body.labourRoleId;
+        if (roleId === null || roleId === "") set.labourRoleId = null;
+        else {
+          const [role] = await db.select({ id: schema.labourCostRoles.id }).from(schema.labourCostRoles)
+            .where(and(eq(schema.labourCostRoles.id, String(roleId)), eq(schema.labourCostRoles.companyId, companyId))).limit(1);
+          if (!role) return res.status(400).json({ error: "Labour role not found" });
+          set.labourRoleId = role.id;
+        }
+      }
+      const numOrNull = (v: unknown) => (v === null || v === "" || v === undefined ? null : Number(v));
+      if ("percentComplete" in (req.body ?? {})) {
+        const p = numOrNull(req.body.percentComplete);
+        if (p !== null && (!Number.isFinite(p) || p < 0 || p > 100)) return res.status(400).json({ error: "% complete must be 0–100" });
+        set.percentComplete = p === null ? null : String(p);
+        if (p !== null) set.remainingHours = null;
+      }
+      if ("remainingHours" in (req.body ?? {})) {
+        const h = numOrNull(req.body.remainingHours);
+        if (h !== null && (!Number.isFinite(h) || h < 0 || h > 100000)) return res.status(400).json({ error: "Remaining hours must be 0 or more" });
+        set.remainingHours = h === null ? null : String(h);
+        if (h !== null) set.percentComplete = null;
+      }
+      await db.insert(schema.projectLabourForecasts)
+        .values({ projectId, costCodeId: code.id, ...set } as any)
+        .onConflictDoUpdate({
+          target: [schema.projectLabourForecasts.projectId, schema.projectLabourForecasts.costCodeId],
+          set,
+        });
+      res.json({ ok: true });
+    } catch (error: any) {
+      console.error("[PUT /api/projects/:projectId/labour-forecast] Error:", error);
+      res.status(500).json({ error: "Failed to save labour forecast" });
+    }
+  });
+
+  // Settings → Budget: labour cost roles (hourly COST rates, cents ex GST) and
+  // which role each labour cost code is costed at. Rates are cost figures, so
+  // they sit behind full budget access.
+  app.get("/api/labour-cost-roles", requireAuth, requireTeamMember, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      const companyId = (req as any).user.companyId as string;
+      const [roles, labourCodes] = await Promise.all([
+        db.select().from(schema.labourCostRoles)
+          .where(eq(schema.labourCostRoles.companyId, companyId))
+          .orderBy(schema.labourCostRoles.sortOrder, schema.labourCostRoles.name),
+        db.select({
+          id: schema.costCodes.id, code: schema.costCodes.code, title: schema.costCodes.title,
+          labourRoleId: schema.costCodes.labourRoleId,
+        })
+          .from(schema.costCodes)
+          .where(and(
+            eq(schema.costCodes.companyId, companyId),
+            eq(schema.costCodes.isLabour, true),
+            eq(schema.costCodes.isArchived, false),
+          ))
+          .orderBy(schema.costCodes.sortOrder, schema.costCodes.code),
+      ]);
+      res.json({ roles, labourCodes });
+    } catch (error: any) {
+      console.error("[GET /api/labour-cost-roles] Error:", error);
+      res.status(500).json({ error: "Failed to load labour cost roles" });
+    }
+  });
+
+  const parseRateCents = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= 10_000_000 ? n : null;
+  };
+
+  app.post("/api/labour-cost-roles", requireAuth, requireTeamMember, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      const companyId = (req as any).user.companyId as string;
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 100) return res.status(400).json({ error: "Name is required" });
+      const rate = parseRateCents(req.body?.hourlyRateCents ?? 0);
+      if (rate === null) return res.status(400).json({ error: "Hourly rate must be a whole number of cents" });
+      const [{ max }] = await db.select({ max: sql<number>`COALESCE(MAX(${schema.labourCostRoles.sortOrder}), 0)` })
+        .from(schema.labourCostRoles).where(eq(schema.labourCostRoles.companyId, companyId));
+      const [role] = await db.insert(schema.labourCostRoles)
+        .values({ companyId, name, hourlyRateCents: rate, sortOrder: Number(max) + 1 })
+        .returning();
+      res.status(201).json(role);
+    } catch (error: any) {
+      console.error("[POST /api/labour-cost-roles] Error:", error);
+      res.status(500).json({ error: "Failed to add labour role" });
+    }
+  });
+
+  app.patch("/api/labour-cost-roles/:id", requireAuth, requireTeamMember, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      const companyId = (req as any).user.companyId as string;
+      const set: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.name === "string") {
+        const name = req.body.name.trim();
+        if (!name || name.length > 100) return res.status(400).json({ error: "Name is required" });
+        set.name = name;
+      }
+      if (req.body?.hourlyRateCents !== undefined) {
+        const rate = parseRateCents(req.body.hourlyRateCents);
+        if (rate === null) return res.status(400).json({ error: "Hourly rate must be a whole number of cents" });
+        set.hourlyRateCents = rate;
+      }
+      if (typeof req.body?.isArchived === "boolean") set.isArchived = req.body.isArchived;
+      const [role] = await db.update(schema.labourCostRoles)
+        .set(set)
+        .where(and(eq(schema.labourCostRoles.id, req.params.id), eq(schema.labourCostRoles.companyId, companyId)))
+        .returning();
+      if (!role) return res.status(404).json({ error: "Labour role not found" });
+      res.json(role);
+    } catch (error: any) {
+      console.error("[PATCH /api/labour-cost-roles/:id] Error:", error);
+      res.status(500).json({ error: "Failed to update labour role" });
+    }
+  });
+
+  // Which role a labour cost code is costed at (company-wide; a project can
+  // override it on its Forecast tab). labourRoleId null clears it.
+  app.put("/api/labour-cost-roles/assignment", requireAuth, requireTeamMember, requireBudgetAccess("full"), async (req, res) => {
+    try {
+      const companyId = (req as any).user.companyId as string;
+      const costCodeId = typeof req.body?.costCodeId === "string" ? req.body.costCodeId : "";
+      const roleId = req.body?.labourRoleId ? String(req.body.labourRoleId) : null;
+      if (roleId) {
+        const [role] = await db.select({ id: schema.labourCostRoles.id }).from(schema.labourCostRoles)
+          .where(and(eq(schema.labourCostRoles.id, roleId), eq(schema.labourCostRoles.companyId, companyId))).limit(1);
+        if (!role) return res.status(400).json({ error: "Labour role not found" });
+      }
+      const [code] = await db.update(schema.costCodes)
+        .set({ labourRoleId: roleId, updatedAt: new Date() })
+        .where(and(eq(schema.costCodes.id, costCodeId), eq(schema.costCodes.companyId, companyId), eq(schema.costCodes.isLabour, true)))
+        .returning({ id: schema.costCodes.id });
+      if (!code) return res.status(404).json({ error: "Labour cost code not found" });
+      res.json({ costCodeId: code.id, labourRoleId: roleId });
+    } catch (error: any) {
+      console.error("[PUT /api/labour-cost-roles/assignment] Error:", error);
+      res.status(500).json({ error: "Failed to assign labour role" });
+    }
+  });
+
   // Forecast tab: "Mark reviewed". Stamps the forecast as it stands NOW —
   // computed here, never taken from the browser — so later views can say how
   // far the margin has moved since someone last checked it.
