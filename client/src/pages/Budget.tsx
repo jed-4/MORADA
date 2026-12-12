@@ -1,6 +1,6 @@
 import { useParams, Link } from "wouter";
 import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurchaseOrdersDialog";
-import { useMemo, useState, useEffect, useRef } from "react";
+import { useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
@@ -19,7 +19,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import { RefreshCw, DollarSign, AlertCircle, AlertTriangle, Clock, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns3, Eye, EyeOff, ArrowUp, ArrowDown, ArrowUpDown, TrendingUp, ClipboardCheck } from "lucide-react";
+import { RefreshCw, DollarSign, AlertCircle, AlertTriangle, Clock, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns3, Eye, EyeOff, ArrowUp, ArrowDown, ArrowUpDown, TrendingUp, ClipboardCheck, Check } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNowStrict, differenceInCalendarDays } from "date-fns";
@@ -672,6 +672,8 @@ export default function BudgetPage() {
       const r = row.original;
       const value = sumsOf(r)[field];
       if (r.kind === "category") return renderCategoryAmountChip(value);
+      // A finished (Complete) code reads as settled: grey figures.
+      const done = r.item.completionStatus === "complete";
       if (opts.onDrill && (value !== 0 || opts.drillWhenZero?.(r.item))) {
         return (
           <button
@@ -680,7 +682,10 @@ export default function BudgetPage() {
               e.stopPropagation();
               opts.onDrill!(r.item);
             }}
-            className="text-xs tabular-nums text-[hsl(var(--bp-purple))] underline-offset-2 hover:underline"
+            className={cn(
+              "text-xs tabular-nums underline-offset-2 hover:underline",
+              done ? "text-muted-foreground/60" : "text-[hsl(var(--bp-purple))]",
+            )}
             data-testid={`button-${id}-${r.id}`}
           >
             {formatCurrency(value)}
@@ -691,8 +696,8 @@ export default function BudgetPage() {
         <span
           className={cn(
             "text-xs tabular-nums",
-            value === 0 ? "text-muted-foreground" : opts.tone,
-            opts.strong && value !== 0 && "font-semibold",
+            done ? "text-muted-foreground/60" : value === 0 ? "text-muted-foreground" : opts.tone,
+            opts.strong && value !== 0 && !done && "font-semibold",
           )}
           data-testid={`text-${id}-${r.id}`}
         >
@@ -777,10 +782,21 @@ export default function BudgetPage() {
           );
         }
         const item = r.item;
+        const done = item.completionStatus === "complete";
+        const changed = item.completionStatus === "changed_after_complete";
         return (
-          <div className="flex min-w-0 items-center gap-2 pl-5 text-xs">
-            <span className="truncate font-medium">{item.label}</span>
-            {item.completionStatus === "changed_after_complete" && (
+          <div className="flex min-w-0 items-center gap-1.5 pl-5 text-xs">
+            <span className={cn("truncate font-medium", done && "text-muted-foreground/70")}>{item.label}</span>
+            {done && (
+              <Check
+                className="h-3 w-3 flex-shrink-0 text-muted-foreground/70"
+                aria-label="Complete"
+                data-testid={`icon-complete-${r.id}`}
+              />
+            )}
+            {changed && (
+              // Amber dot: something on this code changed after it was ticked
+              // Complete. Hover says what; click re-confirms.
               <button
                 type="button"
                 onClick={(e) => {
@@ -788,11 +804,12 @@ export default function BudgetPage() {
                   completeMutation.mutate({ key: item.key, complete: true, reconfirm: true });
                 }}
                 disabled={completeMutation.isPending}
-                className="flex-shrink-0 rounded-full bg-[hsl(var(--amber-light))] px-2 py-0.5 text-[10px] font-medium text-[hsl(30_70%_38%)] ring-1 ring-[hsl(var(--amber))] hover:bg-[hsl(var(--amber))]/30 disabled:opacity-60"
+                className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full hover:bg-[hsl(var(--amber))]/25 disabled:opacity-60"
                 title={changedTitle(item)}
+                aria-label={`Changed — re-confirm ${item.label}`}
                 data-testid={`button-reconfirm-${r.id}`}
               >
-                Changed — re-confirm
+                <span className="h-2 w-2 rounded-full bg-[hsl(var(--amber))]" />
               </button>
             )}
           </div>
@@ -841,7 +858,8 @@ export default function BudgetPage() {
       enableSorting: false,
       cell: ({ row }) => {
         const s = sumsOf(row.original);
-        return renderStatusChip(s.revisedBudgetCents, s.spentCents);
+        const done = row.original.kind === "item" && row.original.item.completionStatus === "complete";
+        return <span className={cn(done && "opacity-50")}>{renderStatusChip(s.revisedBudgetCents, s.spentCents)}</span>;
       },
       size: 90,
       meta: { defaultWidth: 90, align: "right", headerLabel: "Status" },
@@ -1385,6 +1403,23 @@ export default function BudgetPage() {
   // Row banding tints — warm muted in light mode, subtle foreground overlay in
   // dark mode (where --muted ≈ --card). Shared with the Monthly Actuals view.
   const rowTints = financialRowTints(isDark);
+  /**
+   * Costs / Forecast row background. A Complete code that changed after its
+   * tick is tinted amber with an amber left edge until it's re-confirmed.
+   */
+  const costRowStyle = (row: CostRow): CSSProperties => {
+    if (row.kind === "category") return financialRowBgStyle(rowTints.category);
+    if (row.item.completionStatus === "changed_after_complete") {
+      const tint = isDark ? "hsl(var(--amber) / 0.2)" : "hsl(var(--amber) / 0.2)";
+      // --dt-row-bg also paints the sticky first column, which would cover a
+      // row box-shadow — so the amber left edge is drawn into it instead.
+      return {
+        backgroundColor: tint,
+        ["--dt-row-bg"]: `linear-gradient(to right, hsl(var(--amber)) 0 3px, transparent 3px), linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
+      } as CSSProperties;
+    }
+    return financialRowBgStyle(row.zebra ? rowTints.zebra : null);
+  };
 
   // ── Financial header figures (ex GST) ──────────────────────────────────────
   // Two bands that never mix: COST (budget vs spend, no margin anywhere) and
@@ -2034,11 +2069,7 @@ export default function BudgetPage() {
                             });
                           }
                         }}
-                        rowStyle={(row) =>
-                          row.kind === "category"
-                            ? financialRowBgStyle(rowTints.category)
-                            : financialRowBgStyle(row.zebra ? rowTints.zebra : null)
-                        }
+                        rowStyle={costRowStyle}
                       />
                     </div>
                     <FinancialTotalsBar
@@ -2178,11 +2209,7 @@ export default function BudgetPage() {
                           });
                         }
                       }}
-                      rowStyle={(row) =>
-                        row.kind === "category"
-                          ? financialRowBgStyle(rowTints.category)
-                          : financialRowBgStyle(row.zebra ? rowTints.zebra : null)
-                      }
+                      rowStyle={costRowStyle}
                     />
                   </div>
                   <FinancialTotalsBar
