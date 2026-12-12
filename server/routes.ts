@@ -435,6 +435,7 @@ import { eq, and, asc, desc, or, isNull, isNotNull, sql, min, max, gte, lte, inA
 import { appendPoint, copyScheduleItems, createTemplateSchedule, ensureTemplateSchedule, getTemplateSchedule, templateCompanyId } from "./services/scheduleTemplates";
 import { PasswordUtils } from "./utils/auth";
 import { followedDates, invoiceDateChanged, itemClaimDate, shiftedDueDate } from "@shared/invoiceScheduleDates";
+import { contractClaimWipedMessage } from "@shared/invoiceSavedContract";
 import { syncInvoice, syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 import { PO_MOUNT, PO_MOUNTS, PO_SERVER_MANAGED_FIELDS, decidePOAccess, narrowPOList, poActionFor } from "./poAccessPolicy";
 import { requireAuth, requireAdmin, requireTeamMember, requireTeamMemberOrClient, requirePermission, requireTeamPermission, userHasPermission, requireBudgetAccess, getBudgetAccess, requirePlatformStaff, toSafeUser, toSafeCompany, isAdminRole, getSessionCompanyId } from "./middleware/auth";
@@ -30827,6 +30828,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const owned = await getOwnedClientInvoice(req, res, req.params.id, "Client invoice not found");
       if (!owned) return;
 
+      // No estimate marked Contract = no live contract price, so the editor
+      // would save a claimed % at $0 over the saved claim. Refuse it.
+      const wiped = contractClaimWipedMessage(owned as any, data as any);
+      if (wiped) return res.status(409).json({ error: wiped, code: "CONTRACT_PRICE_MISSING" });
+
       // A payment locks what the client was billed, as in Xero: the total, the
       // number and the date can't move while money has been received against
       // them. An invoice save rebuilds its figures from the project's LIVE
@@ -31373,6 +31379,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Validation failed", details: fromZodError(childrenResult.error).toString() });
       }
       const data = invoiceResult.data;
+      const wipedFull = contractClaimWipedMessage(owned as any, data as any);
+      if (wipedFull) return res.status(409).json({ error: wipedFull, code: "CONTRACT_PRICE_MISSING" });
       if (!(await scheduleItemInProject(data.scheduleItemId, (owned as any).projectId))) {
         return res.status(400).json({ error: "That schedule item isn't on this job" });
       }
