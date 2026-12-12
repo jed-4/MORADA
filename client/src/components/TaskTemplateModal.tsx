@@ -153,6 +153,24 @@ export function draftFromTemplate(t: TaskTemplate): TemplateDraft {
   };
 }
 
+/**
+ * The rich-text editor re-writes a description as it loads: plain text gets
+ * wrapped in <p> (line breaks become spaces), list items get an inner <p>, an
+ * empty paragraph is added at the end. None of that is an edit, so compare
+ * descriptions in that tidied form.
+ */
+function tidyRichText(s: string | null | undefined): string {
+  let h = (s ?? "").trim();
+  if (h && !h.startsWith("<")) h = `<p>${h}</p>`;
+  return h
+    .replace(/\s+/g, " ")
+    .replace(/>\s+</g, "><")
+    .replace(/<li><p>(.*?)<\/p><\/li>/g, "<li>$1</li>")
+    .replace(/(<p>(<br\s*\/?>)?<\/p>)+$/g, "")
+    .trim();
+}
+export const sameRichText = (a: string | null | undefined, b: string | null | undefined) => tidyRichText(a) === tidyRichText(b);
+
 function blankDraft(repeat: boolean, statusId: string | null, projectId: string | null, useIn?: "business" | "project"): TemplateDraft {
   return {
     title: "",
@@ -315,11 +333,13 @@ interface TaskTemplateModalProps {
   defaultRepeat?: boolean;
   /** For a new template: where it's for. Defaults to any project (or the business when repeating). */
   defaultUseIn?: "business" | "project";
+  /** For a new template: start in this category (the "+ Add template" row of a category group). */
+  defaultCategory?: string;
   /** Opened from a task once it's been made, so the caller can show it. */
   onTaskCreated?: (task: any) => void;
 }
 
-export default function TaskTemplateModal({ templateId: initialId, open, onOpenChange, defaultRepeat = false, defaultUseIn, onTaskCreated }: TaskTemplateModalProps) {
+export default function TaskTemplateModal({ templateId: initialId, open, onOpenChange, defaultRepeat = false, defaultUseIn, defaultCategory, onTaskCreated }: TaskTemplateModalProps) {
   const { toast } = useToast();
   const { user } = useAuth();
   const [, navigate] = useLocation();
@@ -359,6 +379,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
   const [showMore, setShowMore] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const loadedFor = useRef<string | null>(null);
+  const baseline = useRef<Partial<TemplateDraft>>({});
 
   // Load the template (or a blank one) each time the window opens.
   useEffect(() => {
@@ -371,7 +392,11 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     if (initialId && !opened) return; // wait for the list
     loadedFor.current = key;
     setTemplateId(initialId ?? null);
-    const d = initialId && opened ? draftFromTemplate(opened) : blankDraft(defaultRepeat, defaultTemplateStatusId, null, defaultUseIn);
+    const d = initialId && opened
+      ? draftFromTemplate(opened)
+      : { ...blankDraft(defaultRepeat, defaultTemplateStatusId, null, defaultUseIn), ...(defaultCategory ? { category: defaultCategory } : {}) };
+    // What's saved, as the window shows it: a change that ends up back here is no change.
+    baseline.current = { ...d };
     setDraft(d);
     setChecklist(d.checklist.map((i) => ({ id: crypto.randomUUID(), text: i.text, completed: false })));
     // Days that run at different times keep their own times; otherwise one time covers them.
@@ -385,7 +410,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
     setChecklistInput("");
     setShowMore(false);
     setDescriptionVersion((v) => v + 1);
-  }, [open, initialId, opened, defaultRepeat, defaultUseIn, defaultTemplateStatusId]);
+  }, [open, initialId, opened, defaultRepeat, defaultUseIn, defaultCategory, defaultTemplateStatusId]);
 
   // ---- saving -------------------------------------------------------------
   const pending = useRef<Partial<TemplateDraft>>({});
@@ -396,11 +421,19 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
   const flush = () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     const id = idRef.current;
-    const body = pending.current;
+    // Only what really changed. Opening and closing a template (or a field
+    // that re-emits its own value on mount) used to PATCH it anyway, and a
+    // repeating template re-syncs its to-dos on every PATCH.
+    const body = Object.fromEntries(
+      Object.entries(pending.current).filter(([k, v]) => k === "description"
+        ? !sameRichText(v as string, baseline.current.description)
+        : JSON.stringify(v) !== JSON.stringify((baseline.current as any)[k])),
+    ) as Partial<TemplateDraft>;
     pending.current = {};
     if (!id || Object.keys(body).length === 0) return;
     apiRequest(`/api/systems/task-templates/${id}`, "PATCH", toApi(body))
       .then(() => {
+        Object.assign(baseline.current, body);
         queryClient.invalidateQueries({ queryKey: TEMPLATES_KEY });
         // A repeating template re-syncs its to-dos on save.
         if (draftRef.current.isRecurringTemplate) queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
@@ -454,6 +487,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
       if (created.isRecurringTemplate) queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
       // Carry on in the same window, now saving as you go. (The window stays
       // "loaded" for this opening, so it isn't reset to a blank template.)
+      baseline.current = draftFromTemplate(created);
       setTemplateId(created.id);
       toast({ title: created.isRecurringTemplate ? "Repeating task created" : "Task template created" });
     },
@@ -663,7 +697,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                   onChange={(html) => {
                     const before = draftRef.current.description;
                     // The editor announces its own tidied copy on load; that isn't an edit.
-                    if (html === before || html === `<p>${before}</p>`) return;
+                    if (sameRichText(html, before)) return;
                     change({ description: html });
                   }}
                   placeholder="What every task made from this template says…"
