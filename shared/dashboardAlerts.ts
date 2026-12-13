@@ -33,16 +33,22 @@ export interface AlertItem {
   urgent?: boolean;
   /** Overrides the worked-out label (e.g. "1,200 km over" for a meter service). */
   labelText?: string;
+  /** Inc GST — what's owed / payable. */
   amountCents?: number | null;
+  /** Ex GST, where the source has one (variations, bills). The widget shows
+   *  this when the dashboard's GST switch is on ex; without it the inc figure
+   *  shows, labelled inc GST. */
+  amountExCents?: number | null;
   href: string;
 }
 
-export interface AlertRow extends Omit<AlertItem, "amountCents"> {
+export interface AlertRow extends Omit<AlertItem, "amountCents" | "amountExCents"> {
   urgent: boolean;
   /** Days from today to due (negative = overdue). Null with no date. */
   days: number | null;
   label: string;
   amountCents?: number;
+  amountExCents?: number;
 }
 
 export interface AlertState {
@@ -103,9 +109,10 @@ export function buildAlerts(
     const days = it.due ? daysBetweenKeys(opts.today, it.due) : null;
     if (days != null && days > lookahead && !it.urgent) continue;
     const urgent = !!it.urgent || (days != null && days <= 0);
-    const { amountCents, ...rest } = it;
+    const { amountCents, amountExCents, ...rest } = it;
     const row: AlertRow = { ...rest, urgent, days, label: it.labelText ?? labelFor(it.verb, days, it.waitingDays) };
     if (opts.canMoney && amountCents != null) row.amountCents = amountCents;
+    if (opts.canMoney && amountExCents != null) row.amountExCents = amountExCents;
     rows.push(row);
   }
   // Urgent first (most overdue first), then soonest.
@@ -116,6 +123,18 @@ export function buildAlerts(
     return da - db || a.title.localeCompare(b.title);
   });
   return { canMoney: opts.canMoney, today: opts.today, rows };
+}
+
+/** The amount to show for a row on this GST basis. Ex falls back to inc
+ *  (labelled so) when the source has no ex figure, e.g. an invoice balance. */
+export function alertAmount(
+  row: Pick<AlertRow, "amountCents" | "amountExCents">,
+  basis: "ex" | "inc",
+): { cents: number; basis: "ex" | "inc" } | null {
+  if (basis === "ex" && row.amountExCents != null) return { cents: row.amountExCents, basis: "ex" };
+  if (row.amountCents != null) return { cents: row.amountCents, basis: "inc" };
+  if (row.amountExCents != null) return { cents: row.amountExCents, basis: "ex" };
+  return null;
 }
 
 /** The widget's own filter: its categories and lookahead. */

@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { type FieldCategoryWithOptions } from "@shared/schema";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
 
 export function useTaskStatusOptions() {
   const { data: fieldCategories = [], isLoading, isError } = useQuery<FieldCategoryWithOptions[]>({
@@ -29,7 +30,8 @@ export function useTaskStatusOptions() {
   const getStatusInfo = (statusKey: string) => {
     return statusMap[statusKey] || defaultStatuses[statusKey as keyof typeof defaultStatuses] || {
       key: statusKey,
-      name: statusKey.replace("-", " ").replace(/\b\w/g, l => l.toUpperCase()),
+      // Never the raw key: an orphaned custom option reads "Unknown status".
+      name: taskStatusLabel(statusKey, statusOptions),
       color: "#6B7280"
     };
   };

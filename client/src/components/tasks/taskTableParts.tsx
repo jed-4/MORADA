@@ -9,11 +9,12 @@
 import { format } from "date-fns";
 import { ArrowDownAZ, CalendarDays, CircleDot, Clock, Flag, Tag, User } from "lucide-react";
 import type { Task } from "@shared/schema";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
 import type {
   MoradaColumn, MoradaGroupOption, MoradaMobileCard, MoradaSortOption,
 } from "@/components/morada-data-table";
 
-export interface TaskOption { key: string; name?: string | null; color?: string | null }
+export interface TaskOption { key: string; id?: string | null; name?: string | null; color?: string | null }
 
 const titleCase = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const time = (d: Date | string | null | undefined) => {
@@ -45,7 +46,8 @@ export function taskGroups(opts: {
   ): MoradaGroupOption<Task> => ({
     id, label, icon,
     key: (t) => (t[field] as string | null) || "",
-    groupLabel: (k) => (k ? options.find((o) => o.key === k)?.name || titleCase(k) : none),
+    groupLabel: (k) =>
+      !k ? none : field === "status" ? taskStatusLabel(k, options) : options.find((o) => o.key === k)?.name || titleCase(k),
     tone: (k) => options.find((o) => o.key === k)?.color || undefined,
     allKeys: () => options.map((o) => o.key),
   });
@@ -143,7 +145,7 @@ export function taskMobileCard(opts: {
     title: (t) => t.title || "Untitled task",
     meta: (t) => {
       const due = time(t.dueDate);
-      const status = statusOptions.find((o) => o.key === t.status)?.name || titleCase(t.status || "");
+      const status = t.status ? taskStatusLabel(t.status, statusOptions) : "";
       const bits = [
         status,
         assigneeLabel(t) || null,

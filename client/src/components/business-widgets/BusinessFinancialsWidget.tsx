@@ -869,6 +869,10 @@ function Footer({ f, bare = false }: { f: FinancialSummaryFigures; bare?: boolea
       {p ? (
         // Two rows in one grid, so Revenue / GP / Net line up month over year.
         <div className="max-w-full overflow-x-auto">
+        {/* Says where Revenue comes from: the KPIs' Revenue is Morada's invoices, so the two differ. */}
+        <div className="pb-1 text-[10.5px] font-medium uppercase tracking-[0.06em] text-bp-muted" data-testid="fs-pnl-source">
+          Xero P&amp;L · ex GST
+        </div>
         <div className="grid items-baseline gap-x-5 gap-y-1.5" style={{ gridTemplateColumns: "auto auto auto auto auto" }} data-testid="fs-pnl">
           <PnlRow label="This month" tip={`${MONTHS[m - 1]} ${y}, the whole month in Xero`} p={p.thisMonth} testId="fs-pnl-month" />
           <PnlRow

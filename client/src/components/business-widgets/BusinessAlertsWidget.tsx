@@ -39,6 +39,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import {
   ALERT_CATEGORIES,
+  alertAmount,
   alertFingerprint,
   filterAlerts,
   type AlertCategory,
@@ -46,6 +47,7 @@ import {
   type AlertsResponse,
 } from "@shared/dashboardAlerts";
 import { FoldedShell } from "./BusinessActiveProjectsWidget";
+import { useGstBasis } from "./gstBasis";
 import {
   EditHeading,
   EditRow,
@@ -72,18 +74,32 @@ type Lookahead = (typeof LOOKAHEADS)[number];
 export interface AlertSettings {
   categories: Record<AlertCategory, boolean>;
   lookahead: Lookahead;
+  /** Settings version. 2 = saved since Tasks & Reminders defaulted off. */
+  v: number;
 }
+const SETTINGS_VERSION = 2;
+// Tasks & Reminders starts OFF: overdue repeating tasks (thousands of
+// "Sign On"s) would bury the real alerts. Anyone can turn it on in Edit.
 export const DEFAULT_ALERTS: AlertSettings = {
-  categories: { assets: true, money: true, variations: true, compliance: true, tasks: true },
+  categories: { assets: true, money: true, variations: true, compliance: true, tasks: false },
   lookahead: 14,
+  v: SETTINGS_VERSION,
 };
 export function readAlerts(raw: unknown): AlertSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
   const c = r.categories && typeof r.categories === "object" ? r.categories : {};
   const categories = { ...DEFAULT_ALERTS.categories };
   for (const k of ALERT_CATEGORIES) if (typeof c[k] === "boolean") categories[k] = c[k];
-  if (!ALERT_CATEGORIES.some((k) => categories[k])) categories.tasks = true;
-  return { categories, lookahead: LOOKAHEADS.includes(r.lookahead) ? r.lookahead : DEFAULT_ALERTS.lookahead };
+  // Saved before v2: Edit wrote every category out, so `tasks: true` there
+  // was the old default, not a choice. Turn it off once; it saves as v2 the
+  // next time anything changes, so turning it back on sticks.
+  if (r.v !== SETTINGS_VERSION) categories.tasks = false;
+  if (!ALERT_CATEGORIES.some((k) => categories[k])) Object.assign(categories, DEFAULT_ALERTS.categories);
+  return {
+    categories,
+    lookahead: LOOKAHEADS.includes(r.lookahead) ? r.lookahead : DEFAULT_ALERTS.lookahead,
+    v: SETTINGS_VERSION,
+  };
 }
 
 const CATEGORY_ROWS: { k: AlertCategory; label: string; hint: string }[] = [
@@ -160,6 +176,15 @@ function Row({
 }) {
   const Icon = ICON[row.source] ?? Bell;
   const late = row.urgent;
+  const { basis } = useGstBasis();
+  const amt = canMoney ? alertAmount(row, basis) : null;
+  const amtTitle = amt ? (amt.basis === "ex" ? "Ex GST" : "Inc GST — what's owed or payable") : undefined;
+  const amtText = amt && (
+    <>
+      {dollars(amt.cents / 100)}
+      <span className="text-[10.5px] text-bp-muted"> {amt.basis} GST</span>
+    </>
+  );
   return (
     <div
       role="button"
@@ -175,7 +200,7 @@ function Row({
           <span className="block truncate text-[13px] text-bp-card-foreground">{row.title}</span>
           <span className="block truncate text-[11px] text-bp-muted">
             {row.context}
-            {canMoney && row.amountCents != null && <span className="tabular-nums"> · {dollars(row.amountCents / 100)}</span>}
+            {amt && <span className="tabular-nums" title={amtTitle} data-testid={`alert-amount-${row.key}`}> · {amtText}</span>}
           </span>
         </span>
       ) : (
@@ -185,8 +210,10 @@ function Row({
         </span>
       )}
       <span className={cn("flex shrink-0 items-center gap-3", !phone && "group-hover:hidden group-focus-within:hidden")}>
-        {!compact && canMoney && row.amountCents != null && (
-          <span className="text-[12.5px] tabular-nums text-muted-foreground">{dollars(row.amountCents / 100)}</span>
+        {!compact && amt && (
+          <span className="text-[12.5px] tabular-nums text-muted-foreground" title={amtTitle} data-testid={`alert-amount-${row.key}`}>
+            {amtText}
+          </span>
         )}
         <span className={cn("text-right text-[12px] tabular-nums", !compact && "w-[96px]", late ? "text-destructive" : "text-muted-foreground")}>{row.label}</span>
       </span>

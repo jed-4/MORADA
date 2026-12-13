@@ -59,6 +59,7 @@ import { ClipboardCheck,
   Briefcase,
   Package,
   QrCode,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -446,9 +447,43 @@ function useIsMobile() {
   return isMobile;
 }
 
+// Phone width, whatever the pointer. At this width the drawer never opens by
+// itself and a desktop "pinned" setting doesn't apply: a drawer that opened on
+// load (or stayed pinned) covered the page with no reliable way out.
+const PHONE_WIDTH = 768;
+const isNarrowNow = () => typeof window !== "undefined" && window.innerWidth < PHONE_WIDTH;
+function useIsNarrow() {
+  const [narrow, setNarrow] = useState(isNarrowNow);
+  useEffect(() => {
+    const onResize = () => setNarrow(isNarrowNow());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return narrow;
+}
+
+/** Radix's scroll lock can outlive a modal that unmounted mid-close, leaving
+ *  `data-scroll-locked` on <body> and the page frozen. Clear it when nothing
+ *  modal is actually open. */
+export function releaseStuckScrollLock() {
+  if (typeof document === "undefined") return;
+  const body = document.body;
+  if (!body.hasAttribute("data-scroll-locked") && body.style.pointerEvents !== "none") return;
+  const modalOpen = document.querySelector(
+    '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"]',
+  );
+  if (modalOpen) return;
+  body.removeAttribute("data-scroll-locked");
+  body.style.removeProperty("pointer-events");
+  body.style.removeProperty("overflow");
+  body.style.removeProperty("padding-right");
+  body.style.removeProperty("margin-right");
+}
+
 export function SidebarNav() {
   const [location, navigate] = useLocation();
   const isMobile = useIsMobile();
+  const narrow = useIsNarrow();
   const { isClient, canSeeSidebarItem } = useClientPortal();
   // Client invoices follow "Progress Claims" for the team too (admins pass).
   const canViewInvoices = usePermission("projects.invoices", "view");
@@ -476,10 +511,14 @@ export function SidebarNav() {
     const saved = sessionStorage.getItem(LAST_SECTION_KEY);
     return (saved && sectionOrder.includes(saved as SectionId)) ? saved as SectionId : null;
   });
-  const [isPinned, setIsPinned] = useState(() => {
+  // The saved (desktop) setting. `isPinned` is what applies here: never on a phone.
+  const [pinnedSetting, setIsPinned] = useState<boolean>(() => {
     try { return JSON.parse(localStorage.getItem("sidebar_pinned") ?? "false"); } catch { return false; }
   });
+  const isPinned = pinnedSetting && !narrow;
   const [isDrawerOpen, setIsDrawerOpen] = useState(() => {
+    // Phone: always start closed.
+    if (isNarrowNow()) return false;
     // Auto-open the drawer on first load when landing on a /business/* URL
     // so the business section list is immediately visible without requiring
     // the user to click the rail Briefcase icon.
@@ -579,28 +618,63 @@ export function SidebarNav() {
     const onBusiness = location.startsWith('/business');
     if (onBusiness && activeSection !== "business") {
       setActiveSection("business");
-      setIsDrawerOpen(true);
+      // Phone: select the section, but leave the sheet shut.
+      if (!isNarrowNow()) setIsDrawerOpen(true);
       setIsFavoritesOpen(false);
     } else if (!onBusiness && activeSection === "business") {
       setActiveSection(isPinned ? "projects" : null);
       if (!isPinned) setIsDrawerOpen(false);
     }
+    // Phone: any route change closes the sheet.
+    if (isNarrowNow()) {
+      setIsDrawerOpen(false);
+      setIsFavoritesOpen(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location]);
 
   useEffect(() => {
-    localStorage.setItem("sidebar_pinned", JSON.stringify(isPinned));
+    localStorage.setItem("sidebar_pinned", JSON.stringify(pinnedSetting));
+  }, [pinnedSetting]);
+
+  useEffect(() => {
     if (isPinned) {
       if (!activeSection) setActiveSection("projects");
       setIsDrawerOpen(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPinned]);
 
+  // Going to phone width with the drawer open (rotate, resize): close it.
+  useEffect(() => {
+    if (narrow) {
+      setIsDrawerOpen(false);
+      setIsFavoritesOpen(false);
+    }
+  }, [narrow]);
+
+  // Whenever the drawer closes, the route changes or this unmounts, make sure
+  // no stale scroll lock is left on <body>.
+  useEffect(() => {
+    if (isDrawerOpen) return;
+    const t = setTimeout(releaseStuckScrollLock, 350);
+    return () => clearTimeout(t);
+  }, [isDrawerOpen, location]);
+  useEffect(() => () => releaseStuckScrollLock(), []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isDrawerOpen || !activeSection) return;
-      
+
+      // Esc closes an unpinned drawer (always on a phone), whatever the
+      // section, unless a dialog is open: that Esc is the dialog's.
+      if (e.key === "Escape" && !isPinned) {
+        if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+        e.preventDefault();
+        closeDrawer();
+        return;
+      }
+
       if (activeSection === "projects" || activeSection === "business") return;
       const items = dynamicSections[activeSection as Exclude<SectionId, "projects" | "business">].items;
       
@@ -634,7 +708,7 @@ export function SidebarNav() {
     
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isDrawerOpen, activeSection, focusedItemIndex]);
+  }, [isDrawerOpen, activeSection, focusedItemIndex, isPinned]);
 
   useEffect(() => {
     if (isDrawerOpen) {
@@ -1028,7 +1102,19 @@ export function SidebarNav() {
                   <Briefcase className="h-3.5 w-3.5 text-primary" />
                   {businessLabel}
                 </span>
-                {!isMobile && (
+                {(isMobile || narrow) && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={closeDrawer}
+                    aria-label="Close menu"
+                    data-testid="button-close-drawer-business"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                )}
+                {!isMobile && !narrow && (
                   <Tooltip delayDuration={0}>
                     <TooltipTrigger asChild>
                       <Button

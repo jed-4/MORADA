@@ -433,7 +433,7 @@ function KPICell({
           number, so the numbers line up across the row. */}
       {!isCash && !gated && !xeroGated && (def.periodFilter || def.labelDetail) && (
         <div className="text-[11px] text-bp-muted mt-auto">
-          {[def.periodFilter ? getPeriodLabel(period) : null, def.labelDetail ? `From ${def.labelDetail}` : null]
+          {[def.periodFilter ? getPeriodLabel(period) : null, def.sourceTag ?? (def.labelDetail ? `From ${def.labelDetail}` : null)]
             .filter(Boolean)
             .join(" · ")}
         </div>
