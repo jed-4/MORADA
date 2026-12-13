@@ -2,6 +2,7 @@ export { MoradaDataTable, type MoradaDataTableProps } from "./MoradaDataTable";
 export { useMoradaTableState, mergeOrder, parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
 export {
   MoradaViewTabs, ToolbarButton, ToolbarSearch, ResponsivePanel, PropertiesPanel, GroupSortPanel,
+  MoradaTableToolbar, ToolbarPrimaryButton,
 } from "./MoradaToolbar";
 export { Dash, MoradaSwitch, TonePill, InitialsAvatar, initialsOf } from "./bits";
 export type {

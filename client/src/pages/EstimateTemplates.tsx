@@ -1,9 +1,21 @@
 import { useState, useRef, useMemo, useEffect, useCallback, type ReactNode } from "react";
 import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
 import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { LineItemTable } from "@/components/LineItemTable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,6 +61,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Calculator,
+  ExternalLink,
+  Tag,
   Plus,
   Search,
   MoreVertical,
@@ -1466,23 +1480,7 @@ export default function EstimateTemplates() {
       size: 120,
       meta: { defaultWidth: 120, headerLabel: "Created" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      cell: ({ row }) =>
-        row.original.id ? (
-          <button
-            onClick={(e) => { e.stopPropagation(); deleteLabourSetMutation.mutate(row.original.id!); }}
-            className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded"
-            data-testid={`delete-labour-template-${row.original.id}`}
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        ) : null,
-      size: 44,
-      meta: { defaultWidth: 44, headerLabel: "" } satisfies DataTableColumnMeta,
-    },
-  ], [deleteLabourSetMutation]);
+  ], []);
 
   type DetailsTemplateRow = { id: string | null; name: string; createdAt: string | null; count: number };
 
@@ -1534,23 +1532,7 @@ export default function EstimateTemplates() {
       size: 120,
       meta: { defaultWidth: 120, headerLabel: "Created" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      cell: ({ row }) =>
-        row.original.id ? (
-          <button
-            onClick={(e) => { e.stopPropagation(); deleteSetMutation.mutate(row.original.id!); }}
-            className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded"
-            data-testid={`delete-details-template-${row.original.id}`}
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        ) : null,
-      size: 44,
-      meta: { defaultWidth: 44, headerLabel: "" } satisfies DataTableColumnMeta,
-    },
-  ], [deleteSetMutation]);
+  ], []);
 
   const templateColumns = useMemo<ColumnDef<EstimateTemplate, unknown>[]>(() => [
     {
@@ -1563,7 +1545,7 @@ export default function EstimateTemplates() {
         </span>
       ),
       size: 240,
-      meta: { defaultWidth: 240, headerLabel: "Name" } satisfies DataTableColumnMeta,
+      meta: { defaultWidth: 240, headerLabel: "Name", flex: true } satisfies DataTableColumnMeta,
     },
     {
       id: "description",
@@ -1617,61 +1599,74 @@ export default function EstimateTemplates() {
       size: 120,
       meta: { defaultWidth: 120, headerLabel: "Updated" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end" data-testid={`cell-actions-${row.original.id}`}>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                onClick={(e) => e.stopPropagation()}
-                data-testid={`button-menu-${row.original.id}`}
-              >
-                <MoreVertical className="h-3 w-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={(e) => { e.stopPropagation(); handleOpenEdit(row.original); }}
-                data-testid={`button-edit-${row.original.id}`}
-              >
-                <Edit3 className="h-4 w-4 mr-2" /> Edit
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => { e.stopPropagation(); duplicateMutation.mutate(row.original); }}
-                data-testid={`button-duplicate-${row.original.id}`}
-              >
-                <Copy className="h-4 w-4 mr-2" /> Duplicate
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => { e.stopPropagation(); setConfirmDelete({ id: row.original.id, name: row.original.name }); }}
-                className="text-destructive"
-                data-testid={`button-delete-${row.original.id}`}
-              >
-                <Trash2 className="h-4 w-4 mr-2" /> Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
-      size: 56,
-      meta: { defaultWidth: 56, align: "right", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    },
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], []);
 
-  const pickerColumns = useMemo(() => [
-    { id: "name", label: "Name" },
-    { id: "description", label: "Description" },
-    { id: "category", label: "Category" },
-    { id: "items", label: "Items" },
-    { id: "updated", label: "Updated" },
+  // ---- MoradaDataTable: one state per list ---------------------------------
+  const isMobile = useIsMobile();
+  const pill = "inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-card text-xs text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]";
+
+  const itemsColumns = useMemo(() => {
+    const cols = fromColumnDefs(templateColumns);
+    const cat = cols.find((c) => c.id === "category");
+    if (cat) cat.groupedBy = "category";
+    return cols;
+  }, [templateColumns]);
+  const itemsGroups = useMemo<MoradaGroupOption<EstimateTemplate>[]>(() => [
+    { id: "category", label: "Category", icon: Tag, key: (t) => t.category || "__none__", groupLabel: (k) => (k === "__none__" ? "No category" : k) },
   ], []);
+  const itemsSorts = useMemo<MoradaSortOption<EstimateTemplate>[]>(() => [
+    { id: "name", label: "Name A–Z", compare: (a, b) => a.name.localeCompare(b.name), columnId: "name" },
+    { id: "updated", label: "Recently updated", compare: (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(), descending: true },
+  ], []);
+  const itemsState = useMoradaTableState({
+    storageKey: "estimate-templates",
+    viewKey: "all",
+    columns: itemsColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "estimate-templates",
+    legacyConfigKey: "estimate-templates-column-config-v1",
+  });
+
+  // Labour + Details libraries: the "Unsaved list" row (id null) stays on top.
+  type SetRow = { id: string | null; name: string; createdAt: string | null; count: number };
+  const setSorts = useMemo<MoradaSortOption<SetRow>[]>(() => [
+    { id: "name", label: "Name A–Z", compare: (a, b) => (a.id === null ? -1 : b.id === null ? 1 : a.name.localeCompare(b.name)), columnId: "name" },
+    {
+      id: "created",
+      label: "Newest first",
+      compare: (a, b) => (a.id === null ? -1 : b.id === null ? 1 : (b.createdAt ? new Date(b.createdAt).getTime() : 0) - (a.createdAt ? new Date(a.createdAt).getTime() : 0)),
+      descending: true,
+    },
+  ], []);
+  const noGroups = useMemo<MoradaGroupOption<SetRow>[]>(() => [], []);
+  const labourColumns = useMemo(() => fromColumnDefs(labourTemplateColumns), [labourTemplateColumns]);
+  const labourState = useMoradaTableState({
+    storageKey: "labour-templates",
+    viewKey: "all",
+    columns: labourColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "labour-templates",
+  });
+  const detailsColumns = useMemo(() => fromColumnDefs(detailsTemplateColumns), [detailsTemplateColumns]);
+  const detailsState = useMoradaTableState({
+    storageKey: "details-templates",
+    viewKey: "all",
+    columns: detailsColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "details-templates",
+  });
+  const newLabourTemplate = () => {
+    const name = window.prompt("Name this Labour template");
+    if (name?.trim()) createLabourSetMutation.mutate(name.trim());
+  };
+  const newDetailsTemplate = () => {
+    const name = window.prompt("Name this Details template");
+    if (name?.trim()) createSetMutation.mutate(name.trim());
+  };
 
   const getCategoryColor = (category: string | null) => {
     switch (category?.toLowerCase()) {
@@ -1683,96 +1678,94 @@ export default function EstimateTemplates() {
   };
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Row 1 - Title */}
-      <div className="h-9 bg-background flex items-center px-2 gap-4 flex-shrink-0 border-b border-border">
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
-            Estimate Templates
-          </h2>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-estimate-templates">
+      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
+        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
+          <Link href="/templates" className="hover:text-foreground">Templates</Link>
+          <span className="text-muted-foreground/50">/</span>
+          <span>Estimate templates</span>
+        </nav>
+        <div className="mt-2 flex items-center gap-2.5">
+          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
+            Estimate templates
+          </h1>
         </div>
-      </div>
+      </header>
 
-      {/* Tab navigation */}
-      <div className="h-9 bg-background flex items-center border-b border-border flex-shrink-0 px-2 gap-0">
-        {(['items', 'labour', 'enotes'] as const).map(tab => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`h-9 px-4 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 ${
-              activeTab === tab ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {tab === 'items' && <Calculator className="w-3 h-3" />}
-            {tab === 'labour' && <Clock className="w-3 h-3" />}
-            {tab === 'enotes' && <StickyNote className="w-3 h-3" />}
-            {tab === 'items' ? 'Estimate Items' : tab === 'labour' ? 'Labour Hours' : 'Details'}
-          </button>
-        ))}
-        <div className="flex-1" />
-        {activeTab === 'items' && (
-          <div className="flex items-center gap-1.5">
-            <div className="relative w-40">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-              <Input
-                placeholder="Search..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-7 pr-2 py-0 h-6 text-xs border"
-                data-testid="input-search-templates"
-              />
-            </div>
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                  data-testid="button-columns-templates"
-                  title="Columns"
-                  aria-label="Columns"
-                >
-                  <Columns3 className="w-3 h-3" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="p-0 w-auto">
-                <DataTableColumnPicker storageKey="estimate-templates" columns={pickerColumns} />
-              </PopoverContent>
-            </Popover>
-            <button
-              className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-0.5"
-              onClick={() => setIsImportDialogOpen(true)}
-              data-testid="button-import-templates"
-            >
-              <Upload className="w-3 h-3" />
-              <span>Import</span>
-            </button>
-            <button
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 active-elevate-2 flex items-center gap-0.5"
-              onClick={handleOpenAdd}
-              data-testid="button-add-template"
-            >
-              <Plus className="w-3 h-3" />
-              <span>New Template</span>
-            </button>
-          </div>
-        )}
-      </div>
+      {(() => {
+        const tabs = (
+          <MoradaViewTabs
+            tabs={[
+              { id: "items", label: "Estimate items", count: templates.length },
+              { id: "labour", label: "Labour hours", count: labourTemplateRows.length },
+              { id: "enotes", label: "Details", count: detailsTemplateRows.length },
+            ]}
+            active={activeTab}
+            onChange={(id) => setActiveTab(id as typeof activeTab)}
+          />
+        );
+        const editing = (activeTab === "labour" && openLabourSet) || (activeTab === "enotes" && openDetailsSet);
+        if (editing) {
+          return <div className={isMobile ? "px-4 border-b border-border flex-shrink-0" : "px-8 border-b border-border flex-shrink-0"}>{tabs}</div>;
+        }
+        const bar = { className: isMobile ? undefined : "px-8", left: tabs, testIdPrefix: "templates" };
+        if (activeTab === "labour") {
+          return (
+            <MoradaTableToolbar
+              {...bar}
+              state={labourState}
+              columns={labourColumns}
+              groups={noGroups}
+              sorts={setSorts}
+              actions={
+                <ToolbarPrimaryButton icon={Plus} onClick={newLabourTemplate} data-testid="button-new-labour-template">
+                  New template
+                </ToolbarPrimaryButton>
+              }
+            />
+          );
+        }
+        if (activeTab === "enotes") {
+          return (
+            <MoradaTableToolbar
+              {...bar}
+              state={detailsState}
+              columns={detailsColumns}
+              groups={noGroups}
+              sorts={setSorts}
+              actions={
+                <ToolbarPrimaryButton icon={Plus} onClick={newDetailsTemplate} data-testid="button-new-details-template">
+                  New template
+                </ToolbarPrimaryButton>
+              }
+            />
+          );
+        }
+        return (
+          <MoradaTableToolbar
+            {...bar}
+            state={itemsState}
+            columns={itemsColumns}
+            groups={itemsGroups}
+            sorts={itemsSorts}
+            search={searchTerm}
+            onSearch={setSearchTerm}
+            searchPlaceholder="Search templates"
+            actions={
+              <>
+                <ToolbarButton icon={Upload} label="Import" onClick={() => setIsImportDialogOpen(true)} data-testid="button-import-templates" />
+                <ToolbarPrimaryButton icon={Plus} onClick={handleOpenAdd} data-testid="button-add-template">
+                  New template
+                </ToolbarPrimaryButton>
+              </>
+            }
+          />
+        );
+      })()}
 
       {/* Labour Hours Tab — the library. Open one to edit it. */}
       {activeTab === 'labour' && !openLabourSet && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-9 flex items-center justify-end gap-1.5 px-3 border-b border-border flex-shrink-0">
-            <button
-              className="h-6 px-2 text-xs rounded-md bg-primary text-white border border-primary/20 active-elevate-2 flex items-center gap-0.5"
-              onClick={() => {
-                const name = window.prompt("Name this Labour template");
-                if (name?.trim()) createLabourSetMutation.mutate(name.trim());
-              }}
-              data-testid="button-new-labour-template"
-            >
-              <Plus className="w-3 h-3" />
-              <span>New template</span>
-            </button>
-          </div>
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
           {labourTemplateRows.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-6">
               <Clock className="h-8 w-8 text-muted-foreground" />
@@ -1785,15 +1778,28 @@ export default function EstimateTemplates() {
               </div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 overflow-hidden">
-              <DataTable
-                data={labourTemplateRows}
-                columns={labourTemplateColumns}
-                storageKey="labour-templates"
-                rowKey={(t) => t.id ?? "__unsaved"}
-                onRowClick={(t) => { setOpenLabourSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
-              />
-            </div>
+            <MoradaDataTable
+              rows={labourTemplateRows}
+              rowKey={(t) => t.id ?? "__unsaved"}
+              columns={labourColumns}
+              state={labourState}
+              groups={noGroups}
+              sorts={setSorts}
+              testId="labour-templates-table"
+              rowMenu={(t) => t.id ? (
+                <DropdownMenuItem
+                  onClick={() => deleteLabourSetMutation.mutate(t.id!)}
+                  className="text-destructive"
+                  data-testid={`delete-labour-template-${t.id}`}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              ) : null}
+              onRowClick={(t) => { setOpenLabourSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
+              onAdd={newLabourTemplate}
+              addLabel="New template"
+              mobileCard={{ title: (t) => t.name, meta: (t) => <span>{t.count} {t.count === 1 ? "task" : "tasks"}</span> }}
+            />
           )}
         </div>
       )}
@@ -2178,20 +2184,7 @@ export default function EstimateTemplates() {
 
       {/* Details Tab — the library. Open one to edit it. */}
       {activeTab === 'enotes' && !openDetailsSet && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-9 flex items-center justify-end gap-1.5 px-3 border-b border-border flex-shrink-0">
-            <button
-              className="h-6 px-2 text-xs rounded-md bg-primary text-white border border-primary/20 active-elevate-2 flex items-center gap-0.5"
-              onClick={() => {
-                const name = window.prompt("Name this Details template");
-                if (name?.trim()) createSetMutation.mutate(name.trim());
-              }}
-              data-testid="button-new-details-template"
-            >
-              <Plus className="w-3 h-3" />
-              <span>New template</span>
-            </button>
-          </div>
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
           {detailsTemplateRows.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-6">
               <StickyNote className="h-8 w-8 text-muted-foreground" />
@@ -2204,15 +2197,28 @@ export default function EstimateTemplates() {
               </div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 overflow-hidden">
-              <DataTable
-                data={detailsTemplateRows}
-                columns={detailsTemplateColumns}
-                storageKey="details-templates"
-                rowKey={(t) => t.id ?? "__unsaved"}
-                onRowClick={(t) => { setOpenDetailsSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
-              />
-            </div>
+            <MoradaDataTable
+              rows={detailsTemplateRows}
+              rowKey={(t) => t.id ?? "__unsaved"}
+              columns={detailsColumns}
+              state={detailsState}
+              groups={noGroups}
+              sorts={setSorts}
+              testId="details-templates-table"
+              rowMenu={(t) => t.id ? (
+                <DropdownMenuItem
+                  onClick={() => deleteSetMutation.mutate(t.id!)}
+                  className="text-destructive"
+                  data-testid={`delete-details-template-${t.id}`}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              ) : null}
+              onRowClick={(t) => { setOpenDetailsSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
+              onAdd={newDetailsTemplate}
+              addLabel="New template"
+              mobileCard={{ title: (t) => t.name, meta: (t) => <span>{t.count} {t.count === 1 ? "category" : "categories"}</span> }}
+            />
           )}
         </div>
       )}
@@ -2542,14 +2548,44 @@ export default function EstimateTemplates() {
             </div>
           </div>
         ) : (
-          <div className="flex-1 min-h-0">
-            <DataTable
-              data={filteredTemplates}
-              columns={templateColumns}
-              storageKey="estimate-templates"
-              legacyConfigKey="estimate-templates-column-config-v1"
+          <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+            <MoradaDataTable
+              rows={filteredTemplates}
               rowKey={(t) => t.id}
+              columns={itemsColumns}
+              state={itemsState}
+              groups={itemsGroups}
+              sorts={itemsSorts}
+              testId="templates-table"
               onRowClick={(t) => navigate(`/estimate-templates/${t.id}`)}
+              hoverActions={(t) => (
+                <button type="button" className={pill} onClick={() => navigate(`/estimate-templates/${t.id}`)} data-testid={`button-open-${t.id}`}>
+                  <ExternalLink className="h-3 w-3" />Open
+                </button>
+              )}
+              rowMenu={(t) => (
+                <>
+                  <DropdownMenuItem onClick={() => handleOpenEdit(t)} data-testid={`button-edit-${t.id}`}>
+                    <Edit3 className="h-4 w-4 mr-2" /> Edit
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => duplicateMutation.mutate(t)} data-testid={`button-duplicate-${t.id}`}>
+                    <Copy className="h-4 w-4 mr-2" /> Duplicate
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => setConfirmDelete({ id: t.id, name: t.name })}
+                    className="text-destructive"
+                    data-testid={`button-delete-${t.id}`}
+                  >
+                    <Trash2 className="h-4 w-4 mr-2" /> Delete
+                  </DropdownMenuItem>
+                </>
+              )}
+              onAdd={() => handleOpenAdd()}
+              addLabel="New template"
+              mobileCard={{
+                title: (t) => t.name,
+                meta: (t) => <span className="truncate">{[t.category, `${getItemCount(t)} items`].filter(Boolean).join(" · ")}</span>,
+              }}
             />
           </div>
         )

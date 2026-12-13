@@ -11,7 +11,7 @@ import {
   SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
+import { ArrowDownAZ, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, Layers, SlidersHorizontal, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -322,5 +322,109 @@ export function GroupSortPanel<T>({ groups, sorts, state, columns, noneLabel = "
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * The standard toolbar for a MoradaDataTable page. Desktop: one line — the
+ * page's own left content (view tabs, a note) then, on the right, its filters,
+ * Group, Sort, Properties, Search and its actions (the filled New button last).
+ * Phone: sticky search with Group (bottom sheet) and the filters, then the left
+ * content underneath. Properties is desktop-only (phone shows cards).
+ */
+export function MoradaTableToolbar<T>({
+  state, columns, groups, sorts, search, onSearch, searchPlaceholder = "Search", left, filters, actions, testIdPrefix = "table", className,
+}: {
+  state: MoradaTableState;
+  columns: MoradaColumn<T>[];
+  groups: MoradaGroupOption<T>[];
+  sorts: MoradaSortOption<T>[];
+  search?: string;
+  onSearch?: (v: string) => void;
+  searchPlaceholder?: string;
+  left?: React.ReactNode;
+  filters?: React.ReactNode;
+  actions?: React.ReactNode;
+  testIdPrefix?: string;
+  className?: string;
+}) {
+  const isMobile = useIsMobile();
+  const [open, setOpen] = useState<"group" | "sort" | null>(null);
+  const groupLabel = groups.find((g) => g.id === state.groupBy)?.label ?? "None";
+  const panel = <GroupSortPanel groups={groups} sorts={sorts} state={state} columns={columns} />;
+
+  if (isMobile) {
+    return (
+      <div className={cn("sticky top-0 z-10 bg-card px-4 pt-2 flex-shrink-0", className)}>
+        <div className="flex items-center gap-2">
+          {onSearch && <ToolbarSearch alwaysOpen value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} className="flex-1 min-w-0" />}
+          {filters}
+          <ResponsivePanel
+            open={open === "group"}
+            onOpenChange={(o) => setOpen(o ? "group" : null)}
+            title="Group & sort"
+            trigger={<ToolbarButton icon={Layers} label="Group" bordered data-testid={`button-group-${testIdPrefix}`} />}
+          >
+            {panel}
+          </ResponsivePanel>
+        </div>
+        {actions && <div className="flex items-center gap-2 mt-2">{actions}</div>}
+        {left && <div className="mt-3 border-b border-border">{left}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("flex items-end gap-2 border-b border-border flex-shrink-0", className)}>
+      {left}
+      <div className="flex-1" />
+      <div className="flex items-center gap-0.5 pb-1.5">
+        {filters}
+        <ResponsivePanel
+          open={open === "group"}
+          onOpenChange={(o) => setOpen(o ? "group" : null)}
+          title="Group & sort"
+          trigger={<ToolbarButton icon={Layers} label={`Group: ${groupLabel}`} data-testid={`button-group-${testIdPrefix}`} />}
+          testId="panel-group-sort"
+        >
+          {panel}
+        </ResponsivePanel>
+        <ResponsivePanel
+          open={open === "sort"}
+          onOpenChange={(o) => setOpen(o ? "sort" : null)}
+          title="Group & sort"
+          trigger={<ToolbarButton icon={ArrowDownAZ} label="Sort" data-testid={`button-sort-${testIdPrefix}`} />}
+        >
+          {panel}
+        </ResponsivePanel>
+        <ResponsivePanel
+          open={state.propertiesOpen}
+          onOpenChange={state.setPropertiesOpen}
+          title="Properties"
+          trigger={<ToolbarButton icon={SlidersHorizontal} label="Properties" data-testid={`button-properties-${testIdPrefix}`} />}
+          testId="panel-properties"
+        >
+          <PropertiesPanel columns={columns} state={state} />
+        </ResponsivePanel>
+        {onSearch && <ToolbarSearch value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} />}
+        {actions && <div className="ml-2 flex items-center gap-1.5">{actions}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** The filled primary button for a toolbar ("+ New template"). */
+export function ToolbarPrimaryButton({ icon: Icon, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon }) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      className={cn(
+        "inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary/90 whitespace-nowrap",
+        rest.className,
+      )}
+    >
+      {Icon && <Icon className="h-3.5 w-3.5" />}{children}
+    </button>
   );
 }

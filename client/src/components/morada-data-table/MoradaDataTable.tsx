@@ -503,6 +503,7 @@ export function MoradaDataTable<T>({
     const id = rowKey(r);
     const isSel = selected.has(id);
     const muted = rowMuted?.(r);
+    const menu = rowMenu?.(r);
     return (
       <div
         key={id}
@@ -566,8 +567,9 @@ export function MoradaDataTable<T>({
           );
         })}
         {!hasFlex && fillerAt === visible.length && filler("filler")}
+        {/* A row whose menu has nothing in it (null/false) gets no ⋮. */}
         <span className={cn(stickRight, "right-0 self-stretch flex items-center justify-center")} onClick={(e) => e.stopPropagation()}>
-          {rowMenu && (
+          {menu != null && menu !== false && (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <button
@@ -579,7 +581,7 @@ export function MoradaDataTable<T>({
                   <MoreVertical className="h-3.5 w-3.5" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">{rowMenu(r)}</DropdownMenuContent>
+              <DropdownMenuContent align="end">{menu}</DropdownMenuContent>
             </DropdownMenu>
           )}
         </span>
