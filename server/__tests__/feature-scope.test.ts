@@ -9,7 +9,8 @@ import {
   ALL_SCOPE, BUSINESS_SCOPE, inScope, parseScope, projectScope, scopeFromPath, scopeKey,
   scopeNewItemProjectId, scopeQuery, scopeShowsProject,
 } from "../../shared/featureScope";
-import { attendeeSummary } from "../../shared/minuteAttendees";
+import { attendeeNames, attendeeSummary, normaliseAttendees, splitAttendeeText } from "../../shared/minuteAttendees";
+import { hasRealTitle, noteDisplayTitle, noteRowPreview } from "../../shared/notePreview";
 import { minuteActionCounts } from "../../shared/minuteActionItems";
 import { isProjectSite, resolveLocation } from "../../client/src/components/minutes/minuteLocation";
 
@@ -81,6 +82,7 @@ test("location: older free text maps onto the presets", () => {
   assert.equal(isProjectSite("41 Boanyo", site), true);
   assert.equal(isProjectSite("Boanyo", site), false);
   assert.equal(isProjectSite("14 Byrne", site), false);
+  assert.equal(isProjectSite("Irwin Compound, 1770 Steve Irwin Way", "Irwin Compound, 1770 Steve Irwin Way"), true);
   assert.deepEqual(resolveLocation("41 Boanyo Ave", site), { kind: "onsite", short: "On site", value: `On-site · ${site}` });
   assert.equal(resolveLocation("Onsite", site).kind, "onsite");
   assert.equal(resolveLocation("Onsite", site).value, `On-site · ${site}`);
@@ -101,6 +103,33 @@ test("action items: one count for the list and the panel", () => {
   assert.deepEqual(minuteActionCounts(tasks, []), { open: 1, total: 3 });
   assert.deepEqual(minuteActionCounts(tasks, [{ completed: false }, { completed: true }]), { open: 2, total: 5 });
   assert.deepEqual(minuteActionCounts([], null), { open: 0, total: 0 });
+});
+
+test("attendees typed in one box split per person; couples stay together", () => {
+  assert.deepEqual(splitAttendeeText("Stu Gibson, Greg & Virginia"), ["Stu Gibson", "Greg & Virginia"]);
+  assert.deepEqual(splitAttendeeText("Tim; Josh\nLynne"), ["Tim", "Josh", "Lynne"]);
+  assert.deepEqual(splitAttendeeText("Sarah / Stuart"), ["Sarah", "Stuart"]);
+  assert.deepEqual(splitAttendeeText("Ben & Karlie Hennessy"), ["Ben & Karlie Hennessy"]);
+  assert.deepEqual(splitAttendeeText("Trista and Sam Zerner"), ["Trista and Sam Zerner"]);
+  assert.deepEqual(splitAttendeeText("4/11 walk"), ["4/11 walk"]); // a slash inside a word isn't a separator
+  const picked = { name: "Jed Smith", userId: "u1" };
+  assert.deepEqual(normaliseAttendees([picked, "Tim, Josh", "", 7]), [picked, "Tim", "Josh"]);
+  assert.deepEqual(attendeeNames(["Tim, Josh"]), ["Tim", "Josh"]);
+  assert.equal(attendeeSummary(["Stu Gibson, Greg & Virginia", "Tim"]), "Stu Gibson, Greg & Virginia +1");
+});
+
+test("notes with no title show their first line, never 'Untitled'", () => {
+  assert.equal(hasRealTitle("Untitled"), false);
+  assert.equal(hasRealTitle("  "), false);
+  assert.equal(hasRealTitle("Site visit"), true);
+  assert.equal(noteDisplayTitle({ title: "Site visit", contentHtml: "<p>x</p>" }), "Site visit");
+  const n = { title: "Untitled", contentHtml: "<h2>Tile order</h2><p>Confirm grout colour</p><p>Call Dave</p>" };
+  assert.equal(noteDisplayTitle(n), "Tile order");
+  assert.equal(noteRowPreview(n), "Confirm grout colour Call Dave"); // the borrowed line isn't repeated
+  assert.equal(noteDisplayTitle({ title: "", contentText: "Quick thought\nmore" }), "Quick thought");
+  assert.equal(noteDisplayTitle({ title: null, contentHtml: "<p>" + "a".repeat(100) + "</p>" }).length, 81); // 80 + …
+  assert.equal(noteDisplayTitle({ title: "Untitled", contentHtml: "" }), "New note");
+  assert.equal(noteRowPreview({ title: "Real", contentHtml: "<p>Body</p>" }), "Body");
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

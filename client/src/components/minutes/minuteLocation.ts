@@ -67,6 +67,7 @@ export function isProjectSite(value: string | null | undefined, projectAddress: 
   const v = addressKey(value);
   const a = addressKey(projectAddress);
   if (!v || !a) return false;
+  if (v === a) return true; // the project's own address, word for word
   if (!/^\d/.test(v) || v.split(" ").length < 2) return false; // "14 Byrne" yes, "Byrne" no
   return a.startsWith(v) || v.startsWith(a);
 }

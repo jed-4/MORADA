@@ -209,7 +209,18 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
 
   const teamShown = team.filter((c) => !chosen(c.attendee) && (match(c.label) || match(c.detail)));
   const clientsShown = clients.filter((c) => !chosen(c.attendee) && match(c.label));
+  // Searching: the company's other client contacts too (a client met before
+  // their job was set up, or one on another job).
+  const otherClients: Candidate[] = q.trim()
+    ? live
+        .filter((c) => c.contactType === "client" && match(c.name) && !clients.some((x) => x.key === `contact:${c.id}`))
+        .slice(0, 5)
+        .map((c) => ({ key: `contact:${c.id}`, attendee: { name: c.name, contactId: c.id, kind: "client" as const }, label: c.name, detail: "Client" }))
+        .filter((c) => !chosen(c.attendee))
+    : [];
   const companiesShown = companies.filter((c) => match(c.company) || c.people.some((p) => match(p.name)));
+  const typed = q.trim();
+  const typedIsCompany = !!typed && companies.some((c) => c.company.toLowerCase() === typed.toLowerCase());
 
   return (
     <div className="flex flex-wrap items-center gap-1" data-testid="field-attendees">
@@ -238,9 +249,35 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
                   />
                 </div>
                 <div className="max-h-[320px] overflow-y-auto p-1">
-                  {teamShown.length > 0 && <Section title="Team">{teamShown.map((c) => <Row key={c.key} c={c} />)}</Section>}
-                  {clientsShown.length > 0 && <Section title="Clients">{clientsShown.map((c) => <Row key={c.key} c={c} />)}</Section>}
-                  {companiesShown.length > 0 && (
+                  <Section title="Team">
+                    {teamShown.map((c) => <Row key={c.key} c={c} />)}
+                    {teamShown.length === 0 && (
+                      <p className="px-2 py-1 text-[12px] text-muted-foreground" data-testid="attendee-team-empty">
+                        {q.trim() ? "No one on the team by that name." : "Everyone on the team is already here."}
+                      </p>
+                    )}
+                  </Section>
+                  {/* All four groups always show (Figma 148-394), so a job with no
+                      client or trade contacts on file still offers them. */}
+                  <Section title="Clients">
+                    {[...clientsShown, ...otherClients].map((c) => <Row key={c.key} c={c} />)}
+                    {typed ? (
+                      <button
+                        type="button"
+                        onClick={() => { add({ name: typed, kind: "client" }); setQ(""); }}
+                        className="w-full flex items-center gap-2 rounded px-2 py-1 text-left hover:bg-[hsl(var(--mdt-hover))]"
+                        data-testid="attendee-add-client"
+                      >
+                        <UserPlus className="h-3 w-3 text-muted-foreground" />
+                        <span className="text-[13px] truncate">Add “{typed}” as a client</span>
+                      </button>
+                    ) : clientsShown.length === 0 ? (
+                      <p className="px-2 py-1 text-[12px] text-muted-foreground" data-testid="attendee-clients-empty">
+                        {projectId ? "No client on this job yet — type a name to add one." : "Type a name to add a client."}
+                      </p>
+                    ) : null}
+                  </Section>
+                  {(
                     <Section title="Trades & Suppliers">
                       {companiesShown.map((co) => (
                         <button
@@ -256,6 +293,22 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
                           <ChevronRight className="h-3 w-3 text-muted-foreground" />
                         </button>
                       ))}
+                      {typed && !typedIsCompany ? (
+                        <button
+                          type="button"
+                          onClick={() => { setStep({ kind: "company", company: typed, contactType: "trade" }); setPerson(""); }}
+                          className="w-full flex items-center gap-2 rounded px-2 py-1 text-left hover:bg-[hsl(var(--mdt-hover))]"
+                          data-testid="attendee-add-company"
+                        >
+                          <Building2 className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+                          <span className="flex-1 min-w-0 truncate text-[13px]">Add “{typed}” as a company…</span>
+                          <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                        </button>
+                      ) : companiesShown.length === 0 ? (
+                        <p className="px-2 py-1 text-[12px] text-muted-foreground" data-testid="attendee-companies-empty">
+                          Type a company name, then pick or type the person.
+                        </p>
+                      ) : null}
                     </Section>
                   )}
                   <Section title="Other / Guest">

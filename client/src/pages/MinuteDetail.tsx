@@ -18,7 +18,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { personName } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import type { Minute } from "@shared/schema";
-import { attendeeLabel, attendeeName, type MinuteAttendee } from "@shared/minuteAttendees";
+import { attendeeLabel, attendeeName, normaliseAttendees, type MinuteAttendee } from "@shared/minuteAttendees";
 import { isDone } from "@shared/minuteActionItems";
 import {
   cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatFileSize,
@@ -58,7 +58,7 @@ function minuteToDraft(m: Minute): Draft {
     title: m.title || "",
     meetingDate: new Date(m.meetingDate),
     location: m.location || "",
-    attendees: (Array.isArray(m.attendees) ? m.attendees : []) as MinuteAttendee[],
+    attendees: normaliseAttendees(m.attendees), // "A, B" typed in one box → two people (display; saved only on an edit)
     contentHtml: m.contentHtml || "",
     contentText: m.contentText || "",
   };
@@ -381,12 +381,15 @@ export default function MinuteDetail() {
         </Link>
         {/* Nothing until the user changes something: opening a minute is
             not an edit, so it never says "Saving…" or "Saved". */}
-        {saveState !== "idle" && <span className="h-4 w-px bg-[hsl(var(--sheet-border))]" />}
-        {saveState !== "idle" && <button
+        {/* Always there, like Notes: "Saved" from the moment it opens (idle =
+            nothing unsaved), "Saving…" while a change goes up. */}
+        {canEdit && <span className="h-4 w-px bg-[hsl(var(--sheet-border))]" />}
+        {canEdit && <button
           type="button"
           onClick={() => { if (saveState === "error" || saveState === "dirty") void flush(); }}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
           data-testid="text-save-status"
+          data-state={saveState}
           aria-live="polite"
         >
           {saveState === "saving" ? (
