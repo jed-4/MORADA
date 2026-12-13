@@ -2,9 +2,13 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { useLocation } from "wouter";
 import { Badge } from "@/components/ui/badge";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
+import { taskGroups, taskSorts, withTaskEdits, newTaskInGroup, taskMobileCard } from "@/components/tasks/taskTableParts";
+import { saveTask } from "@/lib/taskSaver";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Settings, MoreHorizontal, X, Search, ChevronLeft, ChevronRight, Pencil, ChevronDown, SlidersHorizontal, List, LayoutGrid, Calendar, Loader2, Columns3 } from "lucide-react";
+import { Plus, Settings, MoreHorizontal, X, Search, ChevronLeft, ChevronRight, Pencil, ChevronDown, SlidersHorizontal, List, LayoutGrid, Calendar, Loader2, Trash2 } from "lucide-react";
 import {
   DndContext,
   closestCenter,
@@ -174,6 +178,13 @@ export default function BusinessTasks() {
   const [listSortConfig, setListSortConfig] = useState<{ column: string; direction: 'asc' | 'desc' | null } | undefined>(undefined);
   const [initialTaskStatus, setInitialTaskStatus] = useState<string>("todo");
   const [groupBy, setGroupBy] = useState<'none' | 'status' | 'priority' | 'assignee' | 'labels'>('none');
+  // The list table keeps its own grouping; saved views and preferences set it
+  // through here (the table state is made further down, once the columns are).
+  const tableGroupRef = useRef<(id: string) => void>(() => {});
+  const applyGroupBy = (id: 'none' | 'status' | 'priority' | 'assignee' | 'labels') => {
+    setGroupBy(id);
+    tableGroupRef.current(id);
+  };
   const [filters, setFilters] = useState<FilterState>({});
   const [selectedViewId, setSelectedViewId] = useState<string | undefined>(undefined);
   const [cardDisplaySettings, setCardDisplaySettings] = useState({
@@ -245,7 +256,7 @@ export default function BusinessTasks() {
         setActiveTab(userPreferences.preferences.activeTab);
       }
       if (userPreferences.preferences.groupBy) {
-        setGroupBy(userPreferences.preferences.groupBy);
+        applyGroupBy(userPreferences.preferences.groupBy);
       }
       if (userPreferences.preferences.listColumnOrder) {
         setListColumnOrder(userPreferences.preferences.listColumnOrder);
@@ -492,7 +503,7 @@ export default function BusinessTasks() {
     if (selectedViewId === view.id) {
       setSelectedViewId(undefined);
       setFilters({});
-      setGroupBy('none');
+      applyGroupBy('none');
       return;
     }
     
@@ -502,7 +513,7 @@ export default function BusinessTasks() {
       setFilters(view.filters as FilterState);
     }
     if (view.groupBy) {
-      setGroupBy(view.groupBy as 'none' | 'status' | 'priority' | 'assignee' | 'labels');
+      applyGroupBy(view.groupBy as 'none' | 'status' | 'priority' | 'assignee' | 'labels');
     }
   };
 
@@ -525,46 +536,6 @@ export default function BusinessTasks() {
   // Apply filters to get filtered tasks
   const filteredTasks = applyTaskFilters(allTasks, filters, weekStartDay);
 
-  // Group tasks based on selected grouping
-  const groupedTasks = React.useMemo(() => {
-    if (groupBy === 'none' || activeTab !== 'list') {
-      return { 'All Tasks': filteredTasks };
-    }
-
-    const groups: Record<string, Task[]> = {};
-    
-    filteredTasks.forEach((task) => {
-      let groupKey = 'Ungrouped';
-      
-      switch (groupBy) {
-        case 'status':
-          groupKey = task.status || 'No Status';
-          break;
-        case 'priority':
-          groupKey = task.priority || 'No Priority';
-          break;
-        case 'assignee':
-          groupKey = task.assignee || 'Unassigned';
-          break;
-        case 'labels':
-          groupKey = task.labels && task.labels.length > 0 ? task.labels[0] : 'No Labels';
-          break;
-      }
-      
-      if (!groups[groupKey]) {
-        groups[groupKey] = [];
-      }
-      groups[groupKey].push(task);
-    });
-    
-    // Sort groups by name
-    const sortedGroups: Record<string, Task[]> = {};
-    Object.keys(groups).sort().forEach(key => {
-      sortedGroups[key] = groups[key];
-    });
-    
-    return sortedGroups;
-  }, [filteredTasks, groupBy, activeTab]);
 
   const { 
     availableAssignees: assigneeOptions = [],
@@ -847,13 +818,40 @@ export default function BusinessTasks() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [projects]);
 
-  const taskPickerColumns = useMemo(
-    () => taskColumns.map((c) => {
-      const meta = (c.meta as DataTableColumnMeta | undefined) ?? {};
-      return { id: c.id as string, label: meta.headerLabel ?? (c.id as string), pinned: !!meta.pinned };
-    }),
+  // ── MoradaDataTable (list tab) ───────────────────────────────────────────
+  const isMobile = useIsMobile();
+  const saveEdit = (task: Task, patch: Partial<Task>) => {
+    saveTask(task.id, patch as any).catch((error: any) => {
+      toast({ title: "Couldn't update the task", description: error?.message, variant: "destructive" });
+    });
+  };
+  const saveRef = useRef(saveEdit);
+  saveRef.current = saveEdit;
+  const tableColumns = useMemo(
+    () => withTaskEdits(fromColumnDefs(taskColumns), (t, patch) => saveRef.current(t, patch)).map((c) =>
+      c.id === "status" || c.id === "priority" || c.id === "assignee" ? { ...c, groupedBy: c.id } : c),
     [taskColumns],
   );
+  const tableGroups = useMemo(
+    () => taskGroups({ statusOptions, priorityOptions }),
+    [statusOptions, priorityOptions],
+  );
+  const tableSorts = useMemo(() => taskSorts(priorityOptions), [priorityOptions]);
+  const tableState = useMoradaTableState({
+    storageKey: "business-tasks",
+    viewKey: selectedViewId ?? "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "due",
+    legacyScope: "business-tasks",
+    legacyConfigKey: "business-tasks-column-config-v1",
+  });
+  tableGroupRef.current = tableState.setGroupBy;
+  // Group changed from the table's toolbar: keep it for saved views + preferences.
+  useEffect(() => {
+    if (tableState.groupBy !== groupBy) setGroupBy(tableState.groupBy as typeof groupBy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableState.groupBy]);
 
   return (
     <div className="flex h-full flex-col" data-testid="business-tasks">
@@ -1266,105 +1264,52 @@ export default function BusinessTasks() {
         )}
 
         {activeTab === "list" && (
-          <div className="h-full p-4 flex flex-col gap-2" data-testid="content-list">
-            <div className="flex items-center justify-end gap-1.5">
-              <Select value={groupBy} onValueChange={(value) => setGroupBy(value as typeof groupBy)}>
-                <SelectTrigger className="h-6 w-auto px-2 py-0 text-xs border [&>svg]:hidden" data-testid="select-group-by">
-                  <span>Group by</span>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">None</SelectItem>
-                  <SelectItem value="status">By Status</SelectItem>
-                  <SelectItem value="priority">By Priority</SelectItem>
-                  <SelectItem value="assignee">By Assignee</SelectItem>
-                  <SelectItem value="labels">By Labels</SelectItem>
-                </SelectContent>
-              </Select>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button
-                    className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                    data-testid="button-task-columns"
-                    title="Columns"
-                    aria-label="Columns"
-                  >
-                    <Columns3 className="w-3 h-3" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="p-0">
-                  <DataTableColumnPicker storageKey="business-tasks" columns={taskPickerColumns} />
-                </PopoverContent>
-              </Popover>
-            </div>
-            <div className="flex-1 min-h-0 overflow-auto">
-              {tasksLoading ? (
-                <div className="p-4 text-xs text-muted-foreground">Loading tasks...</div>
-              ) : groupBy === 'none' ? (
-                <div className="border rounded-md overflow-hidden">
-                  <DataTable
-                    data={filteredTasks}
-                    columns={taskColumns}
-                    storageKey="business-tasks"
-                    legacyConfigKey="business-tasks-column-config-v1"
-                    rowKey={(t) => t.id}
-                    onRowClick={(task) => {
-                      setEditingTask(task);
-                      setShowCreateTaskDialog(true);
-                    }}
-                    emptyState="No tasks found"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {Object.entries(groupedTasks).map(([groupKey, groupTasks]) => {
-                    const label = groupKey.charAt(0).toUpperCase() + groupKey.slice(1);
-                    const handleAddInGroup = () => {
-                      const initial: Partial<Task> = {};
-                      if (groupBy === 'status') initial.status = groupKey;
-                      else if (groupBy === 'priority') initial.priority = groupKey;
-                      else if (groupBy === 'assignee' && groupKey !== 'Unassigned') initial.assignee = groupKey;
-                      else if (groupBy === 'labels' && groupKey !== 'No Labels') initial.labels = [groupKey];
-                      setDuplicateTaskData(initial);
-                      setEditingTask(null);
-                      if (groupBy === 'status') setInitialTaskStatus(groupKey);
-                      setShowCreateTaskDialog(true);
-                    };
-                    return (
-                      <div key={groupKey} className="border border-border rounded-md overflow-hidden">
-                        <div className="h-7 px-2 flex items-center justify-between bg-muted/30 border-b border-border/50">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-medium text-muted-foreground">{label}</span>
-                            <span className="text-data text-muted-foreground/70">({groupTasks.length})</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleAddInGroup}
-                            className="h-5 w-5 flex items-center justify-center rounded hover-elevate active-elevate-2"
-                            data-testid={`button-add-task-group-${groupKey}`}
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                        <DataTable
-                          data={groupTasks}
-                          columns={taskColumns}
-                          storageKey="business-tasks"
-                          legacyConfigKey="business-tasks-column-config-v1"
-                          rowKey={(t) => t.id}
-                          onRowClick={(task) => {
-                            setEditingTask(task);
-                            setShowCreateTaskDialog(true);
-                          }}
-                          emptyState="No tasks"
-                        />
-                      </div>
-                    );
-                  })}
-                  {Object.keys(groupedTasks).length === 0 && (
-                    <div className="text-xs text-muted-foreground py-8 text-center">No tasks found</div>
-                  )}
-                </div>
-              )}
+          <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="content-list">
+            <MoradaTableToolbar
+              state={tableState}
+              columns={tableColumns}
+              groups={tableGroups}
+              sorts={tableSorts}
+              testIdPrefix="business-tasks"
+              className={isMobile ? "pt-3" : "px-4 pt-1"}
+            />
+            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-4 pt-3 pb-4"}>
+              <MoradaDataTable
+                rows={filteredTasks}
+                rowKey={(t) => t.id}
+                columns={tableColumns}
+                state={tableState}
+                groups={tableGroups}
+                sorts={tableSorts}
+                testId="business-tasks-table"
+                onRowClick={(task) => {
+                  setEditingTask(task);
+                  setShowCreateTaskDialog(true);
+                }}
+                onAdd={(groupKey) => {
+                  setDuplicateTaskData(newTaskInGroup(tableState.groupBy, groupKey));
+                  setEditingTask(null);
+                  if (tableState.groupBy === "status" && groupKey) setInitialTaskStatus(groupKey);
+                  setShowCreateTaskDialog(true);
+                }}
+                addLabel="New task"
+                rowMenu={(task) => (
+                  <>
+                    <DropdownMenuItem onClick={() => { setEditingTask(task); setShowCreateTaskDialog(true); }}>
+                      <Pencil className="h-3.5 w-3.5 mr-2" />Edit
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => handleDeleteTask(task)}>
+                      <Trash2 className="h-3.5 w-3.5 mr-2" />Delete
+                    </DropdownMenuItem>
+                  </>
+                )}
+                mobileCard={taskMobileCard({ statusOptions, project: (t) => getProjectName(t.projectId) })}
+                emptyState={
+                  tasksLoading
+                    ? <div className="p-4 text-xs text-muted-foreground">Loading tasks...</div>
+                    : <div className="text-xs text-muted-foreground py-8 text-center">No tasks found</div>
+                }
+              />
             </div>
           </div>
         )}

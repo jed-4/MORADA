@@ -71,7 +71,10 @@ import TaskListCompact from "@/components/TaskListCompact";
 import TaskEditModal from "@/components/TaskEditModal";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
+import { taskGroups, taskSorts, withTaskEdits, newTaskInGroup, taskMobileCard, type LabelOf } from "@/components/tasks/taskTableParts";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { format } from "date-fns";
 import FilterPanel, { type FilterState } from "@/components/FilterPanel";
 import { EnhancedCalendar, CalendarEvent, type EnhancedCalendarView } from "@/components/EnhancedCalendar";
@@ -786,85 +789,6 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
     return () => clearTimeout(timeoutId);
   }, [activeView, selectedViewId, groupBy, filters, columnOrder, columnVisibility, cardDisplaySettings, cardWidth, preferencesLoaded]);
 
-  // Group tasks based on selected grouping (useMemo hook must be declared here with all other hooks)
-  const groupedTasks = React.useMemo(() => {
-    if (!currentProject) return {};
-    
-    // Calculate dependencies inline when currentProject exists
-    const defaultViews = [
-      { id: "kanban", name: "Board", viewType: "kanban" },
-      { id: "list", name: "List View", viewType: "list" },
-      { id: "calendar", name: "Calendar View", viewType: "calendar" },
-    ];
-    const allViews = [...defaultViews, ...taskViews];
-    const filterOptions = extractFilterOptions(allTasks);
-    const filteredTasks = applyTaskFilters(allTasks, filters, weekStartDay);
-    
-    const getCurrentViewFilters = () => {
-      if (!selectedViewId) return {};
-      const currentView = taskViews.find(view => view.id === selectedViewId);
-      if (currentView && currentView.filters) {
-        return deserializeFilters(currentView.filters as Record<string, any>);
-      }
-      return {};
-    };
-    
-    const effectiveFilters = {
-      ...getCurrentViewFilters(),
-      ...filters,
-    };
-    
-    const effectivelyFilteredTasks = applyTaskFilters(allTasks, effectiveFilters, weekStartDay);
-
-    const groups: Record<string, Task[]> = {};
-    
-    effectivelyFilteredTasks.forEach((task) => {
-      let groupKey = 'Ungrouped';
-      
-      switch (groupBy) {
-        case 'status':
-          groupKey = task.status || 'No Status';
-          break;
-        case 'priority':
-          groupKey = task.priority || 'No Priority';
-          break;
-        case 'assignee':
-          groupKey = task.assignee || 'Unassigned';
-          break;
-        case 'tags':
-          groupKey = task.tags && task.tags.length > 0 ? task.tags[0] : 'No Tags';
-          break;
-        case 'labels':
-          // Check both task.labels and task.tagIds (for labels assigned via modal)
-          if (task.labels && task.labels.length > 0) {
-            groupKey = task.labels[0];
-          } else if (task.tagIds && (task.tagIds as string[]).length > 0) {
-            // Resolve tagIds to label names
-            const labelCategory = fieldCategories.find(cat => cat.key === "task.labels");
-            const labelOptions = labelCategory?.options || [];
-            const tagId = (task.tagIds as string[])[0];
-            const label = labelOptions.find(l => l.id === tagId);
-            groupKey = label?.name || 'No Labels';
-          } else {
-            groupKey = 'No Labels';
-          }
-          break;
-      }
-      
-      if (!groups[groupKey]) {
-        groups[groupKey] = [];
-      }
-      groups[groupKey].push(task);
-    });
-    
-    // Sort groups by name
-    const sortedGroups: Record<string, Task[]> = {};
-    Object.keys(groups).sort().forEach(key => {
-      sortedGroups[key] = groups[key];
-    });
-    
-    return sortedGroups;
-  }, [currentProject, taskViews, allTasks, filters, groupBy, activeView, selectedViewId, fieldCategories]);
 
   // Helper functions and logic (after hooks, after early return)
   const isCustomView = (view: any): view is TaskView => {
@@ -1050,16 +974,39 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
     return cols;
   }, [statusOptions, priorityOptions, isDone, setDone]);
 
-  const taskPickerColumns = useMemo(
-    () => [
-      { id: "title", label: "Title", pinned: true },
-      { id: "assignee", label: "Assignee" },
-      { id: "dueDate", label: "Due Date" },
-      { id: "status", label: "Status" },
-      { id: "priority", label: "Priority" },
-    ],
-    [],
+  // ── MoradaDataTable (list view) ──────────────────────────────────────────
+  const isMobile = useIsMobile();
+  const saveRef = useRef(updateTask);
+  saveRef.current = updateTask;
+  const tableColumns = useMemo(
+    () => withTaskEdits(fromColumnDefs(taskColumns), (t, patch) => saveRef.current(t.id, patch)).map((c) =>
+      c.id === "status" || c.id === "priority" || c.id === "assignee" ? { ...c, groupedBy: c.id } : c),
+    [taskColumns],
   );
+  // Labels set in the task dialog are stored as tag ids: name them the same way the board does.
+  const labelOf = useMemo<LabelOf>(() => {
+    const labelOptions = fieldCategories.find((cat) => cat.key === "task.labels")?.options || [];
+    return (t) => {
+      const labels = (t.labels as string[] | null | undefined) ?? [];
+      if (labels.length > 0) return labels[0];
+      const tagId = ((t.tagIds as string[] | null | undefined) ?? [])[0];
+      return (tagId && labelOptions.find((l) => l.id === tagId)?.name) || "";
+    };
+  }, [fieldCategories]);
+  const tableGroups = useMemo(
+    () => taskGroups({ statusOptions, priorityOptions, labelOf }),
+    [statusOptions, priorityOptions, labelOf],
+  );
+  const tableSorts = useMemo(() => taskSorts(priorityOptions), [priorityOptions]);
+  const tableState = useMoradaTableState({
+    storageKey: "tasks",
+    viewKey: selectedViewId ?? "all",
+    columns: tableColumns,
+    defaultGroupBy: "status",
+    defaultSortBy: "due",
+    legacyScope: "tasks",
+    legacyConfigKey: "tasks-column-config-v1",
+  });
 
   // CONDITIONAL RENDERING - MUST BE AFTER ALL HOOKS
   if (!currentProject) {
@@ -1119,8 +1066,8 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
           const selectedSavedView = selectedViewId
             ? taskViews.find((v: TaskView) => v.id === selectedViewId)
             : null;
-          const showDisplayButton =
-            activeView === "kanban" || activeView === "list";
+          // The list's grouping, sort and columns live in its own toolbar.
+          const showDisplayButton = activeView === "kanban";
 
           return (
             <div className="h-9 flex items-center justify-between px-3 gap-2">
@@ -1582,7 +1529,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
                     </PopoverTrigger>
                     <PopoverContent align="end" className="w-64 p-3 space-y-3">
                       {/* Group by */}
-                      {(activeView === "kanban" || activeView === "list") && (
+                      {activeView === "kanban" && (
                         <div>
                           <div className="text-xs font-medium mb-1.5">Group by</div>
                           <Select
@@ -1706,16 +1653,6 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
                         </div>
                       )}
 
-                      {/* Columns picker (list) */}
-                      {activeView === "list" && (
-                        <div>
-                          <div className="text-xs font-medium mb-1.5">Columns</div>
-                          <DataTableColumnPicker
-                            storageKey="tasks"
-                            columns={taskPickerColumns}
-                          />
-                        </div>
-                      )}
                     </PopoverContent>
                   </Popover>
                 )}
@@ -1767,58 +1704,48 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
         )}
         
         {activeView === "list" && (
-          <div className="flex-1 overflow-auto p-2 space-y-3">
-            {Object.entries(groupedTasks).map(([groupKey, groupTasks]) => {
-              const label = groupKey.charAt(0).toUpperCase() + groupKey.slice(1);
-              const handleAddInGroup = () => {
-                const initial: Partial<Task> = {};
-                if (groupBy === 'status') initial.status = groupKey;
-                else if (groupBy === 'priority') initial.priority = groupKey;
-                else if (groupBy === 'assignee' && groupKey !== 'Unassigned') initial.assignee = groupKey;
-                else if (groupBy === 'tags' && groupKey !== 'No Tags') initial.tags = [groupKey];
-                else if (groupBy === 'labels' && groupKey !== 'No Labels') initial.labels = [groupKey];
-                setDuplicateTaskData(initial);
-                setShowCreateTaskDialog(true);
-              };
-              return (
-                <div key={groupKey} className="border border-border rounded-md overflow-hidden">
-                  <div className="h-7 px-2 flex items-center justify-between bg-muted/30 border-b border-border/50">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-                      <span className="text-data text-muted-foreground/70">({groupTasks.length})</span>
-                    </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-5 w-5"
-                      onClick={handleAddInGroup}
-                      data-testid={`button-add-task-group-${groupKey}`}
-                    >
-                      <Plus className="w-3 h-3" />
-                    </Button>
-                  </div>
-                  <DataTable
-                    data={groupTasks}
-                    columns={taskColumns}
-                    storageKey="tasks"
-                    legacyConfigKey="tasks-column-config-v1"
-                    onRowClick={(task) => setEditingTask(task)}
-                    rowKey={(task) => task.id}
-                    emptyState={
-                      <EmptyState variant="inline" title="No tasks" className="py-4" />
-                    }
-                  />
-                </div>
-              );
-            })}
-            {Object.keys(groupedTasks).length === 0 &&
-              (tasksLoading ? (
-                <div className="text-xs text-muted-foreground py-8 text-center">
-                  Loading tasks...
-                </div>
-              ) : (
-                <EmptyState variant="card" title="No tasks found" className="py-8" />
-              ))}
+          <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="tasks-list">
+            <MoradaTableToolbar
+              state={tableState}
+              columns={tableColumns}
+              groups={tableGroups}
+              sorts={tableSorts}
+              testIdPrefix="tasks"
+              className={isMobile ? "pt-3" : "px-3 pt-1"}
+            />
+            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-3 pt-3 pb-3"}>
+              <MoradaDataTable
+                rows={effectivelyFilteredTasks}
+                rowKey={(t) => t.id}
+                columns={tableColumns}
+                state={tableState}
+                groups={tableGroups}
+                sorts={tableSorts}
+                testId="tasks-table"
+                onRowClick={(task) => setEditingTask(task)}
+                onAdd={(groupKey) => {
+                  setDuplicateTaskData(newTaskInGroup(tableState.groupBy, groupKey));
+                  setShowCreateTaskDialog(true);
+                }}
+                addLabel="New task"
+                rowMenu={(task) => (
+                  <>
+                    <DropdownMenuItem onClick={() => setEditingTask(task)}>
+                      <Pencil className="h-3.5 w-3.5 mr-2" />Edit
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => handleDeleteTask(task)}>
+                      <Trash2 className="h-3.5 w-3.5 mr-2" />Delete
+                    </DropdownMenuItem>
+                  </>
+                )}
+                mobileCard={taskMobileCard({ statusOptions })}
+                emptyState={
+                  tasksLoading
+                    ? <div className="text-xs text-muted-foreground py-8 text-center">Loading tasks...</div>
+                    : <EmptyState variant="card" title="No tasks found" className="py-8" />
+                }
+              />
+            </div>
           </div>
         )}
 

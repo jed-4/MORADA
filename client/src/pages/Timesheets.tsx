@@ -64,7 +64,12 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import type { Timesheet, Project, User as UserType, CostCode, CompanySettings } from "@shared/schema";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState,
+  type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 
 const TABLE_STORAGE_KEY = "timesheets";
@@ -96,23 +101,6 @@ type TimesheetTableRow = Timesheet & {
 
 const EXPAND_SPLITS_KEY = "timesheets.expandSplits";
 
-const PICKER_COLUMNS: { id: string; label: string; pinned?: boolean }[] = [
-  { id: "select", label: "Select", pinned: true },
-  { id: "date", label: "Date" },
-  { id: "user", label: "User" },
-  { id: "project", label: "Project" },
-  { id: "costCode", label: "Cost Code" },
-  { id: "startTime", label: "Start" },
-  { id: "endTime", label: "End" },
-  { id: "break", label: "Break" },
-  { id: "hours", label: "Hours" },
-  { id: "rate", label: "Rate" },
-  { id: "total", label: "Total" },
-  { id: "labels", label: "Labels" },
-  { id: "status", label: "Status" },
-  { id: "poStatus", label: "PO Status" },
-  { id: "description", label: "Description" },
-];
 
 export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
@@ -1347,119 +1335,169 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
           );
         },
       },
-      {
-        // Far-right per-row 3-dot actions menu. Pinned so it can't be
-        // hidden, reordered or resized — it should always be the last
-        // visible column.
-        id: "actions",
-        enableSorting: false,
-        enableHiding: false,
-        meta: { defaultWidth: 32, pinned: true, align: "center", headerLabel: "" },
-        header: () => <span className="sr-only">Actions</span>,
-        cell: ({ row }) => {
-          const ts = row.original;
-          const canEdit = canEditTimesheet(ts);
-          return (
-            <div
-              className="flex items-center justify-center w-full"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-6 w-6"
-                    data-testid={`button-row-actions-${ts.id}`}
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuItem
-                    onClick={() => {
-                      setSelectedTimesheet(ts);
-                      setIsDialogOpen(true);
-                    }}
-                    data-testid={`menu-edit-${ts.id}`}
-                  >
-                    <Pencil className="h-3.5 w-3.5 mr-2" />
-                    {canEdit ? "Edit" : "View"}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => duplicateMutation.mutate(ts)}
-                    disabled={duplicateMutation.isPending}
-                    data-testid={`menu-duplicate-${ts.id}`}
-                  >
-                    <Copy className="h-3.5 w-3.5 mr-2" />
-                    Duplicate
-                  </DropdownMenuItem>
-                  {canApproveTimesheets && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="text-data uppercase tracking-wider text-muted-foreground font-medium">
-                        Change status
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem
-                        onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "submitted" })}
-                        data-testid={`menu-status-submitted-${ts.id}`}
-                      >
-                        <div className="w-2 h-2 rounded-full mr-2 bg-primary" />
-                        Submitted
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "approved" })}
-                        data-testid={`menu-status-approved-${ts.id}`}
-                      >
-                        <div className="w-2 h-2 rounded-full mr-2 bg-[hsl(var(--sage))]" />
-                        Approved
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "rejected" })}
-                        data-testid={`menu-status-rejected-${ts.id}`}
-                      >
-                        <div className="w-2 h-2 rounded-full mr-2 bg-[hsl(var(--coral))]" />
-                        Rejected
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                  {ts.poStatus === "awaiting_po" && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => clearPoStatusMutation.mutate(ts.id)}
-                        disabled={clearPoStatusMutation.isPending}
-                        data-testid={`menu-clear-po-status-${ts.id}`}
-                      >
-                        <X className="h-3.5 w-3.5 mr-2" />
-                        Remove "Awaiting PO"
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                  {canEdit && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        className="text-destructive focus:text-destructive"
-                        onClick={() => setDeleteCandidateId(ts.id)}
-                        data-testid={`menu-delete-${ts.id}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 mr-2" />
-                        Delete
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          );
-        },
-      },
     ];
     // Hide cost columns from users without timesheets.rates permission
     return canViewTimesheetRates ? cols : cols.filter(c => c.id !== "rate" && c.id !== "total");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filteredTimesheets, selectedTimesheets, selectedCostCodes, projects, users, costCodes, tsDateFormat, canApproveTimesheets, canViewTimesheetRates, user?.id, user?.roleName, duplicateMutation.isPending]);
+
+  // ── MoradaDataTable ──────────────────────────────────────────────────────
+  const isMobile = useIsMobile();
+  const descriptionMutation = useMutation({
+    mutationFn: ({ id, description }: { id: string; description: string }) =>
+      apiRequest(`/api/timesheets/${id}`, "PATCH", { description }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/timesheets"] });
+      if (projectId) queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "timesheets"] });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Couldn't save the description", description: error.message, variant: "destructive" });
+    },
+  });
+  const saveDescription = useRef(descriptionMutation.mutate);
+  saveDescription.current = descriptionMutation.mutate;
+  // Split rows of one timesheet must stay together, so the table only sorts by
+  // the named sorts below (each ends on the timesheet id), not by any column.
+  const tableColumns = useMemo<MoradaColumn<TimesheetTableRow>[]>(() =>
+    fromColumnDefs(timesheetColumns).map((c) => {
+      const col: MoradaColumn<TimesheetTableRow> = { ...c, sortValue: undefined };
+      if (c.id === "user" || c.id === "project" || c.id === "status") col.groupedBy = c.id;
+      if (c.id === "description") {
+        col.edit = {
+          value: (t) => t.description || "",
+          placeholder: "Add a description",
+          // Approved entries go through the dialog, which re-submits them.
+          canEdit: (t) => canEditTimesheet(t) && t.status !== "approved" && !(t._isSplitRow && !t._splitIsFirst),
+          save: (t, v) => saveDescription.current({ id: t.id, description: v }),
+        };
+      }
+      return col;
+    }),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [timesheetColumns, canApproveTimesheets, user?.id, user?.roleName]);
+  const tableGroups = useMemo<MoradaGroupOption<TimesheetTableRow>[]>(() => [
+    { id: "user", label: "User", key: (t) => t.userId || "", groupLabel: (k) => (k ? getUserName(k) : "No user") },
+    { id: "project", label: "Project", key: (t) => t.projectId || "", groupLabel: (k) => (k ? getProjectName(k) : "No project"), tone: (k) => getProjectColor(k) || undefined },
+    {
+      id: "status", label: "Status", key: (t) => t.status || "",
+      groupLabel: (k) => (k ? k.charAt(0).toUpperCase() + k.slice(1) : "No status"),
+      allKeys: () => ["submitted", "approved", "rejected"],
+      tone: (k) => (k === "approved" ? "hsl(var(--sage))" : k === "rejected" ? "hsl(var(--coral))" : k === "submitted" ? "hsl(var(--primary))" : undefined),
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [users, projects]);
+  const tableSorts = useMemo<MoradaSortOption<TimesheetTableRow>[]>(() => {
+    const day = (t: TimesheetTableRow) => new Date(t.date as unknown as string).getTime() || 0;
+    const tie = (a: TimesheetTableRow, b: TimesheetTableRow) => (a.startTime || "").localeCompare(b.startTime || "") || a.id.localeCompare(b.id);
+    return [
+      { id: "newest", label: "Newest first", icon: CalendarDays, columnId: "date", descending: true, compare: (a, b) => day(b) - day(a) || -tie(a, b) || 0 },
+      { id: "oldest", label: "Oldest first", icon: CalendarDays, columnId: "date", compare: (a, b) => day(a) - day(b) || tie(a, b) },
+      { id: "user", label: "User (A–Z), newest first", icon: Users2, columnId: "user", compare: (a, b) => getUserName(a.userId).localeCompare(getUserName(b.userId)) || day(b) - day(a) || -tie(a, b) || 0 },
+    ];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [users]);
+  const tableState = useMoradaTableState({
+    storageKey: TABLE_STORAGE_KEY,
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
+    legacyScope: TABLE_STORAGE_KEY,
+    legacyConfigKey: LEGACY_STORAGE_KEY,
+  });
+  // The page keeps the selection (timesheet ids) for its own bulk bar; the
+  // table works in row keys, and a split timesheet has a row per split.
+  const selectedKeys = useMemo(() => {
+    const ids = new Set(selectedTimesheets);
+    return new Set(tableRows.filter((r) => ids.has(r.id)).map((r) => r._rowKey));
+  }, [tableRows, selectedTimesheets]);
+  const onSelectedKeys = (next: Set<string>) => {
+    const idOf = new Map(tableRows.map((r) => [r._rowKey, r.id]));
+    const ids = new Set(selectedTimesheets);
+    selectedKeys.forEach((k) => { if (!next.has(k)) { const id = idOf.get(k); if (id) ids.delete(id); } });
+    next.forEach((k) => { if (!selectedKeys.has(k)) { const id = idOf.get(k); if (id) ids.add(id); } });
+    setSelectedTimesheets(Array.from(ids));
+  };
+  const rowMenuItems = (ts: TimesheetTableRow) => {
+    const canEdit = canEditTimesheet(ts);
+    return (
+      <>
+      <DropdownMenuItem
+        onClick={() => {
+          setSelectedTimesheet(ts);
+          setIsDialogOpen(true);
+        }}
+        data-testid={`menu-edit-${ts.id}`}
+      >
+        <Pencil className="h-3.5 w-3.5 mr-2" />
+        {canEdit ? "Edit" : "View"}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        onClick={() => duplicateMutation.mutate(ts)}
+        disabled={duplicateMutation.isPending}
+        data-testid={`menu-duplicate-${ts.id}`}
+      >
+        <Copy className="h-3.5 w-3.5 mr-2" />
+        Duplicate
+      </DropdownMenuItem>
+      {canApproveTimesheets && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-data uppercase tracking-wider text-muted-foreground font-medium">
+            Change status
+          </DropdownMenuLabel>
+          <DropdownMenuItem
+            onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "submitted" })}
+            data-testid={`menu-status-submitted-${ts.id}`}
+          >
+            <div className="w-2 h-2 rounded-full mr-2 bg-primary" />
+            Submitted
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "approved" })}
+            data-testid={`menu-status-approved-${ts.id}`}
+          >
+            <div className="w-2 h-2 rounded-full mr-2 bg-[hsl(var(--sage))]" />
+            Approved
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() => bulkActionMutation.mutate({ ids: [ts.id], action: "changeStatus", status: "rejected" })}
+            data-testid={`menu-status-rejected-${ts.id}`}
+          >
+            <div className="w-2 h-2 rounded-full mr-2 bg-[hsl(var(--coral))]" />
+            Rejected
+          </DropdownMenuItem>
+        </>
+      )}
+      {ts.poStatus === "awaiting_po" && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onClick={() => clearPoStatusMutation.mutate(ts.id)}
+            disabled={clearPoStatusMutation.isPending}
+            data-testid={`menu-clear-po-status-${ts.id}`}
+          >
+            <X className="h-3.5 w-3.5 mr-2" />
+            Remove "Awaiting PO"
+          </DropdownMenuItem>
+        </>
+      )}
+      {canEdit && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onClick={() => setDeleteCandidateId(ts.id)}
+            data-testid={`menu-delete-${ts.id}`}
+          >
+            <Trash2 className="h-3.5 w-3.5 mr-2" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+      </>
+    );
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -1898,27 +1936,6 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
             </Tooltip>
           )}
 
-          {activeView === "table" && (
-            <Popover>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <PopoverTrigger asChild>
-                    <button
-                      className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                      data-testid="button-columns"
-                      aria-label="Columns"
-                    >
-                      <Settings2 className="w-3 h-3" />
-                    </button>
-                  </PopoverTrigger>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Columns</TooltipContent>
-              </Tooltip>
-              <PopoverContent className="w-56 p-0" align="end">
-                <DataTableColumnPicker storageKey={TABLE_STORAGE_KEY} columns={canViewTimesheetRates ? PICKER_COLUMNS : PICKER_COLUMNS.filter(c => c.id !== "rate" && c.id !== "total")} />
-              </PopoverContent>
-            </Popover>
-          )}
 
           <div className="w-px h-4 bg-border" />
 
@@ -2712,27 +2729,52 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
             data-testid="empty-state-timesheets"
           />
         ) : (
-          <DataTable
-            storageKey={TABLE_STORAGE_KEY}
-            legacyConfigKey={LEGACY_STORAGE_KEY}
-            data={tableRows}
-            columns={timesheetColumns}
-            rowKey={(t) => t._rowKey}
-            onRowClick={(t) => {
-              // Always open the parent timesheet even when clicking a split sub-row
-              const parent = filteredTimesheets.find((ts) => ts.id === t.id) ?? t;
-              setSelectedTimesheet(parent as Timesheet);
-              setIsDialogOpen(true);
-            }}
-            rowClassName={(t) => {
-              const base = t._isSplitRow ? "border-l-2 border-l-primary/25" : "";
-              if (isDialogOpen && selectedTimesheet?.id === t.id) {
-                return `${base} bg-primary/10 ring-1 ring-inset ring-primary/40`;
-              }
-              return `${base} ${selectedTimesheets.includes(t.id) ? "bg-muted/30 dark:bg-muted/20" : ""}`.trim();
-            }}
-            headerClassName="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground"
-          />
+          <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="timesheets-list">
+            <MoradaTableToolbar
+              state={tableState}
+              columns={tableColumns}
+              groups={tableGroups}
+              sorts={tableSorts}
+              testIdPrefix="timesheets"
+              className={isMobile ? "pt-3" : "px-3 pt-1"}
+            />
+            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-3 pt-3 pb-3"}>
+              <MoradaDataTable
+                rows={tableRows}
+                rowKey={(t) => t._rowKey}
+                columns={tableColumns}
+                state={tableState}
+                groups={tableGroups}
+                sorts={tableSorts}
+                testId="timesheets-table"
+                selected={selectedKeys}
+                onSelectedChange={onSelectedKeys}
+                onRowClick={(t) => {
+                  // Always open the parent timesheet even when clicking a split sub-row
+                  const parent = filteredTimesheets.find((ts) => ts.id === t.id) ?? t;
+                  setSelectedTimesheet(parent as Timesheet);
+                  setIsDialogOpen(true);
+                }}
+                rowMenu={rowMenuItems}
+                mobileCard={{
+                  title: (t) => (
+                    <span className="truncate">
+                      {formatTimesheetDate(t.date, tsDateFormat)} · {getUserName(t.userId)}
+                    </span>
+                  ),
+                  meta: (t) => (
+                    <span className="truncate">
+                      {[getProjectName(t.projectId), getCostCodeName(t._splitCostCodeId ?? t.costCodeId), t.status].filter(Boolean).join(" · ")}
+                    </span>
+                  ),
+                  trailing: (t) => {
+                    const hrs = t._splitDuration != null ? parseFloat(t._splitDuration) : getNetHours(t);
+                    return <span className="text-[13px] font-semibold text-primary tabular-nums">{hrs > 0 ? formatDuration(hrs) : "—"}</span>;
+                  },
+                }}
+              />
+            </div>
+          </div>
         )}
       </div>
 

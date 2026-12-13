@@ -6,6 +6,6 @@ export {
 } from "./MoradaToolbar";
 export { Dash, MoradaSwitch, TonePill, InitialsAvatar, initialsOf, MoradaPageHeader, HOVER_PILL } from "./bits";
 export type {
-  MoradaColumn, MoradaGroupOption, MoradaSortOption, MoradaBulkAction, MoradaMobileCard, MoradaViewTab,
+  MoradaColumn, MoradaCellEdit, MoradaGroupOption, MoradaSortOption, MoradaBulkAction, MoradaMobileCard, MoradaViewTab,
 } from "./types";
 export { fromColumnDefs } from "./fromColumnDefs";
