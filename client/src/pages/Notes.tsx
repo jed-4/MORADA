@@ -17,7 +17,7 @@
  * editor reports only real edits (NotionEditor), so updated_at and the list
  * order stay put while someone reads.
  */
-import { useState, useMemo, useCallback, useRef, useEffect } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
@@ -96,7 +96,9 @@ import {
   normaliseNoteVisibility,
   type NoteVisibility,
 } from "@shared/noteVisibility";
-import { htmlToPlainText, noteBodyHtml, notePreviewText } from "@shared/notePreview";
+import { hasRealTitle, htmlToPlainText, noteBodyHtml, noteDisplayTitle, notePreviewText, noteRowPreview } from "@shared/notePreview";
+import { cleanPersonName, formatAuDate } from "@shared/minuteDisplay";
+import { ProjectChip } from "@/components/ProjectChip";
 import {
   NOTES_FEATURE, inScope, scopeKey, scopeNewItemProjectId, scopeQuery, scopeShowsProject,
   useFeatureScope, useScopeCrumbs, useScopeProjects,
@@ -126,7 +128,7 @@ type SortKey = "newest" | "oldest" | "created" | "alpha";
  */
 function isEmptyDraft(n: Note): boolean {
   const title = (n.title || "").trim();
-  return (!title || title === "Untitled") && !notePreviewText(n).trim() && !n.pinned;
+  return !hasRealTitle(title) && !notePreviewText(n).trim() && !n.pinned;
 }
 type SaveState = "saved" | "saving" | "error";
 
@@ -174,6 +176,10 @@ export default function Notes(_props: NotesProps = {}) {
   const showProject = scopeShowsProject(scope);
   useScopeCrumbs(scope, NOTES_FEATURE);
   const { byId: projectsById } = useScopeProjects();
+  // Who made each note, by their current display name (ownerName is a
+  // cached copy and is sometimes just an email address).
+  const { data: companyUsers = [] } = useQuery<UserType[]>({ queryKey: ["/api/users"] });
+  const usersById = useMemo(() => new Map(companyUsers.map((u: any) => [String(u.id), u])), [companyUsers]);
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const { uploadFile } = useUpload();
@@ -195,6 +201,14 @@ export default function Notes(_props: NotesProps = {}) {
   const [sortBy, setSortBy] = useState<SortKey>("newest");
   const [projectFilter, setProjectFilter] = useState<string>("any");
   const [showDrafts, setShowDrafts] = useState(false);
+  const noteTitleRef = useRef<HTMLTextAreaElement>(null);
+  // The title grows to fit its text.
+  useLayoutEffect(() => {
+    const el = noteTitleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [editTitle, selectedNoteId, isMobile]);
   const [visFilter, setVisFilter] = useState<"all" | NoteVisibility>("all");
   const [showArchived, setShowArchived] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -363,7 +377,7 @@ export default function Notes(_props: NotesProps = {}) {
       newest: (a, b) => time(b.updatedAt) - time(a.updatedAt),
       oldest: (a, b) => time(a.updatedAt) - time(b.updatedAt),
       created: (a, b) => time(b.createdAt) - time(a.createdAt),
-      alpha: (a, b) => (a.title || "").localeCompare(b.title || ""),
+      alpha: (a, b) => noteDisplayTitle(a).localeCompare(noteDisplayTitle(b)),
     };
     return [...filtered].sort(sorters[sortBy]);
   }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy, scope, projectFilter, showDrafts, selectedNoteId]);
@@ -572,7 +586,7 @@ export default function Notes(_props: NotesProps = {}) {
     w.document.write(`<!doctype html><html><head><title>${esc(note.title || "Note")}</title>
       <style>body{font-family:Inter,system-ui,sans-serif;color:#2C2825;max-width:720px;margin:40px auto;padding:0 24px;line-height:1.6}
       h1.t{font-size:24px;margin:0 0 4px}p.m{color:#6B6561;font-size:12px;margin:0 0 24px}img{max-width:100%}</style></head>
-      <body><h1 class="t">${esc(note.title || "Untitled")}</h1>
+      <body><h1 class="t">${esc(noteDisplayTitle(note))}</h1>
       <p class="m">Updated ${esc(auDate(note.updatedAt))}${note.ownerName ? ` · ${esc(note.ownerName)}` : ""}</p>
       ${noteBodyHtml(note)}</body></html>`);
     w.document.close();
@@ -709,7 +723,12 @@ export default function Notes(_props: NotesProps = {}) {
                         <NoteRow
                           key={note.id}
                           note={note}
-                          projectName={showProject ? (note.projectId ? projectsById.get(note.projectId)?.name ?? "" : "Business") : undefined}
+                          author={noteAuthorName(note, usersById)}
+                          project={showProject
+                            ? (note.projectId
+                                ? { name: projectsById.get(note.projectId)?.name ?? "Project", color: (projectsById.get(note.projectId) as any)?.color ?? null }
+                                : { name: "Business", business: true })
+                            : undefined}
                           selected={note.id === selectedNoteId}
                           onSelect={() => openNote(note)}
                         />
@@ -798,11 +817,16 @@ export default function Notes(_props: NotesProps = {}) {
               data-testid="note-canvas"
             >
               <div className={cn("max-w-[880px] px-6 md:px-14 pt-8 pb-16", isMobile && "px-4 pt-5")}>
-                <input
+                {/* Wraps instead of running off a phone screen; still one line of
+                    text — Enter doesn't add one. */}
+                <textarea
+                  ref={noteTitleRef}
+                  rows={1}
                   value={editTitle}
-                  onChange={(e) => handleTitleChange(e.target.value)}
-                  placeholder="Untitled"
-                  className="w-full text-2xl font-bold leading-tight bg-transparent border-none outline-none text-foreground placeholder:text-muted-foreground/40"
+                  onChange={(e) => handleTitleChange(e.target.value.replace(/\r?\n/g, " "))}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+                  placeholder={noteDisplayTitle(selectedNote) === "New note" ? "Untitled" : noteDisplayTitle(selectedNote)}
+                  className="block w-full resize-none overflow-hidden text-2xl font-bold leading-tight bg-transparent border-none outline-none p-0 text-foreground placeholder:text-muted-foreground/40"
                   data-testid="input-note-title"
                 />
                 <p className="mt-1 mb-4 text-xs text-[hsl(var(--mdt-faint))]" data-testid="text-note-subtitle">
@@ -946,16 +970,23 @@ export default function Notes(_props: NotesProps = {}) {
 
 // ─── Pieces ──────────────────────────────────────────────────────────────────
 
-function NoteRow({ note, selected, onSelect, projectName }: {
+/** The creator's display name: their name today, else the cached one (never an email). */
+function noteAuthorName(note: Note, usersById: Map<string, any>): string {
+  const u = note.ownerId ? usersById.get(String(note.ownerId)) : null;
+  const live = u ? [u.firstName, u.lastName].filter(Boolean).join(" ").trim() : "";
+  return live || cleanPersonName(note.ownerName);
+}
+
+function NoteRow({ note, selected, onSelect, author, project }: {
   note: Note;
   selected: boolean;
   onSelect: () => void;
-  /** All Items: which job the note is on ("Business" for none). */
-  projectName?: string;
+  author: string;
+  /** Lists that span jobs (All Items): the note's project, or the business. Omitted inside one project. */
+  project?: { name: string; color?: string | null; business?: boolean };
 }) {
-  const preview = notePreviewText(note);
+  const preview = noteRowPreview(note);
   const visibility = normaliseNoteVisibility(note.visibility);
-  const author = firstName(note.ownerName);
   return (
     <button
       type="button"
@@ -972,7 +1003,7 @@ function NoteRow({ note, selected, onSelect, projectName }: {
     >
       {selected && <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-primary" aria-hidden />}
       <div className="flex items-center gap-1.5 min-w-0">
-        <span className="text-[13px] font-semibold truncate flex-1">{note.title || "Untitled"}</span>
+        <span className="text-[13px] font-semibold truncate flex-1" data-testid="note-row-title">{noteDisplayTitle(note)}</span>
         {visibility === "client" && (
           <span className="flex-shrink-0 h-4 px-1.5 rounded text-[10px] leading-4 font-medium bg-[hsl(var(--primary-light))] text-primary dark:bg-primary/20" data-testid="pill-client">
             Client
@@ -986,11 +1017,20 @@ function NoteRow({ note, selected, onSelect, projectName }: {
           {preview}
         </p>
       )}
-      <p className={cn("text-[11px] mt-0.5", selected ? "text-[#6B6561] dark:text-[hsl(40_6%_65%)]" : "text-[hsl(var(--mdt-faint))]")}>
-        {auDate(note.updatedAt)}
-        {author ? ` · ${author}` : ""}
-        {projectName ? ` · ${projectName}` : ""}
-      </p>
+      {/* Date · who made it · project (the project only where the list spans jobs) */}
+      <div
+        className={cn("flex items-center gap-1 min-w-0 text-[11px] mt-0.5", selected ? "text-[#6B6561] dark:text-[hsl(40_6%_65%)]" : "text-[hsl(var(--mdt-faint))]")}
+        data-testid="note-row-meta"
+      >
+        <span className="shrink-0">{formatAuDate(note.updatedAt)}</span>
+        {author && <span className="shrink-0 max-w-[55%] truncate">· {author}</span>}
+        {project && (
+          <>
+            <span className="shrink-0">·</span>
+            <ProjectChip name={project.name} color={project.color} business={project.business} className="min-w-0 shrink" />
+          </>
+        )}
+      </div>
     </button>
   );
 }

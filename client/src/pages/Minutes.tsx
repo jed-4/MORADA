@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
+import { Button } from "@/components/ui/button";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   MoradaDataTable,
@@ -248,7 +249,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         groupedBy: "place",
         cell: (m) => {
           const place = placeOf(m);
-          if (!place.short) return <Dash />;
+          if (!place.short) return null; // no record of where: blank, not a dash
           const Icon = locationIcon(place.kind);
           return (
             <span className="flex items-center gap-1.5 min-w-0" title={place.value || undefined} data-testid={`cell-location-${m.id}`}>
@@ -388,7 +389,24 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             <div className="space-y-2 p-3" data-testid="minutes-skeleton">
               {[0, 1, 2].map((i) => <div key={i} className="h-7 rounded bg-muted/60 animate-pulse" />)}
             </div>
-          ) : search || view !== "all" || sourceFilter.length || placeFilter.length || projectFilter.length ? "No minutes match." : (
+          ) : search || view !== "all" || sourceFilter.length || placeFilter.length || projectFilter.length ? "No minutes match." : scope.kind === "business" ? (
+            // Business lists the business's own minutes (no project) on
+            // purpose: job minutes live under each job and all together in
+            // All Items. Say so, so an empty list doesn't read as lost data.
+            <div className="py-10 flex flex-col items-center gap-3 text-center" data-testid="minutes-empty-business">
+              <ClipboardList className="h-8 w-8 text-muted-foreground/40" />
+              <p className="text-sm text-muted-foreground">
+                No business minutes yet. See{" "}
+                <Link href="/minutes" className="text-primary underline underline-offset-2 hover:no-underline" data-testid="link-all-minutes">
+                  All items
+                </Link>{" "}
+                for project minutes.
+              </p>
+              <Button size="sm" variant="outline" onClick={create} className="h-7" data-testid="button-create-minute-empty">
+                <Plus className="h-3.5 w-3.5 mr-1" />New business minutes
+              </Button>
+            </div>
+          ) : (
             <EmptyState
               variant="inline"
               icon={ClipboardList}

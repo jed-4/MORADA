@@ -130,3 +130,50 @@ export function toEditorHtml(raw: unknown): string {
     return "";
   }
 }
+
+/** The note's text split into lines at block boundaries (paragraphs, headings, list items, <br>). */
+function noteLines(note: { contentHtml?: string | null; contentText?: string | null; content?: string | null }): string[] {
+  const raw = note.contentHtml || note.contentText || note.content || "";
+  const marked = String(raw)
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|blockquote|pre|tr|summary)>/gi, "\n");
+  return marked
+    .split(/\n+/)
+    .map((l) => htmlToPlainText(l))
+    .filter(Boolean);
+}
+
+/** A stored title that means "none": empty, or the "Untitled" placeholder new notes are saved with. */
+export function hasRealTitle(title: string | null | undefined): boolean {
+  const t = String(title ?? "").trim();
+  return !!t && t.toLowerCase() !== "untitled";
+}
+
+/**
+ * What a note is called in lists and crumbs: its title, or — when it has none
+ * (old phone notes, a quick note never named) — the first line of its text,
+ * cut at `max`. Never "Untitled" while there's text to show.
+ */
+export function noteDisplayTitle(
+  note: { title?: string | null; contentHtml?: string | null; contentText?: string | null; content?: string | null },
+  max = 80,
+): string {
+  if (hasRealTitle(note.title)) return String(note.title).trim();
+  const first = noteLines(note)[0] ?? "";
+  if (!first) return "New note";
+  return first.length > max ? `${first.slice(0, max).trimEnd()}…` : first;
+}
+
+/**
+ * The preview line under a list title. When the title was borrowed from the
+ * first line of text, the preview starts after it so the row doesn't repeat.
+ */
+export function noteRowPreview(
+  note: { title?: string | null; contentHtml?: string | null; contentText?: string | null; content?: string | null },
+  max = 140,
+): string {
+  if (hasRealTitle(note.title)) return notePreviewText(note, max);
+  const rest = noteLines(note).slice(1).join(" ");
+  return rest.length > max ? rest.slice(0, max).trimEnd() : rest;
+}

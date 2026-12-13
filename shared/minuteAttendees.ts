@@ -73,10 +73,40 @@ export function attendeeName(attendee: unknown): string {
   return "";
 }
 
+/**
+ * Separators people typed between names in one attendee box before the picker
+ * existed: "Stu Gibson, Greg & Virginia", "Tim; Josh", one per line, "A / B".
+ * "&" and "and" are NOT separators — "Ben & Karlie Hennessy" is one entry (a
+ * couple), and that's how it was meant.
+ */
+const ATTENDEE_SEPARATORS = /\s*(?:[,;\n\r]|\s\/\s)\s*/;
+
+/** One typed attendee string as the people it names. */
+export function splitAttendeeText(text: string): string[] {
+  return String(text)
+    .split(ATTENDEE_SEPARATORS)
+    .map((s) => s.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+/**
+ * The list with typed multi-name strings split into one entry per person.
+ * Objects (picked people) pass through untouched. Migration 0169 does the same
+ * to stored rows; this keeps anything written since reading right too.
+ */
+export function normaliseAttendees(attendees: unknown): MinuteAttendee[] {
+  if (!Array.isArray(attendees)) return [];
+  const out: MinuteAttendee[] = [];
+  for (const a of attendees) {
+    if (typeof a === "string") out.push(...splitAttendeeText(a));
+    else if (a && typeof a === "object" && typeof (a as any).name === "string") out.push(a as MinuteAttendee);
+  }
+  return out;
+}
+
 /** Every attendee's name, blanks dropped. For search, prompts and summaries. */
 export function attendeeNames(attendees: unknown): string[] {
-  if (!Array.isArray(attendees)) return [];
-  return attendees.map(attendeeName).filter((n) => n.trim().length > 0);
+  return normaliseAttendees(attendees).map(attendeeName).filter((n) => n.trim().length > 0);
 }
 
 /** The user id, when this attendee is a team member with a login. */
