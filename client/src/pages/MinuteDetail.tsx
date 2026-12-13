@@ -1,740 +1,615 @@
-import { useState, useEffect, useRef } from "react";
-import { useParams, useLocation } from "wouter";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState } from "@/components/EmptyState";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
-import { useToast } from "@/hooks/use-toast";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest } from "@/lib/queryClient";
-import { RichTextEditor } from "@/components/RichTextEditor";
-import { DetailFrame } from "@/components/detail/DetailFrame";
-import { DocumentHeader } from "@/components/detail/DocumentHeader";
-import { ProjectSelect } from "@/components/ProjectSelect";
-import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
-import { HybridAttendeeSelector, type Attendee } from "@/components/HybridAttendeeSelector";
-import TaskEditModal from "@/components/TaskEditModal";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useParams } from "wouter";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import type { Minute } from "@shared/schema";
-import {
-  ArrowLeft,
-  Calendar,
-  MapPin,
-  Users,
-  Save,
-  Sparkles,
-  Loader2,
-  Check,
-  Link as LinkIcon,
-  MoreHorizontal,
-  ListPlus,
-  ExternalLink,
+  ArrowLeft, Download, Mail, MoreHorizontal, Sparkles, RefreshCw, Loader2, CalendarDays, MapPin, Users,
+  Link2, UserRound, ExternalLink, FolderInput, Trash2, ChevronDown, ChevronUp,
 } from "lucide-react";
-import { format } from "date-fns";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ProjectSelect } from "@/components/ProjectSelect";
+import { useToast } from "@/hooks/use-toast";
+import { usePermission } from "@/hooks/use-permission";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { personName } from "@/lib/people";
+import { cn } from "@/lib/utils";
+import type { Minute } from "@shared/schema";
+import { attendeeLabel, attendeeName, type MinuteAttendee } from "@shared/minuteAttendees";
+import { isDone } from "@shared/minuteActionItems";
+import {
+  cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatAuDayMonth, formatFileSize,
+  minuteAttachments, minuteSource,
+} from "@shared/minuteDisplay";
+import { MinuteDateTimeField } from "@/components/minutes/MinuteDateTimeField";
+import { MinuteLocationPicker } from "@/components/minutes/MinuteLocationPicker";
+import { MinuteAttendeesPicker } from "@/components/minutes/MinuteAttendeesPicker";
+import { MinuteActionItems } from "@/components/minutes/MinuteActionItems";
+import { MinuteAttachments } from "@/components/minutes/MinuteAttachments";
+import { SendMinuteDialog } from "@/components/minutes/SendMinuteDialog";
+import { useMinuteProject, useMinutesCrumbs } from "@/components/minutes/useMinutesCrumbs";
+import { linkifyHtml } from "@/components/minutes/linkify";
+import { locationIcon, locationKind } from "@/components/minutes/minuteLocation";
+import type { MinutePdfModel } from "@/components/minutes/MinutePdfDocument";
 
+// The Notion-style editor: floating selection toolbar and "/" commands. Shared
+// with Notes — used here as-is.
+const NotionEditor = lazy(() => import("@/components/NotionEditor"));
 
-/** Compare notes by their TEXT, not their HTML. The editor normalises markup it
- *  is given (`<li>x</li>` becomes `<li><p>x</p></li>`), so an HTML comparison
- *  reports a change the moment the page loads — which is how Save came to be lit
- *  permanently, telling the user nothing. The words are what changed or did not. */
-function normaliseText(value: string | null | undefined): string {
-  return (value || "").replace(/\s+/g, " ").trim();
+type Draft = {
+  title: string;
+  meetingDate: Date;
+  location: string;
+  attendees: MinuteAttendee[];
+  contentHtml: string;
+  contentText: string;
+};
+
+type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
+
+const AUTOSAVE_MS = 900;
+
+function minuteToDraft(m: Minute): Draft {
+  return {
+    title: m.title || "",
+    meetingDate: new Date(m.meetingDate),
+    location: m.location || "",
+    attendees: (Array.isArray(m.attendees) ? m.attendees : []) as MinuteAttendee[],
+    contentHtml: m.contentHtml || "",
+    contentText: m.contentText || "",
+  };
 }
 
-/** A Date as <input type="datetime-local"> wants it, in LOCAL time. Using
- *  toISOString() here showed an Australian meeting 11 hours out, and saving
- *  that value moved the meeting. */
-function toLocalDateTimeInput(value: Date | string | null | undefined): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-
-/** One action item. Completing it here is the same write the To-Dos list makes,
- *  because it is the same task — there is no second copy to keep in step. */
-/** The three-dot menu each action item carries. Kept in one place so a tracked
- *  item and one still sitting in the old notes list look identical until you
- *  open it — the difference is what the menu offers, not how the row reads. */
-function RowMenu({ children, testId }: { children: React.ReactNode; testId: string }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 flex-shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
-          aria-label="Action item options"
-          data-testid={testId}
-        >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">{children}</DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function ActionRow({ task, onToggle, carried, onOpenTask }: { task: any; onToggle: () => void; carried?: boolean; onOpenTask?: (id: string) => void }) {
-  const done = task.status === "done" || !!task.completedAt;
-  const names: string[] = Array.isArray(task.assigneeNames) ? task.assigneeNames : [];
-  return (
-    <div className="flex items-start gap-2 group" data-testid={`action-item-${task.id}`}>
-      <button
-        onClick={onToggle}
-        className="mt-0.5 h-4 w-4 rounded border flex items-center justify-center flex-shrink-0 hover-elevate"
-        aria-label={done ? "Mark as not done" : "Mark as done"}
-        data-testid={`toggle-action-${task.id}`}
-      >
-        {done && <Check className="h-3 w-3" />}
-      </button>
-      <div className="min-w-0 flex-1">
-        <p className={`text-sm leading-5 ${done ? "line-through text-muted-foreground" : ""}`}>
-          {task.title}
-        </p>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {names.length > 0 && <span className="truncate">{names.join(", ")}</span>}
-          {task.dueDate && <span>due {format(new Date(task.dueDate), "d MMM")}</span>}
-          {carried && <span className="italic">from an earlier meeting</span>}
-        </div>
-      </div>
-      {onOpenTask && (
-        <RowMenu testId={`menu-action-${task.id}`}>
-          <DropdownMenuItem onClick={() => onOpenTask(task.id)} data-testid={`menu-open-task-${task.id}`}>
-            <ExternalLink className="h-4 w-4 mr-2" />
-            Open task
-          </DropdownMenuItem>
-        </RowMenu>
-      )}
-    </div>
-  );
-}
-
-/** An action item recorded before they became tasks: free text, a typed name
- *  instead of a person, and no presence in anyone's To-Dos. Every minute taken
- *  until now has these, so they are shown rather than hidden — with the one
- *  thing they are missing offered on the menu. */
-function LegacyActionRow({
-  item,
-  index,
-  onPromote,
-  promoting,
-}: {
-  item: any;
-  index: number;
-  onPromote: () => void;
-  promoting: boolean;
-}) {
-  const done = item.completed === true;
-  return (
-    <div className="flex items-start gap-2 group" data-testid={`legacy-action-item-${index}`}>
-      <div
-        className="mt-0.5 h-4 w-4 rounded border border-dashed flex items-center justify-center flex-shrink-0 text-muted-foreground"
-        title="Not a task yet"
-      >
-        {done && <Check className="h-3 w-3" />}
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className={`text-sm leading-5 ${done ? "line-through text-muted-foreground" : ""}`}>
-          {item.description}
-        </p>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {item.assignee && <span className="truncate">{item.assignee}</span>}
-          {item.dueDate && <span>due {format(new Date(item.dueDate), "d MMM")}</span>}
-          <span className="italic">not a task</span>
-        </div>
-      </div>
-      <RowMenu testId={`menu-legacy-action-${index}`}>
-        <DropdownMenuItem onClick={onPromote} disabled={promoting} data-testid={`menu-create-task-${index}`}>
-          <ListPlus className="h-4 w-4 mr-2" />
-          Create task
-        </DropdownMenuItem>
-      </RowMenu>
-    </div>
-  );
+function relativeSaved(at: number | null, now: number): string {
+  if (!at) return "Saved";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 10) return "Saved";
+  if (s < 60) return "Saved just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `Saved ${m}m ago`;
+  return `Saved ${Math.round(m / 60)}h ago`;
 }
 
 export default function MinuteDetail() {
-  const { id } = useParams();
+  const { id, projectId: routeProjectId } = useParams<{ id: string; projectId?: string }>();
   const [, navigate] = useLocation();
   const { toast } = useToast();
-  const [contentHtml, setContentHtml] = useState("");
-  const [contentText, setContentText] = useState("");
-  const [editedTitle, setEditedTitle] = useState("");
-  const [editedDate, setEditedDate] = useState("");
-  const [editedLocation, setEditedLocation] = useState("");
-  const [editedRecordingUrl, setEditedRecordingUrl] = useState("");
-  const [editedAttendees, setEditedAttendees] = useState<Attendee[]>([]);
-  /** "" is Business — a minute that belongs to the company, not to a job. */
-  const [editedProjectId, setEditedProjectId] = useState("");
-  // RichTextEditor captures its content ONCE, at mount (initialContentRef), and
-  // this page fills its state from a useEffect that runs after that first
-  // render — so a minute that already had notes showed an empty editor and the
-  // notes looked lost. Flipping this remounts the editor once, with the content
-  // present. Local to this page: the editor is shared, and changing when it
-  // adopts a new `content` would reach every screen that uses it.
-  const [hydrated, setHydrated] = useState(false);
+  const isMobile = useIsMobile();
+  const canEdit = usePermission("projects.minutes", "edit");
+  const canDelete = usePermission("projects.minutes", "delete");
 
-  // Fetch minute
-  const { data: minute, isLoading } = useQuery<Minute>({
+  const { data: minute, isLoading, isError } = useQuery<Minute>({
     queryKey: ["/api/minutes", id],
     queryFn: async () => {
-      const response = await fetch(`/api/minutes/${id}`);
-      if (!response.ok) throw new Error("Failed to fetch minute");
-      return response.json();
-    },
-    enabled: !!id,
-  });
-
-  // Initialize content when minute is loaded
-  useEffect(() => {
-    if (minute) {
-      setContentHtml(minute.contentHtml || "");
-      setContentText(minute.contentText || "");
-      setEditedTitle(minute.title);
-      setEditedDate(toLocalDateTimeInput(minute.meetingDate));
-      setEditedLocation(minute.location || "");
-      setEditedRecordingUrl(minute.recordingUrl || "");
-      setEditedAttendees((minute.attendees as Attendee[]) || []);
-      setEditedProjectId(minute.projectId || "");
-      notesBaselineRef.current = null;
-      setHydrated(true);
-    }
-  }, [minute]);
-
-  // The project's name for the breadcrumb, so a project-scoped minute reads the
-  // same as every other page in that project rather than always "All Projects".
-  const { data: projects = [] } = useQuery<Array<{ id: string; name: string }>>({
-    queryKey: ["/api/projects"],
-  });
-  // The project it is IN, not the one picked but not yet saved: the crumb next
-  // to it links there, and a breadcrumb that reads one job while its link goes
-  // to another is worse than one that waits for Save.
-  const projectName = minute?.projectId
-    ? (projects.find(p => p.id === minute.projectId)?.name ?? null)
-    : null;
-
-  // Update mutation
-  const updateMutation = useMutation({
-    mutationFn: async (data: Partial<Minute>) => {
-      return await apiRequest(`/api/minutes/${id}`, "PATCH", data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id] });
-      toast({ title: "Minutes saved" });
-    },
-    onError: (error: any) => {
-      // Say WHY. A rejected save here showed one unexplained red toast while
-      // the server was naming the offending field — the edit was simply gone,
-      // and the only way to find out that the attendees had failed validation
-      // was to read the network tab.
-      toast({
-        title: "Failed to update meeting minutes",
-        description: error?.message || undefined,
-        variant: "destructive",
-      });
-    },
-  });
-
-  // Action items are tasks (notes with type "task") linked back to this minute,
-  // so they appear in To-Dos and are completed from either place — see
-  // shared/minuteActionItems.ts.
-  const { data: actions = { items: [], carriedForward: [] } } = useQuery<{ items: any[]; carriedForward: any[] }>({
-    queryKey: ["/api/minutes", id, "action-items"],
-    queryFn: async () => {
-      const r = await fetch(`/api/minutes/${id}/action-items`, { credentials: "include" });
-      if (!r.ok) throw new Error("Failed to fetch action items");
+      const r = await fetch(`/api/minutes/${id}`, { credentials: "include" });
+      if (!r.ok) throw new Error(r.status === 404 ? "not-found" : "Failed to fetch minute");
       return r.json();
     },
     enabled: !!id,
+    retry: (n, e: any) => e?.message !== "not-found" && n < 2,
   });
 
-  // Carried on the minute itself, from before action items were tasks. These
-  // were not rendered anywhere, so every action item recorded until now was
-  // invisible on this page.
-  const legacyActions: any[] = Array.isArray((minute as any)?.actionItems)
-    ? (minute as any).actionItems
-    : [];
+  // ── Local draft + autosave ────────────────────────────────────────────────
+  // The draft is filled ONCE per minute. Refetches never overwrite what is
+  // being typed, and nothing saves until the user actually changes something:
+  // the editor normalises its HTML on load, which used to look like an edit.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editorHtml, setEditorHtml] = useState<string>("");
+  const hydratedFor = useRef<string | null>(null);
+  const pending = useRef<Partial<Draft>>({});
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editorTouched = useRef(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
 
-  const [newAction, setNewAction] = useState("");
-  const addActionMutation = useMutation({
-    mutationFn: async (title: string) => apiRequest(`/api/minutes/${id}/action-items`, "POST", { title }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id, "action-items"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notes"] });
-      setNewAction("");
-    },
-    onError: () => toast({ title: "Could not add the action item", variant: "destructive" }),
-  });
+  useEffect(() => {
+    if (!minute || hydratedFor.current === minute.id) return;
+    hydratedFor.current = minute.id;
+    const d = minuteToDraft(minute);
+    setDraft(d);
+    setEditorHtml(linkifyHtml(d.contentHtml));
+    editorTouched.current = false;
+    pending.current = {};
+    setSaveState("idle");
+    setSavedAt(null);
+  }, [minute]);
 
-  const toggleActionMutation = useMutation({
-    mutationFn: async (task: any) =>
-      apiRequest(`/api/notes/${task.id}`, "PATCH", {
-        status: task.status === "done" ? "todo" : "done",
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id, "action-items"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notes"] });
-    },
-    onError: () => toast({ title: "Could not update the action item", variant: "destructive" }),
-  });
-
-  // Opening the task itself is where assigning and due dates already live, so
-  // the menu reuses it rather than growing a second set of pickers here.
-  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
-
-  const promoteMutation = useMutation({
-    mutationFn: async (args: { index: number; description: string }) =>
-      apiRequest(`/api/minutes/${id}/action-items/promote`, "POST", args),
-    onSuccess: (res: any) => {
-      // The minute itself changed too — the item moved out of its notes list.
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id, "action-items"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notes"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-      // Say so when the recorded name is not someone in Morada, rather than
-      // creating an unassigned task and letting them find out later.
-      toast({
-        title: "Task created",
-        description: res?.unmatchedAssignee
-          ? `No Morada user matches "${res.unmatchedAssignee}", so it is unassigned.`
-          : undefined,
-      });
-    },
-    onError: (e: any) =>
-      toast({
-        title: "Could not create the task",
-        description: e?.message,
-        variant: "destructive",
-      }),
-  });
-
-  // Generate AI summary mutation
-  const generateSummaryMutation = useMutation({
-    mutationFn: async () => {
-      return await apiRequest(`/api/minutes/${id}/summarize`, "POST", {});
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes", id] });
-      toast({ title: "AI summary generated successfully" });
-    },
-    onError: (error: any) => {
-      toast({ 
-        title: "Failed to generate summary", 
-        description: error.message || "An error occurred",
-        variant: "destructive" 
-      });
+  const saveMutation = useMutation({
+    mutationFn: async (patch: Partial<Draft> & { projectId?: string | null }) => {
+      const body: Record<string, unknown> = { ...patch };
+      if (patch.meetingDate) body.meetingDate = patch.meetingDate.toISOString();
+      return apiRequest(`/api/minutes/${id}`, "PATCH", body) as Promise<Minute>;
     },
   });
 
-  // The editor's own reading of the notes, captured the first time it reports
-  // one. Comparing against the stored contentText instead looks like an edit
-  // whenever the two were never written together — which is true of every
-  // minute whose text was imported or seeded rather than typed here. That lit
-  // Save permanently, the exact thing the one-button rewrite set out to stop.
-  // The baseline is what the editor itself started from, so "dirty" means the
-  // words changed, whatever shape the stored copy is in.
-  const notesBaselineRef = useRef<string | null>(null);
-
-  const handleContentChange = (html: string, text: string) => {
-    if (notesBaselineRef.current === null) notesBaselineRef.current = normaliseText(text);
-    setContentHtml(html);
-    setContentText(text);
-  };
-
-  // Everything the page can change, saved by the one Save button. There used to
-  // be two: "Save Content" for the notes and a separate Edit Details mode for
-  // the rest, so a user who changed the location and the notes had to find both.
-  const handleSave = () => {
-    if (!minute) return;
-    updateMutation.mutate({
-      title: editedTitle,
-      meetingDate: new Date(editedDate),
-      location: editedLocation,
-      recordingUrl: editedRecordingUrl,
-      attendees: editedAttendees as any,
-      // "" means Business, and must be sent as null — not dropped, or moving a
-      // minute OFF a project would silently leave it where it was.
-      projectId: editedProjectId || null,
-      contentHtml,
-      contentText,
-    } as any);
-  };
-
-  // Drives whether Save is shown at all. The old button was lit from the moment
-  // the page loaded, so it never told you anything.
-  const isDirty = !!minute && (
-    editedTitle !== minute.title ||
-    editedDate !== toLocalDateTimeInput(minute.meetingDate) ||
-    editedLocation !== (minute.location || "") ||
-    editedRecordingUrl !== (minute.recordingUrl || "") ||
-    editedProjectId !== (minute.projectId || "") ||
-    normaliseText(contentText) !== (notesBaselineRef.current ?? normaliseText(minute.contentText)) ||
-    JSON.stringify(editedAttendees) !== JSON.stringify((minute.attendees as Attendee[]) || [])
-  );
-
-  const handleGenerateSummary = () => {
-    if (!contentText.trim()) {
-      toast({
-        title: "No content to summarize",
-        description: "Please add meeting notes before generating a summary",
-        variant: "destructive",
-      });
-      return;
+  const flush = useCallback(async () => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const patch = pending.current;
+    if (!Object.keys(patch).length || !id) return;
+    pending.current = {};
+    setSaveState("saving");
+    try {
+      const saved = await saveMutation.mutateAsync(patch);
+      // Keep the cache current without refetching into the draft.
+      queryClient.setQueryData(["/api/minutes", id], saved);
+      queryClient.invalidateQueries({ queryKey: ["/api/minutes"], exact: false, predicate: (q) => q.queryKey.length === 2 && q.queryKey[1] !== id });
+      setSavedAt(Date.now());
+      setSaveState(Object.keys(pending.current).length ? "dirty" : "saved");
+    } catch (e: any) {
+      // Put it back so the next edit (or Retry) sends it again.
+      pending.current = { ...patch, ...pending.current };
+      setSaveState("error");
+      toast({ title: "Could not save the minutes", description: e?.message, variant: "destructive" });
     }
-    generateSummaryMutation.mutate();
+  }, [id, saveMutation, toast]);
+
+  const queue = useCallback((patch: Partial<Draft>) => {
+    if (!canEdit) return;
+    pending.current = { ...pending.current, ...patch };
+    setSaveState("dirty");
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { void flush(); }, AUTOSAVE_MS);
+  }, [canEdit, flush]);
+
+  const edit = (patch: Partial<Draft>) => {
+    setDraft((d) => (d ? { ...d, ...patch } : d));
+    queue(patch);
   };
 
-  if (isLoading) {
+  // Leaving with an edit still waiting: send it rather than drop it.
+  useEffect(() => () => { if (Object.keys(pending.current).length) void flush(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (Object.keys(pending.current).length) { void flush(); e.preventDefault(); }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [flush]);
+
+  const onEditorChange = (html: string, text: string) => {
+    setEditorHtml(html);
+    // Only a change the user made counts. The editor reports its own
+    // normalised copy of the stored HTML as it mounts; that is not an edit.
+    if (!editorTouched.current) return;
+    setDraft((d) => (d ? { ...d, contentHtml: html, contentText: text } : d));
+    queue({ contentHtml: html, contentText: text });
+  };
+
+  // ── Context ───────────────────────────────────────────────────────────────
+  const projectId = minute?.projectId ?? routeProjectId ?? null;
+  const { project } = useMinuteProject(projectId);
+  useMinutesCrumbs(projectId, minute ? (draft?.title ?? minute.title) : undefined);
+
+  const { data: settings } = useQuery<any>({ queryKey: ["/api/company-settings"] });
+  const { data: users = [] } = useQuery<any[]>({
+    queryKey: ["/api/users/assignable", projectId ?? "none"],
+    queryFn: async () => {
+      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+      const res = await fetch(`/api/users/assignable${qs}`, { credentials: "include" });
+      return res.ok ? res.json() : [];
+    },
+  });
+  const { data: projectsFull = [] } = useQuery<Array<{ id: string; clientId?: string | null; location?: string | null }>>({ queryKey: ["/api/projects"] });
+  const projectRow = projectsFull.find((p) => p.id === projectId);
+
+  const owner = users.find((u) => u.id === minute?.ownerId);
+  const takenBy = cleanPersonName(owner ? personName(owner) : minute?.ownerName, settings?.companyName);
+  const takenByShort = firstName(takenBy) || takenBy;
+
+  const source = minuteSource({ recordingUrl: minute?.recordingUrl, contentText: draft?.contentText, contentHtml: draft?.contentHtml });
+  const attachments = minuteAttachments((minute as any)?.attachments);
+  const listHref = projectId ? `/projects/${projectId}/minutes` : "/business/minutes";
+
+  // ── AI summary ────────────────────────────────────────────────────────────
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const summarize = useMutation({
+    mutationFn: async () => {
+      await flush(); // the summary reads the saved notes
+      return apiRequest(`/api/minutes/${id}/summarize`, "POST", {}) as Promise<{ summary: string; minute: Minute }>;
+    },
+    onSuccess: (res) => {
+      if (res?.minute) queryClient.setQueryData(["/api/minutes", id], res.minute);
+      else queryClient.invalidateQueries({ queryKey: ["/api/minutes", id] });
+    },
+    onError: (e: any) => toast({ title: "Could not generate a summary", description: e?.message, variant: "destructive" }),
+  });
+
+  // ── Move / delete ─────────────────────────────────────────────────────────
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTo, setMoveTo] = useState<string>("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const move = useMutation({
+    mutationFn: async () => {
+      await flush();
+      return apiRequest(`/api/minutes/${id}`, "PATCH", { projectId: moveTo || null }) as Promise<Minute>;
+    },
+    onSuccess: (m) => {
+      queryClient.setQueryData(["/api/minutes", id], m);
+      queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
+      setMoveOpen(false);
+      navigate(m.projectId ? `/projects/${m.projectId}/minutes/${m.id}` : `/business/minutes/${m.id}`);
+    },
+    onError: (e: any) => toast({ title: "Could not move the minutes", description: e?.message, variant: "destructive" }),
+  });
+  const remove = useMutation({
+    mutationFn: async () => apiRequest(`/api/minutes/${id}`, "DELETE"),
+    onSuccess: () => {
+      pending.current = {};
+      queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
+      navigate(listHref);
+    },
+    onError: (e: any) => toast({ title: "Could not delete the minutes", description: e?.message, variant: "destructive" }),
+  });
+
+  // ── PDF + email ───────────────────────────────────────────────────────────
+  const [sendOpen, setSendOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const buildModel = useCallback((): MinutePdfModel => {
+    const d = draft!;
+    const actions = queryClient.getQueryData<{ items: any[] }>(["/api/minutes", id, "action-items"])?.items ?? [];
+    const legacy: any[] = Array.isArray((minute as any)?.actionItems) ? (minute as any).actionItems : [];
+    const nameOf = (t: any) => {
+      const cached: string[] = Array.isArray(t.assigneeNames) ? t.assigneeNames : [];
+      const ids: string[] = Array.isArray(t.assigneeIds) ? t.assigneeIds : [];
+      const names = cached.length ? cached : ids.map((uid) => personName(users.find((u) => u.id === uid)));
+      return names.filter(Boolean).map(firstName).join(", ") || null;
+    };
+    const logo = settings?.logoUrl ? (String(settings.logoUrl).startsWith("http") ? settings.logoUrl : `${window.location.origin}${settings.logoUrl}`) : null;
+    // htmlToNoteBlocks lives with the document; imported lazily with it below.
+    return {
+      company: {
+        name: settings?.companyName || "Morada",
+        logoUrl: logo,
+        brandColor: settings?.brandColor || "#87749A",
+        variant: settings?.documentStyle === "style2" ? "brand" : "light",
+        contactLines: [settings?.phone, settings?.email, settings?.address].filter(Boolean),
+      },
+      title: d.title || "Untitled meeting",
+      projectName: project?.name ?? null,
+      dateTime: formatAuDateTime(d.meetingDate),
+      location: d.location || null,
+      attendees: d.attendees.map(attendeeLabel).filter(Boolean),
+      takenBy: takenBy || null,
+      source: source.kind === "granola" ? { label: source.label, url: source.url } : null,
+      aiSummary: minute?.aiSummary || null,
+      notes: [], // filled by withNotes()
+      actions: [
+        ...actions.map((t) => ({ title: t.title, who: nameOf(t), due: t.dueDate ? formatAuDayMonth(t.dueDate) : null, done: isDone(t) })),
+        ...legacy.map((i) => ({ title: String(i?.description ?? ""), who: i?.assignee ? firstName(i.assignee) : null, due: i?.dueDate ? formatAuDayMonth(i.dueDate) : null, done: i?.completed === true })),
+      ],
+      attachments: attachments.map((a) => ({ name: a.name, size: formatFileSize(a.size) || null })),
+    };
+  }, [draft, id, minute, settings, project, takenBy, source.kind, source.label, source.url, attachments, users]);
+
+  const [noteBlocksFn, setNoteBlocksFn] = useState<null | ((html: string) => any[])>(null);
+  useEffect(() => {
+    // Small module; load it alongside the page so the model is complete
+    // synchronously when the send dialog asks for it.
+    let live = true;
+    import("@/components/minutes/MinutePdfDocument").then((m) => { if (live) setNoteBlocksFn(() => m.htmlToNoteBlocks); });
+    return () => { live = false; };
+  }, []);
+  const fullModel = useCallback((): MinutePdfModel => {
+    const m = buildModel();
+    return { ...m, notes: noteBlocksFn ? noteBlocksFn(editorHtml || draft?.contentHtml || "") : [] };
+  }, [buildModel, noteBlocksFn, editorHtml, draft?.contentHtml]);
+
+  const pdfFileName = `Minutes - ${(draft?.title || "Meeting").replace(/[\\/:*?"<>|]+/g, "-")} - ${formatAuDate(draft?.meetingDate).replace(/ /g, "-")}.pdf`;
+
+  const exportPdf = async () => {
+    if (!draft) return;
+    setExporting(true);
+    try {
+      const { renderMinutePdf } = await import("@/components/minutes/renderMinutePdf");
+      const blob = await renderMinutePdf(fullModel());
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = pdfFileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e: any) {
+      toast({ title: "Could not export the PDF", description: e?.message, variant: "destructive" });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  if (isError) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      <div className="flex flex-col items-center justify-center h-full gap-3" data-testid="minute-not-found">
+        <p className="text-sm text-muted-foreground">These meeting minutes could not be found, or you don't have access to them.</p>
+        <Link href={listHref} className="text-sm text-primary hover:underline">Back to Minutes</Link>
       </div>
     );
   }
 
-  if (!minute) {
+  if (isLoading || !minute || !draft) {
     return (
-      <div className="flex flex-col items-center justify-center h-full gap-3">
-        <p className="text-sm text-muted-foreground">These meeting minutes could not be found.</p>
-        <Button size="sm" variant="outline" onClick={() => navigate("/minutes")} data-testid="button-back">
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Minutes
-        </Button>
+      <div className="flex h-full flex-col" data-testid="minute-skeleton">
+        <div className="h-[34px] flex-shrink-0 border-b border-[hsl(var(--sheet-border))]" />
+        <div className="flex flex-1 min-h-0">
+          <div className="flex-1 p-8 space-y-4">
+            <div className="h-7 w-2/5 rounded bg-muted/70 animate-pulse" />
+            <div className="h-16 rounded bg-muted/50 animate-pulse" />
+            {[0, 1, 2, 3].map((i) => <div key={i} className="h-4 rounded bg-muted/50 animate-pulse" style={{ width: `${85 - i * 12}%` }} />)}
+          </div>
+          {!isMobile && <div className="w-[330px] border-l border-[hsl(var(--sheet-border))] bg-[#FCFBF9] dark:bg-[hsl(var(--sheet))]" />}
+        </div>
       </div>
     );
   }
 
-  const meetingDate = new Date(minute.meetingDate);
+  const LocIcon = locationIcon(locationKind(draft.location));
+  const saveLabel =
+    saveState === "saving" ? "Saving…" :
+    saveState === "dirty" ? "Unsaved changes" :
+    saveState === "error" ? "Not saved" :
+    relativeSaved(savedAt, now);
 
   return (
-    <div className="flex h-full flex-col" data-testid="page-minute-detail">
-      {/* Shared detail frame: header and cards share one 1280px column. The
-          title is edited in the Meeting section below; the header states it. */}
-      <DetailFrame
-        data-testid="minute-frame"
-        header={
-          <DocumentHeader
-            backTo="/minutes"
-            projectId={minute.projectId}
-            title={editedTitle.trim() || "Untitled meeting"}
-            status={
-              <Badge variant="outline" className="text-xs flex-shrink-0">
-                {format(meetingDate, "d MMM yyyy")}
-              </Badge>
-            }
-            context={projectName ?? null}
-            data-testid="header-minute"
-            primaryAction={
-              isDirty ? (
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={updateMutation.isPending}
-                  className="h-7 px-2.5 text-xs border rounded-md flex items-center gap-1 whitespace-nowrap flex-shrink-0 bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2"
-                  data-testid="button-save"
-                >
-                  {updateMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-                  <span>{updateMutation.isPending ? "Saving..." : "Save"}</span>
-                </button>
-              ) : undefined
-            }
-          />
-        }
-      >
-        {/* The meeting's facts. These used to be one cramped line of icons
-            under the title, with nowhere for attendees to grow. */}
-        <DocumentCard>
-          <DocumentSection
-            title="Meeting"
-            role="meta"
-            collapsible={false}
-            divider={false}
-            data-testid="section-meeting-details"
-          >
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-3 px-3.5 pb-3.5 pt-3">
-              <div className="space-y-1.5 md:col-span-2">
-                <label className="text-xs font-medium text-muted-foreground">Title</label>
-                <Input
-                  value={editedTitle}
-                  onChange={(e) => setEditedTitle(e.target.value)}
-                  placeholder="Meeting title"
-                  className="h-8 text-sm font-semibold"
-                  data-testid="input-detail-title"
-                />
-              </div>
-              {/* Which job these minutes belong to. The project was fixed at
-                  creation, from whichever page you happened to be on, and a
-                  minute written against the wrong job could only be deleted and
-                  retyped. Its action items follow the move — they are tasks
-                  carrying the project, and leaving them behind would put this
-                  meeting's work in another job's To-Dos. */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Project</label>
-                <ProjectSelect
-                  value={editedProjectId || undefined}
-                  onValueChange={(v) => setEditedProjectId(v || "")}
-                  placeholder="Business (no project)"
-                  allowNone
-                  className="h-8 text-sm"
-                  data-testid="select-minute-project"
-                />
-                {editedProjectId !== (minute.projectId || "") && (
-                  <p className="text-xs text-muted-foreground" data-testid="text-project-move-note">
-                    Save to move these minutes
-                    {actions.items.length > 0
-                      ? ` and their ${actions.items.length} action ${actions.items.length === 1 ? "item" : "items"}.`
-                      : "."}
-                  </p>
+    <div className="flex h-full flex-col min-h-0" data-testid="page-minute-detail">
+      {/* 34px toolbar */}
+      <div className="h-[34px] flex-shrink-0 flex items-center gap-2 px-2.5 border-b border-[hsl(var(--sheet-border))]" data-testid="toolbar-minute">
+        <Link href={listHref} className="inline-flex items-center gap-1 h-6 px-1.5 -ml-1 rounded text-[13px] text-foreground/80 hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]" data-testid="link-back-minutes">
+          <ArrowLeft className="h-3.5 w-3.5" />Minutes
+        </Link>
+        {/* Nothing until the user changes something: opening a minute is
+            not an edit, so it never says "Saving…" or "Saved". */}
+        {saveState !== "idle" && <span className="h-4 w-px bg-[hsl(var(--sheet-border))]" />}
+        {saveState !== "idle" && <button
+          type="button"
+          onClick={() => { if (saveState === "error" || saveState === "dirty") void flush(); }}
+          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          data-testid="text-save-status"
+          aria-live="polite"
+        >
+          {saveState === "saving" ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <span className={cn("h-1.5 w-1.5 rounded-full",
+              saveState === "error" ? "bg-destructive" : saveState === "dirty" ? "bg-amber-500" : "bg-[hsl(151_48%_40%)]")} />
+          )}
+          {saveLabel}{saveState === "error" ? " — retry" : ""}
+        </button>}
+        <div className="flex-1" />
+        <button
+          type="button"
+          onClick={exportPdf}
+          disabled={exporting}
+          className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[hsl(var(--sheet-border))] text-xs hover:bg-[hsl(var(--mdt-hover))] disabled:opacity-60"
+          data-testid="button-export-pdf"
+        >
+          {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          <span className="hidden sm:inline">Export PDF</span>
+        </button>
+        <button
+          type="button"
+          onClick={async () => { await flush(); setSendOpen(true); }}
+          className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.10)] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_80%)] text-xs font-medium hover:bg-[hsl(var(--primary)/0.16)]"
+          data-testid="button-email-client"
+        >
+          <Mail className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Email to client</span>
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="h-6 w-6 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]" aria-label="More" data-testid="button-minute-menu">
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {canEdit && (
+              <DropdownMenuItem onClick={() => { setMoveTo(minute.projectId || ""); setMoveOpen(true); }} data-testid="menu-move-minute">
+                <FolderInput className="h-4 w-4 mr-2" />Move to another project
+              </DropdownMenuItem>
+            )}
+            {minute.recordingUrl && (
+              <DropdownMenuItem asChild>
+                <a href={minute.recordingUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4 mr-2" />Open recording</a>
+              </DropdownMenuItem>
+            )}
+            {canDelete && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setConfirmDelete(true)} data-testid="menu-delete-minute">
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Two columns: notes on the left, the meeting's facts on the right.
+          Each scrolls on its own, so long notes never push the details away. */}
+      <div className={cn("flex-1 min-h-0", isMobile ? "overflow-y-auto" : "flex")}>
+        <main className={cn("min-w-0", isMobile ? "px-4 py-5" : "flex-1 overflow-y-auto px-9 py-7")} data-testid="minute-main">
+          <div className="max-w-[820px]">
+            <input
+              value={draft.title}
+              onChange={(e) => edit({ title: e.target.value })}
+              placeholder="Untitled meeting"
+              readOnly={!canEdit}
+              aria-label="Meeting title"
+              className="w-full bg-transparent border-0 outline-none p-0 text-[24px] leading-[32px] font-bold tracking-[-0.01em] placeholder:text-muted-foreground/60"
+              data-testid="input-minute-title"
+            />
+
+            {/* AI summary strip */}
+            <div className="mt-4 rounded-md border border-[hsl(var(--sheet-border))] bg-[#FAF8F5] dark:bg-[hsl(30_6%_14%)] px-3 py-2" data-testid="section-ai-summary">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+                <span className="text-[12px] font-semibold">AI Summary</span>
+                <div className="flex-1" />
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => summarize.mutate()}
+                    disabled={summarize.isPending || !draft.contentText.trim()}
+                    title={!draft.contentText.trim() ? "Write some notes first" : undefined}
+                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    data-testid="button-generate-summary"
+                  >
+                    {summarize.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                    {minute.aiSummary ? "Regenerate" : "Generate"}
+                  </button>
                 )}
               </div>
+              {minute.aiSummary ? (
+                <button type="button" onClick={() => setSummaryOpen((o) => !o)} className="block w-full text-left mt-1">
+                  <p className={cn("text-[12.5px] leading-[20px] text-foreground/80 whitespace-pre-wrap", !summaryOpen && "line-clamp-2")} data-testid="text-ai-summary">
+                    {minute.aiSummary}
+                  </p>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground mt-0.5">
+                    {summaryOpen ? <><ChevronUp className="h-3 w-3" />Less</> : <><ChevronDown className="h-3 w-3" />More</>}
+                  </span>
+                </button>
+              ) : (
+                <p className="text-[12px] text-muted-foreground mt-1">Write the notes, then generate a two-line summary of the decisions and actions.</p>
+              )}
+            </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Date and time</label>
-                <Input
-                  type="datetime-local"
-                  className="h-8 text-sm"
-                  value={editedDate}
-                  onChange={(e) => setEditedDate(e.target.value)}
-                  data-testid="input-edit-date"
+            <h2 className="mt-6 mb-1 text-[15px] font-semibold">Notes</h2>
+            <div
+              className="minute-notes text-[14px] leading-[24px] [&_a]:text-[hsl(var(--primary))] [&_a]:underline [&_a]:underline-offset-2 [&_a]:cursor-pointer"
+              onKeyDownCapture={() => { editorTouched.current = true; }}
+              onPasteCapture={() => { editorTouched.current = true; }}
+              onDropCapture={() => { editorTouched.current = true; }}
+              onPointerDownCapture={() => { editorTouched.current = true; }}
+              onClickCapture={(e) => {
+                // Links open in a new tab, even while editing.
+                const a = (e.target as HTMLElement).closest("a");
+                if (a?.getAttribute("href")) { e.preventDefault(); window.open(a.getAttribute("href")!, "_blank", "noopener"); }
+              }}
+              data-testid="editor-notes"
+            >
+              <Suspense fallback={<div className="h-40 rounded bg-muted/40 animate-pulse" />}>
+                <NotionEditor
+                  key={minute.id}
+                  content={editorHtml}
+                  onChange={onEditorChange}
+                  editable={canEdit}
+                  placeholder="Discussion, decisions, who is doing what… type '/' for blocks"
+                  className="min-h-[320px]"
                 />
-              </div>
+              </Suspense>
+            </div>
+          </div>
+        </main>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Location</label>
-                <Input
-                  className="h-8 text-sm"
-                  placeholder="Site office, Zoom…"
-                  value={editedLocation}
-                  onChange={(e) => setEditedLocation(e.target.value)}
-                  data-testid="input-edit-location"
-                />
-              </div>
+        <aside
+          className={cn(
+            "bg-[#FCFBF9] dark:bg-[hsl(30_5%_11%)]",
+            isMobile
+              ? "border-t border-[#EFECE7] dark:border-[hsl(var(--sheet-border))] px-4 py-4"
+              : "w-[336px] flex-shrink-0 overflow-y-auto border-l border-[#EFECE7] dark:border-[hsl(var(--sheet-border))] px-5 py-4",
+          )}
+          data-testid="minute-side-panel"
+        >
+          <section data-testid="section-details">
+            <h3 className="text-[13px] font-semibold h-7 flex items-center">Details</h3>
+            <dl className="mt-1 grid grid-cols-[100px_1fr] gap-x-2 gap-y-2.5 text-[13px] items-start">
+              <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><CalendarDays className="h-3.5 w-3.5" />Date & time</dt>
+              <dd className="min-w-0"><MinuteDateTimeField value={draft.meetingDate} onChange={(d) => edit({ meetingDate: d })} disabled={!canEdit} /></dd>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Attendees</label>
-                <HybridAttendeeSelector
-                  value={editedAttendees}
-                  onChange={setEditedAttendees}
-                  projectId={editedProjectId || undefined}
+              <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><LocIcon className="h-3.5 w-3.5" />Location</dt>
+              <dd className="min-w-0">
+                <MinuteLocationPicker
+                  value={draft.location}
+                  onChange={(v) => edit({ location: v })}
+                  siteAddress={projectId ? (projectRow?.location ?? null) : undefined}
+                  siteLabel={project?.name ?? null}
+                  disabled={!canEdit}
                 />
-              </div>
+              </dd>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Recording link</label>
-                <Input
-                  className="h-8 text-sm"
-                  placeholder="https://…"
-                  value={editedRecordingUrl}
-                  onChange={(e) => setEditedRecordingUrl(e.target.value)}
-                  data-testid="input-edit-recording-url"
-                />
-                {minute.recordingUrl && (
+              <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><Users className="h-3.5 w-3.5" />Attendees</dt>
+              <dd className="min-w-0">
+                <MinuteAttendeesPicker value={draft.attendees} onChange={(a) => edit({ attendees: a })} projectId={projectId} disabled={!canEdit} />
+              </dd>
+
+              <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><Link2 className="h-3.5 w-3.5" />Source</dt>
+              <dd className="min-w-0" data-testid="field-source">
+                {source.url ? (
                   <a
-                    href={minute.recordingUrl}
+                    href={source.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-                    data-testid="link-recording"
+                    className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded bg-[hsl(var(--primary)/0.10)] text-[12px] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_80%)] underline underline-offset-2"
+                    data-testid="link-source"
                   >
-                    <LinkIcon className="h-3 w-3" />
-                    Open recording
+                    {source.label}<ExternalLink className="h-3 w-3" />
                   </a>
-                )}
-              </div>
-              <div className="md:col-span-2 pt-2 border-t flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <div className="flex items-center gap-1.5">
-                  <Users className="h-3 w-3 flex-shrink-0" />
-                  <span className="truncate">Taken by {minute.ownerName || "—"}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="h-3 w-3 flex-shrink-0" />
-                  <span>{format(meetingDate, "EEEE d MMMM yyyy, h:mm a")}</span>
-                </div>
-              </div>
-            </div>
-          </DocumentSection>
-        </DocumentCard>
-
-        <DocumentCard>
-          <DocumentSection
-            title="Notes"
-            role="manual"
-            collapsible={false}
-            divider={false}
-            data-testid="section-notes"
-          >
-            <div className="px-3.5 py-3">
-              <RichTextEditor
-                key={`${minute.id}:${hydrated ? "ready" : "loading"}`}
-                content={contentHtml}
-                onChange={handleContentChange}
-                placeholder="Discussion, decisions, who is doing what…"
-                data-testid="editor-content"
-              />
-            </div>
-          </DocumentSection>
-
-          <DocumentSection
-            title="Action items"
-            role="manual"
-            count={actions.items.length + legacyActions.length}
-            divider={false}
-            isEmpty={
-              actions.items.length === 0 &&
-              actions.carriedForward.length === 0 &&
-              legacyActions.length === 0
-            }
-            data-testid="section-action-items"
-          >
-            <div className="px-3.5 py-3 space-y-3">
-              <div className="space-y-1">
-                {actions.items.map((t: any) => (
-                  <ActionRow
-                    key={t.id}
-                    task={t}
-                    onToggle={() => toggleActionMutation.mutate(t)}
-                    onOpenTask={setOpenTaskId}
-                  />
-                ))}
-                {actions.items.length === 0 && legacyActions.length === 0 && (
-                  <p className="text-sm text-muted-foreground">
-                    Nothing assigned yet. Anything added here becomes a task, so it shows up in the
-                    assignee's To&nbsp;Dos.
-                  </p>
-                )}
-              </div>
-
-              {/* Recorded before action items were tasks. Shown as they are, with
-                  "Create task" on the menu, because quietly converting someone's
-                  historical minutes is not ours to do — and silently hiding them
-                  is worse. */}
-              {legacyActions.length > 0 && (
-                <div className="space-y-1 pt-1">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    Recorded in this meeting, not yet tasks
-                  </p>
-                  {legacyActions.map((item: any, i: number) => (
-                    <LegacyActionRow
-                      key={`${i}-${item?.description ?? ""}`}
-                      item={item}
-                      index={i}
-                      promoting={promoteMutation.isPending}
-                      onPromote={() =>
-                        promoteMutation.mutate({ index: i, description: String(item?.description ?? "") })
-                      }
-                    />
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <Input
-                  className="h-8 text-sm"
-                  placeholder="Who is doing what…"
-                  value={newAction}
-                  onChange={(e) => setNewAction(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && newAction.trim()) {
-                      e.preventDefault();
-                      addActionMutation.mutate(newAction.trim());
-                    }
-                  }}
-                  data-testid="input-new-action-item"
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs flex-shrink-0"
-                  disabled={!newAction.trim() || addActionMutation.isPending}
-                  onClick={() => addActionMutation.mutate(newAction.trim())}
-                  data-testid="button-add-action-item"
-                >
-                  Add
-                </Button>
-              </div>
-
-              {/* What the last meetings agreed and nobody has finished. A meeting
-                  that never revisits its own actions is how they stop meaning
-                  anything. */}
-              {actions.carriedForward.length > 0 && (
-                <div className="pt-2 border-t space-y-1">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    Still open from earlier meetings
-                  </p>
-                  {actions.carriedForward.map((t: any) => (
-                    <ActionRow
-                      key={t.id}
-                      task={t}
-                      onToggle={() => toggleActionMutation.mutate(t)}
-                      onOpenTask={setOpenTaskId}
-                      carried
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </DocumentSection>
-
-        </DocumentCard>
-
-        <DocumentCard>
-          <DocumentSection
-            title="AI summary"
-            role="meta"
-            divider={false}
-            isEmpty={!minute.aiSummary}
-            actions={
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-xs"
-                onClick={handleGenerateSummary}
-                disabled={generateSummaryMutation.isPending || !contentText.trim()}
-                data-testid="button-generate-summary"
-              >
-                {generateSummaryMutation.isPending ? (
-                  <Loader2 className="h-3 w-3 mr-1 animate-spin" />
                 ) : (
-                  <Sparkles className="h-3 w-3 mr-1" />
+                  <span className="text-foreground/80">{source.label}</span>
                 )}
-                {minute.aiSummary ? "Regenerate" : "Generate"}
-              </Button>
-            }
-            data-testid="section-ai-summary"
-          >
-            <div className="px-3.5 py-3">
-              {minute.aiSummary ? (
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{minute.aiSummary}</p>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  Write the notes, then generate a summary of the decisions and actions.
-                </p>
-              )}
-            </div>
-          </DocumentSection>
-        </DocumentCard>
-      </DetailFrame>
+              </dd>
 
-      {/* Opening the task in place: assigning it and giving it a date already
-          live there, so the minute does not need its own pickers. */}
-      {openTaskId && (
-        <TaskEditModal
-          taskId={openTaskId}
-          open={!!openTaskId}
-          onOpenChange={(o) => !o && setOpenTaskId(null)}
-        />
-      )}
+              <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><UserRound className="h-3.5 w-3.5" />Taken by</dt>
+              <dd className="min-w-0 text-foreground" title={takenBy} data-testid="text-taken-by">{takenByShort || "—"}</dd>
+            </dl>
+          </section>
+
+          <div className="my-4 h-px bg-[#EFECE7] dark:bg-[hsl(var(--sheet-border))]" />
+          <MinuteActionItems
+            minuteId={minute.id}
+            projectId={projectId}
+            legacy={Array.isArray((minute as any).actionItems) ? (minute as any).actionItems : []}
+            canEdit={canEdit}
+          />
+
+          <div className="my-4 h-px bg-[#EFECE7] dark:bg-[hsl(var(--sheet-border))]" />
+          <MinuteAttachments minuteId={minute.id} attachments={attachments} canEdit={canEdit} />
+        </aside>
+      </div>
+
+      <SendMinuteDialog
+        open={sendOpen}
+        onOpenChange={setSendOpen}
+        minuteId={minute.id}
+        attendees={draft.attendees}
+        clientContactId={projectRow?.clientId ?? null}
+        buildModel={fullModel}
+        fileName={pdfFileName}
+      />
+
+      <Dialog open={moveOpen} onOpenChange={setMoveOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move to another project</DialogTitle>
+            <DialogDescription>The minutes and their action items move together.</DialogDescription>
+          </DialogHeader>
+          <ProjectSelect value={moveTo || undefined} onValueChange={(v) => setMoveTo(v || "")} placeholder="Business (no project)" allowNone className="h-9 text-sm" data-testid="select-move-project" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMoveOpen(false)}>Cancel</Button>
+            <Button onClick={() => move.mutate()} disabled={move.isPending || (moveTo || "") === (minute.projectId || "")} data-testid="button-confirm-move">
+              {move.isPending ? "Moving…" : "Move"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="Delete these meeting minutes?"
+        description={`"${draft.title || "Untitled meeting"}" will be deleted. Its action items stay in To-Dos. This cannot be undone.`}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => { setConfirmDelete(false); remove.mutate(); }}
+      />
     </div>
   );
 }
+
+// Re-exported for callers that only want the label without the picker.
+export { attendeeName };

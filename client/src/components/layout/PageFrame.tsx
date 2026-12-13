@@ -30,8 +30,20 @@ interface FrameState {
   bare: boolean;
 }
 
+/**
+ * Small, page-supplied facts shown in the breadcrumb strip: pills after the
+ * last crumb (a project's "Active" / "Construction") and one label/value on
+ * the right ("Client  Tim & Josh Lavery"). Plain data, not nodes, so a page
+ * can set it from a hook without re-rendering the frame on every render.
+ */
+export interface PageCrumbMeta {
+  pills?: { label: string; color?: string; dot?: boolean }[];
+  aside?: { label: string; value: string };
+}
+
 const FrameContext = createContext<{
   set: (s: FrameState) => void;
+  setMeta: (m: { path: string; meta: PageCrumbMeta | null }) => void;
 } | null>(null);
 
 /** Wraps the signed-in router. Draws the strip + sheet unless the page opted out. */
@@ -42,7 +54,9 @@ export function PageFrame({ children, useDefaultCrumbs }: {
 }) {
   const [location] = useLocation();
   const [state, set] = useState<FrameState>({ path: "", crumbs: null, bare: false });
-  const ctx = useMemo(() => ({ set }), []);
+  const [metaState, setMeta] = useState<{ path: string; meta: PageCrumbMeta | null }>({ path: "", meta: null });
+  const ctx = useMemo(() => ({ set, setMeta }), []);
+  const meta = metaState.path === location ? metaState.meta : null;
   // What a page set only counts on the page that set it.
   const own = state.path === location ? state : null;
   const fallback = useDefaultCrumbs(location);
@@ -56,7 +70,7 @@ export function PageFrame({ children, useDefaultCrumbs }: {
         children
       ) : (
         <div className="flex flex-col flex-1 min-h-0" data-testid="page-frame">
-          <PageCrumbs crumbs={crumbs} />
+          <PageCrumbs crumbs={crumbs} meta={meta} />
           <div
             className="page-sheet flex-1 min-h-0 flex flex-col overflow-hidden rounded-[8px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))]"
             data-testid="page-sheet"
@@ -69,10 +83,10 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   );
 }
 
-function PageCrumbs({ crumbs }: { crumbs: PageCrumb[] }) {
+function PageCrumbs({ crumbs, meta }: { crumbs: PageCrumb[]; meta?: PageCrumbMeta | null }) {
   return (
     <nav
-      className="h-[26px] flex-shrink-0 flex items-center gap-1.5 px-1.5 text-xs min-w-0"
+      className="h-[26px] flex-shrink-0 flex items-center gap-1.5 px-1.5 text-xs min-w-0 overflow-hidden"
       aria-label="Breadcrumb"
       data-testid="breadcrumbs"
     >
@@ -86,12 +100,47 @@ function PageCrumbs({ crumbs }: { crumbs: PageCrumb[] }) {
           <span className="text-muted-foreground truncate">{c.label}</span>
         );
         return (
-          <span key={i} className={cn("flex items-center gap-1.5 min-w-0", !last && "flex-shrink-0 max-w-[40%]")}>
+          <span
+            key={i}
+            className={cn(
+              "flex items-center gap-1.5 min-w-0",
+              !last && "flex-shrink max-w-[40%]",
+              // A short page name ("Minutes") stays whole on a phone; the
+              // project name before it gives way instead.
+              last && c.label.length <= 14 && "flex-shrink-0",
+              // Phone: first and last only — the middle ones squeezed to "›".
+              !last && i > 0 && crumbs.length > 2 && "hidden sm:flex",
+            )}
+          >
             {text}
             {!last && <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" aria-hidden />}
           </span>
         );
       })}
+      {meta?.pills?.map((p, i) => (
+        <span
+          key={`pill-${i}`}
+          className={cn(
+            "inline-flex items-center gap-1 h-[18px] px-1.5 rounded text-[11px] font-medium whitespace-nowrap flex-shrink-0",
+            i === 0 && "ml-1.5",
+            !p.color && "bg-muted text-muted-foreground",
+          )}
+          style={p.color ? {
+            backgroundColor: `color-mix(in srgb, ${p.color} 14%, transparent)`,
+            color: `color-mix(in srgb, ${p.color} 75%, hsl(var(--foreground)))`,
+          } : undefined}
+          data-testid={`crumb-pill-${i}`}
+        >
+          {p.dot && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.color || "currentColor" }} />}
+          {p.label}
+        </span>
+      ))}
+      {meta?.aside && (
+        <span className="ml-auto hidden sm:flex items-center gap-1.5 min-w-0 pl-3 flex-shrink" data-testid="crumb-aside">
+          <span className="text-[hsl(var(--mdt-faint,var(--muted-foreground)))] text-muted-foreground/70 flex-shrink-0">{meta.aside.label}</span>
+          <span className="text-foreground/80 truncate">{meta.aside.value}</span>
+        </span>
+      )}
     </nav>
   );
 }
@@ -108,6 +157,18 @@ export function usePageCrumbs(crumbs: PageCrumb[] | null | undefined) {
   useLayoutEffect(() => {
     if (!ctx || !crumbs) return;
     ctx.set({ path: location, crumbs, bare: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx, key, location]);
+}
+
+/** Pills and a right-hand fact for this page's breadcrumb strip. */
+export function usePageCrumbMeta(meta: PageCrumbMeta | null | undefined) {
+  const ctx = useContext(FrameContext);
+  const [location] = useLocation();
+  const key = meta ? JSON.stringify(meta) : "";
+  useLayoutEffect(() => {
+    if (!ctx) return;
+    ctx.setMeta({ path: location, meta: meta ?? null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, key, location]);
 }
