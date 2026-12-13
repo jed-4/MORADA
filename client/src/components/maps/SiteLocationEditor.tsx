@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Crosshair, Loader2, MapPin } from "lucide-react";
+import { Crosshair, Loader2, MapPin, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +25,8 @@ const RADIUS_MAX = 5000;
  * "Site location" block under the address in Project Settings.
  *  - drag the pin (or click the map) → source 'pin'
  *  - "Use address" → geocode the saved address, replacing any pin
+ *  - "Remove pin" → clear the location (also cleared by the server when the
+ *    address it was looked up from is deleted or changed)
  *  - radius for the future "arriving on site" geofence
  */
 export function SiteLocationEditor({
@@ -129,6 +131,17 @@ export function SiteLocationEditor({
     }
   };
 
+  const removePin = async () => {
+    setBusy(true);
+    try {
+      await putSiteLocation(projectId, { clear: true });
+    } catch {
+      toast({ title: "Couldn't remove the pin", variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const saveRadius = async () => {
     const n = Math.round(Number(radius));
     if (!Number.isFinite(n) || n < RADIUS_MIN || n > RADIUS_MAX) {
@@ -151,12 +164,20 @@ export function SiteLocationEditor({
           <Crosshair className="h-3 w-3 inline mr-1" />
           Site location
         </Label>
-        {apiKey && (
-          <Button type="button" variant="outline" size="sm" onClick={useAddress} disabled={busy} data-testid="button-use-address">
-            {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5 mr-1.5" />}
-            Use address
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {hasPoint && (
+            <Button type="button" variant="ghost" size="sm" onClick={removePin} disabled={busy} data-testid="button-remove-pin">
+              <X className="h-3.5 w-3.5 mr-1.5" />
+              Remove pin
+            </Button>
+          )}
+          {apiKey && (
+            <Button type="button" variant="outline" size="sm" onClick={useAddress} disabled={busy} data-testid="button-use-address">
+              {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5 mr-1.5" />}
+              Use address
+            </Button>
+          )}
+        </div>
       </div>
 
       {config.isLoading ? null : !apiKey ? (

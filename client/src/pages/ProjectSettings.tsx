@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { useProject } from "@/contexts/ProjectContext";
@@ -49,7 +49,8 @@ import { ProjectIcon } from "@/components/ProjectIcon";
 import { MORADA_PALETTE_HEXES } from "@/lib/colors";
 import AddContactDialog from "@/components/AddContactDialog";
 import { SiteLocationEditor } from "@/components/maps/SiteLocationEditor";
-import { geocodeAndSaveProject, MAPS_CONFIG_KEY, type MapsConfig } from "@/lib/googleMaps";
+import { AddressInput } from "@/components/maps/AddressInput";
+import { geocodeAndSaveProject, putSiteLocation, MAPS_CONFIG_KEY, type MapsConfig, type ResolvedAddress } from "@/lib/googleMaps";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import * as LucideIcons from "lucide-react";
 
@@ -302,6 +303,10 @@ export default function ProjectSettings() {
     });
   };
 
+  // The suggestion last picked in the address box — it already carries the
+  // coordinates, so saving it needs no second lookup.
+  const pickedAddress = useRef<ResolvedAddress | null>(null);
+
   // Update project mutation
   const updateProjectMutation = useMutation({
     mutationFn: async (data: Partial<Project>) => {
@@ -313,8 +318,15 @@ export default function ProjectSettings() {
       // The server keeps a manually placed pin / on-site point regardless.
       const addressChanged = (updatedProject.location || "").trim() !== (currentProject?.location || "").trim();
       const mapsKey = queryClient.getQueryData<MapsConfig>(MAPS_CONFIG_KEY)?.apiKey;
-      if (mapsKey && updatedProject.location?.trim() && (addressChanged || updatedProject.siteLatitude == null)) {
-        geocodeAndSaveProject(mapsKey, updatedProject.id, updatedProject.location).catch((e) =>
+      const picked = pickedAddress.current;
+      pickedAddress.current = null;
+      const needsPoint = !!updatedProject.location?.trim() && (addressChanged || updatedProject.siteLatitude == null);
+      if (needsPoint && picked && picked.lat != null && picked.lng != null && picked.address.trim() === updatedProject.location!.trim()) {
+        putSiteLocation(updatedProject.id, { latitude: picked.lat, longitude: picked.lng, source: "geocoded" }).catch((e) =>
+          console.warn("[site-location] saving the picked address's point failed", e),
+        );
+      } else if (mapsKey && needsPoint) {
+        geocodeAndSaveProject(mapsKey, updatedProject.id, updatedProject.location!).catch((e) =>
           console.warn("[site-location] geocode after address save failed", e),
         );
       }
@@ -575,10 +587,11 @@ export default function ProjectSettings() {
           <div className="space-y-2">
             <Label htmlFor="address"><MapPin className="h-3 w-3 inline mr-1" />Address</Label>
             {isEditing ? (
-              <Input
+              <AddressInput
                 id="address"
                 value={formData.location}
-                onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+                onChange={(v) => setFormData((f) => ({ ...f, location: v }))}
+                onPick={(r) => { pickedAddress.current = r; }}
                 placeholder="123 Main St, Sydney NSW 2000"
                 data-testid="input-address"
               />

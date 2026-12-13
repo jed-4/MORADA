@@ -18,6 +18,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
+import { AddressInput } from "@/components/maps/AddressInput";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -287,10 +288,10 @@ function CertificateDialog({
 
           <div className="space-y-1">
             <Label className="text-xs">Site address</Label>
-            <Input
+            <AddressInput
               className="h-8 text-xs"
               value={form.siteAddress}
-              onChange={(e) => set("siteAddress")(e.target.value)}
+              onChange={(v) => set("siteAddress")(v)}
             />
           </div>
 

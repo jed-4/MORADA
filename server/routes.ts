@@ -7320,6 +7320,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ('contractedEstimateId' in updateData) delete (updateData as any).contractedEstimateId;
 
       const projectBefore = await storage.getProject(req.params.id);
+
+      // A site point that was looked up FROM the address belongs to that
+      // address. When the address is cleared or changed, drop it — otherwise a
+      // deleted address leaves its pin on every map with no way to remove it.
+      // (The client re-geocodes a new address straight after the save.) A pin
+      // someone dropped by hand, or one captured on site, is kept.
+      if (
+        'location' in updateData &&
+        projectBefore?.siteLocationSource === 'geocoded' &&
+        (updateData.location ?? '').trim() !== (projectBefore.location ?? '').trim()
+      ) {
+        Object.assign(updateData as any, {
+          siteLatitude: null,
+          siteLongitude: null,
+          siteLocationSource: null,
+          siteLocationSetAt: new Date(),
+          siteLocationSetBy: (req.user as any)?.id ?? null,
+        });
+      }
+
       const project = await storage.updateProject(req.params.id, updateData);
       if (!project) {
         console.error("[PATCH /api/projects/:id] Project not found:", req.params.id);
