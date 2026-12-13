@@ -1780,3 +1780,36 @@ input[type="number"] {
 .ap-x-scroll:hover::-webkit-scrollbar-thumb {
   background: #d9d6d2;
 }
+
+/* ========== MoradaDataTable tokens (components/morada-data-table) ==========
+   Scoped to .mdt so the table can be quiet without touching app-wide tokens.
+   Light values are the Figma "Morada UI Review" spec: hover #FAF9F7,
+   selected #F5F2F8, muted text #898680, on #3B8160, danger #AE3737,
+   bulk bar #2C2825. */
+.mdt, [data-testid="mdt-bulk-bar"], [data-testid="mdt-properties"], [data-testid="mdt-group-sort"], .mdt-scope {
+  --mdt-hover: 40 23% 98%;
+  --mdt-selected: 270 30% 96%;
+  --mdt-faint: 40 4% 52%;
+  --mdt-on: 152 37% 37%;
+  --mdt-off: 40 5% 84%;
+  --mdt-danger: 0 52% 45%;
+  --mdt-danger-on-dark: 0 75% 72%;
+  --mdt-bar: 26 9% 16%;
+}
+.dark .mdt, .dark [data-testid="mdt-bulk-bar"], .dark [data-testid="mdt-properties"], .dark [data-testid="mdt-group-sort"], .dark .mdt-scope {
+  --mdt-hover: 30 6% 15%;
+  --mdt-selected: 270 18% 20%;
+  --mdt-faint: 35 5% 58%;
+  --mdt-on: 152 40% 42%;
+  --mdt-off: 30 5% 32%;
+  --mdt-danger: 0 60% 62%;
+  --mdt-bar: 30 6% 22%;
+}
+
+/* MoradaDataTable pinned columns: a soft edge only while something is scrolled under them. */
+.mdt[data-sx-left="true"] [role="row"] > .mdt-stick-l + .mdt-stick-l {
+  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.06);
+}
+.mdt[data-sx-right="true"] [role="row"] > :not(.mdt-stick-r) + .mdt-stick-r {
+  box-shadow: -2px 0 4px rgba(0, 0, 0, 0.06);
+}

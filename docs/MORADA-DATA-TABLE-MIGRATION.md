@@ -1,0 +1,120 @@
+# One table: moving every list onto MoradaDataTable
+
+_Plan written 13 Dec 2026. Starting point: `feat/morada-data-table` (cdc78006),
+where Task Templates already runs on `MoradaDataTable`._
+
+## Goal
+
+Every list page in Morada uses one table component, `MoradaDataTable`, with the
+Notion/ClickUp look from the Task Templates redesign. The old shared `DataTable`
+(`client/src/components/data-table/`) is deleted at the end.
+
+## Where we start
+
+- **The old table is used by 37 files.** Most are simple lists. A handful use
+  features the new table does not have yet (listed below).
+- **People have saved layouts.** The old table keeps each person's column
+  widths, order, hidden columns and sort in the browser
+  (`buildpro_table_<page>_*`). Those carry over, so nobody's columns reset.
+- **Jed's table rules stay** (agreed July 2026):
+  - columns keep their exact saved width;
+  - the table always reaches the right edge;
+  - the ⋮ column sits flush right;
+  - when a table is wider than the screen, the first column and the ⋮ column
+    stay pinned while the rest scrolls;
+  - scrollbars only show while scrolling.
+
+  The new table has to keep these rules, not replace them.
+
+## What the new table still needs
+
+These get built **before** any page moves, in this order.
+
+| # | Feature | Pages that need it | Size |
+|---|---|---|---|
+| A | **Drag to resize columns, saved per person.** Reads the old saved widths so they carry over. | All of them | M |
+| B | **Read the old column setup.** Accept the column definitions pages already have (`defaultWidth`, `headerLabel`, `align`, `pinned`, `defaultHidden`, `flex`), so moving a page is mostly a one-line swap, not a rewrite. Also import the old saved order, hidden columns and sort, merged against the current column list so new columns never vanish. | All of them | M |
+| C | **Pinned first and ⋮ columns when scrolling sideways,** plus scrollbars that hide when idle. | Wide tables: Bills, POs, Budget, Timesheets, Estimates, Contacts, Suppliers | M |
+| D | **Click a header to sort.** Today the new table only sorts from the Sort menu. | 25 pages | S |
+| E | **Expandable rows** (a row opens to show child rows or a panel). | Proposals, RFQs | M |
+| F | **Totals row / money styling** (the "financial" look with a pinned total bar). | Budget, Business Overheads | M |
+| G | **Typing straight into cells.** | Cash-flow Projects and Expenses tabs, RFQs, Tasks, Business Overheads, Estimate Templates | L |
+| H | **Filter bar slot,** so pages with their own filter chips keep them. | Bills, Allowances | S |
+| I | **Page-provided row colour** (striping, highlight). | Budget, RFQs | S |
+| J | **Only draw the rows on screen (virtualisation).** Business Tasks has ~8,000 rows and freezes without it. | Business Tasks, Tasks, Timesheets, Bills | M |
+| K | **Row height option:** 36px by default; an "auto" height for tables with thumbnails or wrapped notes. | Assets, Defects, anything with notes | S |
+| L | **Touch screens:** the ⋮ menu stays visible on touch devices (no hover there). | All of them | S |
+
+A–D, H and J–L come first (PR 0). E–I are only built when the batch that needs
+them comes up. Feature G must keep keyboard use: Tab / Shift+Tab move between
+cells, Enter saves and moves down, Esc cancels the edit.
+
+**Hidden columns are set per page.** A page says which of its columns start
+hidden. The table never hides a column on its own just because it's empty
+today: on a brand-new project every column is empty, and hiding them would
+take them away for good.
+
+## Batches
+
+Each batch is its own PR, checked in the browser at desktop and phone width
+before it merges. Easiest and lowest-risk pages first, money pages last.
+
+**PR 0: the features above (A–D, H, J–L).** Task Templates is the test page.
+No other page moves yet.
+
+**PR 1: Templates (9 pages, all simple).**
+Template list page shell (covers PO, Proposal, RFI, RFQ, Schedule, Scope,
+Take-off templates), Checklist Templates, Estimate Templates (list only).
+
+**PR 2: Settings and reference lists (6).**
+Cost Codes, Trades, Suppliers, Contacts, Project Team, Email Log.
+
+**PR 3: Projects (4).**
+Business Projects, Archived Projects, Project Info tab, Business Assets.
+
+**PR 4: Project records (5).**
+RFIs, Variations, Purchase Orders, Client Invoices, HBCF Certificates
+(+ HBCF Tracker).
+
+**PR 5: Work (3).** Builds feature G (typing into cells).
+Tasks, Business Tasks, Timesheets.
+
+**PR 6: Bills and allowances (2).** Bills, Allowances.
+
+**PR 7: Proposals and quotes (3).** Builds feature E (expandable rows).
+Proposals, RFQs, Estimates list.
+
+**PR 8: Money tables (4).** Builds features F and I.
+Budget (6 tables), Business Overheads, cash-flow Projects tab and Expenses tab.
+Every total on these pages has to match the figure before the move, to the
+cent.
+
+**PR 9: Delete the old table.** Remove `components/data-table/` once nothing
+imports it, and remove the old saved-layout keys after a grace period.
+
+## How each page gets checked
+
+1. Same rows, same numbers as before (money pages: compare every total).
+2. A person's saved widths, order and hidden columns are still there.
+3. Clicking a row, the ⋮ menu, selecting and bulk actions all still work.
+4. Desktop 1440px: no clipped text. Wide tables scroll sideways with the
+   first and ⋮ columns pinned.
+5. Phone 390px: cards, not a squashed table.
+
+## Decisions (Jed, 13 Dec 2026)
+
+1. **Grouping:** Group & sort is offered on every page. The default is
+   **Group: None**: one flat table, with the group's column shown (e.g. a
+   Status column). Pages group by default only where it clearly helps: Task
+   Templates by Category, Tasks by Status, Bills and Variations by Status.
+   Whenever a table is grouped, the column it's grouped by hides itself (the
+   group rows already say it).
+2. **Row height:** 36px everywhere, with an optional auto height for tables
+   with thumbnails or wrapped notes.
+3. **`feat/table-restyle`:** dropped. No stop-gap on the old table; straight
+   into PR 0.
+
+## Size
+
+About 10 PRs. PR 0 and the money batch are the big ones; the rest are mostly
+swapping the component and checking.
