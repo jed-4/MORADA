@@ -1,6 +1,6 @@
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useProject } from "@/contexts/ProjectContext";
 import { Button } from "@/components/ui/button";
 import { useAllowanceStatusOptions } from "@/hooks/useAllowanceStatusOptions";
@@ -22,6 +22,12 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Separator } from "@/components/ui/separator";
 import { EmptyState } from "@/components/EmptyState";
 import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
+import {
+  MoradaDataTable, MoradaTableToolbar, MoradaViewTabs, ToolbarButton, useMoradaTableState,
+  type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   DollarSign,
   Search,
@@ -161,7 +167,7 @@ function StatCard({ value, label, variant, testId }: StatCardProps) {
   };
   return (
     <div
-      className={`rounded-lg border px-3 py-2 w-[148px] ${variantClasses[variant]}`}
+      className={`rounded-lg border px-3 py-2 md:w-[148px] ${variantClasses[variant]}`}
       data-testid={testId}
     >
       <div className="text-[15px] font-bold leading-tight tabular-nums">{value}</div>
@@ -305,29 +311,6 @@ export default function Allowances() {
     localStorage.setItem("allowances-cards-visible", String(showSummaryCards));
   }, [showSummaryCards]);
 
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
-    try {
-      const raw = localStorage.getItem(GROUP_STATE_KEY);
-      if (raw) return new Set(JSON.parse(raw) as string[]);
-    } catch {
-      /* ignore */
-    }
-    return new Set();
-  });
-
-  // Persist collapsed groups
-  useEffect(() => {
-    localStorage.setItem(GROUP_STATE_KEY, JSON.stringify(Array.from(collapsedGroups)));
-  }, [collapsedGroups]);
-
-  // Whether to group allowances by their estimate group, or show one flat list.
-  const [groupItems, setGroupItems] = useState<boolean>(() => {
-    try { return localStorage.getItem("allowances-group-items") !== "false"; } catch { return true; }
-  });
-  useEffect(() => {
-    try { localStorage.setItem("allowances-group-items", String(groupItems)); } catch { /* ignore */ }
-  }, [groupItems]);
-
   // Fetch estimates
   const { data: estimates = [], isLoading: estimatesLoading } = useQuery<Estimate[]>({
     queryKey: ["/api/estimates", projectId],
@@ -448,51 +431,8 @@ export default function Allowances() {
       .map(([k]) => ({ value: k, label: k }));
   }, [estimateScoped]);
 
-  // Group items
-  const grouped = useMemo(() => {
-    const groups = new Map<string, AllowanceWithCosts[]>();
-    // Track the estimate order of each group so we can sort groups to match the estimate
-    const groupOrder = new Map<string, number>();
-    filtered.forEach((a) => {
-      const key = groupKeyOf(a);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(a);
-      const order = a.item.groupOrder;
-      if (typeof order === "number" && !groupOrder.has(key)) {
-        groupOrder.set(key, order);
-      }
-    });
-    // Sort groups by estimate order (Ungrouped last)
-    const entries = Array.from(groups.entries()).sort((a, b) => {
-      if (a[0] === "Ungrouped") return 1;
-      if (b[0] === "Ungrouped") return -1;
-      const oa = groupOrder.get(a[0]);
-      const ob = groupOrder.get(b[0]);
-      if (oa != null && ob != null && oa !== ob) return oa - ob;
-      if (oa != null && ob == null) return -1;
-      if (oa == null && ob != null) return 1;
-      return a[0].localeCompare(b[0]);
-    });
-    // Sort items within each group: status priority, then name
-    entries.forEach(([, items]) => {
-      items.sort((x, y) => {
-        const sp = statusPriority(x.item.allowanceStatus) - statusPriority(y.item.allowanceStatus);
-        if (sp !== 0) return sp;
-        return x.item.name.localeCompare(y.item.name);
-      });
-    });
-    return entries;
-  }, [filtered]);
-
-  // What the list actually renders: the estimate groups, or a single flat
-  // pseudo-group (sorted like the in-group order) when grouping is turned off.
-  const displayGroups: [string, AllowanceWithCosts[]][] = groupItems
-    ? grouped
-    : [["", [...filtered].sort((x, y) => {
-        const sp = statusPriority(x.item.allowanceStatus) - statusPriority(y.item.allowanceStatus);
-        if (sp !== 0) return sp;
-        return x.item.name.localeCompare(y.item.name);
-      })]];
+  // How many estimate groups the filtered list spans (footer).
+  const groupCount = useMemo(() => new Set(filtered.map(groupKeyOf)).size, [filtered]);
 
   // Stats for summary strip
   const stats = useMemo(() => {
@@ -529,15 +469,156 @@ export default function Allowances() {
     };
   }, [estimateScoped, getStatusInfo]);
 
-  // Toggle group collapse
-  const toggleGroup = useCallback((groupName: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupName)) next.delete(groupName);
-      else next.add(groupName);
-      return next;
-    });
-  }, []);
+  // Status options to use (configured or fallback to spec)
+  const filterStatusOptions =
+    statusOptions.length > 0
+      ? statusOptions
+      : [
+          { key: "pending", name: "Pending", color: "#F59E0B" },
+          { key: "quoted", name: "Quoted", color: "#3B82F6" },
+          { key: "approved", name: "Approved", color: "#10B981" },
+          { key: "ordered", name: "Ordered", color: "#10B981" },
+          { key: "invoiced", name: "Invoiced", color: "#10B981" },
+        ];
+  const filterStatusOptionsKey = filterStatusOptions.map((o) => `${o.key}:${o.name}:${o.color}`).join("|");
+
+  // ── MoradaDataTable ──────────────────────────────────────────────────────
+  const isMobile = useIsMobile();
+  const groupOrderKeys = useMemo(() => groupOptions.map((o) => o.value), [groupOptions]);
+  const tableColumns = useMemo<MoradaColumn<AllowanceWithCosts>[]>(() => [
+    {
+      id: "name", label: "Description", width: "flex", minWidth: 240, primary: true,
+      sortValue: (a) => a.item.name,
+      cell: (a) => <span className="truncate" data-testid={`text-name-${a.item.id}`}>{a.item.name}</span>,
+    },
+    {
+      id: "group", label: "Group", width: 160, groupedBy: "group", hiddenByDefault: true,
+      sortValue: (a) => groupKeyOf(a),
+      cell: (a) => <span className="truncate text-muted-foreground">{groupKeyOf(a)}</span>,
+    },
+    {
+      id: "type", label: "Type", width: 64, groupedBy: "type",
+      sortValue: (a) => a.item.allowance,
+      cell: (a) => {
+        const isPC = a.item.allowance === "Prime Cost";
+        return (
+          <span className={`inline-block rounded text-[10px] font-medium px-1.5 py-0.5 ${isPC ? "bg-primary/10 text-primary" : "bg-[hsl(var(--amber-bg))] text-[hsl(var(--amber))]"}`}>
+            {isPC ? "PC" : "PS"}
+          </span>
+        );
+      },
+    },
+    {
+      id: "status", label: "Status", width: 130, groupedBy: "status",
+      sortValue: (a) => statusPriority(a.item.allowanceStatus),
+      cell: (a) => (
+        <span onClick={(e) => e.stopPropagation()}>
+          <StatusBadgePopover
+            itemId={a.item.id}
+            currentStatus={a.item.allowanceStatus}
+            statusOptions={filterStatusOptions}
+            getStatusInfo={getStatusInfo}
+            onChange={(status) => updateStatusMutation.mutate({ itemId: a.item.id, status })}
+            disabled={updateStatusMutation.isPending}
+          />
+        </span>
+      ),
+    },
+    {
+      id: "estimate", label: "Estimate", width: 110, align: "right",
+      sortValue: (a) => a.item.priceIncTax || 0,
+      cell: (a) => <span className="text-muted-foreground" data-testid={`text-estimate-${a.item.id}`}>{formatCurrency(a.item.priceIncTax || 0)}</span>,
+    },
+    {
+      id: "markup", label: "Markup", width: 80, align: "right",
+      sortValue: (a) => (a.item.allowance === "Prime Cost" ? a.item.pcMarkupPercent || 0 : null),
+      cell: (a) => a.item.allowance === "Prime Cost"
+        ? <span className="text-muted-foreground">{a.item.pcMarkupPercent || 0}%</span>
+        : <span className="text-muted-foreground/40">—</span>,
+    },
+    {
+      id: "actual", label: "Actual", width: 110, align: "right",
+      sortValue: (a) => (a.actualCost > 0 ? a.actualCost : null),
+      cell: (a) => (
+        <span className={a.actualCost > 0 ? "text-foreground" : "text-muted-foreground/40"} data-testid={`text-actual-${a.item.id}`}>
+          {a.actualCost > 0 ? formatCurrency(a.actualCost) : "—"}
+        </span>
+      ),
+    },
+    {
+      id: "variance", label: "Variance", width: 110, align: "right",
+      sortValue: (a) => (a.actualCost > 0 ? a.variance : null),
+      cell: (a) => {
+        const v = formatVariance(a.variance);
+        const has = a.actualCost > 0;
+        return (
+          <span
+            className={`font-semibold ${!has ? "text-muted-foreground/40" : v.tone === "under" ? "text-[hsl(var(--sage))]" : v.tone === "over" ? "text-[hsl(var(--coral))]" : "text-muted-foreground"}`}
+            data-testid={`text-variance-${a.item.id}`}
+          >
+            {has ? v.text : "—"}
+          </span>
+        );
+      },
+    },
+    {
+      id: "notes", label: "Notes", width: 200,
+      cell: (a) => <span className="text-xs text-muted-foreground/70 truncate">{a.item.notes || ""}</span>,
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [filterStatusOptionsKey, updateStatusMutation.isPending]);
+  // EST / ACT / variance on each group row, measured the same way as the footer.
+  const groupSummary = (_k: string, rows: AllowanceWithCosts[]) => {
+    const est = rows.reduce((n, a) => n + (a.item.priceIncTax || 0), 0);
+    const act = rows.reduce((n, a) => n + a.actualCost, 0);
+    const settledEst = rows.reduce((n, a) => n + (isSettled(a.item.allowanceStatus, a.actualCost) ? (a.item.priceIncTax || 0) : 0), 0);
+    const v = formatVariance(act - settledEst);
+    return (
+      <>
+        <span>EST <span className="text-foreground font-medium">{formatCurrency(est)}</span></span>
+        {act > 0 && <span>ACT <span className="text-foreground font-medium">{formatCurrency(act)}</span></span>}
+        <span className={`font-semibold ${v.tone === "under" ? "text-[hsl(var(--sage))]" : v.tone === "over" ? "text-[hsl(var(--coral))]" : ""}`}>{v.text}</span>
+      </>
+    );
+  };
+  const tableGroups = useMemo<MoradaGroupOption<AllowanceWithCosts>[]>(() => [
+    { id: "group", label: "Estimate group", key: groupKeyOf, groupLabel: (k) => k, allKeys: () => groupOrderKeys, summary: groupSummary },
+    {
+      id: "status", label: "Status", key: (a) => a.item.allowanceStatus || "",
+      groupLabel: (k) => (k ? getStatusInfo(k).name : "No status"),
+      tone: (k) => filterStatusOptions.find((o) => o.key === k)?.color || undefined,
+      allKeys: () => filterStatusOptions.map((o) => o.key),
+      summary: groupSummary,
+    },
+    {
+      id: "type", label: "Type", key: (a) => a.item.allowance || "",
+      groupLabel: (k) => (k === "Prime Cost" ? "Prime Cost" : k === "Provisional Sum" ? "Provisional Sum" : k || "Other"),
+      allKeys: () => ["Prime Cost", "Provisional Sum"],
+      summary: groupSummary,
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [groupOrderKeys, filterStatusOptionsKey]);
+  const tableSorts = useMemo<MoradaSortOption<AllowanceWithCosts>[]>(() => [
+    {
+      // The page's long-standing order: what needs doing first, then by name.
+      id: "status", label: "Status, then name", columnId: "status",
+      compare: (x, y) => statusPriority(x.item.allowanceStatus) - statusPriority(y.item.allowanceStatus) || x.item.name.localeCompare(y.item.name),
+    },
+    { id: "name", label: "Name (A–Z)", columnId: "name", compare: (x, y) => x.item.name.localeCompare(y.item.name) },
+    { id: "estimate", label: "Estimate (largest first)", columnId: "estimate", descending: true, compare: (x, y) => (y.item.priceIncTax || 0) - (x.item.priceIncTax || 0) },
+    {
+      id: "over", label: "Most over budget first", columnId: "variance", descending: true,
+      compare: (x, y) => (y.actualCost > 0 ? y.variance : -Infinity) - (x.actualCost > 0 ? x.variance : -Infinity) || 0,
+    },
+  ], []);
+  const tableState = useMoradaTableState({
+    storageKey: "allowances",
+    viewKey: typeFilter,
+    columns: tableColumns,
+    // People who'd switched off "Group items" keep a flat list.
+    defaultGroupBy: (() => { try { return localStorage.getItem("allowances-group-items") === "false" ? "none" : "group"; } catch { return "group"; } })(),
+    defaultSortBy: "status",
+  });
 
   if (!currentProject) {
     return (
@@ -551,33 +632,17 @@ export default function Allowances() {
     );
   }
 
-  // Status options to use (configured or fallback to spec)
-  const filterStatusOptions =
-    statusOptions.length > 0
-      ? statusOptions
-      : [
-          { key: "pending", name: "Pending", color: "#F59E0B" },
-          { key: "quoted", name: "Quoted", color: "#3B82F6" },
-          { key: "approved", name: "Approved", color: "#10B981" },
-          { key: "ordered", name: "Ordered", color: "#10B981" },
-          { key: "invoiced", name: "Invoiced", color: "#10B981" },
-        ];
 
   // Against the settled estimate, not the whole allowance budget: the unsettled
   // ones have no actual to compare and would each read as a saving of their
   // full amount.
   const grandVariance = formatVariance(stats.totalActual - stats.settledEstimate);
 
-  // Column grid (must match between header / item / subtotal rows)
-  // [expand 24 | DESCRIPTION 1fr | TYPE 60 | STATUS 110 | ESTIMATE 110 | MARKUP 90 | ACTUAL 110 | VARIANCE 110 | NOTES 1fr | actions 32]
-  const colGrid =
-    "grid grid-cols-[24px_minmax(220px,2fr)_60px_110px_110px_90px_110px_110px_minmax(160px,1fr)_32px] gap-3 items-center";
-
   return (
-    <div className="flex flex-col h-full bg-background rounded-lg border overflow-hidden">
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card rounded-lg border overflow-hidden">
       {/* Summary strip (60px) */}
       {showSummaryCards && (
-        <div className="h-[60px] flex items-center gap-3 px-6 border-b border-border flex-shrink-0">
+        <div className="grid grid-cols-2 gap-2 px-4 py-2 md:flex md:flex-wrap md:items-center md:gap-3 md:px-8 md:min-h-[60px] border-b border-border flex-shrink-0">
           <StatCard
             value={formatCurrency(stats.totalEstimate)}
             label="Total Estimate"
@@ -607,403 +672,178 @@ export default function Allowances() {
         </div>
       )}
 
-      {/* Top bar (consolidated toolbar) */}
-      <div className="h-9 bg-background flex items-center justify-between px-4 gap-1 flex-shrink-0">
-        {/* PC / PS / All segmented toggle (left) */}
-        <div className="bg-muted/40 rounded-md p-0.5 h-7 flex items-center" role="tablist">
-          {(
-            [
-              { key: "all", label: "All" },
-              { key: "pc", label: "Prime Cost" },
-              { key: "ps", label: "Prov Sum" },
-            ] as const
-          ).map((seg) => {
-            const active = typeFilter === seg.key;
-            return (
-              <button
-                key={seg.key}
-                type="button"
-                onClick={() => setTypeFilter(seg.key)}
-                className={`h-6 px-2.5 rounded text-[11px] flex items-center ${
-                  active
-                    ? "bg-card shadow-sm text-foreground font-semibold"
-                    : "text-muted-foreground hover-elevate"
-                }`}
-                data-testid={`button-filter-${seg.key}`}
-              >
-                {seg.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Search + filters, same pattern as Bills and Timesheets */}
-        <div className="flex items-center gap-2 ml-2 mr-auto">
-          <div className="relative flex-shrink-0">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-            <Input
-              placeholder="Search allowances..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-7 pr-6 py-0 h-6 text-xs w-44 border border-border/50"
-              data-testid="input-search-allowances"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm("")}
-                className="absolute right-1 top-1/2 -translate-y-1/2 h-4 w-4 rounded flex items-center justify-center text-muted-foreground hover-elevate"
-                data-testid="button-clear-search"
-                aria-label="Clear search"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-          <DataTableFilterBar
-            facets={[
-              {
-                key: "status",
-                label: "Status",
-                allLabel: "All statuses",
-                selected: statusFilters,
-                onChange: setStatusFilters,
-                options: filterStatusOptions.map((o) => ({ value: o.key, label: o.name })),
-              },
-              {
-                key: "group",
-                label: "Group",
-                allLabel: "All groups",
-                searchable: true,
-                selected: groupFilters,
-                onChange: setGroupFilters,
-                options: groupOptions,
-              },
-              {
-                key: "budget",
-                label: "Budget",
-                allLabel: "Any",
-                selected: budgetFilters,
-                onChange: setBudgetFilters,
-                options: [
-                  { value: "over", label: "Over budget" },
-                  { value: "no-cost", label: "No cost yet" },
-                ],
-              },
+      <MoradaTableToolbar
+        state={tableState}
+        columns={tableColumns}
+        groups={tableGroups}
+        sorts={tableSorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search allowances"
+        testIdPrefix="allowances"
+        className={isMobile ? "pt-3" : "px-8 pt-2"}
+        left={
+          <MoradaViewTabs
+            tabs={[
+              { id: "all", label: "All", count: totalCount },
+              { id: "pc", label: "Prime Cost", count: pcCount },
+              { id: "ps", label: "Provisional Sum", count: psCount },
             ]}
+            active={typeFilter}
+            onChange={(id) => setTypeFilter(id as "all" | "pc" | "ps")}
           />
-        </div>
-
-        {/* Right-side actions */}
-        <div className="flex items-center gap-1">
-        {/* Options menu */}
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-7 w-7 ml-1"
-              data-testid="button-toolbar-options"
-            >
-              <MoreVertical className="h-4 w-4" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 p-3">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                setShowSummaryCards((v) => !v);
-              }}
-              className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] hover-elevate active-elevate-2"
-              data-testid="button-toggle-summary-cards"
-            >
-              {showSummaryCards ? (
-                <Eye className="h-3.5 w-3.5 text-muted-foreground" />
-              ) : (
-                <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
-              )}
-              <span className="flex-1">Show summary cards</span>
-              <span
-                className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
-                  showSummaryCards ? "bg-primary border-primary text-white" : "border-border"
-                }`}
+        }
+        filters={
+              <DataTableFilterBar
+                facets={[
+                  {
+                    key: "status",
+                    label: "Status",
+                    allLabel: "All statuses",
+                    selected: statusFilters,
+                    onChange: setStatusFilters,
+                    options: filterStatusOptions.map((o) => ({ value: o.key, label: o.name })),
+                  },
+                  {
+                    key: "group",
+                    label: "Group",
+                    allLabel: "All groups",
+                    searchable: true,
+                    selected: groupFilters,
+                    onChange: setGroupFilters,
+                    options: groupOptions,
+                  },
+                  {
+                    key: "budget",
+                    label: "Budget",
+                    allLabel: "Any",
+                    selected: budgetFilters,
+                    onChange: setBudgetFilters,
+                    options: [
+                      { value: "over", label: "Over budget" },
+                      { value: "no-cost", label: "No cost yet" },
+                    ],
+                  },
+                ]}
+              />
+        }
+        actions={
+          <Popover>
+            <PopoverTrigger asChild>
+              <ToolbarButton icon={MoreVertical} label="" bordered aria-label="Options" data-testid="button-toolbar-options" />
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-3">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setShowSummaryCards((v) => !v);
+                }}
+                className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] hover-elevate active-elevate-2"
+                data-testid="button-toggle-summary-cards"
               >
-                {showSummaryCards && (
-                  <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M2 6l3 3 5-6" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                {showSummaryCards ? (
+                  <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
                 )}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                setGroupItems((v) => !v);
-              }}
-              className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] hover-elevate active-elevate-2"
-              data-testid="button-toggle-group-items"
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="flex-1">Group items</span>
-              <span
-                className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
-                  groupItems ? "bg-primary border-primary text-white" : "border-border"
-                }`}
-              >
-                {groupItems && (
-                  <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M2 6l3 3 5-6" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                )}
-              </span>
-            </button>
-            <Separator className="my-2" />
-            <div className="space-y-2">
-              <label className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Estimate version
-              </label>
-              <Select
-                value={selectedEstimateId || ""}
-                onValueChange={handleEstimateChange}
-                disabled={estimatesLoading || estimates.length === 0}
-              >
-                <SelectTrigger
-                  className="w-full h-8 text-[12px] bg-card border-border rounded-md"
-                  data-testid="select-estimate"
+                <span className="flex-1">Show summary cards</span>
+                <span
+                  className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                    showSummaryCards ? "bg-primary border-primary text-white" : "border-border"
+                  }`}
                 >
-                  <SelectValue placeholder="Select estimate" />
-                </SelectTrigger>
-                <SelectContent>
-                  {estimates.map((est) => (
-                    <SelectItem key={est.id} value={est.id} data-testid={`estimate-option-${est.id}`}>
-                      {est.name} (v{est.version})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </PopoverContent>
-        </Popover>
-        </div>
-      </div>
+                  {showSummaryCards && (
+                    <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M2 6l3 3 5-6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </span>
+              </button>
+              <Separator className="my-2" />
+              <div className="space-y-2">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Estimate version
+                </label>
+                <Select
+                  value={selectedEstimateId || ""}
+                  onValueChange={handleEstimateChange}
+                  disabled={estimatesLoading || estimates.length === 0}
+                >
+                  <SelectTrigger
+                    className="w-full h-8 text-[12px] bg-card border-border rounded-md"
+                    data-testid="select-estimate"
+                  >
+                    <SelectValue placeholder="Select estimate" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {estimates.map((est) => (
+                      <SelectItem key={est.id} value={est.id} data-testid={`estimate-option-${est.id}`}>
+                        {est.name} (v{est.version})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </PopoverContent>
+          </Popover>
+        }
+      />
 
       {/* Table */}
-      <div className="flex-1 overflow-auto">
-        {/* Header (sticky, 34px) */}
-        <div
-          className={`${colGrid} bg-muted border-b border-border h-[34px] px-4 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground sticky top-0 z-10`}
-        >
-          <div></div>
-          <div>Description</div>
-          <div>Type</div>
-          <div>Status</div>
-          <div className="text-right">Estimate</div>
-          <div className="text-right">Markup</div>
-          <div className="text-right">Actual</div>
-          <div className="text-right">Variance</div>
-          <div>Notes</div>
-          <div></div>
-        </div>
-
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-4"}>
         {isLoading ? (
-          <div className="px-4 py-12 text-center text-sm text-muted-foreground">
-            Loading allowances…
-          </div>
-        ) : filtered.length === 0 ? (
-          <EmptyState
-            icon={DollarSign}
-            title={allowances.length === 0 ? "No Allowances Yet" : "No Matching Allowances"}
-            description={
-              allowances.length === 0
-                ? "Add Prime Cost or Provisional Sum items in your estimates to track allowances here."
-                : searchTerm || statusFilters.length || groupFilters.length || budgetFilters.length || typeFilter !== "all"
-                  ? "Try adjusting your search or filters."
-                  : "No allowances found for the selected estimate."
-            }
-            variant="inline"
-            className="py-16"
-          />
+          <div className="px-4 py-12 text-center text-sm text-muted-foreground">Loading allowances…</div>
         ) : (
-          displayGroups.map(([groupName, items], groupIdx) => {
-            const collapsed = groupItems ? collapsedGroups.has(groupName) : false;
-            const groupEst = items.reduce((s, a) => s + (a.item.priceIncTax || 0), 0);
-            const groupAct = items.reduce((s, a) => s + a.actualCost, 0);
-            const groupSettledEst = items.reduce(
-              (s, a) => s + (isSettled(a.item.allowanceStatus, a.actualCost) ? (a.item.priceIncTax || 0) : 0),
-              0,
-            );
-            const groupVar = formatVariance(groupAct - groupSettledEst);
-
-            return (
-              <div key={groupName}>
-                {/* Group header (40px) — hidden when grouping is turned off */}
-                {groupItems && (
-                <button
-                  type="button"
-                  onClick={() => toggleGroup(groupName)}
-                  className="w-full flex items-center gap-3 px-4 h-10 bg-muted/30 border-y border-border hover-elevate text-left"
-                  data-testid={`group-header-${groupIdx}`}
-                >
-                  {collapsed ? (
-                    <ChevronRight className="w-4 h-4 text-muted-foreground" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-muted-foreground" />
-                  )}
-                  <FolderOpen className="w-4 h-4 text-muted-foreground" />
-                  <span className="text-[13px] font-semibold text-foreground">{groupName}</span>
-
-                  <div className="ml-auto flex items-center gap-6">
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
-                      EST <span className="text-foreground font-medium">{formatCurrency(groupEst)}</span>
-                    </span>
-                    {groupAct > 0 && (
-                      <span className="text-[11px] text-foreground tabular-nums">
-                        ACT <span className="font-medium">{formatCurrency(groupAct)}</span>
-                      </span>
-                    )}
-                    <span
-                      className={`text-[12px] font-semibold tabular-nums ${
-                        groupVar.tone === "under"
-                          ? "text-[hsl(var(--sage))]"
-                          : groupVar.tone === "over"
-                            ? "text-[hsl(var(--coral))]"
-                            : "text-muted-foreground"
-                      }`}
-                    >
-                      {groupVar.text}
-                    </span>
-                    <span className="bg-muted/40 text-muted-foreground rounded-full text-[10px] font-medium px-2 py-0.5">
-                      {items.length}
-                    </span>
-                  </div>
-                </button>
-                )}
-
-                {/* Items */}
-                {!collapsed && (
-                  <>
-                    {items.map(({ item, actualCost, variance }, idx) => {
-                      const variantBg = idx % 2 === 0 ? "bg-card" : "bg-muted/10";
-                      const isPC = item.allowance === "Prime Cost";
-                      const typeBg = isPC
-                        ? "bg-primary/10 text-primary"
-                        : "bg-[hsl(var(--amber-bg))] text-[hsl(var(--amber))]";
-                      const typeLabel = isPC ? "PC" : "PS";
-                      const varMeta = formatVariance(variance);
-                      const hasActual = actualCost > 0;
-
-                      return (
-                        <div
-                          key={item.id}
-                          className={`${colGrid} h-[44px] px-4 border-b border-border/40 ${variantBg} hover-elevate cursor-pointer`}
-                          onClick={() => setLocation(`/projects/${projectId}/allowances/${item.id}`)}
-                          data-testid={`row-allowance-${item.id}`}
-                        >
-                          <div></div>
-
-                          {/* Description */}
-                          <div className="text-[12px] text-foreground pl-6 truncate" data-testid={`text-name-${item.id}`}>
-                            {item.name}
-                          </div>
-
-                          {/* Type */}
-                          <div>
-                            <span className={`inline-block rounded text-[10px] font-medium px-1.5 py-0.5 ${typeBg}`}>
-                              {typeLabel}
-                            </span>
-                          </div>
-
-                          {/* Status */}
-                          <div>
-                            <StatusBadgePopover
-                              itemId={item.id}
-                              currentStatus={item.allowanceStatus}
-                              statusOptions={filterStatusOptions}
-                              getStatusInfo={getStatusInfo}
-                              onChange={(status) =>
-                                updateStatusMutation.mutate({ itemId: item.id, status })
-                              }
-                              disabled={updateStatusMutation.isPending}
-                            />
-                          </div>
-
-                          {/* Estimate */}
-                          <div
-                            className="text-[12px] text-muted-foreground tabular-nums text-right"
-                            data-testid={`text-estimate-${item.id}`}
-                          >
-                            {formatCurrency(item.priceIncTax || 0)}
-                          </div>
-
-                          {/* Markup */}
-                          <div className="text-[12px] tabular-nums text-right">
-                            {isPC ? (
-                              <span className="text-muted-foreground">{item.pcMarkupPercent || 0}%</span>
-                            ) : (
-                              <span className="text-muted-foreground/40">—</span>
-                            )}
-                          </div>
-
-                          {/* Actual */}
-                          <div
-                            className={`text-[12px] tabular-nums text-right ${
-                              hasActual ? "text-foreground" : "text-muted-foreground/40"
-                            }`}
-                            data-testid={`text-actual-${item.id}`}
-                          >
-                            {hasActual ? formatCurrency(actualCost) : "—"}
-                          </div>
-
-                          {/* Variance */}
-                          <div
-                            className={`text-[12px] font-semibold tabular-nums text-right ${
-                              !hasActual
-                                ? "text-muted-foreground/40"
-                                : varMeta.tone === "under"
-                                  ? "text-[hsl(var(--sage))]"
-                                  : varMeta.tone === "over"
-                                    ? "text-[hsl(var(--coral))]"
-                                    : "text-muted-foreground"
-                            }`}
-                            data-testid={`text-variance-${item.id}`}
-                          >
-                            {hasActual ? varMeta.text : "—"}
-                          </div>
-
-                          {/* Notes */}
-                          <div className="text-[10px] text-muted-foreground/60 truncate">
-                            {item.notes || ""}
-                          </div>
-
-                          {/* Actions */}
-                          <div className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              className="h-6 w-6 rounded-md hover-elevate active-elevate-2 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                              onClick={() => setLocation(`/projects/${projectId}/allowances/${item.id}`)}
-                              data-testid={`button-actions-${item.id}`}
-                            >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </>
-                )}
-              </div>
-            );
-          })
+          <MoradaDataTable
+            rows={filtered}
+            rowKey={(a) => a.item.id}
+            columns={tableColumns}
+            state={tableState}
+            groups={tableGroups}
+            sorts={tableSorts}
+            testId="allowances-table"
+            onRowClick={(a) => setLocation(`/projects/${projectId}/allowances/${a.item.id}`)}
+            rowMenu={(a) => (
+              <DropdownMenuItem onClick={() => setLocation(`/projects/${projectId}/allowances/${a.item.id}`)} data-testid={`button-actions-${a.item.id}`}>
+                Open
+              </DropdownMenuItem>
+            )}
+            mobileCard={{
+              title: (a) => <span className="truncate">{a.item.name}</span>,
+              meta: (a) => (
+                <span className="truncate">
+                  {[a.item.allowance === "Prime Cost" ? "PC" : "PS", getStatusInfo(a.item.allowanceStatus).name, groupKeyOf(a)].join(" · ")}
+                </span>
+              ),
+              trailing: (a) => (
+                <span className="text-[13px] tabular-nums text-muted-foreground">{formatCurrency(a.item.priceIncTax || 0)}</span>
+              ),
+            }}
+            emptyState={
+              <EmptyState
+                icon={DollarSign}
+                title={allowances.length === 0 ? "No Allowances Yet" : "No Matching Allowances"}
+                description={
+                  allowances.length === 0
+                    ? "Add Prime Cost or Provisional Sum items in your estimates to track allowances here."
+                    : searchTerm || statusFilters.length || groupFilters.length || budgetFilters.length || typeFilter !== "all"
+                      ? "Try adjusting your search or filters."
+                      : "No allowances found for the selected estimate."
+                }
+                variant="inline"
+                className="py-16"
+              />
+            }
+          />
         )}
       </div>
 
       {/* Sticky grand total footer (48px) */}
-      <div className="flex-none h-12 flex items-center px-6 border-t border-border bg-muted/30 flex-shrink-0">
+      <div className="flex-none h-12 flex items-center gap-4 px-4 md:px-8 border-t border-border bg-muted/30 flex-shrink-0 overflow-x-auto">
         <div className="text-xs text-muted-foreground" data-testid="text-footer-summary">
-          {filtered.length} item{filtered.length === 1 ? "" : "s"} across {grouped.length} group
-          {grouped.length === 1 ? "" : "s"}
+          {filtered.length} item{filtered.length === 1 ? "" : "s"} across {groupCount} group
+          {groupCount === 1 ? "" : "s"}
         </div>
         <div className="ml-auto flex items-center gap-8">
           <div className="text-right">
