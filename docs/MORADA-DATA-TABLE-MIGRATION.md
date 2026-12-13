@@ -173,6 +173,30 @@ HBCF Tracker (moved from PR 4: timeline columns + totals row).
 Every total on these pages has to match the figure before the move, to the
 cent.
 
+Done (13 Dec, feat/mdt-pr8-money). No figure moved into the table: every
+page still works out its own category subtotals and totals, and the totals
+bars (`FinancialTotalsBar`, the Overheads total line, the cash-flow footers)
+are untouched, so the numbers can't drift. What the table gained:
+- **I, row colour:** `rowStyle(row)` (zebra, tinted category rows) and a
+  `--mdt-row-edge` box-shadow for Budget's amber "changed after complete" edge.
+- **F, totals row:** `totalRow` — drawn after every row in the same columns,
+  pinned to the bottom while scrolling, never sorted/clicked/selected. Used by
+  HBCF's "Open job exposure" (was a fake last data row a header sort could move).
+- `ownProperties` — the "+" at the end of the header opens Properties when
+  there's no toolbar (tables inside cards). Group & sort buttons hide when a
+  page passes no groups or sorts.
+- The row tick-box only shows when the page has something to do with a
+  selection (bulk actions or its own bar) — it did nothing on other pages.
+Pages: Budget (Costs, Forecast, Labour Hours — no header sorting, since the
+page's category rows would scatter; its Columns button now opens Properties),
+Business Overheads (one shared layout across category cards; actions → row ⋮),
+cash-flow Projects and Expenses tabs, HBCF Tracker. Checked against the page
+figures: Irwin budget (bills $61,909.09 + labour $11,875 = spent $73,784.09,
+remaining $416,815.91), overheads and expenses with [TEST] rows (made and
+deleted on dev), cash-flow jobs $205,336, HBCF weekly exposure per job.
+Budget, Overheads and HBCF have no phone cards (they scroll sideways in their
+box, as before).
+
 **PR 9: Delete the old table.** Remove `components/data-table/` once nothing
 imports it, and remove the old saved-layout keys after a grace period.
 

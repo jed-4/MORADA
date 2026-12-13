@@ -5,7 +5,8 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { type ColumnDef } from "@tanstack/react-table";
 import { ChevronDown, ChevronRight, Loader2, MoreVertical, Pencil, Plus, Receipt, Trash2 } from "lucide-react";
-import { DataTable, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -468,36 +469,25 @@ export function ExpensesTab() {
         size: 100,
         meta: { defaultWidth: 100, headerLabel: "On forecast" } satisfies DataTableColumnMeta,
       },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => {
-          const r = row.original;
-          if (r.kind === "group") return null;
-          return (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                <Button size="icon" variant="ghost" aria-label="Expense actions"><MoreVertical className="w-3 h-3" /></Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={!canEdit} onClick={() => setDialog({ open: true, expense: r.e })}>
-                  <Pencil className="w-3.5 h-3.5 mr-2" />Edit
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={!canDelete} className="text-destructive" onClick={() => setToDelete(r.e)}>
-                  <Trash2 className="w-3.5 h-3.5 mr-2" />Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          );
-        },
-        size: 44,
-        meta: { defaultWidth: 44 } satisfies DataTableColumnMeta,
-      },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [canEdit, canDelete],
   );
+
+  // Group rows (with their monthly figure) are built above, in date order, so
+  // the table doesn't sort — a header click would pull items out of their group.
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columns, { primary: "name" }).map((c) => ({ ...c, sortValue: undefined })),
+    [columns],
+  );
+  const tableState = useMoradaTableState({
+    storageKey: "cashflow-expenses",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "page",
+    legacyScope: "cashflow-expenses",
+  });
 
   if (isLoading) {
     return <div className="flex items-center justify-center py-16"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
@@ -531,13 +521,27 @@ export function ExpensesTab() {
           <p className="text-xs text-muted-foreground max-w-sm">Add rent, office wages, insurance and software so the forecast knows what goes out every month.</p>
         </div>
       ) : (
-        <DataTable
-          data={rows}
-          columns={columns}
-          storageKey="cashflow-expenses"
+        <MoradaDataTable
+          rows={rows}
           rowKey={(r) => r.id}
-          rowHeight={44}
-          rowClassName={(r) => (r.kind === "group" ? "bg-muted/60 cursor-pointer" : cn(!r.e.isActive && "opacity-50"))}
+          columns={tableColumns}
+          state={tableState}
+          groups={[]}
+          sorts={[]}
+          ownProperties
+          testId="cashflow-expenses-table"
+          rowStyle={(r) => (r.kind === "group" ? { backgroundColor: "hsl(var(--muted) / 0.6)" } : undefined)}
+          rowMuted={(r) => r.kind === "item" && !r.e.isActive}
+          rowMenu={(r) => r.kind === "group" ? null : (
+            <>
+              <DropdownMenuItem disabled={!canEdit} onClick={() => setDialog({ open: true, expense: r.e })}>
+                <Pencil className="w-3.5 h-3.5 mr-2" />Edit
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={!canDelete} className="text-destructive" onClick={() => setToDelete(r.e)}>
+                <Trash2 className="w-3.5 h-3.5 mr-2" />Delete
+              </DropdownMenuItem>
+            </>
+          )}
           onRowClick={(r) => {
             if (r.kind === "group") toggleGroup(r.label);
             else if (canEdit) setDialog({ open: true, expense: r.e });

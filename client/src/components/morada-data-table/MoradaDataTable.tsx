@@ -44,6 +44,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { TonePill } from "./bits";
+import { PropertiesPanel, ResponsivePanel } from "./MoradaToolbar";
 import type {
   MoradaBulkAction, MoradaCellEdit, MoradaColumn, MoradaGroupOption, MoradaMobileCard, MoradaSortOption,
 } from "./types";
@@ -71,6 +72,24 @@ export interface MoradaDataTableProps<T> {
   onRowClick?: (row: T) => void;
   /** Off / paused rows: muted text. */
   rowMuted?: (row: T) => boolean;
+  /**
+   * The page's own row colouring (money tables: zebra stripes, a tinted
+   * category row). A background set here replaces the white row and the hover.
+   * Set `--mdt-row-edge` (a box-shadow, e.g. "inset 3px 0 0 hsl(var(--amber))")
+   * to mark the row's left edge.
+   */
+  rowStyle?: (row: T) => React.CSSProperties | undefined;
+  /**
+   * No toolbar above this table (it sits in a card with its own header): the
+   * "+" at the end of the header row opens the Properties panel itself.
+   */
+  ownProperties?: boolean;
+  /**
+   * A totals row, drawn in the same columns after every other row and pinned
+   * to the bottom of the box while scrolling. It isn't sorted, grouped,
+   * clicked or selected. The page works out its figures.
+   */
+  totalRow?: T;
   /** Pills shown beside the title on hover (Open, Run). */
   hoverActions?: (row: T) => React.ReactNode;
   /** Items for the row's ⋮ menu (DropdownMenuItem elements). */
@@ -204,7 +223,7 @@ function compareValues(a: unknown, b: unknown): number {
 }
 
 export function MoradaDataTable<T>({
-  rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, hoverActions, rowMenu,
+  rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, rowStyle, ownProperties, totalRow, hoverActions, rowMenu,
   bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 36,
   filterBar, subRows, virtualizeAt = 150, testId = "mdt",
 }: MoradaDataTableProps<T>) {
@@ -381,6 +400,8 @@ export function MoradaDataTable<T>({
     setAnchor(id);
   }, []);
   const selecting = selected.size > 0;
+  // Ticking rows only means something when there's a bar to act on them.
+  const selectable = bulkActions.length > 0 || !!onSelectedChange;
   const selectedRows = useMemo(() => (selecting ? rows.filter((r) => selected.has(rowKey(r))) : []), [selecting, rows, selected, rowKey]);
   const clearSelection = () => setSelected(new Set());
 
@@ -468,7 +489,7 @@ export function MoradaDataTable<T>({
   const version = useMemo(
     () => ++versionRef.current,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, fixedRows, testId],
+    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, rowStyle, fixedRows, testId],
   );
 
   // ── scrolling: pinned-column shadows, hiding scrollbars, virtual window ──
@@ -656,7 +677,26 @@ export function MoradaDataTable<T>({
       })}
       {!hasFlex && fillerAt === visible.length && filler("filler-h")}
       <span className={cn(stickRight, "right-0 h-full flex items-center justify-center")}>
-        <button
+        {ownProperties ? (
+          <ResponsivePanel
+            open={state.propertiesOpen}
+            onOpenChange={state.setPropertiesOpen}
+            title="Properties"
+            testId="panel-properties"
+            trigger={<button
+          data-testid={`${testId}-properties`}
+          type="button"
+          className="h-6 w-6 flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
+          aria-label="Show or hide columns"
+          title="Properties"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>}
+          >
+            <PropertiesPanel columns={columns} state={state} />
+          </ResponsivePanel>
+        ) : (
+          <button
           type="button"
           onClick={() => state.setPropertiesOpen(true)}
           className="h-6 w-6 flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
@@ -665,15 +705,16 @@ export function MoradaDataTable<T>({
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
+        )}
       </span>
     </div>
   );
 
-  const renderRow = (r: T, depth: 0 | 1 = 0, kids = 0) => {
+  const renderRow = (r: T, depth: 0 | 1 = 0, kids = 0, total = false) => {
     const id = rowKey(r);
-    const isSel = depth === 0 && selected.has(id);
-    const muted = rowMuted?.(r);
-    const menu = rowMenu?.(r);
+    const isSel = !total && depth === 0 && selected.has(id);
+    const muted = !total && rowMuted?.(r);
+    const menu = total ? null : rowMenu?.(r);
     const open = kids > 0 && state.isExpanded(id);
     // The chevron (or its space, so titles line up) and the child indent.
     const nest = hasAnyKids ? (
@@ -701,32 +742,33 @@ export function MoradaDataTable<T>({
         role="row"
         aria-selected={isSel}
         aria-level={hasAnyKids ? depth + 1 : undefined}
-        onClick={(e) => {
+        onClick={total ? undefined : (e) => {
           if (depth === 0 && selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) { toggleRow(id, e.shiftKey); return; }
           onRowClick?.(r);
         }}
         className={cn(
           "group/row grid border-b border-border text-[13px] transition-colors",
           fixedRows ? "h-9 items-center" : "min-h-[44px] items-start py-1.5",
-          onRowClick && "cursor-pointer",
-          isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
+          onRowClick && !total && "cursor-pointer",
+          total ? "sticky bottom-0 z-[3] border-t border-b-0 font-semibold bg-[hsl(var(--mdt-hover))] shadow-[0_-1px_0_hsl(var(--border))]" : isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
           muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
         )}
-        style={{ gridTemplateColumns: template }}
-        data-testid={`${testId}-row-${id}`}
+        style={{ gridTemplateColumns: template, ...rowStyle?.(r) }}
+        data-testid={total ? `${testId}-total` : `${testId}-row-${id}`}
         data-selected={isSel || undefined}
       >
         {/* Gutter: checkbox on hover / while selecting */}
         <span
+          style={{ boxShadow: "var(--mdt-row-edge, none)" }}
           className={cn(stickLeft, "left-0 self-stretch flex items-center justify-center", selecting || isSel ? "[&>*]:opacity-100" : "[&>*]:opacity-0 group-hover/row:[&>*]:opacity-100 focus-within:[&>*]:opacity-100")}
           onClick={(e) => e.stopPropagation()}
         >
-          {depth === 0 && <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />}
+          {depth === 0 && selectable && !total && <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />}
         </span>
         {visible.map((c, i) => {
           const stick = cellStick(c);
           const isEditing = editing?.row === id && editing.col === c.id;
-          const editable = !!c.edit && !isMobile && (c.edit.canEdit?.(r) ?? true);
+          const editable = !total && !!c.edit && !isMobile && (c.edit.canEdit?.(r) ?? true);
           const editor = isEditing && c.edit ? (
             <CellEditor
               row={r}
@@ -777,7 +819,7 @@ export function MoradaDataTable<T>({
                         <Pencil className="h-3 w-3" />
                       </button>
                     )}
-                    {hoverActions && (
+                    {hoverActions && !total && (
                       <span className="hidden group-hover/row:flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                         {hoverActions(r)}
                       </span>
@@ -867,7 +909,7 @@ export function MoradaDataTable<T>({
         testId={testId}
         menu={group?.menu?.(g.key)}
         summary={group?.summary?.(g.key, g.rows)}
-        selectAll={selecting && g.rows.length > 0 ? (
+        selectAll={selectable && selecting && g.rows.length > 0 ? (
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
             <RowCheckbox
               checked={allSelected}
@@ -921,6 +963,7 @@ export function MoradaDataTable<T>({
         <div style={{ minWidth }} className="[&>*:last-child]:border-b-0">
           {headerCells}
           {body}
+          {totalRow !== undefined && renderRow(totalRow, 0, 0, true)}
           {/* Room so the floating bulk bar never covers the last row. */}
           {selecting && bulkActions.length > 0 && <div className="h-16" aria-hidden />}
         </div>

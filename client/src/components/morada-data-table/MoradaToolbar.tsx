@@ -352,6 +352,9 @@ export function MoradaTableToolbar<T>({
   const [open, setOpen] = useState<"group" | "sort" | null>(null);
   const groupLabel = groups.find((g) => g.id === state.groupBy)?.label ?? "None";
   const panel = <GroupSortPanel groups={groups} sorts={sorts} state={state} columns={columns} />;
+  // A page that orders its own rows (money tables with their category rows)
+  // passes no groups or sorts: then there's nothing to offer here.
+  const canGroup = groups.length > 0 || sorts.length > 0;
 
   if (isMobile) {
     return (
@@ -359,14 +362,16 @@ export function MoradaTableToolbar<T>({
         <div className="flex items-center gap-2">
           {onSearch && <ToolbarSearch alwaysOpen value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} className="flex-1 min-w-0" />}
           {filters}
-          <ResponsivePanel
-            open={open === "group"}
-            onOpenChange={(o) => setOpen(o ? "group" : null)}
-            title="Group & sort"
-            trigger={<ToolbarButton icon={Layers} label="Group" bordered data-testid={`button-group-${testIdPrefix}`} />}
-          >
-            {panel}
-          </ResponsivePanel>
+          {canGroup && (
+            <ResponsivePanel
+              open={open === "group"}
+              onOpenChange={(o) => setOpen(o ? "group" : null)}
+              title="Group & sort"
+              trigger={<ToolbarButton icon={Layers} label="Group" bordered data-testid={`button-group-${testIdPrefix}`} />}
+            >
+              {panel}
+            </ResponsivePanel>
+          )}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2 mt-2">{actions}</div>}
         {left && <div className="mt-3 border-b border-border">{left}</div>}
@@ -380,7 +385,7 @@ export function MoradaTableToolbar<T>({
       <div className="flex-1" />
       <div className="flex items-center gap-0.5 pb-1.5">
         {filters}
-        <ResponsivePanel
+        {canGroup && <ResponsivePanel
           open={open === "group"}
           onOpenChange={(o) => setOpen(o ? "group" : null)}
           title="Group & sort"
@@ -388,15 +393,15 @@ export function MoradaTableToolbar<T>({
           testId="panel-group-sort"
         >
           {panel}
-        </ResponsivePanel>
-        <ResponsivePanel
+        </ResponsivePanel>}
+        {canGroup && <ResponsivePanel
           open={open === "sort"}
           onOpenChange={(o) => setOpen(o ? "sort" : null)}
           title="Group & sort"
           trigger={<ToolbarButton icon={ArrowDownAZ} label="Sort" data-testid={`button-sort-${testIdPrefix}`} />}
         >
           {panel}
-        </ResponsivePanel>
+        </ResponsivePanel>}
         <ResponsivePanel
           open={state.propertiesOpen}
           onOpenChange={state.setPropertiesOpen}

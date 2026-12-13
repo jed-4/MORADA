@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import {
-  DataTable,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
@@ -1071,17 +1069,22 @@ export default function HBCFTracker() {
     [rows],
   );
 
-  const tableData = useMemo<TableRow[]>(
-    () => [
-      ...(sortedRows as TableRow[]),
-      {
-        id: "__total__", companyId: "", name: "Open job exposure", maxValue: "0",
-        jobType: null, startDate: null, endDate: null, basis: "actual",
-        color: null, sortOrder: 9999, __isTotal: true,
-      },
-    ],
-    [sortedRows],
-  );
+  // The exposure line: the table's totals row, pinned under the jobs. Its
+  // cells work out the figures (same as before — only where it's drawn moved).
+  const totalRow = useMemo<TableRow>(() => ({
+    id: "__total__", companyId: "", name: "Open job exposure", maxValue: "0",
+    jobType: null, startDate: null, endDate: null, basis: "actual",
+    color: null, sortOrder: 9999, __isTotal: true,
+  } as TableRow), []);
+  const tableColumns = useMemo(() => fromColumnDefs(columns, { primary: "job" }), [columns]);
+  const tableState = useMoradaTableState({
+    storageKey: "hbcf-timeline",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "page",
+    legacyScope: "hbcf-timeline",
+  });
 
   if (isLoading) {
     return (
@@ -1179,15 +1182,19 @@ export default function HBCFTracker() {
       </div>
 
       {/* ── Timeline ── */}
-      <div className="flex-1 min-h-0">
-        <DataTable
-          data={tableData}
-          columns={columns}
-          storageKey="hbcf-timeline"
+      <div className="flex-1 min-h-0 flex flex-col">
+        <MoradaDataTable
+          rows={sortedRows as TableRow[]}
           rowKey={(r) => r.id}
-          rowClassName={(r) => (r.__isTotal ? "border-t border-border bg-muted/40 font-bold" : "")}
+          columns={tableColumns}
+          state={tableState}
+          groups={[]}
+          sorts={[]}
+          ownProperties
+          rowHeight="auto"
+          totalRow={totalRow}
+          testId="hbcf-table"
           emptyState="No jobs yet — add one to start planning"
-          rowHeight={34}
         />
       </div>
 
