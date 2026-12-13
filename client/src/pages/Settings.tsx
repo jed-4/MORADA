@@ -13,7 +13,6 @@ import { Badge } from "@/components/ui/badge";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { SearchableSelect } from "@/components/ui/searchable-select";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { LineItemTable } from "@/components/LineItemTable";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -97,7 +96,6 @@ import {
 import { z } from "zod";
 import type { CompanySettings, CustomFieldDef, InsertCustomFieldDef, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { insertCustomFieldDefSchema } from "@shared/schema";
-import { FALLBACK_SALES_TAX_RATES } from "@shared/xeroSalesTax";
 import { BudgetSettingsSection } from "@/components/settings/BudgetSettingsSection";
 
 // Company Settings categories - organized to match sidebar and BuildPro workflow
@@ -1006,9 +1004,6 @@ export default function Settings() {
 
   const XeroIntegrationCard = () => {
     const { toast } = useToast();
-    const [tc1Id, setTc1Id] = useState<string>("");
-    const [tc2Id, setTc2Id] = useState<string>("");
-
     const { data: xeroStatus, isLoading: isXeroLoading } = useQuery<{
       connected: boolean;
       tenantName?: string;
@@ -1019,88 +1014,6 @@ export default function Settings() {
       trackingCategory2Name?: string;
     }>({
       queryKey: ["/api/xero/status"],
-    });
-
-    const { data: xeroTrackingCategories } = useQuery<Array<{
-      trackingCategoryId: string;
-      name: string;
-      status: string;
-      options: Array<{ trackingOptionId: string; name: string; status: string }>;
-    }>>({
-      queryKey: ["/api/xero/tracking-categories"],
-      enabled: !!xeroStatus?.connected,
-    });
-
-    useEffect(() => {
-      if (xeroStatus?.trackingCategory1Id) setTc1Id(xeroStatus.trackingCategory1Id);
-      if (xeroStatus?.trackingCategory2Id) setTc2Id(xeroStatus.trackingCategory2Id);
-    }, [xeroStatus]);
-
-    // Default account fallbacks. These used to live under Terms & Conditions,
-    // which is why nobody could find them — they belong with the connection
-    // whose pushes fail without them.
-    const { data: companySettings } = useQuery<{
-      clientInvoiceDefaultXeroAccount?: string | null;
-      clientInvoiceDefaultXeroTaxType?: string | null;
-      billDefaultXeroAccount?: string | null;
-    }>({
-      queryKey: ["/api/company-settings"],
-    });
-
-    const { data: xeroAccounts = [] } = useQuery<Array<{ code: string; name: string; type: string; accountId: string }>>({
-      queryKey: ["/api/xero/accounts"],
-      enabled: !!xeroStatus?.connected,
-    });
-
-    // Revenue/Sales accounts for the client-invoice default (bills post to expense accounts).
-    const { data: xeroRevenueAccounts = [] } = useQuery<Array<{ code: string; name: string; type: string; accountId: string }>>({
-      queryKey: ["/api/xero/accounts?kind=revenue"],
-      enabled: !!xeroStatus?.connected,
-    });
-
-    const saveDefaultAccountMutation = useMutation({
-      mutationFn: async (accountCode: string | null) => {
-        return await apiRequest("/api/company-settings", "PATCH", { clientInvoiceDefaultXeroAccount: accountCode });
-      },
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ["/api/company-settings"] });
-        toast({ title: "Default account saved" });
-      },
-      onError: () => {
-        toast({ title: "Failed to save default account", variant: "destructive" });
-      },
-    });
-
-    // The Xero sales rate new client-invoice lines start on. Null = GST on Income.
-    const { data: xeroSalesTaxRates = [] } = useQuery<Array<{ taxType: string; name: string }>>({
-      queryKey: ["/api/xero/tax-rates"],
-      enabled: !!xeroStatus?.connected,
-    });
-
-    const saveDefaultTaxTypeMutation = useMutation({
-      mutationFn: async (taxType: string | null) => {
-        return await apiRequest("/api/company-settings", "PATCH", { clientInvoiceDefaultXeroTaxType: taxType });
-      },
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ["/api/company-settings"] });
-        toast({ title: "Default tax rate saved" });
-      },
-      onError: () => {
-        toast({ title: "Failed to save default tax rate", variant: "destructive" });
-      },
-    });
-
-    const saveBillDefaultAccountMutation = useMutation({
-      mutationFn: async (accountCode: string | null) => {
-        return await apiRequest("/api/company-settings", "PATCH", { billDefaultXeroAccount: accountCode });
-      },
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ["/api/company-settings"] });
-        toast({ title: "Default bill account saved" });
-      },
-      onError: () => {
-        toast({ title: "Failed to save default bill account", variant: "destructive" });
-      },
     });
 
     const connectXeroMutation = useMutation({
@@ -1137,31 +1050,6 @@ export default function Settings() {
         });
       },
     });
-
-    const saveTrackingSettingsMutation = useMutation({
-      mutationFn: async (data: { trackingCategory1Id: string; trackingCategory1Name: string; trackingCategory2Id: string; trackingCategory2Name: string }) => {
-        const response = await apiRequest("/api/xero/settings", "PATCH", data);
-        return response;
-      },
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ["/api/xero/status"] });
-        toast({ title: "Tracking category settings saved" });
-      },
-      onError: (error: any) => {
-        toast({ title: "Failed to save settings", description: error.message, variant: "destructive" });
-      },
-    });
-
-    const handleSaveTrackingSettings = () => {
-      const tc1 = xeroTrackingCategories?.find(tc => tc.trackingCategoryId === tc1Id);
-      const tc2 = xeroTrackingCategories?.find(tc => tc.trackingCategoryId === tc2Id);
-      saveTrackingSettingsMutation.mutate({
-        trackingCategory1Id: tc1Id,
-        trackingCategory1Name: tc1?.name || "",
-        trackingCategory2Id: tc2Id,
-        trackingCategory2Name: tc2?.name || "",
-      });
-    };
 
     return (
       <Card>
@@ -1222,140 +1110,16 @@ export default function Settings() {
                 </Button>
               </div>
 
-              <div className="border rounded-lg p-4 space-y-4">
-                <h4 className="font-medium text-sm">Tracking Category Mapping</h4>
-                <p className="text-xs text-muted-foreground">
-                  Map your Xero tracking categories so cost codes and jobs are tagged on bills.
-                </p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium">Cost Codes (TC1)</label>
-                    <Select value={tc1Id} onValueChange={setTc1Id}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select tracking category..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">None</SelectItem>
-                        {xeroTrackingCategories?.map(tc => (
-                          <SelectItem key={tc.trackingCategoryId} value={tc.trackingCategoryId}>
-                            {tc.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-data text-muted-foreground">
-                      Map each cost code to an option in this category
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium">Jobs / Projects (TC2)</label>
-                    <Select value={tc2Id} onValueChange={setTc2Id}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select tracking category..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">None</SelectItem>
-                        {xeroTrackingCategories?.map(tc => (
-                          <SelectItem key={tc.trackingCategoryId} value={tc.trackingCategoryId}>
-                            {tc.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-data text-muted-foreground">
-                      Projects link to an existing option in this category, matched by name
-                    </p>
-                  </div>
+              <div className="border rounded-lg p-4 flex items-center justify-between gap-3" data-testid="xero-defaults-moved">
+                <div>
+                  <h4 className="font-medium text-sm">Tracking categories &amp; default accounts</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Now on Business → Accounting, with bank accounts, GST and cashflow settings.
+                  </p>
                 </div>
-                <Button
-                  size="sm"
-                  onClick={handleSaveTrackingSettings}
-                  disabled={saveTrackingSettingsMutation.isPending}
-                >
-                  {saveTrackingSettingsMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving...</>) : "Save Mapping"}
+                <Button size="sm" variant="outline" onClick={() => navigate("/business/accounting")} data-testid="button-open-accounting">
+                  Open Accounting
                 </Button>
-              </div>
-
-              <div className="border rounded-lg p-4 space-y-4">
-                <h4 className="font-medium text-sm">Default Accounts</h4>
-                <p className="text-xs text-muted-foreground">
-                  Used when a line has no account of its own. Without a client-invoice
-                  default, progress claims and variations have no account to post to and
-                  the push is rejected.
-                </p>
-
-                {!companySettings?.clientInvoiceDefaultXeroAccount && (
-                  <div
-                    className="flex items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning-bg p-3"
-                    data-testid="alert-no-default-sales-account"
-                  >
-                    <AlertCircle className="h-4 w-4 text-status-warning mt-0.5 flex-shrink-0" />
-                    <p className="text-xs text-status-warning">
-                      No sales account set. Client invoices will fail to sync until you choose one below.
-                    </p>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium">Client Invoices (sales)</label>
-                    <SearchableSelect
-                      value={companySettings?.clientInvoiceDefaultXeroAccount || ""}
-                      onValueChange={(val) => saveDefaultAccountMutation.mutate(val || null)}
-                      disabled={saveDefaultAccountMutation.isPending}
-                      allowClear
-                      placeholder="Select account..."
-                      searchPlaceholder="Search accounts..."
-                      emptyMessage="No sales accounts found."
-                      triggerClassName="w-full"
-                      data-testid="select-default-xero-account"
-                      options={[...xeroRevenueAccounts]
-                        .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                        .map((acc) => ({ value: acc.code, label: `${acc.code} — ${acc.name}` }))}
-                    />
-                    <p className="text-data text-muted-foreground">
-                      Override per line in the invoice's Xero Accounts panel
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium">Bills (expense)</label>
-                    <SearchableSelect
-                      value={companySettings?.billDefaultXeroAccount || ""}
-                      onValueChange={(val) => saveBillDefaultAccountMutation.mutate(val || null)}
-                      disabled={saveBillDefaultAccountMutation.isPending}
-                      allowClear
-                      placeholder="Select account..."
-                      searchPlaceholder="Search accounts..."
-                      emptyMessage="No accounts found."
-                      triggerClassName="w-full"
-                      data-testid="select-bill-default-xero-account"
-                      options={[...xeroAccounts]
-                        .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-                        .map((acc) => ({ value: acc.code, label: `${acc.code} — ${acc.name}` }))}
-                    />
-                    <p className="text-data text-muted-foreground">
-                      Applies when the line and the supplier both have none
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium">Client Invoices (tax rate)</label>
-                    <SearchableSelect
-                      value={companySettings?.clientInvoiceDefaultXeroTaxType || "OUTPUT"}
-                      onValueChange={(val) => saveDefaultTaxTypeMutation.mutate(val || null)}
-                      disabled={saveDefaultTaxTypeMutation.isPending}
-                      placeholder="GST on Income"
-                      searchPlaceholder="Search tax rates..."
-                      emptyMessage="No tax rates found."
-                      triggerClassName="w-full"
-                      data-testid="select-default-xero-tax-type"
-                      options={(xeroSalesTaxRates.length > 0 ? xeroSalesTaxRates : FALLBACK_SALES_TAX_RATES)
-                        .map((r) => ({ value: r.taxType, label: r.name }))}
-                    />
-                    <p className="text-data text-muted-foreground">
-                      What every new invoice line starts on. Override per line
-                    </p>
-                  </div>
-                </div>
               </div>
 
               <p className="text-sm text-muted-foreground">
