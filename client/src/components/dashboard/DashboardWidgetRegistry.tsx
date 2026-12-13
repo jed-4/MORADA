@@ -781,7 +781,6 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
     type: "businessJobMap",
     category: "projects",
     sizeTag: "Wide",
-    comingSoon: true,
     name: "Job Map",
     description: "Every live job on a Google map, coloured by project, with a lookup for jobs missing a location",
     icon: MapIcon,
