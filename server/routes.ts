@@ -17594,12 +17594,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
         collectedEx: col.exGstCents / 100,
         collectedInc: col.incGstCents / 100,
       });
+      // ?xero=1 adds Xero's P&L income for the same months (Revenue, Sales and
+      // Other Income accounts; ex GST, inc = ×1.1) so the widget can show
+      // Xero, or Morada and Xero side by side. READ-ONLY; cached 15 minutes.
+      let xeroStatus: "ok" | "not_connected" | "unavailable" | null = null;
+      let xeroByMonth: Map<string, number> | null = null;
+      if (req.query.xero === "1") {
+        const connection = await storage.getXeroConnectionByCompanyId(companyId);
+        if (!connection) {
+          xeroStatus = "not_connected";
+        } else {
+          try {
+            const first = buckets[0];
+            const last = buckets[buckets.length - 1];
+            const cacheKey = `${connection.id}:revenue-trend:${range}:${first.key}:${last.key}`;
+            let byMonth = xeroKpiCacheGet(cacheKey) as Record<string, number> | null;
+            if (!byMonth) {
+              byMonth = {};
+              // Xero gives at most 12 monthly columns per report, so a
+              // 13-month range is read in two goes.
+              for (let i = buckets.length; i > 0; i -= 12) {
+                const from = buckets[Math.max(0, i - 12)];
+                const to = buckets[i - 1];
+                const report = await xeroService.getProfitAndLossReport(
+                  connection.id,
+                  localYmd(from.start),
+                  localYmd(new Date(to.end.getTime() - 1)),
+                );
+                for (const [ym, v] of Object.entries(report.incomeTotals || {})) {
+                  if (ym >= from.key && ym <= to.key) byMonth[ym] = Number(v) || 0;
+                }
+              }
+              xeroKpiCacheSet(cacheKey, byMonth, XERO_KPI_TTL.revenue);
+            }
+            xeroByMonth = new Map(Object.entries(byMonth));
+            xeroStatus = "ok";
+          } catch (err: any) {
+            console.warn("[/api/business/revenue-trends] Xero income unavailable:", err?.message || err);
+            xeroStatus = "unavailable";
+          }
+        }
+      }
+      // Dollars, like the rest of this payload.
+      const xeroFigures = (dollars: number | undefined) => {
+        if (!xeroByMonth) return {};
+        const ex = Math.round((dollars ?? 0) * 100);
+        return { xeroEx: ex / 100, xeroInc: incGstFromEx(ex) / 100 };
+      };
+      const xeroTotal = xeroByMonth ? buckets.reduce((s, b) => s + (xeroByMonth!.get(b.key) ?? 0), 0) : undefined;
+
       res.json({
         data: buckets.map((b) => ({
           month: b.label,
           ...figures(invoicedByMonth.get(b.key) ?? ZERO_MONEY, collectedByMonth.get(b.key) ?? ZERO_MONEY),
+          ...xeroFigures(xeroByMonth?.get(b.key)),
         })),
-        totals: figures(sumMoneyRows(rows.invoiced), sumMoneyRows(rows.collected)),
+        totals: { ...figures(sumMoneyRows(rows.invoiced), sumMoneyRows(rows.collected)), ...xeroFigures(xeroTotal) },
+        xeroStatus,
       });
     } catch (err) {
       console.error("[/api/business/revenue-trends] error:", err);

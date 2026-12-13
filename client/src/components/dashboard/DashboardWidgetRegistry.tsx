@@ -90,7 +90,7 @@ import BusinessFinancialsWidget from "@/components/business-widgets/BusinessFina
 import BusinessQuickActionsWidget from "@/components/business-widgets/BusinessQuickActionsWidget";
 import BusinessTimesheetsWidget, { TimesheetsFoldedRow, TimesheetsMenuItems } from "@/components/business-widgets/BusinessTimesheetsWidget";
 import BusinessAlertsWidget, { AlertsFoldedRow, AlertsMenuItems } from "@/components/business-widgets/BusinessAlertsWidget";
-import BusinessRevenueWidget from "@/components/business-widgets/BusinessRevenueWidget";
+import BusinessRevenueWidget, { BusinessRevenueMenuItems } from "@/components/business-widgets/BusinessRevenueWidget";
 import BusinessProfitabilityWidget from "@/components/business-widgets/BusinessProfitabilityWidget";
 import BusinessUtilizationWidget from "@/components/business-widgets/BusinessUtilizationWidget";
 import BusinessVariationsPendingWidget, { VariationsPendingFoldedRow, VariationsPendingMenuItems } from "@/components/business-widgets/BusinessVariationsPendingWidget";
@@ -650,9 +650,10 @@ export const businessWidgetRegistry: Record<string, WidgetDefinition> = {
     category: "money",
     sizeTag: "Normal",
     name: "Revenue Trends",
-    description: "Monthly revenue trends and analysis",
+    description: "Monthly revenue from Morada invoices, Xero's P&L, or both side by side",
     icon: LineChart,
     component: BusinessRevenueWidget,
+    MenuItems: BusinessRevenueMenuItems,
     defaultSize: "lg",
     configurable: true,
     accent: "schedule",
