@@ -16,10 +16,11 @@
  *  - Operations → Repeating tasks (`operationalOnly`): just the repeating
  *    ones. Operations' own header has the search and New buttons.
  */
+import { PageToolbar, ToolbarIconButton, ToolbarPrimaryButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { useMemo, useState, useImperativeHandle, forwardRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
-  ArrowDownAZ, BookOpen, CalendarClock, Clock, Edit, ExternalLink, Filter, FolderOpen, Layers, ListChecks,
+  ArrowDownAZ, ArrowDownUp, BookOpen, CalendarClock, Clock, Edit, ExternalLink, Filter, FolderOpen, Layers, ListChecks,
   ListOrdered, Play, PlayCircle, Plus, Power, PowerOff, RefreshCw, Repeat, SlidersHorizontal, Tag,
   ToggleRight, Trash2, Type, User, UserCircle, Users, X,
 } from "lucide-react";
@@ -574,7 +575,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   const filterButton = (
     <Popover open={filterOpen} onOpenChange={setFilterOpen}>
       <PopoverTrigger asChild>
-        <ToolbarButton icon={Filter} label="Filter" active={activeFilterCount > 0} badge={activeFilterCount} bordered={isMobile} data-testid="button-filter-templates" />
+        <ToolbarIconButton icon={Filter} label="Filter" count={activeFilterCount} data-testid="button-filter-templates" />
       </PopoverTrigger>
       <PopoverContent className="w-64 p-0" align="end">{filterPanel}</PopoverContent>
     </Popover>
@@ -584,76 +585,53 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
   return (
     <div className="mdt-scope flex flex-col h-full min-h-0" data-testid="task-library">
       {/* Toolbar */}
-      {isMobile ? (
-        <div className="sticky top-0 z-10 bg-card px-4 pt-2 flex-shrink-0">
-          <div className="flex items-center gap-2">
-            {!operationalOnly && <ToolbarSearch alwaysOpen value={ownSearch} onChange={setOwnSearch} placeholder="Search" className="flex-1 min-w-0" />}
-            {filterButton}
-            <ResponsivePanel
-              open={groupSortOpen === "group"}
-              onOpenChange={(o) => setGroupSortOpen(o ? "group" : null)}
-              title="Group & sort"
-              trigger={<ToolbarButton icon={Layers} label="Group" bordered data-testid="button-group-templates" />}
-            >
-              {groupSortPanel}
-            </ResponsivePanel>
-          </div>
-          {!operationalOnly && <MoradaViewTabs tabs={tabs} active={kind} onChange={(id) => setKind(id as Kind)} className="mt-3 border-b border-border" />}
-        </div>
-      ) : (
-        <div className="flex items-end gap-2 border-b border-border flex-shrink-0 px-8">
-          {!operationalOnly ? (
-            <MoradaViewTabs tabs={tabs} active={kind} onChange={(id) => setKind(id as Kind)} />
-          ) : (
-            <span className="text-xs text-muted-foreground pb-2.5">
-              {rows.length} of {kindCounts.operational} · each makes a fresh to-do on its days and shows in the Default Diary
-            </span>
-          )}
-          <div className="flex-1" />
-          <div className="flex items-center gap-0.5 pb-1.5">
-            {filterButton}
-            <ResponsivePanel
-              open={groupSortOpen === "group"}
-              onOpenChange={(o) => setGroupSortOpen(o ? "group" : null)}
-              title="Group & sort"
-              trigger={<ToolbarButton icon={Layers} label={`Group: ${groupLabel}`} data-testid="button-group-templates" />}
-              testId="panel-group-sort"
-            >
-              {groupSortPanel}
-            </ResponsivePanel>
-            <ResponsivePanel
-              open={groupSortOpen === "sort"}
-              onOpenChange={(o) => setGroupSortOpen(o ? "sort" : null)}
-              title="Group & sort"
-              trigger={<ToolbarButton icon={ArrowDownAZ} label="Sort" data-testid="button-sort-templates" />}
-            >
-              {groupSortPanel}
-            </ResponsivePanel>
+      <PageToolbar
+        testId="toolbar-templates"
+        search={!operationalOnly ? <ToolbarSearchInput value={ownSearch} onChange={setOwnSearch} placeholder="Search..." testId="mdt-search-input" /> : undefined}
+        filter={filterButton}
+        tabs={!operationalOnly ? (
+          <MoradaViewTabs tabs={tabs} active={kind} onChange={(id) => setKind(id as Kind)} />
+        ) : (
+          <span className="self-center text-xs text-muted-foreground truncate">
+            {rows.length} of {kindCounts.operational} · each makes a fresh to-do on its days and shows in the Default Diary
+          </span>
+        )}
+        right={<>
+          <ResponsivePanel
+            open={groupSortOpen === "group"}
+            onOpenChange={(o) => setGroupSortOpen(o ? "group" : null)}
+            title="Group & sort"
+            trigger={<ToolbarIconButton icon={Layers} label={state.groupBy !== "none" ? `Grouped by ${groupLabel}` : "Group"} active={state.groupBy !== "none"} data-testid="button-group-templates" />}
+            testId="panel-group-sort"
+          >
+            {groupSortPanel}
+          </ResponsivePanel>
+          <ResponsivePanel
+            open={groupSortOpen === "sort"}
+            onOpenChange={(o) => setGroupSortOpen(o ? "sort" : null)}
+            title="Group & sort"
+            trigger={<ToolbarIconButton icon={ArrowDownUp} label="Sort" active={state.sortChanged} data-testid="button-sort-templates" />}
+          >
+            {groupSortPanel}
+          </ResponsivePanel>
+          {!isMobile && (
             <ResponsivePanel
               open={state.propertiesOpen}
               onOpenChange={state.setPropertiesOpen}
               title="Properties"
-              trigger={<ToolbarButton icon={SlidersHorizontal} label="Properties" data-testid="button-properties-templates" />}
+              trigger={<ToolbarIconButton icon={SlidersHorizontal} label="Properties" active={state.columnsChanged} data-testid="button-properties-templates" />}
               testId="panel-properties"
             >
               <PropertiesPanel columns={columns} state={state} />
             </ResponsivePanel>
-            {!operationalOnly && <ToolbarSearch value={ownSearch} onChange={setOwnSearch} placeholder="Search templates" />}
-            {!operationalOnly && canAdd && (
-              <button
-                type="button"
-                className="ml-2 inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary/90 whitespace-nowrap"
-                onClick={() => openNewTemplateDialog()}
-                data-testid="button-new-template"
-              >
-                <Plus className="h-3.5 w-3.5" />New template
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+          )}
+        </>}
+        action={!operationalOnly && canAdd ? (
+          <ToolbarPrimaryButton icon={Plus} onClick={() => openNewTemplateDialog()} data-testid="button-new-template">New template</ToolbarPrimaryButton>
+        ) : undefined}
+      />
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
           <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div>
         ) : (

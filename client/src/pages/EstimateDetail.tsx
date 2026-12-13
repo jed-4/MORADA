@@ -1,3 +1,4 @@
+import { usePageTitle } from "@/components/layout/PageFrame";
 import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -616,6 +617,7 @@ export default function EstimateDetail() {
     queryKey: ["/api/estimates", effectiveEstimateId],
     enabled: !isNewEstimate,
   });
+  usePageTitle(estimate?.name ?? null);
 
   // Fetch estimate items
   const { data: items = EMPTY_LIST, isLoading: itemsLoading } = useQuery<EstimateItem[]>({
@@ -1990,21 +1992,6 @@ export default function EstimateDetail() {
   if (isNewEstimate && !effectiveProjectId) {
     return (
       <div className="flex h-full flex-col" data-testid="new-estimate-project-picker">
-        {/* Same breadcrumb row every other page uses, instead of the old
-            full-bleed bar with a text-2xl heading. */}
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">All Projects</span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <button
-            className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-            onClick={() => setLocation("/estimates")}
-            data-testid="breadcrumb-estimates"
-          >
-            Estimates
-          </button>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">New Estimate</span>
-        </div>
 
         <div className="h-9 bg-background flex items-center px-2 gap-2 flex-shrink-0">
           <Button
@@ -5020,50 +5007,10 @@ export default function EstimateDetail() {
       {/* Header — breadcrumb floats on the deep page canvas; summary sits in its own floating card */}
       <div className="flex-shrink-0">
 
-      {/* Breadcrumb — the same row every other page opens with: muted parents,
-          chevrons, current page in bold. The estimate name stays click-to-edit. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <button
-          className="text-xs text-muted-foreground hover:text-foreground transition-colors truncate max-w-[220px]"
-          onClick={() => project?.id && setLocation(`/projects/${project.id}`)}
-          data-testid="breadcrumb-project"
-        >
-          {project?.name || 'Project'}
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <button
-          className="text-xs text-muted-foreground hover:text-foreground transition-colors flex-shrink-0"
-          onClick={() => setLocation(backTarget ?? `/projects/${project?.id}/estimates`)}
-          data-testid="breadcrumb-estimates"
-        >
-          Estimates
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        {isEditingName ? (
-          <Input
-            value={editingName}
-            onChange={(e) => setEditingName(e.target.value)}
-            onKeyDown={handleNameKeyDown}
-            onBlur={handleNameSave}
-            className="h-5 text-xs font-medium bg-transparent border-b border-primary p-0 px-1 focus-visible:ring-0 focus-visible:ring-offset-0"
-            data-testid="input-estimate-name"
-            autoFocus
-          />
-        ) : (
-          <span
-            className="text-xs font-medium text-foreground truncate cursor-pointer hover:text-primary transition-colors"
-            data-testid="text-estimate-title"
-            onClick={handleNameEdit}
-            title="Click to edit estimate name"
-          >
-            {estimate?.name || 'Estimate'}
-          </span>
-        )}
-      </div>
 
       {/* Row 1 - Back + Status + Actions */}
-      <div className="h-8 flex items-center justify-between px-2 gap-2">
-        {/* Left: Back + Status */}
+      <div className="h-[34px] flex items-center justify-between px-2 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        {/* Left: Back + name (click to edit) + Status */}
         <div className="flex items-center gap-2 min-w-0">
           <Button
             variant="ghost"
@@ -5075,6 +5022,26 @@ export default function EstimateDetail() {
           >
             <ArrowLeft className="w-3 h-3" />
           </Button>
+          {isEditingName ? (
+            <Input
+              value={editingName}
+              onChange={(e) => setEditingName(e.target.value)}
+              onKeyDown={handleNameKeyDown}
+              onBlur={handleNameSave}
+              className="h-5 text-xs font-medium bg-transparent border-b border-primary p-0 px-1 focus-visible:ring-0 focus-visible:ring-offset-0"
+              data-testid="input-estimate-name"
+              autoFocus
+            />
+          ) : (
+            <span
+              className="text-xs font-medium text-foreground truncate cursor-pointer hover:text-primary transition-colors"
+              data-testid="text-estimate-title"
+              onClick={handleNameEdit}
+              title="Click to edit estimate name"
+            >
+              {estimate?.name || 'Estimate'}
+            </span>
+          )}
           {estimate && <span className="flex-shrink-0">{getStatusBadge(estimate)}</span>}
           {/* Which revision this is. Only shown once more than one exists —
               on a single-revision estimate "Rev A" is noise. The case that
@@ -5482,7 +5449,7 @@ export default function EstimateDetail() {
 
       {/* Finance summary — collapsible */}
       {summary && !isSummaryExpanded && (
-        <div className="mx-1 rounded-lg border border-border bg-card flex items-center justify-between px-4 py-2">
+        <div className="border-b border-[hsl(var(--sheet-border))] flex items-center justify-between px-4 py-2">
           <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Summary</span>
           <div className="flex items-baseline gap-2">
             <span className="text-base font-semibold tabular-nums text-foreground">{formatCurrency(summary.total)}</span>
@@ -5491,7 +5458,7 @@ export default function EstimateDetail() {
         </div>
       )}
       {summary && isSummaryExpanded && (
-        <div className="mx-1 rounded-lg border border-border bg-card flex items-center px-4 py-2.5 gap-6 flex-wrap">
+        <div className="border-b border-[hsl(var(--sheet-border))] flex items-center px-4 py-2.5 gap-6 flex-wrap">
 
           {/* Hard left — breakdown: builder cost, line markup, global markup (ledger-aligned) */}
           <div className="flex flex-col gap-1 min-w-[240px]">
@@ -5558,7 +5525,7 @@ export default function EstimateDetail() {
       </div>{/* end header card */}
 
       {/* Main Content — floating card on the deep page canvas; only table content scrolls horizontally */}
-      <div className="flex-1 min-h-0 mx-1 mt-1.5 mb-1 rounded-lg border border-border bg-card overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
 
         {/* Tab navigation — Bills-style compact pill tabs */}
         <div className="h-9 flex items-center border-b border-border bg-muted/30 flex-shrink-0 px-2 gap-1">

@@ -639,7 +639,7 @@ export default function Allowances() {
   const grandVariance = formatVariance(stats.totalActual - stats.settledEstimate);
 
   return (
-    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card rounded-lg border overflow-hidden">
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card overflow-hidden">
       {/* Summary strip (60px) */}
       {showSummaryCards && (
         <div className="grid grid-cols-2 gap-2 px-4 py-2 md:flex md:flex-wrap md:items-center md:gap-3 md:px-8 md:min-h-[60px] border-b border-border flex-shrink-0">
@@ -681,7 +681,6 @@ export default function Allowances() {
         onSearch={setSearchTerm}
         searchPlaceholder="Search allowances"
         testIdPrefix="allowances"
-        className={isMobile ? "pt-3" : "px-8 pt-2"}
         left={
           <MoradaViewTabs
             tabs={[
@@ -791,7 +790,7 @@ export default function Allowances() {
       />
 
       {/* Table */}
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-4"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
           <div className="px-4 py-12 text-center text-sm text-muted-foreground">Loading allowances…</div>
         ) : (

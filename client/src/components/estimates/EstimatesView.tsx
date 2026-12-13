@@ -713,40 +713,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     <EstimateSummariesContext.Provider value={summaries}>
     <div className="flex flex-col h-full" data-testid="estimates-page">
       {/* Breadcrumb — omitted when embedded; the project shell has its own. */}
-      {!embedded && (
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        {scoped ? (
-          <button
-            className="text-xs text-muted-foreground hover:text-foreground transition-colors truncate max-w-[220px]"
-            onClick={() => setLocation(`/projects/${projectId}`)}
-            data-testid="breadcrumb-project"
-          >
-            {currentProject?.name || 'Project'}
-          </button>
-        ) : (
-          <span className="text-xs text-muted-foreground">All Projects</span>
-        )}
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        {showArchived ? (
-          <>
-            <button
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-              onClick={() => setShowArchived(false)}
-              data-testid="breadcrumb-estimates"
-            >
-              Estimates
-            </button>
-            <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-            <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Archived</span>
-          </>
-        ) : (
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Estimates</span>
-        )}
-      </div>
-      )}
       {/* Single toolbar — search and filtering on the left, view and actions
           on the right. These were two rows; one does the same job. */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-2 border-b border-border flex-shrink-0">
+      <div className="h-[34px] flex items-center justify-between px-2.5 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         {/* Left: Search + Filter */}
         <div className="flex items-center gap-1.5 flex-1">
           {/* Search */}

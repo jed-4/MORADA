@@ -617,7 +617,6 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
         onSearch={setSearchQuery}
         searchPlaceholder="Search invoices"
         testIdPrefix="client-invoices"
-        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
         left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
         actions={
           <>
@@ -756,7 +755,7 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
 
       </div>{/* end finance summary */}
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         <MoradaDataTable
           rows={filteredInvoices}
           rowKey={(inv) => inv.id}

@@ -1,3 +1,4 @@
+import { usePageTitle } from "@/components/layout/PageFrame";
 import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -48,6 +49,8 @@ export default function ProposalTemplateDetail() {
 
   const source = useProposalTemplateSource(template);
 
+  usePageTitle(source?.proposal?.name || "Template");
+
   if (isLoading || !source) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -62,33 +65,16 @@ export default function ProposalTemplateDetail() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Same breadcrumb strip as the proposal page: the name lives here, not
-          in a heading above a second copy of itself. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <button
-          onClick={() => setLocation("/proposal-templates")}
-          className="text-xs text-muted-foreground hover:text-foreground hover-elevate active-elevate-2 px-1 rounded"
-          data-testid="button-back"
-        >
-          Proposal Templates
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <div
-          className="w-[3px] h-3.5 rounded-full flex-shrink-0"
-          style={{ background: "hsl(var(--primary))" }}
-          aria-hidden="true"
-        />
-        <Input
-          value={source.proposal.name}
-          onChange={(e) => source.updateProposal({ name: e.target.value } as never)}
-          className="h-6 border-0 bg-transparent px-1 text-xs font-medium shadow-none focus-visible:ring-1 w-auto min-w-[12rem]"
-          aria-label="Template name"
-          data-testid="input-template-name"
-        />
-      </div>
 
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-8 flex items-center gap-2 px-3">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[34px] flex items-center gap-2 px-2.5">
+          <Input
+            value={source.proposal.name}
+            onChange={(e) => source.updateProposal({ name: e.target.value } as never)}
+            className="h-6 border-0 bg-transparent px-1 text-xs font-medium shadow-none focus-visible:ring-1 w-auto min-w-[12rem]"
+            aria-label="Template name"
+            data-testid="input-template-name"
+          />
           <span
             className="inline-flex items-center h-6 px-2 rounded-md text-xs font-medium bg-muted/70 text-muted-foreground"
             data-testid="chip-template"
@@ -112,7 +98,7 @@ export default function ProposalTemplateDetail() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-hidden border-x border-b border-border rounded-b-lg bg-card p-3">
+      <div className="flex-1 min-h-0 overflow-hidden p-3">
         <div className="flex-1 min-h-0 h-full">
           <ProposalBuilder
             source={source}

@@ -11,12 +11,13 @@ import {
   SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDownAZ, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, Layers, SlidersHorizontal, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
+import { ArrowDownUp, ArrowDownAZ, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, Layers, SlidersHorizontal, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { MoradaSwitch } from "./bits";
+import { PageToolbar, ToolbarIconButton, ToolbarPrimaryButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import type { MoradaColumn, MoradaGroupOption, MoradaSortOption, MoradaViewTab } from "./types";
 import { parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
 
@@ -28,7 +29,7 @@ export function MoradaViewTabs({ tabs, active, onChange, className }: {
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-end gap-5 overflow-x-auto", className)} role="tablist" data-testid="mdt-view-tabs">
+    <div className={cn("flex items-stretch gap-4 overflow-x-auto", className)} role="tablist" data-testid="mdt-view-tabs">
       {tabs.map((t) => {
         const on = t.id === active;
         return (
@@ -40,14 +41,14 @@ export function MoradaViewTabs({ tabs, active, onChange, className }: {
             title={t.hint}
             onClick={() => onChange(t.id)}
             className={cn(
-              "relative flex items-center gap-1.5 pb-2.5 pt-1 text-[13px] whitespace-nowrap bg-transparent transition-colors",
+              "relative flex items-center gap-1 text-[13px] whitespace-nowrap bg-transparent transition-colors",
               on ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground",
             )}
             data-testid={`tab-${t.id}`}
           >
             {t.label}
             {t.count != null && <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]">{t.count}</span>}
-            {on && <span className="absolute left-0 right-0 -bottom-px h-0.5 rounded-full bg-primary" />}
+            {on && <span className="absolute left-0 right-0 bottom-0 h-0.5 rounded-full bg-primary" />}
           </button>
         );
       })}
@@ -67,7 +68,7 @@ export const ToolbarButton = forwardRef<HTMLButtonElement, React.ButtonHTMLAttri
     ref={ref}
     type="button"
     className={cn(
-      "inline-flex items-center gap-1.5 h-8 px-2 rounded-md text-[13px] whitespace-nowrap transition-colors",
+      "inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-xs whitespace-nowrap transition-colors",
       active ? "text-primary" : "text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]",
       bordered && "border border-border bg-card",
       className,
@@ -333,7 +334,7 @@ export function GroupSortPanel<T>({ groups, sorts, state, columns, noneLabel = "
  * content underneath. Properties is desktop-only (phone shows cards).
  */
 export function MoradaTableToolbar<T>({
-  state, columns, groups, sorts, search, onSearch, searchPlaceholder = "Search", left, filters, actions, testIdPrefix = "table", className,
+  state, columns, groups, sorts, search, onSearch, searchPlaceholder = "Search...", left, filters, actions, testIdPrefix = "table", className,
 }: {
   state: MoradaTableState;
   columns: MoradaColumn<T>[];
@@ -342,94 +343,70 @@ export function MoradaTableToolbar<T>({
   search?: string;
   onSearch?: (v: string) => void;
   searchPlaceholder?: string;
+  /** View tabs (MoradaViewTabs). */
   left?: React.ReactNode;
+  /** The filter button (DataTableFilterBar). */
   filters?: React.ReactNode;
+  /** The primary action(s), last on the right. */
   actions?: React.ReactNode;
   testIdPrefix?: string;
   className?: string;
 }) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState<"group" | "sort" | null>(null);
-  const groupLabel = groups.find((g) => g.id === state.groupBy)?.label ?? "None";
   const panel = <GroupSortPanel groups={groups} sorts={sorts} state={state} columns={columns} />;
   // A page that orders its own rows (money tables with their category rows)
   // passes no groups or sorts: then there's nothing to offer here.
   const canGroup = groups.length > 0 || sorts.length > 0;
-
-  if (isMobile) {
-    return (
-      <div className={cn("sticky top-0 z-10 bg-card px-4 pt-2 flex-shrink-0", className)}>
-        <div className="flex items-center gap-2">
-          {onSearch && <ToolbarSearch alwaysOpen value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} className="flex-1 min-w-0" />}
-          {filters}
-          {canGroup && (
-            <ResponsivePanel
-              open={open === "group"}
-              onOpenChange={(o) => setOpen(o ? "group" : null)}
-              title="Group & sort"
-              trigger={<ToolbarButton icon={Layers} label="Group" bordered data-testid={`button-group-${testIdPrefix}`} />}
-            >
-              {panel}
-            </ResponsivePanel>
-          )}
-        </div>
-        {actions && <div className="flex flex-wrap items-center gap-2 mt-2">{actions}</div>}
-        {left && <div className="mt-3 border-b border-border">{left}</div>}
-      </div>
-    );
-  }
+  const groupLabel = groups.find((g) => g.id === state.groupBy)?.label;
+  const grouped = !!groupLabel && state.groupBy !== "none";
 
   return (
-    <div className={cn("flex items-end gap-2 border-b border-border flex-shrink-0", className)}>
-      {left}
-      <div className="flex-1" />
-      <div className="flex items-center gap-0.5 pb-1.5">
-        {filters}
-        {canGroup && <ResponsivePanel
-          open={open === "group"}
-          onOpenChange={(o) => setOpen(o ? "group" : null)}
-          title="Group & sort"
-          trigger={<ToolbarButton icon={Layers} label={`Group: ${groupLabel}`} data-testid={`button-group-${testIdPrefix}`} />}
-          testId="panel-group-sort"
-        >
-          {panel}
-        </ResponsivePanel>}
-        {canGroup && <ResponsivePanel
-          open={open === "sort"}
-          onOpenChange={(o) => setOpen(o ? "sort" : null)}
-          title="Group & sort"
-          trigger={<ToolbarButton icon={ArrowDownAZ} label="Sort" data-testid={`button-sort-${testIdPrefix}`} />}
-        >
-          {panel}
-        </ResponsivePanel>}
-        <ResponsivePanel
-          open={state.propertiesOpen}
-          onOpenChange={state.setPropertiesOpen}
-          title="Properties"
-          trigger={<ToolbarButton icon={SlidersHorizontal} label="Properties" data-testid={`button-properties-${testIdPrefix}`} />}
-          testId="panel-properties"
-        >
-          <PropertiesPanel columns={columns} state={state} />
-        </ResponsivePanel>
-        {onSearch && <ToolbarSearch value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} />}
-        {actions && <div className="ml-2 flex items-center gap-1.5">{actions}</div>}
-      </div>
-    </div>
-  );
-}
-
-/** The filled primary button for a toolbar ("+ New template"). */
-export function ToolbarPrimaryButton({ icon: Icon, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon }) {
-  return (
-    <button
-      type="button"
-      {...rest}
-      className={cn(
-        "inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-primary-foreground text-[13px] font-medium hover:bg-primary/90 whitespace-nowrap",
-        rest.className,
+    <PageToolbar
+      className={className}
+      testId={`toolbar-${testIdPrefix}`}
+      search={onSearch && (
+        <ToolbarSearchInput value={search ?? ""} onChange={onSearch} placeholder={searchPlaceholder} testId="mdt-search-input" />
       )}
-    >
-      {Icon && <Icon className="h-3.5 w-3.5" />}{children}
-    </button>
+      filter={filters}
+      tabs={left}
+      right={<>
+        {canGroup && groups.length > 0 && (
+          <ResponsivePanel
+            open={open === "group"}
+            onOpenChange={(o) => setOpen(o ? "group" : null)}
+            title="Group & sort"
+            trigger={<ToolbarIconButton icon={Layers} label={grouped ? `Grouped by ${groupLabel}` : "Group"} active={grouped} data-testid={`button-group-${testIdPrefix}`} />}
+            testId="panel-group-sort"
+          >
+            {panel}
+          </ResponsivePanel>
+        )}
+        {canGroup && (
+          <ResponsivePanel
+            open={open === "sort"}
+            onOpenChange={(o) => setOpen(o ? "sort" : null)}
+            title="Group & sort"
+            trigger={<ToolbarIconButton icon={ArrowDownUp} label="Sort" active={state.sortChanged} data-testid={`button-sort-${testIdPrefix}`} />}
+          >
+            {panel}
+          </ResponsivePanel>
+        )}
+        {!isMobile && (
+          <ResponsivePanel
+            open={state.propertiesOpen}
+            onOpenChange={state.setPropertiesOpen}
+            title="Properties"
+            trigger={<ToolbarIconButton icon={SlidersHorizontal} label="Properties" active={state.columnsChanged} data-testid={`button-properties-${testIdPrefix}`} />}
+            testId="panel-properties"
+          >
+            <PropertiesPanel columns={columns} state={state} />
+          </ResponsivePanel>
+        )}
+      </>}
+      action={actions}
+    />
   );
 }
+
+export { ToolbarPrimaryButton };

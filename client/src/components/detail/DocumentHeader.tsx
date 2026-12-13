@@ -1,3 +1,4 @@
+import { usePageTitle } from "@/components/layout/PageFrame";
 import type { ReactNode } from "react";
 import { useLocation } from "wouter";
 import { ArrowLeft } from "lucide-react";
@@ -72,6 +73,7 @@ export function DocumentHeader({
     // complaint about the RFQ pages.
     setLocation(projectId ? `/projects/${projectId}${backTo}` : backTo);
   };
+  usePageTitle(title);
 
   return (
     <div

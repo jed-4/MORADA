@@ -1,3 +1,4 @@
+import { usePageCrumbs } from "@/components/layout/PageFrame";
 import { useMemo } from "react";
 import { useLocation, useParams } from "wouter";
 import { useToolbarVisible } from "@/hooks/useToolbarVisible";
@@ -134,6 +135,11 @@ export default function UserWorkspace() {
 
   // Wait for both user and isOwnPageDetermined before rendering content
   // This ensures isOwnPage is correctly calculated before components initialize their state
+  usePageCrumbs(user ? [
+    { label: getFullName(user.firstName, user.lastName), href: `/users/${userId}` },
+    { label: activeTabLabel },
+  ] : null);
+
   if (!user || !isOwnPageDetermined) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -143,23 +149,42 @@ export default function UserWorkspace() {
   }
 
   return (
-    <div className="flex flex-col h-full gap-1.5" data-testid="user-workspace-page">
-      {/* User Info + Tabs in floating box */}
+    <div className="flex flex-col h-full" data-testid="user-workspace-page">
+      {/* One 34px row: the workspace tabs, then its toolbar slot and
+          Settings. The person's name is in the breadcrumb above the sheet. */}
       {toolbarVisible ? (
-      <div className="flex-shrink-0">
-        {/* Row 1 - User Info */}
-        <div className="h-9 flex items-center justify-between px-4 gap-4">
-          <div className="flex items-center gap-2">
-            <Avatar className="h-6 w-6" data-testid="avatar-user">
-              <AvatarFallback className="text-xs bg-primary/20 text-primary">
-                {getInitials(user.firstName, user.lastName)}
-              </AvatarFallback>
-            </Avatar>
-            <h2 className="text-sm font-semibold" data-testid="text-user-name">
-              {getFullName(user.firstName, user.lastName)}
-            </h2>
-          </div>
-          <div className="flex items-center gap-1">
+      <div className="h-[34px] flex-shrink-0 flex items-stretch gap-3 px-2 border-b border-[hsl(var(--sheet-border))]">
+        <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto" role="tablist">
+        {USER_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          const tabPath = tab.path ? `/users/${userId}/${tab.path}` : `/users/${userId}`;
+          
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(tabPath);
+              }}
+              className={`relative flex items-center gap-1.5 px-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
+                isActive
+                  ? 'text-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              data-testid={`tab-${tab.id}`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+              {isActive && (
+                <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
+              )}
+            </button>
+          );
+        })}
+        </div>
+          <div className="flex items-center gap-1 flex-shrink-0">
             <div id="user-workspace-toolbar-slot" className="flex items-center gap-1" />
             {isOwnPage && (
               <Tooltip>
@@ -178,47 +203,9 @@ export default function UserWorkspace() {
               </Tooltip>
             )}
           </div>
-        </div>
-
-        {/* Row 2 - Floating Tabs */}
-        <div className="flex items-center gap-1 px-4 border-b border-border overflow-x-auto">
-        {USER_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          const tabPath = tab.path ? `/users/${userId}/${tab.path}` : `/users/${userId}`;
-          
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate(tabPath);
-              }}
-              className={`relative flex items-center gap-1.5 px-3 py-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
-                isActive
-                  ? 'text-primary font-semibold'
-                  : 'text-muted-foreground hover:text-foreground font-medium'
-              }`}
-              data-testid={`tab-${tab.id}`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-              {isActive && (
-                <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
-              )}
-            </button>
-          );
-        })}
-        </div>
       </div>
       ) : (
-        <div className="flex-shrink-0 px-4 py-1 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
-            <span className="font-semibold text-foreground truncate" data-testid="text-user-name">{getFullName(user.firstName, user.lastName)}</span>
-            <span>·</span>
-            <span className="font-medium text-foreground/70 truncate">{activeTabLabel}</span>
-          </div>
+        <div className="h-[34px] flex-shrink-0 px-2 flex items-center justify-end gap-2 border-b border-[hsl(var(--sheet-border))]">
           <div className="flex items-center gap-1">
             <div id="user-workspace-toolbar-slot" className="flex items-center gap-1" />
             {isOwnPage && (

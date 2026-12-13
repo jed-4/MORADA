@@ -44,7 +44,7 @@ export function ClientListPage({
   const showSearch = search !== undefined && !!onSearchChange;
   return (
     <div className="flex flex-col h-full min-h-0" data-testid={`client-list-${title.toLowerCase().replace(/\s+/g, "-")}`}>
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         <div className="min-h-8 flex flex-wrap items-center gap-2 px-3 py-1">
           <div
             className="w-[3px] h-3.5 rounded-full flex-shrink-0"
@@ -96,7 +96,7 @@ export function ClientListPage({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card min-h-0">
+      <div className="flex-1 overflow-auto min-h-0">
         {children}
       </div>
     </div>

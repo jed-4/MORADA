@@ -72,6 +72,10 @@ export interface MoradaTableState {
   /** Properties panel open (also opened from the "+" at the end of each header row). */
   propertiesOpen: boolean;
   setPropertiesOpen: (open: boolean) => void;
+  /** The sort isn't the page's default (the toolbar shows a dot). */
+  sortChanged: boolean;
+  /** Columns hidden, shown or moved away from the page's default. */
+  columnsChanged: boolean;
 }
 
 /** Parse a header-click sort: `col:<id>:asc|desc`. */
@@ -224,9 +228,16 @@ export function useMoradaTableState<T>({
     setGroupBy(defaultGroupBy); setSortBy(defaultSortBy); setShowEmptyGroups(false);
   }, [defaultGroupBy, defaultSortBy, setGroupBy, setSortBy, setShowEmptyGroups]);
 
+  const sortChanged = sortBy !== defaultSortBy;
+  const columnsChanged = useMemo(() => {
+    const defHidden = columns.filter((c) => !c.primary && c.hiddenByDefault).map((c) => c.id).sort().join();
+    if (Array.from(hidden).sort().join() !== defHidden) return true;
+    return order.join() !== mergeOrder(null, canonical).join();
+  }, [hidden, order, columns, canonical]);
+
   return {
     order, setOrder, hidden, setHidden, widths, setWidth, groupBy, setGroupBy, sortBy, setSortBy,
     showEmptyGroups, setShowEmptyGroups, isCollapsed, toggleCollapsed, isExpanded, toggleExpanded,
-    resetColumns, resetGroupSort, propertiesOpen, setPropertiesOpen,
+    resetColumns, resetGroupSort, propertiesOpen, setPropertiesOpen, sortChanged, columnsChanged,
   };
 }

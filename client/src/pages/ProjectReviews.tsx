@@ -124,7 +124,7 @@ export default function ProjectReviews() {
       {/* Header panel — the card-header pattern used by Tasks/Timesheets. The
           project header and section tabs sit directly above, so the breadcrumb
           strip that pattern carries on a standalone page is omitted here. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         <div className="h-8 flex items-center gap-2 px-3">
           <div className="w-[3px] h-3.5 rounded-full flex-shrink-0" style={{ background: "hsl(var(--primary))" }} aria-hidden="true" />
           <span className="text-xs font-medium text-foreground">Reviews</span>
@@ -174,7 +174,7 @@ export default function ProjectReviews() {
       </div>
 
       {/* Body closes the card */}
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card min-h-0">
+      <div className="flex-1 overflow-auto min-h-0">
 
       {isLoading ? (
         <div className="flex items-center justify-center py-16">

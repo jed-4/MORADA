@@ -714,7 +714,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
   return (
     <div className="flex flex-col h-full" data-testid="user-tasks">
       {/* Header Panel - 2 rows connected to content */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         {/* Row 1 - Title & Add Task */}
         <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
           <h2 className="text-sm font-semibold" data-testid="text-page-title">
@@ -1207,7 +1207,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
       </div>
 
       {/* Content - connected to header (no gap, shared border) */}
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-auto">
         {activeView === "list" ? (
           <div className="p-2">
             {Object.entries(groupedTasks).map(([groupName, groupTasks]) => (

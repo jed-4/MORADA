@@ -426,7 +426,7 @@ function TaskSettingsView({ embeddedSection }: { embeddedSection?: "statuses" })
   }
 
   return (
-    <div className="flex h-screen bg-background">
+    <div className="flex h-full min-h-0 bg-background">
       <div className="flex-1 overflow-hidden">
         <div className="h-full overflow-y-auto">
           <div className="p-8">

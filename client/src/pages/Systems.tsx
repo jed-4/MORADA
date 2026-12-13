@@ -84,8 +84,8 @@ export default function Systems() {
       </div>
 
       {/* Card header: tabs on the left, the tab's search / filter / new on the right. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-2 gap-2">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
           <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
             {tabs.map(({ id, label, Icon }) => (
               <button
@@ -116,7 +116,7 @@ export default function Systems() {
       </div>
 
       {/* Body closes the card. */}
-      <div className="flex-1 min-h-0 overflow-hidden border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 min-h-0 overflow-hidden">
         {activeTab === "library" && (
           <div className="h-full">
             <Library ref={libraryRef} onPathChange={setLibraryPath} />

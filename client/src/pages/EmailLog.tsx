@@ -268,7 +268,6 @@ export default function EmailLog() {
         onSearch={setQ}
         searchPlaceholder="Search address or subject"
         testIdPrefix="emails"
-        className={isMobile ? undefined : "px-8"}
         left={
           <MoradaViewTabs
             tabs={tabs.map((t) => ({ id: t.id, label: t.label, count: t.count || undefined }))}
@@ -337,7 +336,7 @@ export default function EmailLog() {
         </div>
       )}
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {list.isLoading ? (
           <div className="flex items-center justify-center h-32 text-muted-foreground text-sm gap-2">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading emails…

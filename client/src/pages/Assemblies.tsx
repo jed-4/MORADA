@@ -53,16 +53,9 @@ export default function Assemblies() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate("/templates")}>
-          Templates
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Assemblies</span>
-      </div>
 
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-3 gap-2">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
           <div className="relative w-64">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <Input
@@ -97,7 +90,7 @@ export default function Assemblies() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-auto">
         {isLoading ? (
           <div className="p-3 space-y-2">
             {[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}

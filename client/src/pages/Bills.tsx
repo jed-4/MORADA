@@ -1593,7 +1593,6 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
           onSearch={setSearchTerm}
           searchPlaceholder="Search bills"
           testIdPrefix="bills"
-          className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
           left={
             <div className="flex items-end gap-5 min-w-0">
               <MoradaViewTabs
@@ -1896,7 +1895,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
 
       {/* ── Content ── */}
       {billsView === "bills" && (
-        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
           {billsLoading ? (
             <div className="flex items-center justify-center h-64">
               <p className="text-muted-foreground text-sm">Loading bills...</p>

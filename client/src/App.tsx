@@ -1,4 +1,6 @@
 import { Switch, Route } from "wouter";
+import { PageFrame } from "@/components/layout/PageFrame";
+import { useDefaultCrumbs } from "@/lib/pageCrumbs";
 import { queryClient, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { DashboardTheme } from "@shared/schema";
@@ -624,7 +626,7 @@ function AuthWrapper() {
           <PlanGate />
           <SidebarProvider style={style as React.CSSProperties}>
           <div 
-            className="flex flex-col h-screen w-full bg-[hsl(var(--page-background))] px-2 pb-2 gap-0"
+            className="flex flex-col h-screen w-full bg-[hsl(var(--page-background))] px-1.5 pb-1.5 gap-0"
             style={
               viewingAsClient
                 ? { ...pageBackgroundStyle, boxShadow: `inset 0 0 0 4px ${VIEW_AS_CLIENT_COLOUR}` }
@@ -661,16 +663,19 @@ function AuthWrapper() {
             <DemoDataBanner />
 
             {/* Sidebar and main content below header */}
-            <div className="flex flex-1 overflow-hidden gap-2">
+            <div className="flex flex-1 overflow-hidden gap-1.5">
               <SidebarNav />
-              <main className="flex-1 overflow-hidden flex flex-col">
-                <ErrorBoundary context={`route:${location}`} resetKeys={[location]}>
-                  <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>}>
-                    <ClientRouteGuard>
-                      <Router />
-                    </ClientRouteGuard>
-                  </Suspense>
-                </ErrorBoundary>
+              <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
+                {/* One frame for every page: breadcrumb strip + one rounded sheet. */}
+                <PageFrame useDefaultCrumbs={useDefaultCrumbs}>
+                  <ErrorBoundary context={`route:${location}`} resetKeys={[location]}>
+                    <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>}>
+                      <ClientRouteGuard>
+                        <Router />
+                      </ClientRouteGuard>
+                    </Suspense>
+                  </ErrorBoundary>
+                </PageFrame>
               </main>
             </div>
           </div>

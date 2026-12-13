@@ -189,7 +189,7 @@ export function ReviewDetail({ reviewId, onBack }: { reviewId: string; onBack: (
     <div className="flex flex-col h-full min-h-0" data-testid="review-detail">
       {/* Header panel — same card-header pattern as the Reviews list, so the
           section reads as one product rather than two pages. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         <div className="h-8 flex items-center gap-2 px-2">
           <button
             onClick={onBack}
@@ -295,7 +295,7 @@ export function ReviewDetail({ reviewId, onBack }: { reviewId: string; onBack: (
           which is what the rail was reaching for — but a card in the flow reads
           better than a rail at this column width, and keeps the decision
           buttons from wrapping. */}
-      <div className="flex-1 min-h-0 border-x border-b border-border rounded-b-lg bg-card overflow-auto">
+      <div className="flex-1 min-h-0 overflow-auto">
         <div className="px-4 py-4 space-y-4 max-w-4xl">
           <ReviewInformationCard data={data} isClient={isClient} />
 

@@ -533,16 +533,6 @@ export default function TakeoffTemplateDetail() {
   if (!template) {
     return (
       <div className="flex h-full flex-col">
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <button
-            className="text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => navigate("/takeoff-templates")}
-          >
-            Take-offs
-          </button>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground">Not found</span>
-        </div>
         <EmptyState
           icon={Calculator}
           title="Template not found"
@@ -557,30 +547,9 @@ export default function TakeoffTemplateDetail() {
       {/* Breadcrumb strip, then a header panel that is the top of one card the
           body closes — the Tasks/Timesheets pattern the app is migrating to,
           rather than the legacy full-bleed bar this page had. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <button
-          className="text-xs text-muted-foreground hover:text-foreground"
-          onClick={() => navigate("/templates")}
-          data-testid="link-templates"
-        >
-          Templates
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <button
-          className="text-xs text-muted-foreground hover:text-foreground"
-          onClick={() => navigate("/takeoff-templates")}
-          data-testid="button-back"
-        >
-          Take-offs
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <span className="text-xs font-medium text-foreground truncate" data-testid="text-page-title">
-          {template.name}
-        </span>
-      </div>
 
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-3 gap-2">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">
               {items.length} {items.length === 1 ? "item" : "items"}
@@ -665,7 +634,7 @@ export default function TakeoffTemplateDetail() {
         ))}
       </datalist>
 
-      <div className="flex-1 overflow-auto min-h-0 border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-auto min-h-0">
         {items.length === 0 ? (
           <EmptyState
             icon={Calculator}

@@ -1,3 +1,4 @@
+import { usePageCrumbs } from "@/components/layout/PageFrame";
 import { useMemo, lazy, Suspense } from "react";
 import { useLocation } from "wouter";
 import { useToolbarVisible } from "@/hooks/useToolbarVisible";
@@ -153,21 +154,19 @@ export default function Business() {
     }
   };
 
-  return (
-    <div className="flex flex-col h-full gap-1.5" data-testid="business-page">
-      {/* Header Panel - Rounded like Workspace */}
-      {toolbarVisible ? (
-      <div className="flex-shrink-0">
-        {/* Row 1 - Title + dashboard toolbar (portaled in by BusinessOverview) */}
-        <div className="h-9 flex items-center justify-between px-4 gap-4">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
-            {businessLabel}
-          </h2>
-          <div id="business-toolbar-slot" className="flex items-stretch gap-1 self-stretch border-b border-border" />
-        </div>
+  usePageCrumbs([
+    { label: businessLabel, href: "/business" },
+    { label: BUSINESS_TABS.find((t) => t.id === activeTab)?.label ?? "Overview" },
+  ]);
 
-        {/* Row 2 - Floating Tabs */}
-        <div className="flex items-center gap-1 px-4 border-b border-border overflow-x-auto">
+  return (
+    <div className="flex flex-col h-full" data-testid="business-page">
+      {/* One 34px row: the Business tabs, then the dashboard toolbar
+          (portaled in by BusinessOverview). The company name is in the
+          breadcrumb above the sheet. */}
+      {toolbarVisible ? (
+      <div className="h-[34px] flex-shrink-0 flex items-stretch gap-3 px-2 border-b border-[hsl(var(--sheet-border))]">
+        <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto" role="tablist">
           {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -175,34 +174,32 @@ export default function Business() {
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={isActive}
                 onClick={(e) => {
                   e.preventDefault();
                   navigate(tab.path);
                 }}
-                className={`relative flex items-center gap-1.5 px-3 py-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
+                className={`relative flex items-center gap-1.5 px-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
                   isActive
-                    ? 'text-primary font-semibold'
-                    : 'text-muted-foreground hover:text-foreground font-medium'
+                    ? 'text-foreground font-medium'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
                 data-testid={`tab-${tab.id}`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{tab.label}</span>
                 {isActive && (
-                  <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
+                  <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
                 )}
               </button>
             );
           })}
         </div>
+        <div id="business-toolbar-slot" className="flex items-center gap-1 flex-shrink-0" />
       </div>
       ) : (
-        <div className="flex-shrink-0 px-4 py-1 flex items-center justify-between gap-2 border-b border-border/50">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
-            <span className="font-semibold text-foreground truncate" data-testid="text-page-title">{businessLabel}</span>
-            <span>·</span>
-            <span className="font-medium text-foreground/70 truncate">{BUSINESS_TABS.find(t => t.id === activeTab)?.label ?? activeTab}</span>
-          </div>
+        <div className="h-[34px] flex-shrink-0 px-2 flex items-center justify-end gap-2 border-b border-[hsl(var(--sheet-border))]">
           <div id="business-toolbar-slot" className="flex items-center gap-1" />
         </div>
       )}

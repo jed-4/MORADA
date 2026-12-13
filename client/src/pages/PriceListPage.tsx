@@ -51,7 +51,7 @@ export default function PriceListPage() {
             <Skeleton className="h-4 w-40" />
           </div>
         </div>
-        <div className="flex-1 border-x border-b border-border rounded-b-lg bg-card p-3 space-y-2">
+        <div className="flex-1 p-3 space-y-2">
           <Skeleton className="h-7 w-full" />
           <Skeleton className="h-7 w-full" />
           <Skeleton className="h-7 w-full" />
@@ -63,11 +63,6 @@ export default function PriceListPage() {
   if (isError || !list) {
     return (
       <div className="flex h-full flex-col" data-testid="price-list-page">
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <Link href="/price-lists" className="text-xs text-muted-foreground hover:text-foreground">
-            ← Price Lists
-          </Link>
-        </div>
         <EmptyState
           variant="inline"
           icon={Package}

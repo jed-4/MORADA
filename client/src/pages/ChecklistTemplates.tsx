@@ -25,6 +25,7 @@ import {
 import { format } from "date-fns";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
+import { MoradaPageHeader } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,
@@ -284,28 +285,7 @@ export default function ChecklistTemplates() {
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-checklist-templates">
-      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
-        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
-          <Link href="/templates" className="hover:text-foreground">Templates</Link>
-          <span className="text-muted-foreground/50">/</span>
-          <span>Checklists</span>
-        </nav>
-        <div className="mt-2 flex items-center gap-2.5">
-          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
-            Checklists
-          </h1>
-          <span
-            className="inline-flex items-center h-5 px-1.5 rounded bg-muted text-xs tabular-nums text-muted-foreground"
-            data-testid="text-template-count"
-            title={`${templates.length} ${templates.length === 1 ? "group" : "groups"}`}
-          >
-            {templates.length}
-          </span>
-        </div>
-        <p className="mt-1.5 hidden md:block text-[13px] text-muted-foreground">
-          Checklist groups you can attach to tasks, jobs, estimates and leads.
-        </p>
-      </header>
+      <MoradaPageHeader crumbs={[{ label: "Templates", href: "/templates" }]} title={"Checklists"} />
 
       <MoradaTableToolbar
         state={state}
@@ -316,7 +296,6 @@ export default function ChecklistTemplates() {
         onSearch={setSearchTerm}
         searchPlaceholder="Search checklists"
         testIdPrefix="templates"
-        className={isMobile ? undefined : "px-8"}
         actions={
           <>
             <ToolbarButton icon={Download} label="Export" onClick={handleExport} data-testid="button-export-csv" />
@@ -328,7 +307,7 @@ export default function ChecklistTemplates() {
         }
       />
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
           <div className="text-center py-8 text-muted-foreground text-sm">
             Loading checklist groups...

@@ -1920,7 +1920,7 @@ export default function Settings() {
   ];
 
   return (
-    <div className="flex h-screen bg-background page-transition" data-testid="settings-page">
+    <div className="flex h-full min-h-0 bg-background page-transition" data-testid="settings-page">
       {/* Left Sidebar - Minimalist styling */}
       <div className="w-72 border-r border-border bg-background flex flex-col">
         {/* Header */}

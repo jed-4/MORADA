@@ -103,15 +103,10 @@ export default function PriceListsPage() {
   return (
     <div className="flex h-full flex-col" data-testid="price-lists-page">
       {/* Breadcrumb strip — matches Tasks / Timesheets. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <span className="text-xs text-muted-foreground">Resources</span>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Price Lists</span>
-      </div>
 
       {/* Header panel — single condensed row, card top. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-3 gap-2">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
           {/* LEFT: search + filters */}
           <div className="flex items-center gap-1 min-w-0">
             <div className="relative w-44 flex-shrink-0">
@@ -232,7 +227,7 @@ export default function PriceListsPage() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card p-3">
+      <div className="flex-1 overflow-auto p-3">
         {isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {Array.from({ length: 4 }).map((_, i) => (

@@ -220,7 +220,7 @@ export default function UserTime({ user, isOwnPage }: UserTimeProps) {
   return (
     <div className="flex flex-col h-full" data-testid="user-time">
       {/* Header Panel */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         {/* Row 1 - Title + week total */}
         <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
           <h2 className="text-sm font-semibold" data-testid="text-page-title">
@@ -292,7 +292,7 @@ export default function UserTime({ user, isOwnPage }: UserTimeProps) {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-auto">
         {viewType === "weekly" ? (
           <div className="flex flex-col">
             {/* Sticky day headers */}
