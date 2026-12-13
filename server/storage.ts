@@ -1806,7 +1806,7 @@ function getDefaultActionsForRole(
       'projects.view', 'projects.schedule', 'projects.variations', 'projects.todos',
       'projects.invoices', 'projects.site_diary', 'projects.selections', 'projects.timesheet',
       'projects.reviews', 'projects.deliveries',
-      'projects.rfi', 'projects.team_calendars', 'projects.messages', 'projects.notes',
+      'projects.rfi', 'projects.team_calendars', 'projects.messages', 'projects.notes', 'projects.notes_office',
       'projects.contract', 'schedules.view_offline',
       'tasks.manage', 'tasks.project', 'tasks.business',
       'financial.estimate', 'financial.purchase_orders', 'financial.bills',
@@ -2027,6 +2027,7 @@ export class MemStorage implements IStorage {
       { key: "projects.team_calendars", name: "View Team Calendars", description: "View other team members' calendars", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.messages", name: "Project Messages", description: "Access project messaging", category: "projects", actions: ["view", "add", "edit", "delete", "send"], isBuiltIn: true },
       { key: "projects.notes", name: "Project Notes", description: "Access project notes and memos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "projects.notes_office", name: "See Office-Only Notes", description: "Read notes marked Office only (budgets, pricing, internal)", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.minutes", name: "Meeting Minutes", description: "Read and write meeting minutes", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.defects", name: "Defects", description: "Raise, update, close and delete project defects", category: "projects", actions: ["view", "add", "edit", "close", "delete"], isBuiltIn: true },
       // Delivery check-in on site. Quantities only, never prices — so it is NOT
@@ -7302,6 +7303,7 @@ export class DbStorage implements IStorage {
       { key: "projects.team_calendars", name: "View Team Calendars", description: "View other team members' calendars", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.messages", name: "Project Messages", description: "Access project messaging", category: "projects", actions: ["view", "add", "edit", "delete", "send"], isBuiltIn: true },
       { key: "projects.notes", name: "Project Notes", description: "Access project notes and memos", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      { key: "projects.notes_office", name: "See Office-Only Notes", description: "Read notes marked Office only (budgets, pricing, internal)", category: "projects", actions: ["view"], isBuiltIn: true },
       { key: "projects.minutes", name: "Meeting Minutes", description: "Read and write meeting minutes", category: "projects", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
       { key: "projects.defects", name: "Defects", description: "Raise, update, close and delete project defects", category: "projects", actions: ["view", "add", "edit", "close", "delete"], isBuiltIn: true },
       // Delivery check-in on site. Quantities only, never prices — so it is NOT
@@ -7443,6 +7445,64 @@ export class DbStorage implements IStorage {
     await this.backfillAssetCostGrants(createdKeys);
     await this.backfillDefectGrants(createdKeys);
     await this.backfillDeliveryGrants(createdKeys);
+    await this.backfillOfficeNotesGrants(createdKeys);
+  }
+
+  /**
+   * `projects.notes_office` ("See office-only notes") arrived with the note
+   * visibility levels. Every existing note was "Team only", which in practice
+   * meant every staff login — a site worker could read BUDGET notes on their
+   * phone. Those notes are now Office only, so who counts as office needs a
+   * starting answer that isn't a guess from role names.
+   *
+   * The closest decision every company has already made is who can see the
+   * cost budget (financial.budget_actuals view). Those roles get the new key;
+   * client and supplier roles never do. Admin-like built-in roles bypass and
+   * need no row. Runs only on the boot that creates the key, so a later untick
+   * in Roles & Permissions is never re-granted.
+   */
+  private async backfillOfficeNotesGrants(createdKeys: Set<string>): Promise<void> {
+    if (!createdKeys.has("projects.notes_office")) return;
+    try {
+      const allPermissions = await db.select().from(schema.permissions);
+      const officeId = allPermissions.find((p) => p.key === "projects.notes_office")?.id;
+      const budgetId = allPermissions.find((p) => p.key === "financial.budget_actuals")?.id;
+      if (!officeId || !budgetId) return;
+
+      const budgetGrants = await db.select().from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, budgetId));
+      const viewers = budgetGrants.filter((g) =>
+        Array.isArray(g.allowedActions) && (g.allowedActions as string[]).includes("view"));
+      if (viewers.length === 0) return;
+
+      const roles = await db.select().from(schema.userRoles)
+        .where(inArray(schema.userRoles.id, viewers.map((g) => g.roleId)));
+      const categoryByRole = new Map(roles.map((r) => [r.id, r.userCategory]));
+
+      const existing = await db.select({ roleId: schema.rolePermissions.roleId })
+        .from(schema.rolePermissions)
+        .where(eq(schema.rolePermissions.permissionId, officeId));
+      const alreadyHeld = new Set(existing.map((e) => e.roleId));
+
+      let granted = 0;
+      for (const grant of viewers) {
+        const category = categoryByRole.get(grant.roleId);
+        if (category === "client" || category === "supplier") continue;
+        if (alreadyHeld.has(grant.roleId)) continue;
+        await db.insert(schema.rolePermissions).values({
+          roleId: grant.roleId,
+          permissionId: officeId,
+          allowedActions: ["view"] as any,
+        });
+        alreadyHeld.add(grant.roleId);
+        granted++;
+      }
+      if (granted > 0) {
+        console.log(`[permissions] projects.notes_office granted to ${granted} role(s), mirroring financial.budget_actuals view`);
+      }
+    } catch (error) {
+      console.error("Database error in backfillOfficeNotesGrants:", error);
+    }
   }
 
   /**

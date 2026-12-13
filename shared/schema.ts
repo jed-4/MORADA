@@ -578,7 +578,7 @@ export const notes: any = pgTable("notes", {
   author: text("author").notNull(), // Legacy author field
   ownerId: varchar("owner_id").references(() => users.id),
   ownerName: text("owner_name"), // Cached for performance
-  visibility: text("visibility").notNull().default("team_only"), // "team_only" | "everyone" | "project_team" | "private"
+  visibility: text("visibility").notNull().default("office"), // shared/noteVisibility.ts: "private" | "office" | "team" | "client" (old rows: "team_only" = office)
   pinned: boolean("pinned").default(false), // Whether note is pinned to top
   customFields: json("custom_fields").default({}), // Record<string, any> for custom field values
   projectId: text("project_id"),

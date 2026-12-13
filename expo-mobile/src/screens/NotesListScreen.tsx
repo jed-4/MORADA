@@ -269,7 +269,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
         // else it silently becomes a personal note and vanishes from the project.
         ...(isProjectScoped ? { scope: 'project', projectId } : { scope: 'personal' }),
         // A job's notes are the team's unless you choose Just Me (Jed, Dec 1).
-        visibility: isProjectScoped ? 'team_only' : 'private',
+        visibility: isProjectScoped ? 'office' : 'private',
         category: 'General',
         priority: 'low',
       });
@@ -310,7 +310,7 @@ export default function NotesListScreen({ navigation, route }: Props) {
         type: 'note',
         ...(isProjectScoped ? { scope: 'project', projectId } : { scope: 'personal' }),
         // A job's notes are the team's unless you choose Just Me (Jed, Dec 1).
-        visibility: isProjectScoped ? 'team_only' : 'private',
+        visibility: isProjectScoped ? 'office' : 'private',
         category: 'General',
         priority: 'low',
       });

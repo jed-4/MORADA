@@ -28,6 +28,7 @@ import { usePreventRemove } from '@react-navigation/native';
 import { confirmDiscard } from '../lib/useDirtyGuard';
 import { goBackOrHome, removeThisPage } from '../navigation/back';
 import { useKeyboardAwareScroll } from '../lib/useKeyboardAwareScroll';
+import { normaliseNoteVisibility, VISIBILITY_LABELS, type NoteVisibility } from '../lib/noteVisibility';
 type Props = {
   navigation: any;
   route: any;
@@ -362,9 +363,10 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
     setCollapsedBlocks(prev => ({ ...prev, [blockId]: !prev[blockId] }));
   };
 
-  const [visibility, setVisibility] = useState<'private' | 'team_only' | 'everyone'>(
-    // A job's note is the team's unless you choose Just Me (Jed, Dec 1).
-    noteProjectId ? 'team_only' : 'private',
+  const [visibility, setVisibility] = useState<NoteVisibility>(
+    // A job's note starts Office only (the server's default since 2026-12-13,
+    // replacing Dec 1's "team"): site staff can't read it until it's opened up.
+    noteProjectId ? 'office' : 'private',
   );
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -479,9 +481,7 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
       const response = await apiRequest(`/api/notes/${id}`);
       const note = await response.json();
       setTitle(note.title === 'Untitled' ? '' : (note.title || ''));
-      if (note.visibility === 'team_only' || note.visibility === 'everyone' || note.visibility === 'private') {
-        setVisibility(note.visibility);
-      }
+      setVisibility(normaliseNoteVisibility(note.visibility));
       if (note.contentHtml) {
         hasUnmodellableHtmlRef.current = htmlHasUnmodellableContent(note.contentHtml);
         setBlocks(htmlToBlocks(note.contentHtml));
@@ -924,36 +924,22 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
     );
   };
 
-  const VISIBILITY_LABELS: Record<string, string> = {
-    private: 'Just Me (Private)',
-    team_only: 'My Team',
-    everyone: 'Everyone in Company',
-  };
-
   const handleChangeVisibility = () => {
     const current = visibilityRef.current;
     Alert.alert(
       'Who can see this note?',
       `Currently: ${VISIBILITY_LABELS[current] || current}`,
       [
-        {
-          text: 'Just Me (Private)',
-          onPress: () => applyVisibility('private'),
-        },
-        {
-          text: 'My Team',
-          onPress: () => applyVisibility('team_only'),
-        },
-        {
-          text: 'Everyone in Company',
-          onPress: () => applyVisibility('everyone'),
-        },
+        { text: VISIBILITY_LABELS.private, onPress: () => applyVisibility('private') },
+        { text: VISIBILITY_LABELS.office, onPress: () => applyVisibility('office') },
+        { text: VISIBILITY_LABELS.team, onPress: () => applyVisibility('team') },
+        { text: VISIBILITY_LABELS.client, onPress: () => applyVisibility('client') },
         { text: 'Cancel', style: 'cancel' },
       ]
     );
   };
 
-  const applyVisibility = async (newVisibility: 'private' | 'team_only' | 'everyone') => {
+  const applyVisibility = async (newVisibility: NoteVisibility) => {
     setVisibility(newVisibility);
     const currentSavedId = savedNoteIdRef.current;
     if (currentSavedId) {
@@ -1161,7 +1147,9 @@ export default function NoteEditorScreen({ navigation, route }: Props) {
             name={
               visibility === 'private'
                 ? 'lock-closed-outline'
-                : visibility === 'everyone'
+                : visibility === 'office'
+                ? 'briefcase-outline'
+                : visibility === 'client'
                 ? 'earth-outline'
                 : 'people-outline'
             }
