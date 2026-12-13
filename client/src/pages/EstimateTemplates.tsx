@@ -3,7 +3,7 @@ import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabo
 import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
 import { Link, useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,

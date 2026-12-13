@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaPageHeader,
@@ -508,7 +508,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     setLocation(basePath);
   };
 
-  // ── DataTable column defs ───────────────────────────────────────────────
+  // ── Table column defs ───────────────────────────────────────────────
   const poColumns = useMemo<ColumnDef<PurchaseOrder, unknown>[]>(() => {
     const cols: (ColumnDef<PurchaseOrder, unknown> & { meta?: DataTableColumnMeta })[] = [
       {

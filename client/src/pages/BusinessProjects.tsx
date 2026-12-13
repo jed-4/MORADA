@@ -10,7 +10,7 @@ import { ProjectIcon } from "@/components/ProjectIcon";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
-import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,

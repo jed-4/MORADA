@@ -51,8 +51,8 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
-import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
+import { DataTableFilterBar } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarPrimaryButton,
   fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,

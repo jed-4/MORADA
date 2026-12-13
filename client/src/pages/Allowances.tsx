@@ -21,7 +21,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Separator } from "@/components/ui/separator";
 import { EmptyState } from "@/components/EmptyState";
-import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
+import { DataTableFilterBar } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaTableToolbar, MoradaViewTabs, ToolbarButton, useMoradaTableState,
   type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,

@@ -32,16 +32,14 @@ export function financialRowTints(isDark: boolean): { zebra: string; category: s
   };
 }
 
-// Builds the row style. `--dt-row-bg` is composited over the card so the sticky
-// first column stays opaque (no bleed-through on horizontal scroll). See
-// .agents/memory/datatable-sticky-row-bg.md for the contract.
+// Builds the row style for MoradaDataTable's rowStyle. The tints are
+// see-through, so `--mdt-row-bg` gives the pinned cells the tint laid over the
+// card — otherwise figures would show through them on sideways scroll.
 export function financialRowBgStyle(tint: string | null): React.CSSProperties {
-  if (!tint) {
-    return { ["--dt-row-bg"]: "hsl(var(--card))" } as React.CSSProperties;
-  }
+  if (!tint) return {};
   return {
     backgroundColor: tint,
-    ["--dt-row-bg"]: `linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
+    ["--mdt-row-bg"]: `linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
   } as React.CSSProperties;
 }
 
@@ -108,8 +106,8 @@ export function FinancialTableLegend() {
 }
 
 // ─── Monthly Actuals palette ──────────────────────────────────────────────────
-// The Monthly Actuals view is a custom div-grid (not a DataTable), so it can't
-// use the --dt-row-bg helpers above. It still shares the same theme-aware design
+// The Monthly Actuals view is a custom div-grid (not MoradaDataTable), so it
+// can't use the row helpers above. It still shares the same theme-aware design
 // tokens — every value resolves to a CSS variable so the grid follows the global
 // light/dark theme. Muted-row tints get higher alpha in dark mode so the grid
 // still reads as banded against the warm dark card surface. Centralized here so

@@ -43,7 +43,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarButton, ToolbarPrimaryButton,
   fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
@@ -303,7 +303,7 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
     setAttachmentModal({ label, attachments });
   };
 
-  // ── DataTable column defs ───────────────────────────────────────────────
+  // ── Table column defs ───────────────────────────────────────────────
   // Parent rows are the enquiry; child rows are one supplier each. Both share
   // this grid, so every cell has to say which kind it is rendering. Columns the
   // parent doesn't need are left blank on it rather than given filler text —

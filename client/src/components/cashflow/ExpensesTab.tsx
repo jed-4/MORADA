@@ -5,8 +5,9 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { type ColumnDef } from "@tanstack/react-table";
 import { ChevronDown, ChevronRight, Loader2, MoreVertical, Pencil, Plus, Receipt, Trash2 } from "lucide-react";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaDataTable, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
+import { financialRowBgStyle } from "@/components/morada-data-table/financialTableChrome";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -530,7 +531,7 @@ export function ExpensesTab() {
           sorts={[]}
           ownProperties
           testId="cashflow-expenses-table"
-          rowStyle={(r) => (r.kind === "group" ? { backgroundColor: "hsl(var(--muted) / 0.6)" } : undefined)}
+          rowStyle={(r) => (r.kind === "group" ? financialRowBgStyle("hsl(var(--muted) / 0.6)") : undefined)}
           rowMuted={(r) => r.kind === "item" && !r.e.isActive}
           rowMenu={(r) => r.kind === "group" ? null : (
             <>

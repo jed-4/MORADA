@@ -1,9 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaDataTable, PropertiesPanel, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
-import { useIsDark, monthlyActualsPalette, MonthlyActualsLegend } from "@/components/data-table/financialTableChrome";
+import { useIsDark, monthlyActualsPalette, MonthlyActualsLegend } from "@/components/morada-data-table/financialTableChrome";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";

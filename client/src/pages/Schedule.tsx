@@ -2279,18 +2279,10 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
         ) : (
           <>
             {activeView === "list" && (
-              // TODO(data-table): convert list view to shared <DataTable>.
-              // The shared DataTable now supports nested rows via the
-              // `getSubRows` API (the foundational primitive for this
-              // migration). The remaining blocker is the bespoke UX layered
-              // on top of <MoradaScheduleList> — hold-to-nest + drag-to-reorder
-              // gestures, ripple feedback, ghost drag elements, and inline
-              // editing of every cell — none of which the shared DataTable
-              // implements today. Migrating without those would silently
-              // regress the schedule UX, so this is left on the legacy path
-              // until either DataTable grows the missing capabilities or the
-              // schedule editing UX is redesigned. Storage scope reserved:
-              // "schedule" (legacyConfigKey: "schedule-column-config-v1").
+              // Not on MoradaDataTable: the schedule list has its own editing
+              // UX (hold-to-nest, drag-to-reorder, ghost drags, every cell
+              // editable inline) that the shared table doesn't do. Moving it
+              // over would mean rebuilding that, not swapping a component.
               <div className="flex-1 min-h-0 overflow-auto p-4">
                 {filteredItems.length === 0 ? (
                   <Card className="p-12 text-center">

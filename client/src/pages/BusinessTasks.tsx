@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { useLocation } from "wouter";
 import { Badge } from "@/components/ui/badge";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { taskGroups, taskSorts, withTaskEdits, newTaskInGroup, taskMobileCard } from "@/components/tasks/taskTableParts";
 import { saveTask } from "@/lib/taskSaver";

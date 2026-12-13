@@ -4,7 +4,7 @@ import { useLocation, useSearch } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
 import { format, isThisYear, isToday } from "date-fns";
 import { CircleDot, Clock, ExternalLink, Filter, FolderOpen, Loader2, Mail, Paperclip, Tag, X } from "lucide-react";
-import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaPageHeader,

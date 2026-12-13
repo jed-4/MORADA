@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { Loader2 } from "lucide-react";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaDataTable, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

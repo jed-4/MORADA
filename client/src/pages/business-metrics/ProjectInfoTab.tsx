@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { AlertCircle, ArrowDownAZ, CircleDot, DollarSign, User } from "lucide-react";
-import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,

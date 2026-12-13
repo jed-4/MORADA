@@ -64,7 +64,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import type { Timesheet, Project, User as UserType, CostCode, CompanySettings } from "@shared/schema";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState,
   type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,
@@ -229,7 +229,7 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
   const [clockInCostCodeId, setClockInCostCodeId] = useState<string>("");
   const [elapsedTime, setElapsedTime] = useState<string>("00:00:00");
 
-  // (Sort, column visibility, ordering, sizing handled by DataTable.)
+  // (Sort, column visibility, ordering, sizing handled by the table.)
 
   // Server-side fetch window. Weekly/calendar only need the visible week, and
   // the table only needs its active date filter — fetching the full history on
@@ -946,7 +946,7 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
     });
   };
 
-  // ── DataTable column defs ────────────────────────────────────────────────
+  // ── Table column defs ────────────────────────────────────────────────
   const toggleSelect = (id: string) => {
     setSelectedTimesheets((cur) =>
       cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]

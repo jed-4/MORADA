@@ -1075,7 +1075,7 @@ input[type="number"] {
 }
 
 /* Auto-hiding scrollbars (macOS overlay style): invisible while idle,
-   shown while scrolling. DataTable toggles data-scrolling from JS. */
+   shown while scrolling. Set data-scrolling="true" from JS while scrolling. */
 .dt-autohide-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -1804,6 +1804,14 @@ input[type="number"] {
   --mdt-off: 30 5% 32%;
   --mdt-danger: 0 60% 62%;
   --mdt-bar: 30 6% 22%;
+}
+
+/* MoradaDataTable pinned cells paint the row's background so nothing shows
+   through on sideways scroll. A see-through row tint sets --mdt-row-bg to the
+   tint over the card (see financialRowBgStyle). */
+.mdt [role="row"] > .mdt-stick-l,
+.mdt [role="row"] > .mdt-stick-r {
+  background: var(--mdt-row-bg, inherit);
 }
 
 /* MoradaDataTable pinned columns: a soft edge only while something is scrolled under them. */

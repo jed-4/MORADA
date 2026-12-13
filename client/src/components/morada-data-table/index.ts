@@ -9,3 +9,5 @@ export type {
   MoradaColumn, MoradaCellEdit, MoradaGroupOption, MoradaSortOption, MoradaBulkAction, MoradaMobileCard, MoradaViewTab,
 } from "./types";
 export { fromColumnDefs } from "./fromColumnDefs";
+export { type DataTableColumnMeta } from "./fromColumnDefs";
+export { DataTableFilterBar, type FilterFacet, type FilterSelect } from "./DataTableFilterBar";

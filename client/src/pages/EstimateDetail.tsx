@@ -4689,7 +4689,7 @@ export default function EstimateDetail() {
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
   // invisible while idle, shown while scrolling, hidden ~1s after the last
-  // scroll — matching the shared DataTable standard. A callback ref attaches the
+  // scroll — matching the MoradaDataTable standard. A callback ref attaches the
   // listener whenever the container mounts (e.g. after switching to this tab).
   const scrollAutohideCleanup = React.useRef<(() => void) | null>(null);
   const gridEl = React.useRef<HTMLDivElement | null>(null);

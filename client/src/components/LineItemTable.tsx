@@ -79,7 +79,7 @@ export interface LineItemTableProps<T> {
    * `fixedLayout` and every column pixel-sized, the filler absorbs the leftover
    * width, so dragging a handle moves only that column's edge instead of making
    * the browser re-solve a flexible neighbour (which reads as columns moving on
-   * both sides). Matches the shared DataTable's behaviour.
+   * both sides). Matches MoradaDataTable's behaviour.
    */
   filler?: boolean;
 }
