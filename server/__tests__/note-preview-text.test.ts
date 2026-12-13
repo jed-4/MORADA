@@ -45,3 +45,13 @@ test("script / style bodies never reach a preview", () => {
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
+
+// noteBodyHtml — phone notes carry plain text only
+{
+  const { noteBodyHtml } = await import("../../shared/notePreview");
+  const assert = (await import("node:assert/strict")).default;
+  assert.equal(noteBodyHtml({ contentHtml: "<p>hi</p>", content: "x" }), "<p>hi</p>");
+  assert.equal(noteBodyHtml({ contentHtml: "", content: "a <b>\nline 2" }), "<p>a &lt;b&gt;</p><p>line 2</p>");
+  assert.equal(noteBodyHtml({ contentHtml: null, content: "" }), "");
+  console.log("✓ noteBodyHtml falls back to escaped plain text");
+}

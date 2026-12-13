@@ -48,3 +48,26 @@ export function notePreviewText(
     : htmlToPlainText(note.contentText || note.content || "");
   return text.length > max ? text.slice(0, max).trimEnd() : text;
 }
+
+const escapeHtml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * The HTML to open a note with. Notes written on the phone (and older seed
+ * data) only carry plain-text `content`, with an empty `contentHtml` — the
+ * editor used to open those blank. Falls back to the plain text, escaped, one
+ * paragraph per line.
+ */
+export function noteBodyHtml(note: {
+  contentHtml?: string | null;
+  contentText?: string | null;
+  content?: string | null;
+}): string {
+  if (note.contentHtml && note.contentHtml.trim()) return note.contentHtml;
+  const text = note.contentText || note.content || "";
+  if (!text.trim()) return "";
+  return text
+    .split(/\r?\n/)
+    .map((line) => `<p>${escapeHtml(line)}</p>`)
+    .join("");
+}

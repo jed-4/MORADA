@@ -84,6 +84,10 @@ export default function NotionEditor({
   // updated_at and jumping old notes to the top. Only a document that differs
   // from this is a real edit.
   const lastHtmlRef = useRef<string | null>(null);
+  // True while WE are loading content. An extension can append its own
+  // transaction to setContent, and that one fires onUpdate even with
+  // emitUpdate:false — before setContent returns — so it must count as loading.
+  const loadingRef = useRef(false);
   const onCreateTaskRef = useRef(onCreateTask);
   onCreateTaskRef.current = onCreateTask;
   const [blockPickerOpen, setBlockPickerOpen] = useState(false);
@@ -169,7 +173,10 @@ export default function NotionEditor({
     },
     onUpdate: ({ editor: e }) => {
       const html = e.getHTML();
-      if (html !== lastHtmlRef.current) {
+      if (loadingRef.current || lastHtmlRef.current === null) {
+        // Still loading (or not created yet): this is the document as opened.
+        lastHtmlRef.current = html;
+      } else if (html !== lastHtmlRef.current) {
         lastHtmlRef.current = html;
         isInternalChange.current = true;
         onChange?.(html, e.getText());
@@ -246,7 +253,12 @@ export default function NotionEditor({
       return;
     }
     if (content !== editor.getHTML()) {
-      editor.commands.setContent(content || '', { emitUpdate: false });
+      loadingRef.current = true;
+      try {
+        editor.commands.setContent(content || '', { emitUpdate: false });
+      } finally {
+        loadingRef.current = false;
+      }
       lastHtmlRef.current = editor.getHTML();
     }
   }, [editor, content]);

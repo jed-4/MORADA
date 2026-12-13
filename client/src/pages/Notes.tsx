@@ -97,7 +97,7 @@ import {
   normaliseNoteVisibility,
   type NoteVisibility,
 } from "@shared/noteVisibility";
-import { htmlToPlainText, notePreviewText } from "@shared/notePreview";
+import { htmlToPlainText, noteBodyHtml, notePreviewText } from "@shared/notePreview";
 
 interface NotesParams {
   projectId?: string;
@@ -376,7 +376,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
     setSelectedNoteId(note.id);
     syncedNoteIdRef.current = note.id;
     setEditTitle(note.title === "Untitled" ? "" : note.title || "");
-    setEditorContent(note.contentHtml || "");
+    setEditorContent(noteBodyHtml(note));
     setSaveState("saved");
   }
   function closeNote() {
@@ -541,7 +541,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
       h1.t{font-size:24px;margin:0 0 4px}p.m{color:#6B6561;font-size:12px;margin:0 0 24px}img{max-width:100%}</style></head>
       <body><h1 class="t">${esc(note.title || "Untitled")}</h1>
       <p class="m">Updated ${esc(auDate(note.updatedAt))}${note.ownerName ? ` · ${esc(note.ownerName)}` : ""}</p>
-      ${note.contentHtml || ""}</body></html>`);
+      ${noteBodyHtml(note)}</body></html>`);
     w.document.close();
     w.focus();
     setTimeout(() => w.print(), 300);
