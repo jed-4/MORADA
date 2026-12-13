@@ -822,6 +822,7 @@ export function MoradaDataTable<T>({
         addLabel={addLabel}
         testId={testId}
         menu={group?.menu?.(g.key)}
+        summary={group?.summary?.(g.key, g.rows)}
         selectAll={selecting && g.rows.length > 0 ? (
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
             <RowCheckbox
@@ -890,8 +891,9 @@ export function MoradaDataTable<T>({
 
 // ── pieces ──────────────────────────────────────────────────────────────────
 /** A 34px full-width divider row inside the table: chevron, pill, count, + on the right. */
-function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, testId }: {
+function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, summary, testId }: {
   g: Group<T>;
+  summary?: React.ReactNode;
   menu?: React.ReactNode;
   collapsed: boolean;
   onToggle: () => void;
@@ -928,6 +930,11 @@ function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu,
       </span>
       <span className="flex-1" />
       <span className="sticky right-0 flex items-center bg-inherit h-full">
+        {summary != null && summary !== false && (
+          <span className="pr-3 flex items-center gap-4 text-xs tabular-nums text-muted-foreground whitespace-nowrap" data-testid={`${testId}-group-summary-${g.key}`}>
+            {summary}
+          </span>
+        )}
         <span className="pr-2">{selectAll}</span>
         {menu != null && menu !== false && <GroupMenu label={g.label} testId={`${testId}-group-menu-${g.key}`}>{menu}</GroupMenu>}
         <span className="flex items-center justify-center" style={{ width: MENU }}>

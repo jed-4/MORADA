@@ -93,6 +93,8 @@ export interface MoradaGroupOption<T> {
   keepEmpty?: boolean;
   /** The group's own ⋮ menu items (Edit category, Archive…). Return null for none. */
   menu?: (key: string) => ReactNode;
+  /** Figures on the right of the group row (e.g. the group's estimate and actual). */
+  summary?: (key: string, rows: T[]) => ReactNode;
 }
 
 export interface MoradaSortOption<T> {

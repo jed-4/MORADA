@@ -1,6 +1,11 @@
 import { useState, useMemo, useEffect } from "react";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarPrimaryButton,
+  fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useSearch, useParams } from "wouter";
@@ -119,20 +124,6 @@ const billDueCents = (bill: Pick<Bill, "status" | "total" | "paidAmount" | "bill
   return bill.billType === "credit" ? -outstanding : outstanding;
 };
 
-const BILL_COLUMN_LABELS: { id: string; label: string; pinned?: boolean }[] = [
-  { id: "checkbox", label: "Select", pinned: true },
-  { id: "billNumber", label: "ID" },
-  { id: "status", label: "Status" },
-  { id: "supplier", label: "Supplier" },
-  { id: "project", label: "Project" },
-  { id: "reference", label: "Reference" },
-  { id: "date", label: "Date" },
-  { id: "due", label: "Due" },
-  { id: "total", label: "Total" },
-  { id: "xero", label: "Xero" },
-  { id: "attachments", label: "Files" },
-  { id: "actions", label: "Actions" },
-];
 
 type XeroBillPreview = {
   xeroInvoiceId: string;
@@ -711,7 +702,6 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
   const [changeSupplierDialogOpen, setChangeSupplierDialogOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>("");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [importProjectId, setImportProjectId] = useState<string>("");
   const [emailSetupOpen, setEmailSetupOpen] = useState(false);
@@ -1030,18 +1020,6 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
     }, 0);
   }, [filteredBills, selectedBills]);
 
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) setSelectedBills(new Set(filteredBills.map((b) => b.id)));
-    else setSelectedBills(new Set());
-  };
-
-  const handleSelectBill = (billId: string, checked: boolean) => {
-    const newSelected = new Set(selectedBills);
-    if (checked) newSelected.add(billId);
-    else newSelected.delete(billId);
-    setSelectedBills(newSelected);
-  };
-
   const handleRowClick = (billId: string) => {
     if (projectIdFromUrl) setLocation(`/projects/${projectIdFromUrl}/bills/${billId}`);
     else setLocation(`/bills/${billId}`);
@@ -1140,28 +1118,6 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
   const billColumns = useMemo<ColumnDef<Bill, unknown>[]>(() => {
     const cols: (ColumnDef<Bill, unknown> & { meta?: DataTableColumnMeta })[] = [
       {
-        id: "checkbox",
-        header: () => (
-          <Checkbox
-            checked={filteredBills.length > 0 && selectedBills.size === filteredBills.length}
-            onCheckedChange={(c) => handleSelectAll(c as boolean)}
-            aria-label="Select all"
-          />
-        ),
-        cell: ({ row }) => (
-          <span onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={selectedBills.has(row.original.id)}
-              onCheckedChange={(c) => handleSelectBill(row.original.id, c as boolean)}
-              data-testid={`checkbox-bill-${row.original.id}`}
-            />
-          </span>
-        ),
-        enableSorting: false,
-        size: 40,
-        meta: { defaultWidth: 40, align: "center", pinned: true, headerLabel: "Select" },
-      },
-      {
         id: "billNumber",
         header: "ID",
         accessorFn: (b) => b.billNumber || "",
@@ -1176,8 +1132,8 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
             )}
           </div>
         ),
-        size: 100,
-        meta: { defaultWidth: 100, headerLabel: "ID" },
+        size: 140,
+        meta: { defaultWidth: 140, headerLabel: "ID" },
       },
       {
         id: "status",
@@ -1371,63 +1327,9 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
         size: 50,
         meta: { defaultWidth: 50, align: "center", headerLabel: "Files" },
       },
-      {
-        id: "actions",
-        enableSorting: false,
-        header: () => null,
-        cell: ({ row }) => {
-          const bill = row.original;
-          return (
-            <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity focus-visible:opacity-100"
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-40">
-                  <DropdownMenuItem onSelect={() => handleRowClick(bill.id)}>
-                    Open
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => duplicateBillMutation.mutate(bill.id)}
-                    disabled={duplicateBillMutation.isPending}
-                  >
-                    Duplicate
-                  </DropdownMenuItem>
-                  {bill.billType === "bill" && (
-                    <DropdownMenuItem
-                      onSelect={() => setConvertTarget({ id: bill.id, number: bill.billNumber })}
-                      disabled={convertToCreditMutation.isPending}
-                    >
-                      Convert to credit note
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive focus:text-destructive"
-                    onSelect={() => {
-                      setSelectedBills(new Set([bill.id]));
-                      setDeleteDialogOpen(true);
-                    }}
-                  >
-                    Delete
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          );
-        },
-        size: 48,
-        meta: { defaultWidth: 48, align: "right" },
-      },
     ];
     return cols;
-  }, [filteredBills.length, selectedBills, projectIdFromUrl, projects, suppliers, duplicateBillMutation.isPending]);
+  }, [projectIdFromUrl, projects, suppliers]);
 
   const convertDialog = (
     <Dialog open={!!convertTarget} onOpenChange={(o) => { if (!o) setConvertTarget(null); }}>
@@ -1456,190 +1358,305 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
     </Dialog>
   );
 
-  const billPickerColumns = useMemo(
-    () => BILL_COLUMN_LABELS.filter((c) => !(c.id === "project" && projectIdFromUrl)),
-    [projectIdFromUrl],
+  // ── MoradaDataTable ──────────────────────────────────────────────────────
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(
+    () => fromColumnDefs(billColumns, { primary: "billNumber" }).map((c) =>
+      c.id === "status" || c.id === "supplier" || c.id === "project" ? { ...c, groupedBy: c.id } : c),
+    [billColumns],
+  );
+  const BILL_STATUS_LABELS: Record<string, string> = {
+    draft: "Draft", needs_review: "Needs review", awaiting_approval: "Awaiting approval",
+    awaiting_payment: "Awaiting payment", paid: "Paid",
+  };
+  const tableGroups = useMemo<MoradaGroupOption<Bill>[]>(() => [
+    {
+      id: "status", label: "Status", key: (b) => b.status || "",
+      groupLabel: (k) => BILL_STATUS_LABELS[k] || k || "No status",
+      allKeys: () => Object.keys(BILL_STATUS_LABELS),
+    },
+    { id: "supplier", label: "Supplier", key: (b) => getSupplierName(b.supplierId ?? "", b), groupLabel: (k) => k || "No supplier" },
+    ...(projectIdFromUrl ? [] : [{
+      id: "project", label: "Project", key: (b: Bill) => b.projectId || "",
+      groupLabel: (k: string) => (k ? getProject(k)?.name || "Unknown project" : "Business"),
+      tone: (k: string) => getProject(k)?.color || undefined,
+    }]),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [projectIdFromUrl, projects, suppliers]);
+  const tableSorts = useMemo<MoradaSortOption<Bill>[]>(() => {
+    const time = (d: unknown) => (d ? new Date(d as string).getTime() || 0 : 0);
+    const amount = (b: Bill) => (b.billType === "credit" ? -b.total : b.total);
+    return [
+      { id: "newest", label: "Bill date (newest first)", columnId: "date", descending: true, compare: (a, b) => time(b.billDate) - time(a.billDate) },
+      { id: "oldest", label: "Bill date (oldest first)", columnId: "date", compare: (a, b) => time(a.billDate) - time(b.billDate) },
+      {
+        id: "dueDate", label: "Due date (soonest first)",
+        compare: (a, b) => {
+          const da = time(a.dueDate); const db = time(b.dueDate);
+          if (!da || !db) return da ? -1 : db ? 1 : 0; // no due date last
+          return da - db;
+        },
+      },
+      { id: "largest", label: "Total (largest first)", columnId: "total", descending: true, compare: (a, b) => amount(b) - amount(a) },
+      { id: "number", label: "Bill ID", columnId: "billNumber", compare: (a, b) => (a.billNumber || "").localeCompare(b.billNumber || "", undefined, { numeric: true }) },
+    ];
+  }, []);
+  const tableState = useMoradaTableState({
+    storageKey: "bills",
+    viewKey: selectedStatus,
+    columns: tableColumns,
+    defaultGroupBy: "status",
+    defaultSortBy: "newest",
+    legacyScope: "bills",
+    legacyConfigKey: "bills-column-config-v1",
+  });
+  const billMenuItems = (bill: Bill) => (
+    <>
+        <DropdownMenuItem onSelect={() => handleRowClick(bill.id)}>
+          Open
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => duplicateBillMutation.mutate(bill.id)}
+          disabled={duplicateBillMutation.isPending}
+        >
+          Duplicate
+        </DropdownMenuItem>
+        {bill.billType === "bill" && (
+          <DropdownMenuItem
+            onSelect={() => setConvertTarget({ id: bill.id, number: bill.billNumber })}
+            disabled={convertToCreditMutation.isPending}
+          >
+            Convert to credit note
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="text-destructive focus:text-destructive"
+          onSelect={() => {
+            setSelectedBills(new Set([bill.id]));
+            setDeleteDialogOpen(true);
+          }}
+        >
+          Delete
+        </DropdownMenuItem>
+    </>
+  );
+  const createBill = () => setLocation(projectIdFromUrl ? `/projects/${projectIdFromUrl}/bills/new` : "/bills/new");
+
+  const billFacets = [
+    {
+      key: "supplier",
+      label: "Supplier",
+      allLabel: "All suppliers",
+      searchable: true,
+      selected: filterSuppliers,
+      onChange: setFilterSuppliers,
+      options: [...suppliers]
+        .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" }))
+        .map((s) => ({ value: s.id, label: s.name || "Unnamed" })),
+    },
+    {
+      key: "project",
+      label: "Project",
+      allLabel: "All projects",
+      searchable: true,
+      hidden: !!projectIdFromUrl,
+      selected: filterProjects,
+      onChange: setFilterProjects,
+      options: [...projects]
+        .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" }))
+        .map((p) => ({ value: p.id, label: p.name || "Unnamed" })),
+    },
+    {
+      key: "overdue",
+      label: "Due",
+      allLabel: "Any",
+      selected: filterOverdue,
+      onChange: setFilterOverdue,
+      options: [{ value: "overdue", label: "Overdue only" }],
+    },
+  ];
+  const billSelects = [
+    {
+      key: "date",
+      label: "Bill date",
+      value: filterDateRange,
+      onChange: setFilterDateRange,
+      options: [
+        { value: "all", label: "All time" },
+        { value: "30", label: "Last 30 days" },
+        { value: "90", label: "Last 90 days" },
+        { value: "365", label: "Last 12 months" },
+      ],
+    },
+  ];
+  const billsMoreMenu = (
+    <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center flex-shrink-0"
+            data-testid="button-more-actions"
+          >
+            <MoreHorizontal className="w-3.5 h-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem
+            onSelect={() => pollNowMutation.mutate()}
+            disabled={pollNowMutation.isPending}
+            data-testid="menu-item-check-inbox-now"
+          >
+            {pollNowMutation.isPending
+              ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+              : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
+            Check inbox now
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setEmailSetupOpen(true)} data-testid="menu-item-email-setup">
+            <Mail className="w-3.5 h-3.5 mr-2" />
+            Email Setup
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              setImportProjectId(projectIdFromUrl || "");
+              setImportDialogOpen(true);
+            }}
+            data-testid="menu-item-import-xero"
+          >
+            <Download className="w-3.5 h-3.5 mr-2" />
+            Import from Xero
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => setXeroReviewOpen(true)}
+            data-testid="menu-item-xero-review"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 mr-2" />
+            <span className="flex-1">Bills needing review</span>
+            {xeroReviewCount > 0 && (
+              <span
+                className="ml-2 text-[10px] font-semibold tabular-nums rounded-full px-1.5 py-0.5"
+                style={{ backgroundColor: "hsl(var(--coral-light))", color: "hsl(var(--foreground))" }}
+              >
+                {xeroReviewCount}
+              </span>
+            )}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => reconcilePreview.mutate()}
+            disabled={reconcilePreview.isPending}
+            data-testid="menu-item-reconcile-xero"
+          >
+            {reconcilePreview.isPending
+              ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+              : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
+            Full Xero reconcile…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => setLocation("/settings?tab=integrations")}
+            data-testid="menu-item-bill-inbox-settings"
+          >
+            <Settings2 className="w-3.5 h-3.5 mr-2" />
+            Bill Inbox Settings
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
   );
 
   return (
-    <div className="flex flex-col h-full" data-testid="page-bills">
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card" data-testid="page-bills">
 
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1">
-          <span className="text-xs text-muted-foreground">
-            {projectIdFromUrl && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Bills</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[projectIdFromUrl && currentProject ? { label: currentProject.name, href: `/projects/${projectIdFromUrl}` } : { label: "All projects" }]}
+          title="Bills"
+          count={bills.length}
+          subtitle="Supplier bills and credit notes, from draft through to paid."
+        />
       )}
 
-      {/* ── Single toolbar row: tabs + amounts + actions ── */}
-      <div className="bg-background flex items-center gap-2 px-3 border-b border-border flex-shrink-0">
-        {/* Status tabs */}
-        <div className="flex items-center overflow-x-auto">
-          {billsView === "bills" && STATUS_OPTIONS.map((status) => {
-            const isActive = selectedStatus === status.key;
-            const showCount = status.key !== "all" && status.key !== "paid";
-            const count = statusCounts[status.key as keyof typeof statusCounts];
-            return (
-              <button
-                key={status.key}
-                onClick={() => handleStatusChange(status.key)}
-                className={cn(
-                  "relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0",
-                  isActive ? "text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
-                )}
-                data-testid={`tab-status-${status.key}`}
-              >
-                {status.label}
-                {showCount && count > 0 && (
-                  <span className={cn(
-                    "text-[11px] tabular-nums",
-                    isActive ? "text-primary" : "text-muted-foreground"
-                  )}>
-                    {count}
-                  </span>
-                )}
-                {isActive && (
-                  <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
-                )}
-              </button>
-            );
-          })}
-          {billsView === "reimbursements" && (
-            <span className="relative flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap text-primary">
-              Reimbursements
-              <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
-            </span>
-          )}
-          {/* Reimbursements tab: red while anyone is still owed */}
+      {billsView === "reimbursements" ? (
+        <div className="flex items-center gap-2 px-4 md:px-8 h-10 border-b border-border flex-shrink-0">
+          <span className="text-[13px] font-medium text-foreground">Reimbursements</span>
+          <div className="flex-1" />
           {canEditBills && (
-            <button
-              onClick={() => setBillsView(billsView === "reimbursements" ? "bills" : "reimbursements")}
-              className={cn(
-                "relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0",
-                billsView === "reimbursements"
-                  ? "hidden"
-                  : anyReimbursementOwed
-                    ? "text-destructive hover:text-destructive font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
-              )}
-              title={anyReimbursementOwed ? "Someone is owed for a receipt they paid" : undefined}
-              data-testid="tab-reimbursements"
-            >
-              <Banknote className="h-3 w-3" />
-              Reimbursements
-              {anyReimbursementOwed && (
-                <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label="Someone is owed" />
-              )}
-            </button>
+            <ToolbarPrimaryButton icon={Plus} onClick={createBill} data-testid="button-create-bill">New bill</ToolbarPrimaryButton>
           )}
+          {billsMoreMenu}
         </div>
-
-        <div className="flex-1" />
-
-        {/* Xero review queue — discoverable without waiting for the notification */}
-        {xeroReviewCount > 0 && billsView === "bills" && (
-          <button
-            className="h-6 px-2 text-xs rounded-md border flex items-center gap-1 flex-shrink-0 hover-elevate active-elevate-2"
-            style={{
-              backgroundColor: "hsl(var(--coral-light))",
-              borderColor: "hsl(var(--coral))",
-              color: "hsl(var(--foreground))",
-            }}
-            onClick={() => setXeroReviewOpen(true)}
-            data-testid="button-xero-review-badge"
-          >
-            <AlertTriangle className="w-3 h-3" />
-            <span className="tabular-nums">{xeroReviewCount}</span>
-            <span className="hidden sm:inline">need review</span>
-          </button>
-        )}
-
-        {/* New Bill button */}
-        {(canEditBills || billsView === "bills") && (
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 flex-shrink-0"
-            onClick={() => setLocation(projectIdFromUrl ? `/projects/${projectIdFromUrl}/bills/new` : "/bills/new")}
-            data-testid="button-create-bill"
-          >
-            <Plus className="w-3 h-3" />
-            <span>New Bill</span>
-          </button>
-        )}
-
-        {/* 3-dot menu */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center flex-shrink-0"
-              data-testid="button-more-actions"
-            >
-              <MoreHorizontal className="w-3.5 h-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem
-              onSelect={() => pollNowMutation.mutate()}
-              disabled={pollNowMutation.isPending}
-              data-testid="menu-item-check-inbox-now"
-            >
-              {pollNowMutation.isPending
-                ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
-                : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
-              Check inbox now
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setEmailSetupOpen(true)} data-testid="menu-item-email-setup">
-              <Mail className="w-3.5 h-3.5 mr-2" />
-              Email Setup
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => {
-                setImportProjectId(projectIdFromUrl || "");
-                setImportDialogOpen(true);
-              }}
-              data-testid="menu-item-import-xero"
-            >
-              <Download className="w-3.5 h-3.5 mr-2" />
-              Import from Xero
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => setXeroReviewOpen(true)}
-              data-testid="menu-item-xero-review"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 mr-2" />
-              <span className="flex-1">Bills needing review</span>
-              {xeroReviewCount > 0 && (
-                <span
-                  className="ml-2 text-[10px] font-semibold tabular-nums rounded-full px-1.5 py-0.5"
-                  style={{ backgroundColor: "hsl(var(--coral-light))", color: "hsl(var(--foreground))" }}
+      ) : (
+        <MoradaTableToolbar
+          state={tableState}
+          columns={tableColumns}
+          groups={tableGroups}
+          sorts={tableSorts}
+          search={searchTerm}
+          onSearch={setSearchTerm}
+          searchPlaceholder="Search bills"
+          testIdPrefix="bills"
+          className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+          left={
+            <div className="flex items-end gap-5 min-w-0">
+              <MoradaViewTabs
+                tabs={STATUS_OPTIONS.map((st) => ({
+                  id: `status-${st.key}`,
+                  label: st.label,
+                  count: st.key !== "all" && st.key !== "paid" && statusCounts[st.key as keyof typeof statusCounts] > 0
+                    ? statusCounts[st.key as keyof typeof statusCounts] : undefined,
+                }))}
+                active={`status-${selectedStatus}`}
+                onChange={(id) => handleStatusChange(id.replace(/^status-/, ""))}
+              />
+              {canEditBills && (
+                <button
+                  onClick={() => setBillsView("reimbursements")}
+                  className={cn(
+                    "relative flex items-center gap-1.5 pb-2.5 pt-1 text-[13px] whitespace-nowrap transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0",
+                    anyReimbursementOwed
+                      ? "text-destructive hover:text-destructive font-semibold"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                  title={anyReimbursementOwed ? "Someone is owed for a receipt they paid" : undefined}
+                  data-testid="tab-reimbursements"
                 >
-                  {xeroReviewCount}
-                </span>
+                  <Banknote className="h-3 w-3" />
+                  Reimbursements
+                  {anyReimbursementOwed && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label="Someone is owed" />
+                  )}
+                </button>
               )}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => reconcilePreview.mutate()}
-              disabled={reconcilePreview.isPending}
-              data-testid="menu-item-reconcile-xero"
-            >
-              {reconcilePreview.isPending
-                ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
-                : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
-              Full Xero reconcile…
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => setLocation("/settings?tab=integrations")}
-              data-testid="menu-item-bill-inbox-settings"
-            >
-              <Settings2 className="w-3.5 h-3.5 mr-2" />
-              Bill Inbox Settings
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+            </div>
+          }
+          filters={
+            <DataTableFilterBar
+              facets={billFacets}
+              selects={billSelects}
+            />
+          }
+          actions={
+            <>
+              {xeroReviewCount > 0 && (
+                <button
+                    className="h-6 px-2 text-xs rounded-md border flex items-center gap-1 flex-shrink-0 hover-elevate active-elevate-2"
+                    style={{
+                      backgroundColor: "hsl(var(--coral-light))",
+                      borderColor: "hsl(var(--coral))",
+                      color: "hsl(var(--foreground))",
+                    }}
+                    onClick={() => setXeroReviewOpen(true)}
+                    data-testid="button-xero-review-badge"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    <span className="tabular-nums">{xeroReviewCount}</span>
+                    <span className="hidden sm:inline">need review</span>
+                  </button>
+              )}
+              <ToolbarPrimaryButton icon={Plus} onClick={createBill} data-testid="button-create-bill">New bill</ToolbarPrimaryButton>
+              {billsMoreMenu}
+            </>
+          }
+        />
+      )}
 
       {/* ── Email Setup Dialog ── */}
       <Dialog open={emailSetupOpen} onOpenChange={setEmailSetupOpen}>
@@ -1878,151 +1895,83 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
       )}
 
       {/* ── Content ── */}
-      {billsView === "bills" && <div className="flex-1 overflow-auto px-3 pb-3 pt-1.5">
-        {billsLoading ? (
-          <div className="flex items-center justify-center h-64">
-            <p className="text-muted-foreground text-sm">Loading bills...</p>
-          </div>
-        ) : (
-          <div className="border border-border rounded-md bg-background overflow-hidden">
-
-            {/* Search / filter row — sticky */}
-            <div className="h-9 flex items-center px-3 border-b border-border/50 gap-2 bg-background sticky top-0 z-20">
-              {/* Search — left side with thin border */}
-              <div className="relative flex-shrink-0">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-                <Input
-                  placeholder="Search bills..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-7 pr-2 py-0 h-6 text-xs w-44 border border-border/50"
-                  data-testid="bills-search-input"
-                />
-              </div>
-
-              {/* Faceted filters */}
-              <DataTableFilterBar
-                facets={[
-                  {
-                    key: "supplier",
-                    label: "Supplier",
-                    allLabel: "All suppliers",
-                    searchable: true,
-                    selected: filterSuppliers,
-                    onChange: setFilterSuppliers,
-                    options: [...suppliers]
-                      .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" }))
-                      .map((s) => ({ value: s.id, label: s.name || "Unnamed" })),
-                  },
-                  {
-                    key: "project",
-                    label: "Project",
-                    allLabel: "All projects",
-                    searchable: true,
-                    hidden: !!projectIdFromUrl,
-                    selected: filterProjects,
-                    onChange: setFilterProjects,
-                    options: [...projects]
-                      .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" }))
-                      .map((p) => ({ value: p.id, label: p.name || "Unnamed" })),
-                  },
-                  {
-                    key: "overdue",
-                    label: "Due",
-                    allLabel: "Any",
-                    selected: filterOverdue,
-                    onChange: setFilterOverdue,
-                    options: [{ value: "overdue", label: "Overdue only" }],
-                  },
-                ]}
-                selects={[
-                  {
-                    key: "date",
-                    label: "Bill date",
-                    value: filterDateRange,
-                    onChange: setFilterDateRange,
-                    options: [
-                      { value: "all", label: "All time" },
-                      { value: "30", label: "Last 30 days" },
-                      { value: "90", label: "Last 90 days" },
-                      { value: "365", label: "Last 12 months" },
-                    ],
-                  },
-                ]}
-              />
-
-              {/* Column picker — far right */}
-              <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-                <PopoverTrigger asChild>
-                  <button className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2 border border-transparent ml-auto flex-shrink-0 text-muted-foreground" data-testid="button-column-picker" title="Columns" aria-label="Columns">
-                    <Columns3 className="h-3.5 w-3.5" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent className="w-64 p-0" align="end">
-                  <DataTableColumnPicker storageKey="bills" columns={billPickerColumns} />
-                </PopoverContent>
-              </Popover>
+      {billsView === "bills" && (
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+          {billsLoading ? (
+            <div className="flex items-center justify-center h-64">
+              <p className="text-muted-foreground text-sm">Loading bills...</p>
             </div>
-
-            {/* DataTable */}
-            <div className="flex-1 min-h-0">
-              {filteredBills.length === 0 ? (
+          ) : (
+            <MoradaDataTable
+              rows={filteredBills}
+              rowKey={(b) => b.id}
+              columns={tableColumns}
+              state={tableState}
+              groups={tableGroups}
+              sorts={tableSorts}
+              testId="bills-table"
+              selected={selectedBills}
+              onSelectedChange={setSelectedBills}
+              onRowClick={(b) => handleRowClick(b.id)}
+              rowMenu={billMenuItems}
+              mobileCard={{
+                title: (b) => (
+                  <span className="truncate">
+                    {b.billNumber} · {getSupplierName(b.supplierId ?? "", b)}
+                  </span>
+                ),
+                meta: (b) => (
+                  <span className="truncate">
+                    {[BILL_STATUS_LABELS[b.status] || b.status, formatDate(b.billDate), projectIdFromUrl ? null : getProject(b.projectId ?? "")?.name || "Business"].filter(Boolean).join(" · ")}
+                  </span>
+                ),
+                trailing: (b) => (
+                  <span className={cn("text-[13px] font-medium tabular-nums", b.billType === "credit" && "text-status-success")}>
+                    {b.billType === "credit" ? `-${formatCurrency(b.total)}` : formatCurrency(b.total)}
+                  </span>
+                ),
+              }}
+              emptyState={
                 <EmptyState
                   title={bills.length === 0 ? "No bills found" : "No matching bills"}
                   action={
                     bills.length === 0
-                      ? {
-                          label: "Add First Bill",
-                          onClick: () => setLocation(projectIdFromUrl ? `/projects/${projectIdFromUrl}/bills/new` : "/bills/new"),
-                          icon: Plus,
-                          "data-testid": "button-add-first-bill",
-                        }
+                      ? { label: "Add First Bill", onClick: createBill, icon: Plus, "data-testid": "button-add-first-bill" }
                       : undefined
                   }
                   variant="inline"
                   className="py-8"
                 />
-              ) : (
-                <DataTable
-                  storageKey="bills"
-                  legacyConfigKey="bills-column-config-v1"
-                  data={filteredBills}
-                  columns={billColumns}
-                  rowKey={(b) => b.id}
-                  onRowClick={(b) => handleRowClick(b.id)}
-                  isRowSelected={(b) => selectedBills.has(b.id)}
-                  className="max-h-[calc(100vh-260px)]"
-                />
-              )}
-            </div>
-          </div>
-        )}
+              }
+            />
+          )}
 
-        {/* Amounts summary — sits below the bills list table */}
-        {!billsLoading && (
-          <div className="hidden md:flex flex-wrap items-center justify-end gap-3 text-xs text-muted-foreground mt-2 px-1">
-            <span data-testid="text-total-count">
-              {filteredBills.length} {filteredBills.length === 1 ? "bill" : "bills"}
-            </span>
-            <div className="w-px h-4 bg-border" />
-            <span data-testid="text-total-grand">
-              Total <span className="font-medium text-foreground">{formatCurrency(displayedTotal * 100)}</span>
-            </span>
-            <div className="w-px h-4 bg-border" />
-            <span data-testid="text-total-draft">
-              Draft <span className="font-medium text-foreground">{formatCurrency(statusTotals.draft * 100)}</span>
-            </span>
-            <div className="w-px h-4 bg-border" />
-            <span data-testid="text-total-awaiting-approval">
-              Awaiting Approval <span className="font-medium text-foreground">{formatCurrency(statusTotals.awaiting_approval * 100)}</span>
-            </span>
-            <div className="w-px h-4 bg-border" />
-            <span data-testid="text-total-awaiting-payment">
-              Awaiting Payment <span className="font-medium text-foreground">{formatCurrency(statusTotals.awaiting_payment * 100)}</span>
-            </span>
-          </div>
-        )}
-      </div>}
+          {/* Amounts summary — sits below the bills list table */}
+          {!billsLoading && (
+            <div className="hidden md:flex flex-wrap items-center justify-end gap-3 text-xs text-muted-foreground mt-2 px-1">
+              <span data-testid="text-total-count">
+                {filteredBills.length} {filteredBills.length === 1 ? "bill" : "bills"}
+              </span>
+              <div className="w-px h-4 bg-border" />
+              <span data-testid="text-total-grand">
+                Total <span className="font-medium text-foreground">{formatCurrency(displayedTotal * 100)}</span>
+              </span>
+              <div className="w-px h-4 bg-border" />
+              <span data-testid="text-total-draft">
+                Draft <span className="font-medium text-foreground">{formatCurrency(statusTotals.draft * 100)}</span>
+              </span>
+              <div className="w-px h-4 bg-border" />
+              <span data-testid="text-total-awaiting-approval">
+                Awaiting Approval <span className="font-medium text-foreground">{formatCurrency(statusTotals.awaiting_approval * 100)}</span>
+              </span>
+              <div className="w-px h-4 bg-border" />
+              <span data-testid="text-total-awaiting-payment">
+                Awaiting Payment <span className="font-medium text-foreground">{formatCurrency(statusTotals.awaiting_payment * 100)}</span>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       <FilePreviewModal
         file={previewFile}

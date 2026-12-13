@@ -136,6 +136,19 @@ left border are gone.
 
 **PR 6: Bills and allowances (2).** Bills, Allowances.
 
+Done (13 Dec, feat/mdt-pr6-bills). Bills opens grouped by Status (as decided);
+the status tabs, filter chips (Supplier / Project / Due / Bill date), Xero
+review badge, New bill and ⋮ menu now sit in the one toolbar, and the page
+keeps its own bulk bar (Change project / supplier, AI read, Approve, Delete)
+through the table's `selected` prop. Totals line under the table unchanged.
+Reimbursements still opens as its own view. Allowances was a hand-built grid:
+now the table, grouped by Estimate group in estimate order (anyone who had
+switched "Group items" off gets a flat list), with each group row showing
+EST / ACT / variance through a new `MoradaGroupOption.summary`. Summary cards
+and the grand-total footer unchanged; the PC / PS toggle became view tabs;
+the summary cards go two-across on a phone. Status stays changeable in the
+row (its picker doesn't open the allowance).
+
 **PR 7: Proposals and quotes (3).** Builds feature E (expandable rows).
 Proposals, RFQs, Estimates list.
 
