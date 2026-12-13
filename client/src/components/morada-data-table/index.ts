@@ -4,7 +4,7 @@ export {
   MoradaViewTabs, ToolbarButton, ToolbarSearch, ResponsivePanel, PropertiesPanel, GroupSortPanel,
   MoradaTableToolbar, ToolbarPrimaryButton,
 } from "./MoradaToolbar";
-export { Dash, MoradaSwitch, TonePill, InitialsAvatar, initialsOf } from "./bits";
+export { Dash, MoradaSwitch, TonePill, InitialsAvatar, initialsOf, MoradaPageHeader, HOVER_PILL } from "./bits";
 export type {
   MoradaColumn, MoradaGroupOption, MoradaSortOption, MoradaBulkAction, MoradaMobileCard, MoradaViewTab,
 } from "./types";

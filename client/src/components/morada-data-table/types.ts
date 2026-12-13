@@ -64,6 +64,14 @@ export interface MoradaGroupOption<T> {
   tone?: (key: string) => string | undefined;
   /** Every group in display order, including ones with no rows (Show empty groups). */
   allKeys?: () => string[];
+  /**
+   * The groups are records of their own (a cost category you just made, with
+   * no codes in it yet): show every one of allKeys even when it's empty, so it
+   * can be found and filled.
+   */
+  keepEmpty?: boolean;
+  /** The group's own ⋮ menu items (Edit category, Archive…). Return null for none. */
+  menu?: (key: string) => ReactNode;
 }
 
 export interface MoradaSortOption<T> {

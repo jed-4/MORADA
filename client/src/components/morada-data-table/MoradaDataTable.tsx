@@ -219,7 +219,7 @@ export function MoradaDataTable<T>({
       buckets.get(k)!.push(r);
     }
     const known = group.allKeys?.() ?? [];
-    const keys = [...known.filter((k) => buckets.has(k) || state.showEmptyGroups), ...Array.from(buckets.keys()).filter((k) => !known.includes(k))];
+    const keys = [...known.filter((k) => buckets.has(k) || state.showEmptyGroups || group.keepEmpty), ...Array.from(buckets.keys()).filter((k) => !known.includes(k))];
     return keys.map((k) => ({ key: k, label: group.groupLabel(k), tone: group.tone?.(k), rows: buckets.get(k) ?? [] }));
   }, [sorted, group, state.showEmptyGroups]);
 
@@ -285,7 +285,7 @@ export function MoradaDataTable<T>({
   const selectedRows = useMemo(() => (selecting ? rows.filter((r) => selected.has(rowKey(r))) : []), [selecting, rows, selected, rowKey]);
   const clearSelection = () => setSelected(new Set());
 
-  const nothing = grouped.every((g) => g.rows.length === 0) && !(group && state.showEmptyGroups);
+  const nothing = grouped.every((g) => g.rows.length === 0) && !(group && (state.showEmptyGroups || (group.keepEmpty && grouped.length > 0)));
 
   const lines = useMemo(() => {
     const out: Line<T>[] = [];
@@ -378,7 +378,7 @@ export function MoradaDataTable<T>({
           const shown = shownRows(g);
           return (
             <section key={g.key} className="mb-4" data-testid={`${testId}-group-${g.key}`}>
-              {group && <GroupHeader g={g} collapsed={collapsed} onToggle={() => state.toggleCollapsed(g.key)} />}
+              {group && <GroupHeader g={g} collapsed={collapsed} onToggle={() => state.toggleCollapsed(g.key)} menu={group.menu?.(g.key)} testId={testId} />}
               {!collapsed && shown.map((r) => {
                 const id = rowKey(r);
                 const muted = rowMuted?.(r);
@@ -643,6 +643,7 @@ export function MoradaDataTable<T>({
         onAdd={onAdd ? () => onAdd(g.key) : undefined}
         addLabel={addLabel}
         testId={testId}
+        menu={group?.menu?.(g.key)}
         selectAll={selecting && g.rows.length > 0 ? (
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
             <RowCheckbox
@@ -711,8 +712,9 @@ export function MoradaDataTable<T>({
 
 // ── pieces ──────────────────────────────────────────────────────────────────
 /** A 34px full-width divider row inside the table: chevron, pill, count, + on the right. */
-function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, testId }: {
+function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, testId }: {
   g: Group<T>;
+  menu?: React.ReactNode;
   collapsed: boolean;
   onToggle: () => void;
   onAdd?: () => void;
@@ -749,6 +751,7 @@ function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, testI
       <span className="flex-1" />
       <span className="sticky right-0 flex items-center bg-inherit h-full">
         <span className="pr-2">{selectAll}</span>
+        {menu != null && menu !== false && <GroupMenu label={g.label} testId={`${testId}-group-menu-${g.key}`}>{menu}</GroupMenu>}
         <span className="flex items-center justify-center" style={{ width: MENU }}>
           {onAdd && (
             <button
@@ -768,8 +771,27 @@ function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, testI
   );
 }
 
+/** A group's own ⋮ (the category's Edit / Merge / Archive). */
+function GroupMenu({ label, testId, children }: { label: string; testId: string; children: React.ReactNode }) {
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="h-6 w-6 flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-black/5"
+          aria-label={`${label} options`}
+          data-testid={testId}
+        >
+          <MoreVertical className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">{children}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Phone section header. */
-function GroupHeader<T>({ g, collapsed, onToggle }: { g: Group<T>; collapsed: boolean; onToggle: () => void }) {
+function GroupHeader<T>({ g, collapsed, onToggle, menu, testId }: { g: Group<T>; collapsed: boolean; onToggle: () => void; menu?: React.ReactNode; testId: string }) {
   return (
     <div className={cn("flex items-center gap-2.5 h-10", collapsed && "border-b border-border")}>
       <button
@@ -786,6 +808,9 @@ function GroupHeader<T>({ g, collapsed, onToggle }: { g: Group<T>; collapsed: bo
         <TonePill caps color={g.tone}>{g.label}</TonePill>
         <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]">{g.rows.length}</span>
       </button>
+      {menu != null && menu !== false && (
+        <span className="ml-auto"><GroupMenu label={g.label} testId={`${testId}-group-menu-${g.key}`}>{menu}</GroupMenu></span>
+      )}
     </div>
   );
 }

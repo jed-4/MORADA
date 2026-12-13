@@ -1,4 +1,5 @@
 /** Small pieces the Morada table and its cells share. Colours come from the `.mdt` tokens in index.css. */
+import { Link } from "wouter";
 import { cn } from "@/lib/utils";
 
 /** A pale dash for an empty value. */
@@ -98,3 +99,54 @@ export function InitialsAvatar({ name, size = 20 }: { name: string; size?: numbe
     </span>
   );
 }
+
+/**
+ * The page header every MoradaDataTable page uses: breadcrumb, big title, a
+ * count chip and a one-line note (the note hides on phones).
+ */
+export function MoradaPageHeader({ crumbs = [], title, count, countTitle, subtitle, right }: {
+  /** Parent pages, e.g. [{ label: "Settings", href: "/settings" }]. */
+  crumbs?: { label: string; href?: string }[];
+  title: string;
+  count?: number;
+  countTitle?: string;
+  subtitle?: React.ReactNode;
+  /** Anything that sits on the title line, right-aligned (rare). */
+  right?: React.ReactNode;
+}) {
+  return (
+    <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
+      {crumbs.length > 0 && (
+        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb" data-testid="breadcrumbs">
+          {crumbs.map((c, i) => (
+            <span key={i} className="flex items-center gap-1.5">
+              {c.href ? <Link href={c.href} className="hover:text-foreground">{c.label}</Link> : <span>{c.label}</span>}
+              <span className="text-muted-foreground/50">/</span>
+            </span>
+          ))}
+          <span>{title}</span>
+        </nav>
+      )}
+      <div className={cn("flex items-center gap-2.5", crumbs.length > 0 && "mt-2")}>
+        <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
+          {title}
+        </h1>
+        {count !== undefined && (
+          <span
+            className="inline-flex items-center h-5 px-1.5 rounded bg-muted text-xs tabular-nums text-muted-foreground"
+            data-testid="text-page-count"
+            title={countTitle}
+          >
+            {count}
+          </span>
+        )}
+        {right && <span className="ml-auto">{right}</span>}
+      </div>
+      {subtitle && <p className="mt-1.5 hidden md:block text-[13px] text-muted-foreground">{subtitle}</p>}
+    </header>
+  );
+}
+
+/** The small bordered pill the hover actions use (Open, Run…). */
+export const HOVER_PILL =
+  "inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-card text-xs text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]";

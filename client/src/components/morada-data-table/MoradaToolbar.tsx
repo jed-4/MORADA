@@ -368,7 +368,7 @@ export function MoradaTableToolbar<T>({
             {panel}
           </ResponsivePanel>
         </div>
-        {actions && <div className="flex items-center gap-2 mt-2">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2 mt-2">{actions}</div>}
         {left && <div className="mt-3 border-b border-border">{left}</div>}
       </div>
     );

@@ -1,7 +1,21 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Button } from "@/components/ui/button";
@@ -58,7 +72,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertSupplierSchema, type Supplier, type InsertSupplier, type CostCode, type SupplierContact, type SupplierInsurance } from "@shared/schema";
-import { Plus, MoreHorizontal, Pencil, Trash2, HardHat, Search, X, Building2, Users, Shield, Mail, Calendar, ChevronRight, Link2, Loader2 } from "lucide-react";
+import { Plus, MoreHorizontal, Pencil, Trash2, HardHat, Search, X, Building2, Users, Shield, Mail, Calendar, ChevronRight, Link2, Loader2, Tag, Clock, ArrowDownAZ, ExternalLink } from "lucide-react";
 import { EmailHistoryList } from "@/components/email-log/EmailHistoryList";
 import { z } from "zod";
 import { BulkXeroContactMappingDialog } from "@/components/BulkXeroMappingDialog";
@@ -156,6 +170,7 @@ export default function Trades() {
   const [confirmAction, setConfirmAction] = useState<{ title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => void } | null>(null);
   const { toast } = useToast();
   usePageTitle({ pageName: "Trades" });
+  const isMobile = useIsMobile();
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -592,13 +607,12 @@ export default function Trades() {
       header: "Name",
       accessorFn: (t) => t.name || "",
       cell: ({ row }) => (
-        <div className="flex items-center gap-2 text-sm font-medium" data-testid={`text-trade-name-${row.original.id}`}>
+        <span className="font-medium truncate" data-testid={`text-trade-name-${row.original.id}`}>
           {row.original.name}
-          <ChevronRight className="h-3 w-3 text-muted-foreground" />
-        </div>
+        </span>
       ),
       size: 220,
-      meta: { defaultWidth: 220, headerLabel: "Name" } satisfies DataTableColumnMeta,
+      meta: { defaultWidth: 220, flex: true, headerLabel: "Name" } satisfies DataTableColumnMeta,
     },
     {
       id: "category",
@@ -622,8 +636,8 @@ export default function Trades() {
       header: "Phone",
       accessorFn: (t) => t.phone || "",
       cell: ({ row }) => (
-        <span className="text-sm" data-testid={`text-trade-phone-${row.original.id}`}>
-          {row.original.phone || <span className="text-muted-foreground">-</span>}
+        <span data-testid={`text-trade-phone-${row.original.id}`}>
+          {row.original.phone || <Dash />}
         </span>
       ),
       size: 140,
@@ -634,8 +648,8 @@ export default function Trades() {
       header: "License",
       accessorFn: (t) => t.licenseNumber || "",
       cell: ({ row }) => (
-        <span className="text-sm" data-testid={`text-trade-license-${row.original.id}`}>
-          {row.original.licenseNumber || <span className="text-muted-foreground">-</span>}
+        <span data-testid={`text-trade-license-${row.original.id}`}>
+          {row.original.licenseNumber || <Dash />}
         </span>
       ),
       size: 140,
@@ -644,10 +658,10 @@ export default function Trades() {
     {
       id: "paymentTerms",
       header: "Payment Terms",
-      accessorFn: (t) => getPaymentTermsLabel(t.paymentTerms),
+      accessorFn: (t) => (t.paymentTerms ? getPaymentTermsLabel(t.paymentTerms) : ""),
       cell: ({ row }) => (
-        <span className="text-sm" data-testid={`text-trade-payment-terms-${row.original.id}`}>
-          {getPaymentTermsLabel(row.original.paymentTerms)}
+        <span data-testid={`text-trade-payment-terms-${row.original.id}`}>
+          {row.original.paymentTerms ? getPaymentTermsLabel(row.original.paymentTerms) : <Dash />}
         </span>
       ),
       size: 140,
@@ -671,139 +685,119 @@ export default function Trades() {
       size: 120,
       meta: { defaultWidth: 120, headerLabel: "Xero Status" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              onClick={(e) => e.stopPropagation()}
-              data-testid={`button-actions-${row.original.id}`}
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                handleEditTrade(row.original);
-              }}
-              data-testid={`button-edit-${row.original.id}`}
-            >
-              <Pencil className="h-4 w-4 mr-2" />
-              Edit
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                handleDeleteTrade(row.original.id);
-              }}
-              className="text-destructive"
-              data-testid={`button-delete-${row.original.id}`}
-            >
-              <Trash2 className="h-4 w-4 mr-2" />
-              Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ),
-      size: 60,
-      meta: { defaultWidth: 60, align: "right", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    },
   ], []);
 
+  const tableColumns = useMemo(
+    () => fromColumnDefs(tradeColumns).map(c => (c.id === "category" ? { ...c, groupedBy: "category" } : c)),
+    [tradeColumns],
+  );
+  const groups = useMemo<MoradaGroupOption<Supplier>[]>(() => [
+    {
+      id: "category",
+      label: "Category",
+      icon: Tag,
+      key: (t) => t.tradeCategory || "__none__",
+      groupLabel: (k) => (k === "__none__" ? "No category" : k),
+      allKeys: () => [...TRADE_CATEGORIES, "__none__"],
+    },
+    {
+      id: "xero",
+      label: "Xero",
+      icon: Link2,
+      key: (t) => (t.xeroContactId ? "linked" : "not"),
+      groupLabel: (k) => (k === "linked" ? "Linked to Xero" : "Not linked"),
+      allKeys: () => ["linked", "not"],
+    },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<Supplier>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => (a.name || "").localeCompare(b.name || ""), columnId: "name" },
+    { id: "newest", label: "Newest first", icon: Clock, compare: (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(), descending: true },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "trades",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "trades",
+    legacyConfigKey: "trades-column-config-v1",
+  });
+
   return (
-    <div className="flex h-full flex-col">
-      {/* Row 1 - Page Title + Action Button (36px) */}
-      <div className="h-9 bg-background flex items-center justify-between px-3 gap-4 flex-shrink-0 border-b">
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
-            Trades
-          </h2>
-          <Badge variant="secondary" className="text-xs" data-testid="text-trade-count">
-            {trades.length} {trades.length === 1 ? 'trade' : 'trades'}
-          </Badge>
-        </div>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-trades">
+      <MoradaPageHeader
+        title="Trades"
+        count={trades.length}
+        countTitle={`${trades.length} ${trades.length === 1 ? "trade" : "trades"}`}
+        subtitle="Subcontractors and tradespeople, with their contacts and insurances."
+      />
 
-        <div className="flex items-center gap-1.5">
-          {isXeroConnected && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={() => setIsBulkXeroMappingOpen(true)}
-              data-testid="button-bulk-xero-map"
-            >
-              <Link2 className="w-3 h-3 mr-0.5" />
-              Map to Xero
-            </Button>
-          )}
-          <Button
-            size="sm"
-            className="h-6 px-2 text-xs bg-primary hover:bg-primary/90 text-white border-primary/20"
-            onClick={handleAddTrade}
-            data-testid="button-add-trade"
-          >
-            <Plus className="w-3 h-3 mr-0.5" />
-            Add Trade
-          </Button>
-        </div>
-      </div>
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search trades"
+        testIdPrefix="trades"
+        className={isMobile ? undefined : "px-8"}
+        actions={
+          <>
+            {isXeroConnected && (
+              <ToolbarButton icon={Link2} label="Map to Xero" onClick={() => setIsBulkXeroMappingOpen(true)} data-testid="button-bulk-xero-map" />
+            )}
+            <ToolbarPrimaryButton icon={Plus} onClick={handleAddTrade} data-testid="button-add-trade">
+              New trade
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
 
-      {/* Row 2 - Search (36px) */}
-      <div className="h-9 bg-background flex items-center px-3 gap-2 flex-shrink-0 border-b">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            type="text"
-            placeholder="Search trades..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-7 pl-7 pr-7 text-xs"
-            data-testid="input-search-trades"
-          />
-          {searchQuery && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setSearchQuery("")}
-              className="absolute right-1 top-1/2 -translate-y-1/2 h-5 w-5"
-              data-testid="button-clear-search"
-            >
-              <X className="h-3 w-3" />
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Content Area */}
-      <div className="flex-1 overflow-auto">
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
-          <div className="text-center py-12 text-muted-foreground">Loading trades...</div>
-        ) : trades.length === 0 ? (
-          <div className="text-center py-12">
-            <HardHat className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
-            <p className="text-muted-foreground">
-              {searchQuery ? "No trades match your search" : "No trades yet"}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              {searchQuery ? "Try a different search term" : "Add subcontractors and tradespeople"}
-            </p>
-          </div>
+          <div className="text-center py-12 text-muted-foreground text-sm">Loading trades...</div>
         ) : (
-          <DataTable
-            data={trades}
-            columns={tradeColumns}
-            storageKey="trades"
-            legacyConfigKey="trades-column-config-v1"
+          <MoradaDataTable
+            rows={trades}
             rowKey={(t) => t.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="trades-table"
             onRowClick={(t) => setSelectedTrade(t)}
+            hoverActions={(t) => (
+              <button type="button" className={HOVER_PILL} onClick={() => setSelectedTrade(t)} data-testid={`button-open-${t.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            )}
+            rowMenu={(t) => (
+              <>
+                <DropdownMenuItem onClick={() => setSelectedTrade(t)} data-testid={`button-open-menu-${t.id}`}>
+                  <ExternalLink className="h-4 w-4 mr-2" />Open
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleEditTrade(t)} data-testid={`button-edit-${t.id}`}>
+                  <Pencil className="h-4 w-4 mr-2" />Edit
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleDeleteTrade(t.id)} className="text-destructive" data-testid={`button-delete-${t.id}`}>
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              </>
+            )}
+            onAdd={() => handleAddTrade()}
+            addLabel="New trade"
+            mobileCard={{
+              title: (t) => t.name,
+              meta: (t) => <span className="truncate">{[t.tradeCategory, t.phone].filter(Boolean).join(" · ") || "No details yet"}</span>,
+            }}
+            emptyState={
+              <div>
+                <HardHat className="h-10 w-10 mx-auto text-muted-foreground mb-3" />
+                <p>{searchQuery ? "No trades match your search" : "No trades yet"}</p>
+                <p className="text-xs mt-1">{searchQuery ? "Try a different search term" : "Add subcontractors and tradespeople"}</p>
+              </div>
+            }
           />
         )}
       </div>

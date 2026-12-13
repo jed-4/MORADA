@@ -77,6 +77,13 @@ Labour/Details delete moved from a one-click trash icon into the ⋮ menu.
 **PR 2: Settings and reference lists (6).**
 Cost Codes, Trades, Suppliers, Contacts, Project Team, Email Log.
 
+Done (13 Dec, feat/mdt-pr2-settings). Cost Codes and Project Team open grouped
+(Category; Team / Suppliers), because each page was already split that way;
+the other four open on Group: None. New in the table: a group's own ⋮ menu
+(`MoradaGroupOption.menu`, used for a cost category's Edit / Merge / Archive)
+and `keepEmpty` (a category with no codes still shows). New shared pieces:
+`MoradaPageHeader`, `HOVER_PILL`. The phone toolbar's buttons now wrap.
+
 **PR 3: Projects (4).**
 Business Projects, Archived Projects, Project Info tab, Business Assets.
 
