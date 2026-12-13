@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { AddressInput } from "@/components/maps/AddressInput";
 import { Input } from "@/components/ui/input";
 import { ColorPickerPopover } from "@/components/ui/ColorPickerPopover";
 import { randomPaletteColor } from "@/lib/colors";
@@ -528,7 +529,7 @@ export default function AddContactDialog({
                       <FormItem>
                         <FormLabel>Address</FormLabel>
                         <FormControl>
-                          <Input {...field} data-testid="input-address" />
+                          <AddressInput {...field} value={field.value || ""} onChange={field.onChange} data-testid="input-address" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -794,7 +795,7 @@ export default function AddContactDialog({
                   <FormItem>
                     <FormLabel>Address</FormLabel>
                     <FormControl>
-                      <Input {...field} data-testid="input-address" />
+                      <AddressInput {...field} value={field.value || ""} onChange={field.onChange} data-testid="input-address" />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

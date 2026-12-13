@@ -8,6 +8,7 @@ import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AddressInput } from "@/components/maps/AddressInput";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
@@ -1306,9 +1307,11 @@ export default function Settings() {
                   <FormItem>
                     <FormLabel>Address</FormLabel>
                     <FormControl>
-                      <Input
+                      <AddressInput
                         placeholder="1 Walkabout Creek Rd, McKinlay NT 0851"
                         {...field}
+                        value={field.value || ""}
+                        onChange={field.onChange}
                         disabled={!isEditing}
                         data-testid="company-address-input"
                       />

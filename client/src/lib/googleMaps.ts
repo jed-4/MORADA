@@ -175,3 +175,92 @@ export async function geocodeAndSaveProject(
   });
   return res.skipped ? "kept-manual" : "saved";
 }
+
+// ── Address suggestions (Places API (New)) ─────────────────────────────────
+//
+// Type-ahead for address fields. Needs "Places API (New)" (places.googleapis.com)
+// enabled on the same browser key — the legacy Places API can't be switched on
+// for new Cloud projects, so this uses AutocompleteSuggestion, not the old
+// AutocompleteService / Autocomplete widget.
+//
+// Billing: Google charges per *session*. Every keystroke in one session shares a
+// token, and picking a suggestion (fetchFields) closes the session — so typing
+// an address costs one session, not one request per letter. A fresh token is
+// started after each pick.
+
+export interface AddressSuggestion {
+  /** Full text, e.g. "12 Smith Street, Fitzroy VIC, Australia". */
+  text: string;
+  /** First line, e.g. "12 Smith Street". */
+  main: string;
+  /** Rest, e.g. "Fitzroy VIC, Australia". */
+  secondary: string;
+  /** Opaque Google prediction — pass back to resolveAddressSuggestion. */
+  prediction: unknown;
+}
+
+export interface ResolvedAddress {
+  /** Google's formatted address with the trailing ", Australia" removed. */
+  address: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+let placesLib: Promise<any> | null = null;
+let sessionToken: any = null;
+
+async function loadPlaces(apiKey: string): Promise<any> {
+  if (!placesLib) {
+    placesLib = loadGoogleMaps(apiKey)
+      .then((maps) => maps.importLibrary("places"))
+      .catch((e) => {
+        placesLib = null;
+        throw e;
+      });
+  }
+  return placesLib;
+}
+
+/** Drop the country off an Australian address — every job is in Australia. */
+export function tidyAddress(s: string): string {
+  return s.replace(/,\s*Australia$/i, "").trim();
+}
+
+/** Suggestions for what's been typed so far. Australia only. */
+export async function fetchAddressSuggestions(apiKey: string, input: string): Promise<AddressSuggestion[]> {
+  const q = input.trim();
+  if (q.length < 3) return [];
+  const places = await loadPlaces(apiKey);
+  if (!sessionToken) sessionToken = new places.AutocompleteSessionToken();
+  const { suggestions } = await places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+    input: q,
+    sessionToken,
+    includedRegionCodes: ["au"],
+    language: "en-AU",
+    region: "au",
+  });
+  return (suggestions ?? [])
+    .map((s: any) => s.placePrediction)
+    .filter(Boolean)
+    .map((p: any) => ({
+      text: tidyAddress(p.text?.toString() ?? ""),
+      main: p.mainText?.toString() ?? p.text?.toString() ?? "",
+      secondary: tidyAddress(p.secondaryText?.toString() ?? ""),
+      prediction: p,
+    }));
+}
+
+/** The picked suggestion's full address and coordinates. Ends the session. */
+export async function resolveAddressSuggestion(s: AddressSuggestion): Promise<ResolvedAddress> {
+  try {
+    const place = (s.prediction as any).toPlace();
+    await place.fetchFields({ fields: ["formattedAddress", "location"] });
+    return {
+      address: tidyAddress(place.formattedAddress || s.text),
+      lat: place.location ? place.location.lat() : null,
+      lng: place.location ? place.location.lng() : null,
+    };
+  } finally {
+    sessionToken = null;
+  }
+}
