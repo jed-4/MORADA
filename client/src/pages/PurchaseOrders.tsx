@@ -9,33 +9,40 @@ import {
   Search,
   ShoppingCart,
   Loader2,
-  Columns3,
-  MoreVertical,
   Filter,
-  ChevronRight,
-  Check,
-  X,
-  Link2,
   ClipboardList,
+  CircleDot,
+  Truck,
+  FolderOpen,
+  Clock,
+  Hash,
+  DollarSign,
+  Check,
   CheckCheck,
   Ban,
   Copy,
   Trash2,
   ExternalLink,
 } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaBulkAction,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/EmptyState";
 import { Input } from "@/components/ui/input";
@@ -79,7 +86,6 @@ const STATUS_OPTIONS = [
   { key: "cancelled", label: "Cancelled" },
 ];
 
-const SELECT_COL_WIDTH = 32;
 const BULK_STATUSES: Array<{ key: string; label: string; icon?: typeof CheckCheck; className?: string }> = [
   { key: "sent", label: "Sent" },
   { key: "accepted", label: "Accepted" },
@@ -123,7 +129,6 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
   const [sitePOCostCodeId, setSitePOCostCodeId] = useState<string>("");
   const [sitePOAmount, setSitePOAmount] = useState<string>("");
   const [sitePODescription, setSitePODescription] = useState<string>("");
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (projectIdFromUrl) {
@@ -343,7 +348,6 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
       apiRequest("/api/purchase-orders/bulk-status", "POST", { ids, status }),
     onSuccess: (result: { updated: number; skipped: number }, vars) => {
       queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
-      setSelectedIds(new Set());
       const label = PO_STATUS_LABELS[vars.status] ?? vars.status;
       toast({
         title: `${result.updated} purchase order${result.updated !== 1 ? "s" : ""} updated to ${label}`,
@@ -388,13 +392,11 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     }),
   });
 
-  const handleDuplicatePO = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDuplicatePO = (id: string) => {
     duplicatePoMutation.mutate(id);
   };
 
-  const handleDeletePO = (po: PurchaseOrder, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDeletePO = (po: PurchaseOrder) => {
     const label = po.poNumber || po.title || "this purchase order";
     setConfirmAction({
       title: `Delete ${label}?`,
@@ -404,17 +406,6 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
       run: () => deletePoMutation.mutate(po.id),
     });
   };
-
-  const toggleSelect = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSelectedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
-
-  const clearSelection = () => setSelectedIds(new Set());
 
   const createSitePOMutation = useMutation({
     mutationFn: async (data: {
@@ -517,74 +508,34 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     setLocation(basePath);
   };
 
-  // Main (non-site) POs visible in the table — used for select-all + bulk actions.
-  const mainPOs = useMemo(
-    () => filteredPOs.filter(po => po.poType !== "site"),
-    [filteredPOs],
-  );
-
-  const allMainSelected = mainPOs.length > 0 && mainPOs.every(po => selectedIds.has(po.id));
-  const someMainSelected = mainPOs.some(po => selectedIds.has(po.id)) && !allMainSelected;
-
-  const toggleSelectAll = () => {
-    if (allMainSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(mainPOs.map(po => po.id)));
-    }
-  };
-
   // ── DataTable column defs ───────────────────────────────────────────────
   const poColumns = useMemo<ColumnDef<PurchaseOrder, unknown>[]>(() => {
     const cols: (ColumnDef<PurchaseOrder, unknown> & { meta?: DataTableColumnMeta })[] = [
       {
         id: "poNumber",
-        header: () => (
-          <div className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={allMainSelected}
-              ref={el => { if (el) el.indeterminate = someMainSelected; }}
-              onChange={toggleSelectAll}
-              className="w-3 h-3 accent-primary cursor-pointer"
-              aria-label="Select all"
-              data-testid="checkbox-select-all"
-              onClick={(e) => e.stopPropagation()}
-            />
-            <span>PO Number</span>
-          </div>
-        ),
+        header: "PO Number",
         accessorFn: (po) => po.poNumber || "",
         cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <span onClick={(e) => toggleSelect(row.original.id, e)} className="flex-shrink-0">
-              <input
-                type="checkbox"
-                checked={selectedIds.has(row.original.id)}
-                onChange={() => {}}
-                className="w-3 h-3 accent-primary cursor-pointer"
-                data-testid={`checkbox-${row.original.id}`}
-              />
-            </span>
-            <span className="text-xs font-medium text-primary truncate" data-testid={`cell-po-number-${row.original.id}`}>
-              {row.original.poNumber}
-            </span>
-          </div>
+          <span className="font-medium text-primary truncate" data-testid={`cell-po-number-${row.original.id}`}>
+            {row.original.poNumber}
+          </span>
         ),
         size: 140,
-        meta: { defaultWidth: 140, pinned: true, headerLabel: "PO Number" },
+        meta: { defaultWidth: 120, headerLabel: "PO Number" },
       },
       {
         id: "name",
         header: "Name",
         accessorFn: (po) => po.title || "",
         cell: ({ row }) => (
-          <span className="text-xs font-medium truncate" data-testid={`cell-name-${row.original.id}`}>
-            {row.original.title || <span className="text-muted-foreground italic">Untitled</span>}
+          <span className="font-medium truncate" data-testid={`cell-name-${row.original.id}`}>
+            {row.original.title || (row.original.poType === "site" && row.original.description
+              ? <span className="font-normal">{row.original.description}</span>
+              : <span className="text-muted-foreground italic font-normal">Untitled</span>)}
           </span>
         ),
         size: 180,
-        meta: { defaultWidth: 180, headerLabel: "Name" },
+        meta: { defaultWidth: 240, flex: true, headerLabel: "Name" },
       },
       {
         id: "type",
@@ -612,8 +563,8 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         cell: ({ row }) => {
           const project = row.original.projectId ? projectsMap.get(row.original.projectId) : null;
           return (
-            <span className="text-xs truncate" data-testid={`cell-project-${row.original.id}`}>
-              {project?.name || <span className="text-muted-foreground">-</span>}
+            <span className="truncate" data-testid={`cell-project-${row.original.id}`}>
+              {project?.name || <Dash />}
             </span>
           );
         },
@@ -627,8 +578,8 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         cell: ({ row }) => {
           const name = supplierNameForPO(row.original);
           return (
-            <span className="text-xs truncate" data-testid={`cell-supplier-${row.original.id}`}>
-              {name || <span className="text-muted-foreground">-</span>}
+            <span className="truncate" data-testid={`cell-supplier-${row.original.id}`}>
+              {name || <Dash />}
             </span>
           );
         },
@@ -640,8 +591,8 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         header: "Date",
         accessorFn: (po) => (po.poDate ? new Date(po.poDate).getTime() : 0),
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground" data-testid={`cell-date-${row.original.id}`}>
-            {row.original.poDate ? format(new Date(row.original.poDate), "dd MMM yyyy") : "-"}
+          <span className="text-muted-foreground" data-testid={`cell-date-${row.original.id}`}>
+            {row.original.poDate ? format(new Date(row.original.poDate), "dd MMM yyyy") : <Dash />}
           </span>
         ),
         size: 100,
@@ -667,7 +618,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         cell: ({ row }) => {
           const s = (row.original as any).deliveryStatus ?? "none";
           if (s === "none" && (row.original.status === "draft" || row.original.status === "cancelled")) {
-            return <span className="text-muted-foreground/60">—</span>;
+            return <Dash />;
           }
           return <DeliveryStatusChip status={s} />;
         },
@@ -679,7 +630,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         header: "Amount",
         accessorFn: (po) => po.total || 0,
         cell: ({ row }) => (
-          <span className="text-xs text-right font-semibold tabular-nums" data-testid={`cell-amount-${row.original.id}`}>
+          <span className="font-semibold tabular-nums" data-testid={`cell-amount-${row.original.id}`}>
             {formatCurrency(row.original.total || 0)}
           </span>
         ),
@@ -695,14 +646,14 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
           const xeroNum = (row.original as any).xeroPurchaseOrderNumber as string | null;
           const xeroStatus = (row.original as any).xeroStatus as string | null;
           if (!xeroId) {
-            return <span className="text-xs text-muted-foreground">-</span>;
+            return <Dash />;
           }
           const statusLabel = xeroStatus
             ? xeroStatus.charAt(0) + xeroStatus.slice(1).toLowerCase()
             : null;
           return (
             <span
-              className="inline-flex items-center gap-1 text-xs min-w-0"
+              className="inline-flex items-center gap-1 min-w-0"
               title={
                 xeroNum
                   ? `Xero PO ${xeroNum}${xeroStatus ? ` — ${xeroStatus}` : ""}`
@@ -721,484 +672,276 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         size: 140,
         meta: { defaultWidth: 140, headerLabel: "Xero" },
       },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  className="h-6 w-6 rounded-md hover-elevate active-elevate-2 flex items-center justify-center text-muted-foreground"
-                  data-testid={`button-row-actions-${row.original.id}`}
-                  title="More actions"
-                >
-                  <MoreVertical className="w-3 h-3" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem
-                  onClick={(e) => { e.stopPropagation(); handleRowClick(row.original.id); }}
-                  data-testid={`menu-open-${row.original.id}`}
-                >
-                  <ExternalLink className="w-3.5 h-3.5 mr-2" />
-                  Open
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={(e) => handleDuplicatePO(row.original.id, e)}
-                  disabled={duplicatePoMutation.isPending}
-                  data-testid={`menu-duplicate-${row.original.id}`}
-                >
-                  <Copy className="w-3.5 h-3.5 mr-2" />
-                  Duplicate
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={(e) => handleDeletePO(row.original, e)}
-                  disabled={deletePoMutation.isPending}
-                  className="text-destructive focus:text-destructive"
-                  data-testid={`menu-delete-${row.original.id}`}
-                >
-                  <Trash2 className="w-3.5 h-3.5 mr-2" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        ),
-        size: 40,
-        meta: { defaultWidth: 40, align: "right", pinned: true, headerLabel: "Actions" },
-      },
     ];
     return cols;
-  }, [projectsMap, suppliersMap, supplierUsersMap, selectedIds, allMainSelected, someMainSelected, mainPOs, duplicatePoMutation.isPending, deletePoMutation.isPending]);
+  }, [projectsMap, suppliersMap, supplierUsersMap]);
 
-  const pickerColumns = useMemo(
-    () => [
-      { id: "poNumber", label: "PO Number" },
-      { id: "name", label: "Name" },
-      { id: "type", label: "Type" },
-      { id: "project", label: "Project" },
-      { id: "supplier", label: "Supplier" },
-      { id: "date", label: "Date" },
-      { id: "status", label: "Status" },
-      { id: "amount", label: "Amount" },
-      { id: "xero", label: "Xero" },
-      { id: "actions", label: "Actions" },
-    ],
-    [],
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(
+    () => fromColumnDefs(poColumns).map((c) =>
+      c.id === "status" ? { ...c, groupedBy: "status" }
+        : c.id === "project" ? { ...c, groupedBy: "project" }
+        : c.id === "supplier" ? { ...c, groupedBy: "supplier" }
+        : c.id === "type" ? { ...c, groupedBy: "type" } : c),
+    [poColumns],
   );
+  const groups = useMemo<MoradaGroupOption<PurchaseOrder>[]>(() => {
+    const g: MoradaGroupOption<PurchaseOrder>[] = [
+      {
+        id: "status", label: "Status", icon: CircleDot, key: (po) => po.status,
+        groupLabel: (k) => PO_STATUS_LABELS[k] ?? k, allKeys: () => STATUS_OPTIONS.slice(1).map((o) => o.key),
+      },
+      {
+        id: "type", label: "Type", icon: ClipboardList, key: (po) => (po.poType === "site" ? "site" : "main"),
+        groupLabel: (k) => (k === "site" ? "Site purchase orders" : "Standard purchase orders"), allKeys: () => ["site", "main"],
+      },
+      { id: "supplier", label: "Supplier", icon: Truck, key: (po) => supplierNameForPO(po) || "", groupLabel: (k) => k || "No supplier" },
+    ];
+    if (!isProjectContext) {
+      g.push({
+        id: "project", label: "Project", icon: FolderOpen, key: (po) => po.projectId || "",
+        groupLabel: (k) => (k ? projectsMap.get(k)?.name ?? "Unknown project" : "No project"),
+      });
+    }
+    return g;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isProjectContext, projectsMap, suppliersMap, supplierUsersMap]);
+  const sorts = useMemo<MoradaSortOption<PurchaseOrder>[]>(() => [
+    {
+      id: "newest", label: "Newest first", icon: Clock, descending: true, columnId: "date",
+      compare: (a, b) => new Date(b.poDate ?? b.createdAt ?? 0).getTime() - new Date(a.poDate ?? a.createdAt ?? 0).getTime(),
+    },
+    {
+      id: "number", label: "PO number", icon: Hash, columnId: "poNumber",
+      compare: (a, b) => (a.poNumber || "").localeCompare(b.poNumber || "", undefined, { numeric: true }),
+    },
+    { id: "amount", label: "Biggest first", icon: DollarSign, descending: true, columnId: "amount", compare: (a, b) => (b.total || 0) - (a.total || 0) },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "purchase-orders",
+    viewKey: selectedStatus,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
+    legacyScope: "purchase-orders",
+    legacyConfigKey: "purchase-orders-column-config-v1",
+  });
+  // Bulk status is for standard POs only, as before: a site PO moves on its own.
+  const bulkTo = (status: string) => (rows: PurchaseOrder[]) => {
+    const ids = rows.filter((po) => po.poType !== "site").map((po) => po.id);
+    if (ids.length === 0) {
+      toast({ title: "Site POs aren't changed in bulk", description: "Open the site PO to change its status." });
+      return;
+    }
+    bulkStatusMutation.mutate({ ids, status });
+  };
+  const bulkActions: MoradaBulkAction<PurchaseOrder>[] = BULK_STATUSES.map((b) => ({
+    id: b.key,
+    label: b.label,
+    icon: b.icon,
+    destructive: b.key === "cancelled",
+    run: bulkTo(b.key),
+  }));
+
+  const viewTabs = STATUS_OPTIONS.map((o) => ({
+    id: o.key,
+    label: o.key === "all" ? "All" : o.label,
+    count: statusCounts[o.key] ?? 0,
+  }));
+  const filtersActive = !!selectedSupplier;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-purchase-orders">
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {isProjectContext && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Purchase Orders</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[isProjectContext && currentProject
+            ? { label: currentProject.name, href: `/projects/${projectIdFromUrl}` }
+            : { label: "All projects" }]}
+          title="Purchase orders"
+          count={purchaseOrders.length}
+          subtitle="Orders to suppliers and trades, matched to their bills."
+        />
       )}
-      {/* Single header row - Status tabs + toolbar */}
-      <div className="bg-background flex items-center px-3 gap-2 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-1 overflow-x-auto">
-          {STATUS_OPTIONS.map((status) => {
-            const isActive = selectedStatus === status.key;
-            const label = status.label === "All Statuses" ? "All" : status.label;
-            const count = statusCounts[status.key] ?? 0;
-            return (
-              <button
-                key={status.key}
-                onClick={() => setSelectedStatus(status.key)}
-                data-testid={`filter-status-${status.key}`}
-                className={`relative flex items-center gap-1.5 px-3 py-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
-                  isActive
-                    ? "text-primary font-semibold"
-                    : "text-muted-foreground hover:text-foreground font-medium"
-                }`}
-              >
-                <span>{label}</span>
-                <span className={`text-[11px] tabular-nums ${isActive ? "text-primary" : "text-muted-foreground"}`}>
-                  {count}
-                </span>
-                {isActive && (
-                  <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex-1" />
-
-        <div className="hidden md:flex items-center gap-3 text-xs text-muted-foreground mr-1">
-          <span data-testid="text-total-value">Total: <span className="font-medium text-foreground">{formatCurrency(totals.total)}</span></span>
-          <div className="w-px h-4 bg-border" />
-          <span data-testid="text-sent-value">Sent: <span className="font-medium text-foreground">{formatCurrency(totals.sent)}</span></span>
-          <div className="w-px h-4 bg-border" />
-          <span data-testid="text-paid-value">Paid: <span className="font-medium text-foreground">{formatCurrency(totals.paid)}</span></span>
-        </div>
-
-        <div className="w-px h-4 bg-border mx-1" />
-
-        {/* Search icon-button (popover with input) */}
-        <Popover>
-          <PopoverTrigger asChild>
-            <button
-              className={`h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center ${
-                searchTerm ? "bg-primary/10 text-primary border-primary/30" : ""
-              }`}
-              data-testid="button-search"
-              title="Search"
-            >
-              <Search className="w-3 h-3" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-64 p-2" align="end">
-            <div className="relative">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-              <Input
-                autoFocus
-                placeholder="Search purchase orders..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-7 pr-2 h-7 text-xs"
-                data-testid="po-search-input"
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search purchase orders"
+        testIdPrefix="purchase-orders"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
+        filters={
+          <Popover>
+            <PopoverTrigger asChild>
+              <ToolbarButton
+                icon={Filter}
+                label={isMobile ? undefined : selectedSupplier ? selectedSupplier.name : "Supplier"}
+                bordered={isMobile}
+                active={filtersActive}
+                badge={filtersActive ? 1 : undefined}
+                aria-label="Filter by supplier"
+                data-testid="button-filter"
               />
-            </div>
-          </PopoverContent>
-        </Popover>
-
-        {/* Filter icon-button (popover with supplier filter) */}
-        <Popover>
-          <PopoverTrigger asChild>
-            <button
-              className={`h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center ${
-                selectedSupplier ? "bg-primary/10 text-primary border-primary/30" : ""
-              }`}
-              data-testid="button-filter"
-              title="Filter"
-            >
-              <Filter className="w-3 h-3" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-64 p-3" align="end">
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-muted-foreground">Supplier or Trade</div>
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-                <Input
-                  type="text"
-                  placeholder="Search..."
-                  value={supplierFilterSearch}
-                  onChange={(e) => setSupplierFilterSearch(e.target.value)}
-                  className="h-7 pl-7 text-xs"
-                  data-testid="input-supplier-filter-search"
-                />
+            </PopoverTrigger>
+            <PopoverContent className="w-64 p-3" align="end">
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-muted-foreground">Supplier or Trade</div>
+                <div className="relative">
+                  <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
+                  <Input
+                    type="text"
+                    placeholder="Search..."
+                    value={supplierFilterSearch}
+                    onChange={(e) => setSupplierFilterSearch(e.target.value)}
+                    className="h-7 pl-7 text-xs"
+                    data-testid="input-supplier-filter-search"
+                  />
+                </div>
+                <div className="space-y-1 max-h-64 overflow-y-auto">
+                  <button
+                    onClick={() => setSelectedSupplier(null)}
+                    className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors ${
+                      !selectedSupplier ? "bg-primary/10 text-primary font-medium" : ""
+                    }`}
+                    data-testid="filter-supplier-all"
+                  >
+                    All
+                  </button>
+                  {(() => {
+                    const term = supplierFilterSearch.trim().toLowerCase();
+                    const matches = supplierFilterOptions.filter((o) => o.name.toLowerCase().includes(term));
+                    if (matches.length === 0) {
+                      return <div className="px-2 py-3 text-xs text-muted-foreground text-center">No matches</div>;
+                    }
+                    return matches.map((opt) => {
+                      const isActive = selectedSupplier?.key === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          onClick={() => setSelectedSupplier(opt)}
+                          className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors truncate ${
+                            isActive ? "bg-primary/10 text-primary font-medium" : ""
+                          }`}
+                          data-testid={`filter-supplier-${opt.key}`}
+                        >
+                          {opt.name}
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
               </div>
-              <div className="space-y-1 max-h-64 overflow-y-auto">
-                <button
-                  onClick={() => setSelectedSupplier(null)}
-                  className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors ${
-                    !selectedSupplier ? "bg-primary/10 text-primary font-medium" : ""
-                  }`}
-                  data-testid="filter-supplier-all"
-                >
-                  All
-                </button>
-                {(() => {
-                  const term = supplierFilterSearch.trim().toLowerCase();
-                  const matches = supplierFilterOptions.filter((o) =>
-                    o.name.toLowerCase().includes(term)
-                  );
-                  if (matches.length === 0) {
-                    return (
-                      <div className="px-2 py-3 text-xs text-muted-foreground text-center">
-                        No matches
-                      </div>
-                    );
-                  }
-                  return matches.map((opt) => {
-                    const isActive = selectedSupplier?.key === opt.key;
-                    return (
-                      <button
-                        key={opt.key}
-                        onClick={() => setSelectedSupplier(opt)}
-                        className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors truncate ${
-                          isActive ? "bg-primary/10 text-primary font-medium" : ""
-                        }`}
-                        data-testid={`filter-supplier-${opt.key}`}
-                      >
-                        {opt.name}
-                      </button>
-                    );
-                  });
-                })()}
-              </div>
-            </div>
-          </PopoverContent>
-        </Popover>
-
-        {isProjectContext && (
-          <button
-            onClick={() => setIsSitePODialogOpen(true)}
-            disabled={createSitePOMutation.isPending}
-            className="h-6 px-2 text-xs border rounded-md bg-amber text-white border-amber/20 hover:bg-amber/90 active-elevate-2 flex items-center gap-1 disabled:opacity-50 flex-shrink-0"
-            data-testid="button-new-site-po"
-          >
-            {createSitePOMutation.isPending ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <ClipboardList className="w-3 h-3" />
-            )}
-            <span>{createSitePOMutation.isPending ? "Creating..." : "New Site PO"}</span>
-          </button>
-        )}
-        <button
-          onClick={handleNewPO}
-          disabled={createPoMutation.isPending}
-          className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1 disabled:opacity-50 flex-shrink-0"
-          data-testid="button-new-po"
-        >
-          {createPoMutation.isPending ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : (
-            <Plus className="w-3 h-3" />
-          )}
-          <span>{createPoMutation.isPending ? "Creating..." : "New PO"}</span>
-        </button>
-
-        <Popover>
-          <PopoverTrigger asChild>
-            <button
-              className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-              data-testid="button-columns"
-              title="Configure columns"
-            >
-              <Columns3 className="w-3 h-3" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-52 p-0" align="end">
-            <DataTableColumnPicker storageKey="purchase-orders" columns={pickerColumns} />
-          </PopoverContent>
-        </Popover>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-              data-testid="button-po-more"
-              title="More actions"
-            >
-              <MoreVertical className="w-3 h-3" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
-            <DropdownMenuItem onClick={handleNewPO} data-testid="menu-new-po">
-              <Plus className="w-3.5 h-3.5 mr-2" />
-              New Purchase Order
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {/* Table Content */}
-      <div className="flex-1 overflow-auto">
-        {isLoading ? (
-          <div className="flex items-center justify-center h-full">
-            <div className="text-sm text-muted-foreground">Loading purchase orders...</div>
-          </div>
-        ) : (
+            </PopoverContent>
+          </Popover>
+        }
+        actions={
           <>
-            {/* ── Site PO Section ─────────────────────────────────────────── */}
-            {(selectedType === "all" || selectedType === "site") && (() => {
-              const sitePOs = filteredPOs.filter(po => po.poType === "site");
-              if (sitePOs.length === 0 && selectedType !== "site") return null;
-              return (
-                <div className="border-b border-border">
-                  <div className="flex items-center gap-2 px-4 py-2 bg-amber/5 border-b border-amber/20">
-                    <ClipboardList className="w-3.5 h-3.5 text-amber flex-shrink-0" />
-                    <span className="text-xs font-semibold text-amber uppercase tracking-wide">
-                      Site Purchase Orders
-                    </span>
-                    <span className="text-xs text-amber/70">({sitePOs.length})</span>
-                  </div>
-                  {sitePOs.length === 0 ? (
-                    <EmptyState
-                      variant="inline"
-                      title="No site POs yet."
-                      action={isProjectContext ? {
-                        label: "New Site PO",
-                        onClick: () => setIsSitePODialogOpen(true),
-                        icon: ClipboardList,
-                        "data-testid": "button-empty-site-po",
-                      } : undefined}
-                      className="py-8"
-                    />
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 p-4">
-                      {sitePOs.map(po => {
-                        const anyPo = po as any;
-                        const supplierName = supplierNameForPO(po);
-                        const project = po.projectId ? projectsMap.get(po.projectId) : null;
-                        const statusLabel =
-                          po.status === "draft" ? "Draft" :
-                          po.status === "sent" ? "Sent" :
-                          po.status === "invoiced" ? "Invoiced" :
-                          po.status === "partially_paid" ? "Part. Paid" :
-                          po.status === "paid" ? "Paid" :
-                          po.status === "cancelled" ? "Cancelled" :
-                          po.status.replace(/_/g, " ");
-                        const statusClass =
-                          po.status === "draft"
-                            ? "bg-status-info-bg border-status-info/30 text-status-info"
-                            : po.status === "paid"
-                            ? "bg-status-success-bg border-status-success/30 text-status-success"
-                            : po.status === "invoiced" || po.status === "partially_paid"
-                            ? "bg-status-warning-bg border-status-warning/30 text-status-warning"
-                            : "bg-muted border-border text-muted-foreground";
-                        return (
-                          <div
-                            key={po.id}
-                            onClick={() => handleRowClick(po.id)}
-                            className="rounded-md border bg-card p-3 cursor-pointer hover-elevate flex flex-col gap-2"
-                            data-testid={`site-po-card-${po.id}`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="text-sm font-semibold text-primary font-mono tracking-tight">{po.poNumber}</span>
-                              <Badge variant="outline" className={`text-[11px] font-medium px-1.5 py-0 flex-shrink-0 ${statusClass}`}>
-                                {statusLabel}
-                              </Badge>
-                            </div>
-                            {supplierName && (
-                              <div className="text-xs text-muted-foreground truncate">{supplierName}</div>
-                            )}
-                            <div className="text-xs text-foreground line-clamp-2 min-h-[2.5em]">{po.description || <span className="text-muted-foreground italic">No description</span>}</div>
-                            <div className="flex items-center justify-between gap-2 mt-auto">
-                              <div className="flex flex-col gap-0.5">
-                                {!isProjectContext && project && (
-                                  <span className="text-[11px] text-muted-foreground truncate">{project.name}</span>
-                                )}
-                                {po.createdAt && (
-                                  <span className="text-[11px] text-muted-foreground">{format(new Date(po.createdAt), "dd MMM yyyy")}</span>
-                                )}
-                              </div>
-                              <span className="text-sm font-semibold tabular-nums">{formatCurrency(po.total || 0)}</span>
-                            </div>
-                            {(po.status === "invoiced" || po.status === "partially_paid" || po.status === "paid") && anyPo.matchedBillId && (
-                              <div className="flex items-center gap-1 text-[11px] text-status-success mt-0.5">
-                                <Link2 className="w-3 h-3 flex-shrink-0" />
-                                <span>Matched to bill</span>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* ── Standard PO Table ──────────────────────────────────────── */}
-            {(selectedType === "all" || selectedType === "main") && (() => {
-              if (mainPOs.length === 0 && selectedType !== "main") return null;
-              const showHeader = selectedType === "all";
-              return (
-                <div className={showHeader ? "" : "h-full flex flex-col"}>
-                  {mainPOs.length === 0 ? (
-                    <EmptyState
-                      variant="inline"
-                      title="No standard purchase orders match your filters."
-                      className="py-10"
-                    />
-                  ) : (
-                    <DataTable
-                      data={mainPOs}
-                      columns={poColumns}
-                      storageKey="purchase-orders"
-                      legacyConfigKey="purchase-orders-column-config-v1"
-                      rowKey={(po) => po.id}
-                      onRowClick={(po) => handleRowClick(po.id)}
-                      rowClassName={(po) => selectedIds.has(po.id) ? "bg-primary/8 dark:bg-primary/10" : ""}
-                    />
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* ── Empty state when truly nothing ──────────────────────────── */}
-            {filteredPOs.length === 0 && (
-              <EmptyState
-                variant="inline"
-                icon={ShoppingCart}
-                title="No Purchase Orders"
-                description={searchTerm || selectedStatus !== "all" || selectedType !== "all"
-                  ? "No purchase orders match your current filters."
-                  : "Create your first purchase order to start tracking orders to suppliers."}
-                action={!searchTerm && selectedStatus === "all" && selectedType === "all" ? {
-                  label: createPoMutation.isPending ? "Creating..." : "New Purchase Order",
-                  onClick: handleNewPO,
-                  icon: Plus,
-                  loading: createPoMutation.isPending,
-                  "data-testid": "button-empty-new-po",
-                } : undefined}
-                className="py-16"
+            {isProjectContext && (
+              <ToolbarButton
+                icon={createSitePOMutation.isPending ? Loader2 : ClipboardList}
+                label={createSitePOMutation.isPending ? "Creating…" : "Site PO"}
+                bordered
+                disabled={createSitePOMutation.isPending}
+                onClick={() => setIsSitePODialogOpen(true)}
+                data-testid="button-new-site-po"
               />
             )}
+            <ToolbarPrimaryButton
+              icon={createPoMutation.isPending ? Loader2 : Plus}
+              onClick={handleNewPO}
+              disabled={createPoMutation.isPending}
+              data-testid="button-new-po"
+            >
+              {createPoMutation.isPending ? "Creating…" : "New PO"}
+            </ToolbarPrimaryButton>
           </>
-        )}
-      </div>
+        }
+      />
 
-      {/* ── Floating bulk action bar ── */}
-      {selectedIds.size > 0 && (
-        <div
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 bg-card border border-border rounded-lg shadow-lg px-3 py-2"
-          data-testid="bulk-action-bar"
-        >
-          <span className="text-xs font-medium text-muted-foreground mr-1" data-testid="bulk-count">
-            {selectedIds.size} selected
-          </span>
-          <span className="text-xs font-semibold tabular-nums text-foreground mr-1" data-testid="bulk-total">
-            {formatCurrency(
-              purchaseOrders.reduce(
-                (sum, po) => (selectedIds.has(po.id) ? sum + (po.total || 0) : sum),
-                0,
-              ),
-            )}
-          </span>
-          <div className="w-px h-4 bg-border" />
-          {BULK_STATUSES.map(s => {
-            const Icon = s.icon;
-            return (
-              <Button
-                key={s.key}
-                size="sm"
-                variant="ghost"
-                className={`h-7 px-2 text-xs ${s.className ?? ""}`}
-                onClick={() => bulkStatusMutation.mutate({ ids: [...selectedIds], status: s.key })}
-                disabled={bulkStatusMutation.isPending}
-                data-testid={`button-bulk-${s.key}`}
-              >
-                {Icon && <Icon className="w-3 h-3 mr-1" />}
-                {s.label}
-              </Button>
-            );
-          })}
-          <div className="w-px h-4 bg-border" />
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-7 w-7"
-            onClick={clearSelection}
-            data-testid="button-bulk-clear"
-          >
-            <X className="w-3 h-3" />
-          </Button>
+      {/* Totals for what's showing. Inc GST, as the amounts are. */}
+      {filteredPOs.length > 0 && (
+        <div className={`flex items-center justify-end gap-x-5 gap-y-1 flex-wrap pt-3 text-xs text-muted-foreground flex-shrink-0 ${isMobile ? "px-4" : "px-8"}`}>
+          <span data-testid="text-total-value">Total <span className="font-semibold text-foreground tabular-nums">{formatCurrency(totals.total)}</span></span>
+          <span data-testid="text-sent-value">Sent <span className="font-semibold text-foreground tabular-nums">{formatCurrency(totals.sent)}</span></span>
+          <span data-testid="text-paid-value">Paid <span className="font-semibold text-foreground tabular-nums">{formatCurrency(totals.paid)}</span></span>
         </div>
       )}
+
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-3 pb-6"}>
+        <MoradaDataTable
+          rows={filteredPOs}
+          rowKey={(po) => po.id}
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="purchase-orders-table"
+          onRowClick={(po) => handleRowClick(po.id)}
+          hoverActions={(po) => (
+            <button type="button" className={HOVER_PILL} onClick={() => handleRowClick(po.id)} data-testid={`button-open-po-${po.id}`}>
+              <ExternalLink className="h-3 w-3" />Open
+            </button>
+          )}
+          rowMenu={(po) => (
+            <>
+              <DropdownMenuItem onClick={() => handleRowClick(po.id)} data-testid={`menu-open-${po.id}`}>
+                <ExternalLink className="w-3.5 h-3.5 mr-2" />Open
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => handleDuplicatePO(po.id)}
+                disabled={duplicatePoMutation.isPending}
+                data-testid={`menu-duplicate-${po.id}`}
+              >
+                <Copy className="w-3.5 h-3.5 mr-2" />Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => handleDeletePO(po)}
+                disabled={deletePoMutation.isPending}
+                className="text-destructive focus:text-destructive"
+                data-testid={`menu-delete-${po.id}`}
+              >
+                <Trash2 className="w-3.5 h-3.5 mr-2" />Delete
+              </DropdownMenuItem>
+            </>
+          )}
+          bulkActions={bulkActions}
+          onAdd={handleNewPO}
+          addLabel="New PO"
+          mobileCard={{
+            icon: (po) => po.poType === "site"
+              ? <ClipboardList className="h-4 w-4 text-amber" />
+              : <ShoppingCart className="h-4 w-4 text-muted-foreground" />,
+            title: (po) => <span>{po.poNumber} · {po.title || po.description || "Untitled"}</span>,
+            meta: (po) => (
+              <span className="flex items-center gap-1.5 min-w-0">
+                <StatusBadge status={po.status} />
+                <span className="tabular-nums">{formatCurrency(po.total || 0)}</span>
+                {supplierNameForPO(po) && <span className="truncate text-muted-foreground">· {supplierNameForPO(po)}</span>}
+              </span>
+            ),
+          }}
+          emptyState={isLoading ? "Loading purchase orders…" : searchTerm || selectedStatus !== "all" || selectedSupplier ? "No purchase orders match your filters." : (
+            <EmptyState
+              variant="inline"
+              icon={ShoppingCart}
+              title="No Purchase Orders"
+              description="Create your first purchase order to start tracking orders to suppliers."
+              action={{
+                label: createPoMutation.isPending ? "Creating..." : "New Purchase Order",
+                onClick: handleNewPO,
+                icon: Plus,
+                loading: createPoMutation.isPending,
+                "data-testid": "button-empty-new-po",
+              }}
+              className="py-10"
+            />
+          )}
+        />
+      </div>
 
       {/* Site PO Creation Dialog */}
       <Dialog open={isSitePODialogOpen} onOpenChange={(open) => { setIsSitePODialogOpen(open); if (!open) resetSitePOForm(); }}>

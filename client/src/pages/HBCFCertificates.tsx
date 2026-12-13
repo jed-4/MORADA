@@ -1,11 +1,20 @@
 import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaTableToolbar,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -26,12 +35,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { StatusBadge, type StatusTone } from "@/components/StatusBadge";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
 import {
-  Plus, Trash2, Pencil, FileText, Columns3, ExternalLink, ShieldCheck,
+  Plus, Trash2, Pencil, FileText, ExternalLink, ShieldCheck,
+  CircleDot, Building2, ArrowDownAZ, CalendarClock, Clock,
 } from "lucide-react";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -535,11 +544,9 @@ export default function HBCFCertificates() {
         cell: ({ row }) => {
           const r = row.original;
           return (
-            <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">{r.jobName || "Untitled"}</div>
-              {r.siteAddress && (
-                <div className="text-label text-muted-foreground truncate">{r.siteAddress}</div>
-              )}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium truncate shrink-0 max-w-full">{r.jobName || "Untitled"}</span>
+              {r.siteAddress && <span className="text-muted-foreground truncate">{r.siteAddress}</span>}
             </div>
           );
         },
@@ -553,7 +560,7 @@ export default function HBCFCertificates() {
         header: "Insurer",
         accessorFn: (r) => r.insurer ?? "",
         cell: ({ row }) => (
-          <span className="text-xs">{row.original.insurer ?? "—"}</span>
+          <span className="truncate">{row.original.insurer ?? <Dash />}</span>
         ),
         size: 130,
         meta: { defaultWidth: 130, headerLabel: "Insurer" },
@@ -564,9 +571,9 @@ export default function HBCFCertificates() {
         accessorFn: (r) => r.certificateNumber ?? "",
         cell: ({ row }) => {
           const r = row.original;
-          if (!r.certificateNumber) return <span className="text-muted-foreground/40">—</span>;
+          if (!r.certificateNumber) return <Dash />;
           return (
-            <span className="text-data tabular-nums flex items-center gap-1">
+            <span className="tabular-nums flex items-center gap-1">
               {r.certificateNumber}
               {r.certificateUrl && (
                 <a
@@ -610,8 +617,8 @@ export default function HBCFCertificates() {
         cell: ({ row }) => {
           const v = num(row.original.contractValue);
           return (
-            <span className="text-data tabular-nums">
-              {v > 0 ? fmtMoney(v) : <span className="text-muted-foreground/40">—</span>}
+            <span className="tabular-nums">
+              {v > 0 ? fmtMoney(v) : <Dash />}
             </span>
           );
         },
@@ -625,8 +632,8 @@ export default function HBCFCertificates() {
         cell: ({ row }) => {
           const v = num(row.original.premium);
           return (
-            <span className="text-data tabular-nums">
-              {v > 0 ? fmtMoney(v) : <span className="text-muted-foreground/40">—</span>}
+            <span className="tabular-nums">
+              {v > 0 ? fmtMoney(v) : <Dash />}
             </span>
           );
         },
@@ -638,10 +645,10 @@ export default function HBCFCertificates() {
         header: "Issued",
         accessorFn: (r) => r.dateIssued ?? "",
         cell: ({ row }) => (
-          <span className="text-data tabular-nums">
+          <span className="tabular-nums">
             {row.original.dateIssued
               ? fmtDate(row.original.dateIssued)
-              : <span className="text-muted-foreground/40">—</span>}
+              : <Dash />}
           </span>
         ),
         size: 110,
@@ -652,8 +659,8 @@ export default function HBCFCertificates() {
         header: "Structural to",
         accessorFn: (r) => r.structuralExpiry ?? "",
         cell: ({ row }) => (
-          <span className={cn("text-data tabular-nums", expiryClass(row.original.structuralExpiry))}>
-            {row.original.structuralExpiry ? fmtDate(row.original.structuralExpiry) : "—"}
+          <span className={cn("tabular-nums", expiryClass(row.original.structuralExpiry))}>
+            {row.original.structuralExpiry ? fmtDate(row.original.structuralExpiry) : <Dash />}
           </span>
         ),
         size: 115,
@@ -664,55 +671,58 @@ export default function HBCFCertificates() {
         header: "Non-struct. to",
         accessorFn: (r) => r.nonStructuralExpiry ?? "",
         cell: ({ row }) => (
-          <span className={cn("text-data tabular-nums", expiryClass(row.original.nonStructuralExpiry))}>
-            {row.original.nonStructuralExpiry ? fmtDate(row.original.nonStructuralExpiry) : "—"}
+          <span className={cn("tabular-nums", expiryClass(row.original.nonStructuralExpiry))}>
+            {row.original.nonStructuralExpiry ? fmtDate(row.original.nonStructuralExpiry) : <Dash />}
           </span>
         ),
         size: 115,
         meta: { defaultWidth: 115, headerLabel: "Non-struct. to" },
-      },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                openEdit(row.original);
-              }}
-              className="text-muted-foreground/50 hover:text-foreground"
-              title="Edit"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfirmDelete(row.original);
-              }}
-              className="text-muted-foreground/30 hover:text-destructive"
-              title="Remove"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ),
-        size: 70,
-        meta: { defaultWidth: 70, align: "right", headerLabel: "Actions", pinnedRight: true },
       },
     ];
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const pickerColumns = useMemo(
-    () =>
-      (columns as (ColumnDef<HbcfCertificate, unknown> & { meta?: DataTableColumnMeta })[])
-        .filter((c) => c.id !== "job" && c.id !== "actions")
-        .map((c) => ({ id: c.id as string, label: c.meta?.headerLabel ?? (c.id as string) })),
+  const isMobile = useIsMobile();
+  const [search, setSearch] = useState("");
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columns).map((c) =>
+      c.id === "status" ? { ...c, groupedBy: "status" } : c.id === "insurer" ? { ...c, groupedBy: "insurer" } : c),
     [columns],
+  );
+  const groups = useMemo<MoradaGroupOption<HbcfCertificate>[]>(() => [
+    {
+      id: "status", label: "Status", icon: CircleDot, key: (r) => r.status,
+      groupLabel: (k) => STATUS_META[k]?.label ?? k, allKeys: () => STATUSES.map((s) => s.value),
+    },
+    { id: "insurer", label: "Insurer", icon: Building2, key: (r) => r.insurer ?? "", groupLabel: (k) => k || "No insurer" },
+  ], []);
+  // Earliest date the cover runs out, either kind; undated last.
+  const firstExpiry = (r: HbcfCertificate) => {
+    const d = [r.structuralExpiry, r.nonStructuralExpiry].filter(Boolean).map((x) => new Date(x as string).getTime());
+    return d.length ? Math.min(...d) : Infinity;
+  };
+  const sorts = useMemo<MoradaSortOption<HbcfCertificate>[]>(() => [
+    { id: "job", label: "Job A–Z", icon: ArrowDownAZ, columnId: "job", compare: (a, b) => (a.jobName || "").localeCompare(b.jobName || "") },
+    { id: "expiry", label: "Expires soonest", icon: CalendarClock, compare: (a, b) => firstExpiry(a) - firstExpiry(b) },
+    {
+      id: "issued", label: "Newest issued", icon: Clock, descending: true, columnId: "dateIssued",
+      compare: (a, b) => (b.dateIssued ?? "").localeCompare(a.dateIssued ?? ""),
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "hbcf-certificates",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "job",
+    legacyScope: "hbcf-certificates",
+  });
+  const q = search.trim().toLowerCase();
+  const shown = useMemo(
+    () => (q ? rows.filter((r) => [r.jobName, r.siteAddress, r.insurer, r.certificateNumber].some((v) => v?.toLowerCase().includes(q))) : rows),
+    [rows, q],
   );
 
   if (isLoading) {
@@ -724,74 +734,105 @@ export default function HBCFCertificates() {
   }
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
-      {/* ── Summary bar ── */}
-      <div className="flex-shrink-0 px-4 py-2.5 border-b border-border/50 flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-muted-foreground" />
-          <span className="text-sm font-semibold">Home Warranty Insurance</span>
-        </div>
-
-        <div className="flex items-center gap-4 flex-wrap text-xs">
-          <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Issued:</span>
-            <span className="font-semibold tabular-nums">{summary.issued}</span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Outstanding:</span>
-            <span
-              className={cn(
-                "font-semibold tabular-nums",
-                summary.outstanding > 0 && "text-status-warning",
-              )}
-            >
-              {summary.outstanding}
-            </span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Value insured:</span>
-            <span className="font-semibold tabular-nums">{fmtMoney(summary.insured)}</span>
-          </span>
-          {summary.expiringSoon > 0 && (
-            <span className="text-status-warning font-semibold">
-              {summary.expiringSoon} expiring within {EXPIRING_SOON_DAYS} days
-            </span>
-          )}
-          {summary.expired > 0 && (
-            <span className="text-status-danger font-semibold">
-              {summary.expired} expired
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 ml-auto">
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button size="icon" variant="ghost" data-testid="button-column-picker">
-                <Columns3 className="w-4 h-4" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-56 p-1 max-h-80 overflow-auto" align="end">
-              <DataTableColumnPicker storageKey="hbcf-certificates" columns={pickerColumns} />
-            </PopoverContent>
-          </Popover>
-          <Button size="sm" className="h-7 text-xs gap-1" onClick={openAdd}>
-            <Plus className="w-3 h-3" />
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search jobs or certificates"
+        testIdPrefix="hbcf-certificates"
+        className={isMobile ? "pt-3" : "px-8 pt-2"}
+        left={
+          <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
+            <ShieldCheck className="w-4 h-4 text-muted-foreground shrink-0" />
+            <span className="truncate">Home Warranty Insurance</span>
+          </div>
+        }
+        actions={
+          <ToolbarPrimaryButton icon={Plus} onClick={openAdd} data-testid="button-add-certificate">
             Add certificate
-          </Button>
-        </div>
+          </ToolbarPrimaryButton>
+        }
+      />
+
+      {/* ── Summary ── */}
+      <div className={cn("flex-shrink-0 pt-3 flex items-center gap-4 flex-wrap text-xs", isMobile ? "px-4" : "px-8")}>
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Issued</span>
+          <span className="font-semibold tabular-nums">{summary.issued}</span>
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Outstanding</span>
+          <span className={cn("font-semibold tabular-nums", summary.outstanding > 0 && "text-status-warning")}>
+            {summary.outstanding}
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Value insured</span>
+          <span className="font-semibold tabular-nums">{fmtMoney(summary.insured)}</span>
+        </span>
+        {summary.expiringSoon > 0 && (
+          <span className="text-status-warning font-semibold">
+            {summary.expiringSoon} expiring within {EXPIRING_SOON_DAYS} days
+          </span>
+        )}
+        {summary.expired > 0 && (
+          <span className="text-status-danger font-semibold">{summary.expired} expired</span>
+        )}
       </div>
 
-      {/* ── Table ── */}
-      <div className="flex-1 min-h-0">
-        <DataTable
-          data={rows}
-          columns={columns}
-          storageKey="hbcf-certificates"
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-3 pb-6"}>
+        <MoradaDataTable
+          rows={shown}
           rowKey={(r) => r.id}
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="hbcf-certificates-table"
           onRowClick={openEdit}
-          emptyState={
-            <div className="flex flex-col items-center gap-2 py-8 text-muted-foreground">
+          hoverActions={(r) => (
+            <button type="button" className={HOVER_PILL} onClick={() => openEdit(r)} data-testid={`button-edit-certificate-${r.id}`}>
+              <Pencil className="h-3 w-3" />Edit
+            </button>
+          )}
+          rowMenu={(r) => (
+            <>
+              <DropdownMenuItem onClick={() => openEdit(r)} data-testid={`menu-edit-certificate-${r.id}`}>
+                <Pencil className="h-4 w-4 mr-2" />Edit
+              </DropdownMenuItem>
+              {r.certificateUrl && (
+                <DropdownMenuItem onClick={() => window.open(r.certificateUrl!, "_blank", "noreferrer")}>
+                  <ExternalLink className="h-4 w-4 mr-2" />Open certificate
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={() => setConfirmDelete(r)}
+                data-testid={`menu-remove-certificate-${r.id}`}
+              >
+                <Trash2 className="h-4 w-4 mr-2" />Remove
+              </DropdownMenuItem>
+            </>
+          )}
+          onAdd={openAdd}
+          addLabel="Add certificate"
+          mobileCard={{
+            icon: () => <ShieldCheck className="h-4 w-4 text-muted-foreground" />,
+            title: (r) => r.jobName || "Untitled",
+            meta: (r) => (
+              <span className="flex items-center gap-1.5 min-w-0">
+                <StatusBadge status={r.status} tone={STATUS_META[r.status]?.tone} label={STATUS_META[r.status]?.label} />
+                <span className="truncate text-muted-foreground">{[r.insurer, r.certificateNumber].filter(Boolean).join(" · ")}</span>
+              </span>
+            ),
+          }}
+          emptyState={q ? "No certificates match." : (
+            <div className="flex flex-col items-center gap-2 text-muted-foreground">
               <FileText className="w-5 h-5" />
               <span className="text-sm">No certificates yet</span>
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={openAdd}>
@@ -799,7 +840,7 @@ export default function HBCFCertificates() {
                 Add the first one
               </Button>
             </div>
-          }
+          )}
         />
       </div>
 

@@ -98,8 +98,18 @@ hidden by default. Project Info's name is plain text now that the whole row
 opens the project (it was a link inside a link).
 
 **PR 4: Project records (5).**
-RFIs, Variations, Purchase Orders, Client Invoices, HBCF Certificates
-(+ HBCF Tracker).
+RFIs, Variations, Purchase Orders, Client Invoices, HBCF Certificates.
+
+Done (13 Dec, feat/mdt-pr4-records). Variations opens grouped by Status (as
+decided); the rest open flat. Every money figure and summary panel is
+unchanged, only moved: the Variations totals sit above and below the table,
+the Client Invoices finance panel sits under the toolbar. Purchase Orders
+used to show site POs as cards above the table; they are now rows in the one
+table (Type column says "Site", Group: Type splits them). Bulk status still
+skips site POs. Variations keeps its Board view behind a toolbar toggle.
+RFIs' ⋮ had a "Send RFI" item that did nothing; it's gone (the RFI page sends).
+HBCF Tracker moved to PR 8: it's a week-by-week timeline with a coloured
+totals row, so it needs feature F.
 
 **PR 5: Work (3).** Builds feature G (typing into cells).
 Tasks, Business Tasks, Timesheets.
@@ -110,7 +120,8 @@ Tasks, Business Tasks, Timesheets.
 Proposals, RFQs, Estimates list.
 
 **PR 8: Money tables (4).** Builds features F and I.
-Budget (6 tables), Business Overheads, cash-flow Projects tab and Expenses tab.
+Budget (6 tables), Business Overheads, cash-flow Projects tab and Expenses tab,
+HBCF Tracker (moved from PR 4: timeline columns + totals row).
 Every total on these pages has to match the figure before the move, to the
 cent.
 

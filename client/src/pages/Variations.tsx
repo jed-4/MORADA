@@ -6,30 +6,40 @@ import { PinRowButton } from "@/components/widgets/PinRowButton";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaBulkAction,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Plus,
-  Columns3,
   SquareKanban,
-  Search,
   Eye,
   EyeOff,
   GripVertical,
-  X,
   CheckCheck,
   Ban,
-  ChevronRight,
+  CircleDot,
+  FolderOpen,
+  Hash,
+  DollarSign,
+  CalendarClock,
+  Clock,
+  FileText,
+  ExternalLink,
 } from "lucide-react";
 import {
   DndContext,
@@ -208,19 +218,15 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
   const [, setLocation] = useLocation();
   const params = useParams<{ projectId?: string }>();
   const projectIdFromUrl = params.projectId || "";
-  const pageTitle = usePageTitle({ pageName: "Variations" });
+  usePageTitle({ pageName: "Variations" });
   const { toast } = useToast();
 
   const [currentView, setCurrentView] = useState<"table" | "kanban">("table");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
 
   // Kanban DnD state
   const [activeKanbanId, setActiveKanbanId] = useState<string | null>(null);
-
-  // Bulk selection state
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Every status is fetched and the tab filters on the page: asking the
   // server for one status emptied the other tabs' counts and totals.
@@ -288,7 +294,6 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     onSuccess: (_, vars) => {
       queryClient.invalidateQueries({ queryKey: ["/api/variations"] });
       queryClient.invalidateQueries({ predicate: (query) => Array.isArray(query.queryKey) && query.queryKey[0] === "/api/projects" });
-      setSelectedIds(new Set());
       toast({ title: `${vars.ids.length} variation${vars.ids.length !== 1 ? "s" : ""} updated to ${STATUS_LABEL[vars.status] ?? vars.status}` });
     },
     onError: (error: Error) => toast({ title: "Failed to update variations", description: error.message, variant: "destructive" }),
@@ -328,26 +333,6 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
       setLocation(`/variations/new`);
     }
   };
-
-  // Bulk selection helpers
-  const toggleSelect = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSelectedIds(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
-
-  const toggleSelectAll = () => {
-    if (selectedIds.size === filteredVariations.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filteredVariations.map(v => v.id)));
-    }
-  };
-
-  const clearSelection = () => setSelectedIds(new Set());
 
   const statusCounts = useMemo(() => ({
     all: variations.length,
@@ -406,59 +391,28 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
   const variationColumns = useMemo<ColumnDef<VariationRow, unknown>[]>(() => {
     const cols: (ColumnDef<VariationRow, unknown> & { meta?: DataTableColumnMeta })[] = [
       {
-        id: "select",
-        header: () => (
-          <input
-            type="checkbox"
-            checked={filteredVariations.length > 0 && selectedIds.size === filteredVariations.length}
-            ref={el => { if (el) el.indeterminate = selectedIds.size > 0 && selectedIds.size < filteredVariations.length; }}
-            onChange={toggleSelectAll}
-            className="w-3 h-3 accent-primary cursor-pointer"
-            aria-label="Select all"
-            data-testid="checkbox-select-all"
-          />
-        ),
-        cell: ({ row }) => {
-          const isSelected = selectedIds.has(row.original.id);
-          return (
-            <span onClick={(e) => toggleSelect(row.original.id, e)}>
-              <input
-                type="checkbox"
-                checked={isSelected}
-                onChange={() => {}}
-                className="w-3 h-3 accent-primary cursor-pointer"
-                data-testid={`checkbox-${row.original.id}`}
-              />
-            </span>
-          );
-        },
-        enableSorting: false,
-        size: SELECT_COL_WIDTH,
-        meta: { defaultWidth: SELECT_COL_WIDTH, align: "center", pinned: true, headerLabel: "Select" },
-      },
-      {
         id: "number",
         header: "Number",
         accessorFn: (v) => v.variationNumber || "",
         cell: ({ row }) => (
-          <span className="text-xs font-medium" data-testid={`cell-number-${row.original.id}`}>
+          <span className="font-medium" data-testid={`cell-number-${row.original.id}`}>
             {row.original.variationNumber}
           </span>
         ),
         size: 80,
-        meta: { defaultWidth: 80, headerLabel: "Number" },
+        meta: { defaultWidth: 130, headerLabel: "Number" },
       },
       {
         id: "name",
         header: "Name",
         accessorFn: (v) => v.name || "",
         cell: ({ row }) => (
-          <span className="text-xs line-clamp-1" data-testid={`cell-name-${row.original.id}`}>
+          <span className="truncate" data-testid={`cell-name-${row.original.id}`}>
             {row.original.name}
           </span>
         ),
         size: 200,
-        meta: { defaultWidth: 200, headerLabel: "Name" },
+        meta: { defaultWidth: 280, flex: true, headerLabel: "Name" },
       },
     ];
 
@@ -468,7 +422,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         header: "Project",
         accessorFn: (v) => getProjectName(v.projectId),
         cell: ({ row }) => (
-          <div className="flex items-center gap-1.5" data-testid={`cell-project-${row.original.id}`}>
+          <div className="flex items-center gap-1.5 min-w-0" data-testid={`cell-project-${row.original.id}`}>
             <ProjectIcon
               icon={getProject(row.original.projectId)?.icon || "Briefcase"}
               color={getProject(row.original.projectId)?.color || "#3b82f6"}
@@ -496,7 +450,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         header: "Total",
         accessorFn: (v) => v.totalAmount,
         cell: ({ row }) => (
-          <span className="text-xs font-medium tabular-nums" data-testid={`cell-total-${row.original.id}`}>
+          <span className="font-medium tabular-nums" data-testid={`cell-total-${row.original.id}`}>
             {formatCurrency(row.original.totalAmount)}
           </span>
         ),
@@ -508,8 +462,8 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         header: "Paid",
         accessorFn: (v) => v.paidAmount,
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground tabular-nums" data-testid={`cell-paid-${row.original.id}`}>
-            {row.original.paidAmount > 0 ? formatCurrency(row.original.paidAmount) : "-"}
+          <span className="text-muted-foreground tabular-nums" data-testid={`cell-paid-${row.original.id}`}>
+            {row.original.paidAmount > 0 ? formatCurrency(row.original.paidAmount) : <Dash />}
           </span>
         ),
         size: 90,
@@ -522,7 +476,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         cell: ({ row }) => (
           <span
             className={cn(
-              "text-xs font-medium tabular-nums",
+              "font-medium tabular-nums",
               owedOn(row.original) > 0
                 ? "text-destructive"
                 : row.original.paidAmount > 0
@@ -533,7 +487,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           >
             {/* Fully paid reads "Paid"; nothing owed and nothing paid (a $0
                 variation) is a dash rather than a green $0. */}
-            {balanceLabel(row.original)}
+            {balanceLabel(row.original) === "-" ? <Dash /> : balanceLabel(row.original)}
           </span>
         ),
         size: 100,
@@ -580,8 +534,8 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         header: "Approval Deadline",
         accessorFn: (v) => (v.approvalDeadline ? new Date(v.approvalDeadline).getTime() : 0),
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground" data-testid={`cell-deadline-${row.original.id}`}>
-            {formatDate(row.original.approvalDeadline)}
+          <span className="text-muted-foreground" data-testid={`cell-deadline-${row.original.id}`}>
+            {row.original.approvalDeadline ? formatDate(row.original.approvalDeadline) : <Dash />}
           </span>
         ),
         size: 120,
@@ -597,8 +551,8 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
         cell: ({ row }) => {
           const links = invoiceLinkMap[row.original.id] || [];
           return (
-            <span className="text-xs text-muted-foreground" data-testid={`cell-related-${row.original.id}`}>
-              {links.length > 0 ? links.join(", ") : "-"}
+            <span className="truncate text-muted-foreground" data-testid={`cell-related-${row.original.id}`}>
+              {links.length > 0 ? links.join(", ") : <Dash />}
             </span>
           );
         },
@@ -608,20 +562,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     }
 
     return cols;
-  }, [filteredVariations, selectedIds, projectIdFromUrl, projects, invoiceLinkMap, toggleSeenMutation]);
-
-  // Picker columns: respect default visibility for fresh installs.
-  const pickerColumns = useMemo(() => {
-    const visibleSpecs = ALL_COLUMNS.filter((c) => {
-      if (c.id === "project" && projectIdFromUrl) return false;
-      if (c.id === "relatedItems" && !projectIdFromUrl) return false;
-      return true;
-    });
-    return [
-      { id: "select", label: "Select", pinned: true },
-      ...visibleSpecs.map((c) => ({ id: c.id, label: c.label, pinned: c.required })),
-    ];
-  }, [projectIdFromUrl]);
+  }, [projectIdFromUrl, projects, invoiceLinkMap, toggleSeenMutation]);
 
   // ─── Kanban DnD sensors & handlers ──────────────────────────────────────────
   const kanbanSensors = useSensors(
@@ -673,7 +614,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
       onDragStart={e => setActiveKanbanId(e.active.id as string)}
       onDragEnd={handleKanbanDragEnd}
     >
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 p-3" data-testid="kanban-view">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4" data-testid="kanban-view">
         {STATUS_OPTIONS.slice(1).map((statusOption) => {
           const columnVariations = filteredVariations.filter((v) => v.status === statusOption.key);
           return (
@@ -728,84 +669,111 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     </DndContext>
   );
 
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(
+    () => fromColumnDefs(variationColumns).map((c) =>
+      c.id === "status" ? { ...c, groupedBy: "status" } : c.id === "project" ? { ...c, groupedBy: "project" } : c),
+    [variationColumns],
+  );
+  const groups = useMemo<MoradaGroupOption<VariationRow>[]>(() => {
+    const g: MoradaGroupOption<VariationRow>[] = [
+      {
+        id: "status", label: "Status", icon: CircleDot, key: (v) => v.status,
+        groupLabel: (k) => STATUS_LABEL[k] ?? k, allKeys: () => STATUS_OPTIONS.slice(1).map((o) => o.key),
+      },
+    ];
+    if (!projectIdFromUrl) {
+      g.push({ id: "project", label: "Project", icon: FolderOpen, key: (v) => v.projectId, groupLabel: (k) => getProjectName(k) });
+    }
+    return g;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectIdFromUrl, projects]);
+  const sorts = useMemo<MoradaSortOption<VariationRow>[]>(() => [
+    {
+      id: "number", label: "Number", icon: Hash, columnId: "number",
+      compare: (a, b) => (a.variationNumber || "").localeCompare(b.variationNumber || "", undefined, { numeric: true }),
+    },
+    { id: "total", label: "Biggest first", icon: DollarSign, descending: true, columnId: "total", compare: (a, b) => (b.totalAmount || 0) - (a.totalAmount || 0) },
+    {
+      id: "deadline", label: "Approval deadline", icon: CalendarClock, columnId: "deadline",
+      compare: (a, b) => (a.approvalDeadline ? new Date(a.approvalDeadline).getTime() : Infinity) - (b.approvalDeadline ? new Date(b.approvalDeadline).getTime() : Infinity),
+    },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: TABLE_STORAGE_KEY,
+    viewKey: selectedStatus,
+    columns: tableColumns,
+    // Decided 13 Dec: Variations opens grouped by Status.
+    defaultGroupBy: "status",
+    defaultSortBy: "number",
+    legacyScope: TABLE_STORAGE_KEY,
+    legacyConfigKey: LEGACY_STORAGE_KEY,
+  });
+  const bulkTo = (status: string) => (rows: VariationRow[]) => bulkStatusMutation.mutate({ ids: rows.map((r) => r.id), status });
+  const bulkActions: MoradaBulkAction<VariationRow>[] = [
+    { id: "approve", label: "Approve", icon: CheckCheck, run: bulkTo("approved") },
+    { id: "pending", label: "Pending", icon: Clock, run: bulkTo("pending") },
+    { id: "draft", label: "Draft", icon: FileText, run: bulkTo("draft") },
+    { id: "reject", label: "Reject", icon: Ban, destructive: true, run: bulkTo("rejected") },
+  ];
+
+  const projectName = projectIdFromUrl ? getProject(projectIdFromUrl)?.name : undefined;
+  const viewTabs = STATUS_OPTIONS.map((o) => ({ id: o.key, label: o.label, count: statusCounts[o.key as keyof typeof statusCounts] }));
+  const pad = isMobile ? "px-4" : "px-8";
+
   return (
-    <div className="flex flex-col h-full" data-testid="page-variations">
-
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-variations">
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {projectIdFromUrl ? (getProject(projectIdFromUrl)?.name ?? "All Projects") : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Variations</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[projectName ? { label: projectName, href: `/projects/${projectIdFromUrl}` } : { label: "All projects" }]}
+          title="Variations"
+          count={variations.length}
+          subtitle="Changes to the contract price, from draft through client approval."
+        />
       )}
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search variations"
+        testIdPrefix="variations"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
+        filters={
+          <ToolbarButton
+            icon={SquareKanban}
+            label={isMobile ? undefined : "Board"}
+            bordered={isMobile}
+            active={currentView === "kanban"}
+            aria-pressed={currentView === "kanban"}
+            aria-label={currentView === "kanban" ? "Back to table" : "Board view"}
+            onClick={() => setCurrentView(currentView === "kanban" ? "table" : "kanban")}
+            data-testid="button-kanban-view"
+          />
+        }
+        actions={
+          <ToolbarPrimaryButton icon={Plus} onClick={handleAddVariation} data-testid="button-add-variation">
+            New variation
+          </ToolbarPrimaryButton>
+        }
+      />
 
-      {/* ── Unified header card ── */}
-      <div className="mx-3 mt-3 rounded-lg border border-border bg-card flex-shrink-0 overflow-hidden">
-
-        {/* Row 1 — Title & Add button */}
-        <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
-          <h2 className="text-sm font-semibold truncate" data-testid="text-page-title">
-            {projectIdFromUrl && projects.find(p => p.id === projectIdFromUrl)
-              ? <>{projects.find(p => p.id === projectIdFromUrl)!.name} <span className="text-muted-foreground font-normal">· Variations</span></>
-              : pageTitle}
-          </h2>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={handleAddVariation}
-            data-testid="button-add-variation"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Add Variation</span>
-          </button>
-        </div>
-
-        {/* Row 2 — Status tabs */}
-        <div className="flex items-center px-3 border-b border-border/50 overflow-x-auto">
-          {STATUS_OPTIONS.map((status) => {
-            const isActive = selectedStatus === status.key;
-            const count = statusCounts[status.key as keyof typeof statusCounts];
-            return (
-              <button
-                key={status.key}
-                onClick={() => setSelectedStatus(status.key)}
-                className={cn(
-                  "relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors border-b-2",
-                  isActive
-                    ? "text-foreground border-primary"
-                    : "text-muted-foreground hover:text-foreground border-transparent"
-                )}
-                data-testid={`tab-status-${status.key}`}
-              >
-                {status.label}
-                {count > 0 && (
-                  <span className={cn(
-                    "inline-flex items-center justify-center rounded-full text-data min-w-4 h-4 px-1",
-                    isActive ? "bg-primary/20 text-primary" : "bg-muted text-muted-foreground"
-                  )}>
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Row 3 — Lilac summary strip. The tabs above already carry each
-            status's count and total, so the strip holds only the money
-            position: total (rejected left out), paid, still owed. Inc GST. */}
-        <div className="bg-primary/10 flex items-center justify-end px-4 py-2 gap-x-5 gap-y-1 text-xs flex-wrap">
+      {/* The money position: total (rejected left out), paid, still owed. Inc GST.
+          The tabs carry each status's count; the bar under the table carries
+          each status's total. */}
+      {variations.length > 0 && (
+        <div className={cn("flex items-center justify-end gap-x-5 gap-y-1 flex-wrap pt-3 text-xs flex-shrink-0", pad)}>
           <div className="flex items-center gap-1.5" title="All variations except rejected" data-testid="text-total-all">
             <span className="text-muted-foreground">Total</span>
             <span className="font-semibold tabular-nums">{formatCurrency(statusTotals.all)}</span>
           </div>
-          <div className="w-px h-3.5 bg-primary/40" />
           <div className="flex items-center gap-1.5" data-testid="text-total-paid">
             <span className="text-muted-foreground">Paid</span>
             <span className="font-semibold tabular-nums text-status-success">{formatCurrency(paymentTotals.paid)}</span>
           </div>
-          <div className="w-px h-3.5 bg-primary/40" />
           <div className="flex items-center gap-1.5" title="Approved variations not yet paid" data-testid="text-total-balance-due">
             <span className="text-muted-foreground">Balance due</span>
             <span className={cn("font-semibold tabular-nums", paymentTotals.due > 0 && "text-destructive")}>
@@ -814,203 +782,68 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
           </div>
           <span className="text-muted-foreground/70">inc GST</span>
         </div>
+      )}
 
-      </div>{/* end header card */}
-
-      {/* ── Content ── */}
-      {/* Table view: the table fills what's left of the screen and scrolls on
-          its own, so the status totals bar under it pins to the bottom of the screen. The
-          Kanban board scrolls the page as before. */}
-      <div className={cn(
-        "flex-1 min-h-0 px-3 pb-3 pt-1.5 relative",
-        currentView === "table" ? "flex flex-col overflow-hidden" : "overflow-auto",
-      )}>
-
-        <div className={cn(
-          "border border-border rounded-md bg-background overflow-hidden",
-          currentView === "table" && "flex flex-col min-h-0",
-        )}>
-
-          {/* Search / controls row — always visible for both views */}
-          <div className="h-9 flex-shrink-0 flex items-center px-3 border-b border-border/50 gap-2 bg-background sticky top-0 z-20">
-            {/* Search — left, thin border */}
-            <div className="relative flex-shrink-0">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-              <Input
-                placeholder="Search variations..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-7 pr-2 py-0 h-6 text-xs w-44 border border-border/50"
-                data-testid="variations-search-input"
-              />
-            </div>
-
-            {/* Kanban toggle — icon only, beside the search */}
-            <button
-              onClick={() => setCurrentView(currentView === "kanban" ? "table" : "kanban")}
-              className={cn(
-                "h-6 w-6 flex items-center justify-center rounded-md border flex-shrink-0",
-                currentView === "kanban"
-                  ? "bg-primary text-white border-primary/20"
-                  : "border-border/40 text-muted-foreground hover-elevate active-elevate-2"
-              )}
-              title={currentView === "kanban" ? "Back to table" : "Kanban view"}
-              aria-label={currentView === "kanban" ? "Back to table" : "Kanban view"}
-              data-testid="button-kanban-view"
-            >
-              <SquareKanban className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Column picker — far right (only relevant in table view) */}
-            {currentView === "table" && (
-              <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-                <PopoverTrigger asChild>
-                  <button
-                    className="h-6 w-6 flex items-center justify-center rounded-md border border-border/40 hover-elevate active-elevate-2 text-muted-foreground ml-auto flex-shrink-0"
-                    title="Configure columns"
-                    data-testid="button-column-picker"
-                  >
-                    <Columns3 className="w-3.5 h-3.5" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent className="w-56 p-0" align="end">
-                  <DataTableColumnPicker storageKey={TABLE_STORAGE_KEY} columns={pickerColumns} />
-                </PopoverContent>
-              </Popover>
-            )}
-            {currentView === "kanban" && <div className="ml-auto" />}
-          </div>
-
-          {currentView === "kanban" ? (
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-3 pb-6"}>
+        {currentView === "kanban" ? (
+          <div className="flex-1 min-h-0 overflow-auto">
             <KanbanView />
-          ) : variationsLoading ? (
-            <div className="text-center py-8">
-              <span className="text-muted-foreground text-sm" data-testid="text-loading">Loading variations...</span>
-            </div>
-          ) : filteredVariations.length === 0 ? (
-            <div className="text-center py-8">
-              <div className="flex flex-col items-center gap-3">
-                <span className="text-muted-foreground text-sm" data-testid="text-no-variations">
-                  {variations.length === 0 ? "No variations found" : "No matching variations"}
-                </span>
-                {variations.length === 0 && (
-                  <button
-                    className="h-7 px-3 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-1"
-                    onClick={handleAddVariation}
-                    data-testid="button-add-first-variation"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add First Variation
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <DataTable
-              storageKey={TABLE_STORAGE_KEY}
-              legacyConfigKey={LEGACY_STORAGE_KEY}
-              data={filteredVariations as VariationRow[]}
-              columns={variationColumns}
-              rowKey={(v) => v.id}
-              onRowClick={(v) => handleRowClick(v.id)}
-              rowClassName={(v) => selectedIds.has(v.id) ? "bg-primary/8 dark:bg-primary/10" : ""}
-              className="h-auto min-h-0"
-            />
-          )}
-
-          {/* Status totals bar — under the table, so it sits right below the
-              last row, and stays on screen (pinned to the bottom) when the
-              rows run past it: the table above scrolls, this doesn't. Every
-              status, whatever tab is open. Inc GST. */}
-          {currentView === "table" && variations.length > 0 && (
-            <div
-              className="flex-shrink-0 flex items-center gap-x-5 gap-y-1 flex-wrap px-3 py-2 border-t border-border bg-muted text-xs"
-              data-testid="variations-status-totals"
-            >
-              {STATUS_OPTIONS.slice(1).map((status, i) => (
-                <div key={status.key} className="flex items-center gap-x-5">
-                  {i > 0 && <div className="w-px h-3.5 bg-border" />}
-                  <div className="flex items-center gap-1.5" data-testid={`status-total-${status.key}`}>
-                    <span className="text-muted-foreground">{status.label}</span>
-                    <span
-                      className={cn(
-                        "font-semibold tabular-nums",
-                        status.key === "approved" && "text-status-success",
-                        status.key === "rejected" && "text-muted-foreground",
-                      )}
-                    >
-                      {formatCurrency(statusTotals[status.key] ?? 0)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-              <span className="ml-auto text-muted-foreground/70">inc GST</span>
-            </div>
-          )}
-        </div>
-
-        {/* ── Floating bulk action bar ── */}
-        {selectedIds.size > 0 && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 bg-card border border-border rounded-lg shadow-lg px-3 py-2" data-testid="bulk-action-bar">
-            <span className="text-xs font-medium text-muted-foreground mr-1" data-testid="bulk-count">
-              {selectedIds.size} selected
-            </span>
-            <div className="w-px h-4 bg-border" />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-status-success"
-              onClick={() => bulkStatusMutation.mutate({ ids: [...selectedIds], status: "approved" })}
-              disabled={bulkStatusMutation.isPending}
-              data-testid="button-bulk-approve"
-            >
-              <CheckCheck className="w-3 h-3 mr-1" />
-              Approve
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-destructive"
-              onClick={() => bulkStatusMutation.mutate({ ids: [...selectedIds], status: "rejected" })}
-              disabled={bulkStatusMutation.isPending}
-              data-testid="button-bulk-reject"
-            >
-              <Ban className="w-3 h-3 mr-1" />
-              Reject
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-status-warning"
-              onClick={() => bulkStatusMutation.mutate({ ids: [...selectedIds], status: "pending" })}
-              disabled={bulkStatusMutation.isPending}
-              data-testid="button-bulk-pending"
-            >
-              Pending
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-muted-foreground"
-              onClick={() => bulkStatusMutation.mutate({ ids: [...selectedIds], status: "draft" })}
-              disabled={bulkStatusMutation.isPending}
-              data-testid="button-bulk-draft"
-            >
-              Draft
-            </Button>
-            <div className="w-px h-4 bg-border" />
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-7 w-7"
-              onClick={clearSelection}
-              data-testid="button-bulk-clear"
-            >
-              <X className="w-3 h-3" />
-            </Button>
           </div>
+        ) : (
+          <MoradaDataTable
+            rows={filteredVariations as VariationRow[]}
+            rowKey={(v) => v.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="variations-table"
+            onRowClick={(v) => handleRowClick(v.id)}
+            hoverActions={(v) => (
+              <button type="button" className={HOVER_PILL} onClick={() => handleRowClick(v.id)} data-testid={`button-open-variation-${v.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            )}
+            bulkActions={bulkActions}
+            onAdd={handleAddVariation}
+            addLabel="New variation"
+            mobileCard={{
+              title: (v) => <span>{v.variationNumber} · {v.name}</span>,
+              meta: (v) => (
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <StatusChip status={v.status} />
+                  <span className="tabular-nums">{formatCurrency(v.totalAmount)}</span>
+                  {!projectIdFromUrl && <span className="truncate text-muted-foreground">· {getProjectName(v.projectId)}</span>}
+                </span>
+              ),
+            }}
+            emptyState={variationsLoading ? "Loading variations…" : variations.length === 0 ? "No variations yet." : "No matching variations."}
+          />
         )}
 
+        {/* Every status's total, whatever tab is open. Inc GST. */}
+        {currentView === "table" && variations.length > 0 && (
+          <div
+            className="flex-shrink-0 mt-3 flex items-center gap-x-5 gap-y-1 flex-wrap px-3 py-2 rounded-md bg-muted/60 text-xs"
+            data-testid="variations-status-totals"
+          >
+            {STATUS_OPTIONS.slice(1).map((status) => (
+              <div key={status.key} className="flex items-center gap-1.5" data-testid={`status-total-${status.key}`}>
+                <span className="text-muted-foreground">{status.label}</span>
+                <span
+                  className={cn(
+                    "font-semibold tabular-nums",
+                    status.key === "approved" && "text-status-success",
+                    status.key === "rejected" && "text-muted-foreground",
+                  )}
+                >
+                  {formatCurrency(statusTotals[status.key] ?? 0)}
+                </span>
+              </div>
+            ))}
+            <span className="ml-auto text-muted-foreground/70">inc GST</span>
+          </div>
+        )}
       </div>
     </div>
   );

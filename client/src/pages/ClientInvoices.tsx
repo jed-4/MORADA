@@ -15,30 +15,41 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useLocation, useParams } from "wouter";
-import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import {
   Plus,
-  Search,
   Eye,
-  MoreVertical,
   FileText,
   Loader2,
   RefreshCw,
-  Columns3,
-  ChevronRight, Lock } from "lucide-react";
+  Lock,
+  CircleDot,
+  FolderOpen,
+  Hash,
+  Clock,
+  CalendarClock,
+  ExternalLink,
+  Pencil,
+  Copy,
+  Trash2,
+} from "lucide-react";
 import { type ClientInvoice, type Project, type Variation } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -106,7 +117,6 @@ const SORTABLE_COLUMNS = new Set<ColumnKey>([
   "invoice_number", "name", "status", "invoice_date", "due_date", "total", "paid", "due",
 ]);
 
-const ACTIONS_WIDTH = 72;
 const PROJECT_COL_WIDTH = 160;
 
 // ── Main component ─────────────────────────────────────────────────────────
@@ -115,12 +125,10 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
   const [, setLocation] = useLocation();
   const params = useParams<{ projectId?: string }>();
   const projectIdFromUrl = params.projectId || "";
-  const pageTitle = usePageTitle({ pageName: "Client Invoices" });
+  usePageTitle({ pageName: "Client Invoices" });
 
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery]       = useState("");
-  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
-  const [colPopoverOpen, setColPopoverOpen]       = useState(false);
 
   // ── Queries ───────────────────────────────────────────────────────────────
 
@@ -379,10 +387,10 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     date: Date | string | null | undefined,
     overdue = false
   ) => {
-    if (!date) return <span className="text-muted-foreground/40 text-xs">—</span>;
+    if (!date) return <Dash />;
     const d = new Date(date);
     return (
-      <span className={cn("text-xs tabular-nums", overdue ? "text-destructive font-medium" : "text-foreground")}>
+      <span className={cn("tabular-nums", overdue ? "text-destructive font-medium" : "text-foreground")}>
         {format(d, "d MMM yyyy")}
       </span>
     );
@@ -398,15 +406,15 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     switch (col.key) {
       case "invoice_number":
         content = (
-          <span className="text-xs font-semibold text-foreground" data-testid={`cell-number-${invoice.id}`}>
+          <span className="font-semibold text-foreground" data-testid={`cell-number-${invoice.id}`}>
             {invoice.invoiceNumber || <span className="text-muted-foreground italic font-normal">No number</span>}
           </span>
         );
         break;
       case "name":
         content = (
-          <span className="text-xs text-foreground leading-snug" data-testid={`cell-name-${invoice.id}`}>
-            {invoice.name || invoice.invoiceNumber || "—"}
+          <span className="text-foreground truncate" data-testid={`cell-name-${invoice.id}`}>
+            {invoice.name || invoice.invoiceNumber || <Dash />}
           </span>
         );
         break;
@@ -421,26 +429,24 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
         break;
       case "total":
         content = (
-          <span className="text-xs font-medium tabular-nums" data-testid={`cell-total-${invoice.id}`}>
+          <span className="font-medium tabular-nums" data-testid={`cell-total-${invoice.id}`}>
             {formatCurrency(invoice.totalAmount)}
           </span>
         );
         break;
       case "paid":
         content = (
-          <span className="text-xs font-medium tabular-nums text-status-success" data-testid={`cell-paid-${invoice.id}`}>
-            {invoice.paidAmount > 0 ? formatCurrency(invoice.paidAmount) : <span className="text-muted-foreground/40">—</span>}
+          <span className="font-medium tabular-nums text-status-success" data-testid={`cell-paid-${invoice.id}`}>
+            {invoice.paidAmount > 0 ? formatCurrency(invoice.paidAmount) : <Dash />}
           </span>
         );
         break;
       case "due":
         content = invoice.status === "draft" ? (
-          <span className="text-xs font-medium tabular-nums text-muted-foreground" data-testid={`cell-due-${invoice.id}`}>
-            —
-          </span>
+          <span data-testid={`cell-due-${invoice.id}`}><Dash /></span>
         ) : (
           <span
-            className={cn("text-xs font-medium tabular-nums", invoice.balanceAmount <= 0 ? "text-status-success" : "")}
+            className={cn("font-medium tabular-nums", invoice.balanceAmount <= 0 ? "text-status-success" : "")}
             data-testid={`cell-due-${invoice.id}`}
           >
             {invoice.balanceAmount <= 0 ? "Paid" : formatCurrency(invoice.balanceAmount)}
@@ -473,7 +479,7 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     }
 
     return (
-      <div className={cn("flex items-center w-full", alignClass)}>
+      <div className={cn("flex items-center w-full min-w-0", alignClass)}>
         {content}
       </div>
     );
@@ -502,9 +508,12 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
       },
       cell: ({ row }) => renderCell(col, row.original),
       meta: {
-        defaultWidth: col.defaultWidth,
+        defaultWidth: col.key === "name" ? 240 : col.key === "invoice_number" ? 110 : col.key === "invoice_date" || col.key === "due_date" ? 104 : col.defaultWidth,
         align: col.align,
         headerLabel: col.label,
+        flex: col.key === "name",
+        // "Seen" has no data behind it yet (email tracking isn't built).
+        defaultHidden: col.key === "seen",
       } satisfies DataTableColumnMeta,
     }));
 
@@ -517,11 +526,11 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
         minSize: 100,
         cell: ({ row }) => {
           const proj = getProject(row.original.projectId);
-          if (!proj) return <span className="text-xs text-muted-foreground">—</span>;
+          if (!proj) return <Dash />;
           return (
-            <div className="flex items-center gap-1.5" data-testid={`cell-project-${row.original.id}`}>
+            <div className="flex items-center gap-1.5 min-w-0" data-testid={`cell-project-${row.original.id}`}>
               <ProjectIcon icon={proj.icon || "Briefcase"} color={proj.color || "#3b82f6"} className="w-3 h-3 flex-shrink-0" />
-              <span className="text-xs text-muted-foreground truncate">{proj.name}</span>
+              <span className="text-muted-foreground truncate">{proj.name}</span>
             </div>
           );
         },
@@ -529,122 +538,113 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
       });
     }
 
-    defs.push({
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      size: ACTIONS_WIDTH,
-      minSize: ACTIONS_WIDTH,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end gap-1" data-testid={`cell-actions-${row.original.id}`}>
-          <button
-            className="h-6 w-6 rounded hover-elevate flex items-center justify-center"
-            onClick={(e) => { e.stopPropagation(); handleRowClick(row.original.id); }}
-            data-testid={`button-view-${row.original.id}`}
-          >
-            <Eye className="h-3 w-3" />
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <button className="h-6 w-6 rounded hover-elevate flex items-center justify-center" data-testid={`button-menu-${row.original.id}`}>
-                <MoreVertical className="h-3 w-3" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" data-testid={`menu-${row.original.id}`}>
-              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleRowClick(row.original.id); }} data-testid={`menu-edit-${row.original.id}`}>Edit</DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => { e.stopPropagation(); duplicateMutation.mutate(row.original.id); }}
-                disabled={duplicateMutation.isPending}
-                data-testid={`menu-duplicate-${row.original.id}`}
-              >
-                Duplicate
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={(e) => { e.stopPropagation(); setDeleteTarget(row.original); }}
-                data-testid={`menu-delete-${row.original.id}`}
-              >
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
-      meta: { defaultWidth: ACTIONS_WIDTH, pinned: true, align: "right", headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    });
-
     return defs;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectIdFromUrl, projects]);
 
-  const pickerColumns = useMemo(
-    () => columnDefs
-      .filter((c) => c.id !== "actions")
-      .map((c) => {
-        const meta = (c.meta as DataTableColumnMeta | undefined) ?? {};
-        return {
-          id: c.id as string,
-          label: meta.headerLabel ?? (c.id as string),
-          pinned: !!meta.pinned || c.id === "invoice_number" || c.id === "name",
-        };
-      }),
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columnDefs, { primary: "name" }).map((c) =>
+      c.id === "status" ? { ...c, groupedBy: "status" } : c.id === "project" ? { ...c, groupedBy: "project" } : c),
     [columnDefs],
   );
+  const groups = useMemo<MoradaGroupOption<ClientInvoice>[]>(() => {
+    const g: MoradaGroupOption<ClientInvoice>[] = [
+      {
+        id: "status", label: "Status", icon: CircleDot, key: (inv) => effectiveInvoiceStatus(inv),
+        groupLabel: (k) => STATUS_LABEL[k] ?? k, allKeys: () => STATUS_OPTIONS.slice(1).map((o) => o.value),
+      },
+    ];
+    if (!projectIdFromUrl) {
+      g.push({ id: "project", label: "Project", icon: FolderOpen, key: (inv) => inv.projectId, groupLabel: (k) => getProject(k)?.name ?? "Unknown project" });
+    }
+    return g;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectIdFromUrl, projects]);
+  const dateMs = (d: Date | string | null | undefined, missing: number) => (d ? new Date(d).getTime() : missing);
+  const sorts = useMemo<MoradaSortOption<ClientInvoice>[]>(() => [
+    {
+      id: "number", label: "Invoice number", icon: Hash, columnId: "invoice_number",
+      compare: (a, b) => (a.invoiceNumber || "").localeCompare(b.invoiceNumber || "", undefined, { numeric: true }),
+    },
+    {
+      id: "newest", label: "Newest first", icon: Clock, descending: true, columnId: "invoice_date",
+      compare: (a, b) => dateMs(b.invoiceDate, -Infinity) - dateMs(a.invoiceDate, -Infinity),
+    },
+    {
+      id: "due", label: "Due soonest", icon: CalendarClock, columnId: "due_date",
+      compare: (a, b) => dateMs(a.dueDate, Infinity) - dateMs(b.dueDate, Infinity),
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "client-invoices",
+    viewKey: selectedStatus,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "number",
+    legacyScope: "client-invoices",
+    legacyConfigKey: "client-invoices-column-config-v1",
+  });
+  const viewTabs = STATUS_OPTIONS.map((o) => ({
+    id: o.value,
+    label: o.value === "all" ? "All" : o.label,
+    count: statusCounts[o.value] ?? 0,
+  }));
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="flex flex-col h-full" data-testid="page-client-invoices">
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-client-invoices">
 
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {projectIdFromUrl && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Client Invoices</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[hasProjectContext
+            ? { label: currentProject!.name, href: `/projects/${projectIdFromUrl}` }
+            : { label: "All projects" }]}
+          title="Client invoices"
+          count={invoices.length}
+          subtitle="Progress claims to the client, and what's been paid. Inc GST."
+        />
       )}
 
-      {/* Unified header card — title row + finance summary */}
-      <div className="mx-3 mt-3 rounded-lg border border-border bg-card flex-shrink-0 overflow-hidden">
-
-        {/* Row 1 — Title & Create */}
-        <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
-          <h2 className="text-sm font-semibold truncate" data-testid="text-page-title">
-            {hasProjectContext
-              ? <>{currentProject!.name} <span className="text-muted-foreground font-normal">· Client Invoices</span></>
-              : pageTitle}
-          </h2>
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search invoices"
+        testIdPrefix="client-invoices"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
+        actions={
+          <>
             {/* Share the whole payment schedule in one go — what a builder
                 actually does at contract signing, rather than telling the
                 client about each claim as it comes. Re-running it re-freezes
                 every unsent claim at today's amount, which is also how a round
                 of approved variations gets pushed through. */}
             {hasProjectContext && canSendInvoices && unsharedUnissuedCount > 0 && (
-              <button
-                className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                onClick={() => shareScheduleMutation.mutate()}
+              <ToolbarButton
+                icon={shareScheduleMutation.isPending ? Loader2 : Eye}
+                label={isMobile ? "Share" : "Share schedule with client"}
+                bordered
                 disabled={shareScheduleMutation.isPending}
+                onClick={() => shareScheduleMutation.mutate()}
                 data-testid="button-share-payment-schedule"
-              >
-                {shareScheduleMutation.isPending
-                  ? <Loader2 className="w-3 h-3 animate-spin" />
-                  : <Eye className="w-3 h-3" />}
-                <span>Share schedule with client</span>
-              </button>
+              />
             )}
-            <button
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-              onClick={handleCreateInvoice}
-              data-testid="button-create-invoice"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Create Invoice</span>
-            </button>
-          </div>
-        </div>
+            <ToolbarPrimaryButton icon={Plus} onClick={handleCreateInvoice} data-testid="button-create-invoice">
+              New invoice
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
+
+      {/* Finance summary — the figures and their rules are unchanged. */}
+      <div className={cn("mt-3 rounded-lg overflow-hidden flex-shrink-0", isMobile ? "mx-4" : "mx-8")}>
 
         {/* Row 2 — Finance summary (lilac, bottom section of card) */}
         {!invoicesLoading && (
@@ -704,7 +704,7 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
           {/* Right — invoices stats: group label + compact columns, pushed to far right */}
           <div className="flex flex-col gap-1 ml-auto">
             <span className="text-data uppercase tracking-widest font-medium text-muted-foreground/70">Invoices</span>
-            <div className="flex items-end gap-6">
+            <div className="flex items-end gap-x-6 gap-y-2 flex-wrap">
               <div className="flex flex-col">
                 <span className="text-data text-muted-foreground">Paid</span>
                 <span className="text-base font-bold tabular-nums text-status-success leading-tight">
@@ -754,115 +754,73 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
         </div>
       )}
 
-      </div>{/* end unified header card */}
+      </div>{/* end finance summary */}
 
-      {/* Content — table card with search bar as first row */}
-      <div className="flex-1 overflow-auto px-3 pb-3 pt-1.5">
-        <div className="border border-border rounded-md bg-background overflow-hidden">
-
-          {/* Search / filter / columns row — full card width, never scrolls horizontally */}
-          <div className="h-9 flex items-center px-3 border-b border-border/50 gap-2 bg-background sticky top-0 z-20">
-              <div className="relative w-44">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-                <Input
-                  placeholder="Search invoices…"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-7 pr-2 h-6 text-xs border-border/40"
-                  data-testid="input-search"
-                />
-              </div>
-
-              <Popover open={statusPopoverOpen} onOpenChange={setStatusPopoverOpen}>
-                <PopoverTrigger asChild>
-                  <button
-                    className={cn(
-                      "h-6 px-2 text-xs border border-border/40 rounded-md hover-elevate active-elevate-2 flex items-center gap-1",
-                      selectedStatus !== "all" && "border-primary text-primary bg-primary/5"
-                    )}
-                    data-testid="filter-status-popover"
-                  >
-                    <span>
-                      {selectedStatus === "all" ? "Status" : STATUS_OPTIONS.find((s) => s.value === selectedStatus)?.label}
-                    </span>
-                    {selectedStatus !== "all" && (
-                      <span
-                        className="ml-0.5 text-data text-primary cursor-pointer"
-                        onClick={(e) => { e.stopPropagation(); setSelectedStatus("all"); }}
-                      >×</span>
-                    )}
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent className="w-44 p-1.5" align="start">
-                  {STATUS_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => { setSelectedStatus(opt.value); setStatusPopoverOpen(false); }}
-                      className={cn(
-                        "w-full text-left px-2 py-1.5 text-sm rounded-md flex items-center justify-between hover-elevate",
-                        selectedStatus === opt.value && "bg-primary/10 text-primary font-medium"
-                      )}
-                      data-testid={`filter-status-${opt.value}`}
-                    >
-                      <span>{opt.label}</span>
-                      <span className="text-xs text-muted-foreground tabular-nums">{statusCounts[opt.value] ?? 0}</span>
-                    </button>
-                  ))}
-                </PopoverContent>
-              </Popover>
-
-              <div className="ml-auto">
-                <Popover open={colPopoverOpen} onOpenChange={setColPopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <button
-                      className="h-6 w-6 flex items-center justify-center rounded-md border border-border/40 hover-elevate active-elevate-2 text-muted-foreground"
-                      title="Configure columns"
-                      data-testid="button-column-selector"
-                    >
-                      <Columns3 className="w-3.5 h-3.5" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-56 p-0" align="end" data-testid="popover-columns">
-                    <DataTableColumnPicker storageKey="client-invoices" columns={pickerColumns} />
-                  </PopoverContent>
-                </Popover>
-              </div>
-          </div>
-
-          {/* Table */}
-          {invoicesLoading ? (
-            <div className="flex items-center justify-center h-48">
-              <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
-            </div>
-          ) : filteredInvoices.length === 0 ? (
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <MoradaDataTable
+          rows={filteredInvoices}
+          rowKey={(inv) => inv.id}
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="client-invoices-table"
+          onRowClick={(inv) => handleRowClick(inv.id)}
+          hoverActions={(inv) => (
+            <button type="button" className={HOVER_PILL} onClick={() => handleRowClick(inv.id)} data-testid={`button-view-${inv.id}`}>
+              <ExternalLink className="h-3 w-3" />Open
+            </button>
+          )}
+          rowMenu={(inv) => (
+            <>
+              <DropdownMenuItem onClick={() => handleRowClick(inv.id)} data-testid={`menu-edit-${inv.id}`}>
+                <Pencil className="h-4 w-4 mr-2" />Edit
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => duplicateMutation.mutate(inv.id)}
+                disabled={duplicateMutation.isPending}
+                data-testid={`menu-duplicate-${inv.id}`}
+              >
+                <Copy className="h-4 w-4 mr-2" />Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={() => setDeleteTarget(inv)}
+                data-testid={`menu-delete-${inv.id}`}
+              >
+                <Trash2 className="h-4 w-4 mr-2" />Delete
+              </DropdownMenuItem>
+            </>
+          )}
+          onAdd={handleCreateInvoice}
+          addLabel="New invoice"
+          mobileCard={{
+            icon: () => <FileText className="h-4 w-4 text-muted-foreground" />,
+            title: (inv) => <span>{inv.invoiceNumber || "No number"} · {inv.name || ""}</span>,
+            meta: (inv) => (
+              <span className="flex items-center gap-1.5 min-w-0">
+                <StatusChip status={effectiveInvoiceStatus(inv)} />
+                <span className="tabular-nums">{formatCurrency(inv.totalAmount)}</span>
+                {!projectIdFromUrl && <span className="truncate text-muted-foreground">· {getProject(inv.projectId)?.name}</span>}
+              </span>
+            ),
+          }}
+          emptyState={invoicesLoading ? "Loading invoices…" : invoices.length === 0 ? (
             <EmptyState
               icon={FileText}
-              title={invoices.length === 0 ? "No invoices yet" : "No matching invoices"}
-              action={
-                invoices.length === 0
-                  ? {
-                      label: "Create First Invoice",
-                      onClick: handleCreateInvoice,
-                      icon: Plus,
-                      "data-testid": "button-add-first-invoice",
-                    }
-                  : undefined
-              }
+              title="No invoices yet"
+              action={{
+                label: "Create First Invoice",
+                onClick: handleCreateInvoice,
+                icon: Plus,
+                "data-testid": "button-add-first-invoice",
+              }}
               variant="inline"
             />
-          ) : (
-            <DataTable
-              data={filteredInvoices}
-              columns={columnDefs}
-              storageKey="client-invoices"
-              legacyConfigKey="client-invoices-column-config-v1"
-              rowKey={(inv) => inv.id}
-              onRowClick={(inv) => handleRowClick(inv.id)}
-              rowHeight={40}
-            />
-          )}
-        </div>{/* end card */}
-      </div>{/* end flex-1 scroll */}
+          ) : "No matching invoices."}
+        />
+      </div>
 
       {/* Delete confirmation — deleting an invoice permanently removes its
           lines, claim links, and payment history. */}
