@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useLocation, useParams } from "wouter";
+import { useLocation } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   MoradaDataTable,
@@ -18,7 +18,6 @@ import {
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/EmptyState";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { useProject } from "@/contexts/ProjectContext";
 import { useToast } from "@/hooks/use-toast";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -27,17 +26,25 @@ import {
   Plus, FileText, Pencil, Trash2, CalendarDays, Clock, ArrowDownAZ, Link2, MapPin, FolderOpen, ClipboardList,
 } from "lucide-react";
 import type { Minute } from "@shared/schema";
-import { attendeeNames } from "@shared/minuteAttendees";
+import { attendeeNames, attendeeSummary } from "@shared/minuteAttendees";
 import {
-  formatAuDate, firstName, minuteSource, type MinuteActionCounts,
+  formatAuDate, minuteSource, type MinuteActionCounts,
 } from "@shared/minuteDisplay";
-import { locationIcon, locationKind, locationShort, presetValue, ON_SITE } from "@/components/minutes/minuteLocation";
-import { useMinutesCrumbs } from "@/components/minutes/useMinutesCrumbs";
+import { locationIcon, presetValue, resolveLocation, ON_SITE } from "@/components/minutes/minuteLocation";
+import {
+  MINUTES_FEATURE, scopeItemPath, scopeKey, scopeNewItemProjectId, scopeQuery, scopeShowsProject,
+  useFeatureScope, useScopeCrumbs, type FeatureScope,
+} from "@/lib/featureScope";
 
 type MinuteRow = Minute & { actionCounts?: MinuteActionCounts };
 
-/** Where a minute opens: inside its project, or under Business. */
-export function minutePath(m: { id: string; projectId?: string | null }): string {
+/**
+ * Where a minute opens from a list in this scope: inside its project, under
+ * Business, or — from All Items — under /minutes, so the breadcrumb leads back
+ * to the list you came from.
+ */
+export function minutePath(m: { id: string; projectId?: string | null }, scope?: FeatureScope): string {
+  if (scope) return scopeItemPath(scope, MINUTES_FEATURE, m);
   return m.projectId ? `/projects/${m.projectId}/minutes/${m.id}` : `/business/minutes/${m.id}`;
 }
 
@@ -52,42 +59,33 @@ function monthLabel(key: string): string {
   return new Date(y, m - 1, 1).toLocaleDateString("en-AU", { month: "long", year: "numeric" });
 }
 
-/** "Jed Smith", "Jed Smith +1", or "Jed, Ailin, Tim, Josh". */
-function attendeeSummary(names: string[]): string {
-  if (names.length === 0) return "";
-  if (names.length === 1) return names[0];
-  if (names.length === 2) return `${names[0]} +1`;
-  return names.map(firstName).join(", ");
-}
-
 export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
-  const params = useParams<{ projectId?: string }>();
-  const [location, navigate] = useLocation();
-  const { currentProject } = useProject();
+  const [, navigate] = useLocation();
   const { toast } = useToast();
   const isMobile = useIsMobile();
 
-  // Business → Minutes lists every minute the user may see (with a Project
-  // column); inside a job, that job's. The old page used useParams().id —
-  // never set on these routes — and so always fell back to whichever project
-  // the sidebar happened to hold, even on the Business tab.
-  const isBusiness = location.startsWith("/business");
-  const projectId = isBusiness ? null : params.projectId || (embedded ? currentProject?.id : null) || currentProject?.id || null;
-
-  useMinutesCrumbs(projectId);
+  // One page for a job's minutes, the business's own minutes, and All Items →
+  // Minutes. Which one comes from the URL only (shared/featureScope.ts): this
+  // used to fall back to the project the sidebar last had open, so All Items
+  // showed one job.
+  const scope = useFeatureScope();
+  const projectId = scopeNewItemProjectId(scope);
+  const showProject = scopeShowsProject(scope);
+  useScopeCrumbs(scope, MINUTES_FEATURE);
+  void embedded;
 
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"all" | "open">("all");
   const [sourceFilter, setSourceFilter] = useState<string[]>([]);
   const [placeFilter, setPlaceFilter] = useState<string[]>([]);
+  const [projectFilter, setProjectFilter] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<MinuteRow | null>(null);
 
-  const listKey = ["/api/minutes", projectId || "business"] as const;
+  const listKey = ["/api/minutes", scopeKey(scope)] as const;
   const { data: minutes = [], isLoading } = useQuery<MinuteRow[]>({
     queryKey: listKey,
     queryFn: async () => {
-      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
-      const r = await fetch(`/api/minutes${qs}`, { credentials: "include" });
+      const r = await fetch(`/api/minutes?${scopeQuery(scope)}`, { credentials: "include" });
       if (!r.ok) throw new Error("Failed to fetch minutes");
       return r.json();
     },
@@ -97,6 +95,9 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
     queryKey: ["/api/projects"],
   });
   const projectOf = (id: string | null | undefined) => (id ? projects.find((p) => p.id === id) : undefined);
+  // Older minutes hold free text ("41 Boanyo Ave", "Onsite"); read them as
+  // the presets they mean, against the minute's own project address.
+  const placeOf = (m: MinuteRow) => resolveLocation(m.location, projectOf(m.projectId)?.location);
 
   // "+ New Minutes" makes the minute and opens it: everything is edited in
   // place there, so a form dialog in front of it was a second place to type.
@@ -113,7 +114,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
     },
     onSuccess: (m) => {
       queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
-      navigate(minutePath(m));
+      navigate(minutePath(m, scope));
     },
     onError: (e: any) => toast({ title: "Could not create the minutes", description: e?.message, variant: "destructive" }),
   });
@@ -129,12 +130,22 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
 
   const openCount = minutes.filter((m) => (m.actionCounts?.open ?? 0) > 0).length;
 
+  // All Items: projects that have minutes here, for the Project filter.
+  const projectFacetOptions = useMemo(() => {
+    const ids = Array.from(new Set(minutes.map((m) => m.projectId || "business")));
+    return ids
+      .map((id) => ({ value: id, label: id === "business" ? "Business" : projectOf(id)?.name ?? "Other project" }))
+      .sort((a, b) => (a.value === "business" ? -1 : b.value === "business" ? 1 : a.label.localeCompare(b.label)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minutes, projects]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return minutes.filter((m) => {
       if (view === "open" && !((m.actionCounts?.open ?? 0) > 0)) return false;
       if (sourceFilter.length && !sourceFilter.includes(minuteSource(m).kind)) return false;
-      if (placeFilter.length && !placeFilter.includes(locationKind(m.location))) return false;
+      if (placeFilter.length && !placeFilter.includes(placeOf(m).kind)) return false;
+      if (projectFilter.length && !projectFilter.includes(m.projectId || "business")) return false;
       if (!q) return true;
       // Notes are searched too — "who said the dishwasher" is what people look for.
       return (
@@ -144,7 +155,8 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         attendeeNames(m.attendees).some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [minutes, search, view, sourceFilter, placeFilter]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minutes, search, view, sourceFilter, placeFilter, projectFilter, projects]);
 
   const columns = useMemo<MoradaColumn<MinuteRow>[]>(() => {
     const cols: MoradaColumn<MinuteRow>[] = [
@@ -165,7 +177,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         ),
       },
     ];
-    if (!projectId) {
+    if (showProject) {
       cols.push({
         id: "project",
         label: "Project",
@@ -201,9 +213,9 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
           const names = attendeeNames(m.attendees);
           if (!names.length) return <Dash />;
           return (
-            <span className="flex items-center gap-1.5 min-w-0" title={names.join(", ")}>
+            <span className="flex items-center gap-1.5 min-w-0" title={names.join(", ")} data-testid={`cell-attendees-${m.id}`}>
               <InitialsAvatar name={names[0]} size={18} />
-              <span className="truncate">{attendeeSummary(names)}</span>
+              <span className="truncate">{attendeeSummary(m.attendees)}</span>
             </span>
           );
         },
@@ -235,13 +247,13 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         width: 130,
         groupedBy: "place",
         cell: (m) => {
-          const short = locationShort(m.location);
-          if (!short) return <Dash />;
-          const Icon = locationIcon(locationKind(m.location));
+          const place = placeOf(m);
+          if (!place.short) return <Dash />;
+          const Icon = locationIcon(place.kind);
           return (
-            <span className="flex items-center gap-1.5 min-w-0" title={m.location ?? undefined}>
+            <span className="flex items-center gap-1.5 min-w-0" title={place.value || undefined} data-testid={`cell-location-${m.id}`}>
               <Icon className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-              <span className="truncate">{short}</span>
+              <span className="truncate">{place.short}</span>
             </span>
           );
         },
@@ -263,20 +275,20 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
     );
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, projects]);
+  }, [showProject, projects]);
 
   const groups = useMemo<MoradaGroupOption<MinuteRow>[]>(() => {
     const g: MoradaGroupOption<MinuteRow>[] = [
       { id: "month", label: "Month", icon: CalendarDays, key: (m) => monthKey(m.meetingDate), groupLabel: monthLabel },
       { id: "source", label: "Source", icon: Link2, key: (m) => minuteSource(m).kind, groupLabel: (k) => (k === "granola" ? "Granola" : "Manual") },
-      { id: "place", label: "Location", icon: MapPin, key: (m) => locationShort(m.location) || "", groupLabel: (k) => k || "No location" },
+      { id: "place", label: "Location", icon: MapPin, key: (m) => placeOf(m).short || "", groupLabel: (k) => k || "No location" },
     ];
-    if (!projectId) {
+    if (showProject) {
       g.unshift({ id: "project", label: "Project", icon: FolderOpen, key: (m) => m.projectId || "", groupLabel: (k) => (k ? projectOf(k)?.name ?? "Unknown project" : "Business") });
     }
     return g;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, projects]);
+  }, [showProject, projects]);
 
   const sorts = useMemo<MoradaSortOption<MinuteRow>[]>(() => [
     { id: "newest", label: "Newest first", icon: Clock, descending: true, columnId: "date", compare: (a, b) => new Date(b.meetingDate).getTime() - new Date(a.meetingDate).getTime() },
@@ -285,7 +297,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
   ], []);
 
   const state = useMoradaTableState({
-    storageKey: projectId ? "project-minutes" : "business-minutes",
+    storageKey: `${scope.kind}-minutes`,
     viewKey: view,
     columns,
     defaultGroupBy: "none",
@@ -311,6 +323,9 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         filters={
           <DataTableFilterBar
             facets={[
+              ...(showProject && projectFacetOptions.length > 1
+                ? [{ key: "project", label: "Project", options: projectFacetOptions, selected: projectFilter, onChange: setProjectFilter }]
+                : []),
               { key: "source", label: "Source", options: [{ value: "manual", label: "Manual" }, { value: "granola", label: "Granola" }], selected: sourceFilter, onChange: setSourceFilter },
               {
                 key: "place", label: "Location",
@@ -345,10 +360,10 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
           groups={groups}
           sorts={sorts}
           testId="minutes-table"
-          onRowClick={(m) => navigate(minutePath(m))}
+          onRowClick={(m) => navigate(minutePath(m, scope))}
           rowMenu={(m) => (
             <>
-              <DropdownMenuItem onClick={() => navigate(minutePath(m))} data-testid={`menu-edit-${m.id}`}>
+              <DropdownMenuItem onClick={() => navigate(minutePath(m, scope))} data-testid={`menu-edit-${m.id}`}>
                 <Pencil className="h-4 w-4 mr-2" />Edit
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -364,7 +379,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             title: (m) => <span>{m.title || "Untitled meeting"}</span>,
             meta: (m) => (
               <span className="truncate">
-                {[formatAuDate(m.meetingDate), locationShort(m.location), (m.actionCounts?.open ?? 0) > 0 ? `${m.actionCounts!.open} open` : null]
+                {[formatAuDate(m.meetingDate), showProject ? (projectOf(m.projectId)?.name ?? (m.projectId ? null : "Business")) : null, placeOf(m).short, (m.actionCounts?.open ?? 0) > 0 ? `${m.actionCounts!.open} open` : null]
                   .filter(Boolean).join(" · ")}
               </span>
             ),
@@ -373,7 +388,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             <div className="space-y-2 p-3" data-testid="minutes-skeleton">
               {[0, 1, 2].map((i) => <div key={i} className="h-7 rounded bg-muted/60 animate-pulse" />)}
             </div>
-          ) : search || view !== "all" || sourceFilter.length || placeFilter.length ? "No minutes match." : (
+          ) : search || view !== "all" || sourceFilter.length || placeFilter.length || projectFilter.length ? "No minutes match." : (
             <EmptyState
               variant="inline"
               icon={ClipboardList}

@@ -1,0 +1,107 @@
+/**
+ * The shared scope module (project | business | all) and the minutes display
+ * rules that ride on it: location mapping, attendee summary, action counts.
+ *
+ * Run with:  npx tsx server/__tests__/feature-scope.test.ts
+ */
+import assert from "node:assert/strict";
+import {
+  ALL_SCOPE, BUSINESS_SCOPE, inScope, parseScope, projectScope, scopeFromPath, scopeKey,
+  scopeNewItemProjectId, scopeQuery, scopeShowsProject,
+} from "../../shared/featureScope";
+import { attendeeSummary } from "../../shared/minuteAttendees";
+import { minuteActionCounts } from "../../shared/minuteActionItems";
+import { isProjectSite, resolveLocation } from "../../client/src/components/minutes/minuteLocation";
+
+let passed = 0;
+let failed = 0;
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e: any) { failed++; console.error(`  ✗ ${name}\n      ${e?.message || e}`); }
+}
+
+console.log("\nFeature scope + minutes display\n");
+
+test("scope comes from the URL alone", () => {
+  assert.deepEqual(scopeFromPath("/projects/p1/minutes"), projectScope("p1"));
+  assert.deepEqual(scopeFromPath("/projects/p1/minutes/m9?x=1"), projectScope("p1"));
+  assert.deepEqual(scopeFromPath("/business/notes"), BUSINESS_SCOPE);
+  assert.deepEqual(scopeFromPath("/business/minutes/m9"), BUSINESS_SCOPE);
+  // The header's All Items links: never a project, whatever the sidebar holds.
+  assert.deepEqual(scopeFromPath("/minutes"), ALL_SCOPE);
+  assert.deepEqual(scopeFromPath("/notes"), ALL_SCOPE);
+  assert.deepEqual(scopeFromPath("/minutes/m9"), ALL_SCOPE);
+});
+
+test("query string, cache key, new-item project, project column", () => {
+  assert.equal(scopeQuery(projectScope("a b")), "within=project&projectId=a%20b");
+  assert.equal(scopeQuery(BUSINESS_SCOPE), "within=business");
+  assert.equal(scopeQuery(ALL_SCOPE), "within=all");
+  assert.equal(scopeKey(projectScope("p1")), "project:p1");
+  assert.equal(scopeNewItemProjectId(projectScope("p1")), "p1");
+  assert.equal(scopeNewItemProjectId(BUSINESS_SCOPE), null);
+  assert.equal(scopeNewItemProjectId(ALL_SCOPE), null);
+  assert.equal(scopeShowsProject(ALL_SCOPE), true);
+  assert.equal(scopeShowsProject(BUSINESS_SCOPE), false);
+  assert.equal(scopeShowsProject(projectScope("p1")), false);
+});
+
+test("parseScope: within=, the older projectId forms, and the fallback", () => {
+  assert.deepEqual(parseScope({ within: "all" }), ALL_SCOPE);
+  assert.deepEqual(parseScope({ within: "business" }), BUSINESS_SCOPE);
+  assert.deepEqual(parseScope({ within: "project", projectId: "p1" }), projectScope("p1"));
+  assert.equal(parseScope({ within: "project" }), null);
+  assert.equal(parseScope({ within: "project", projectId: "null" }), null);
+  assert.deepEqual(parseScope({ projectId: "null" }), BUSINESS_SCOPE);
+  assert.deepEqual(parseScope({ projectId: "p2" }), projectScope("p2"));
+  assert.deepEqual(parseScope({}), ALL_SCOPE);
+  assert.equal(parseScope({}, null), null);
+});
+
+test("inScope", () => {
+  assert.equal(inScope(ALL_SCOPE, "p1"), true);
+  assert.equal(inScope(ALL_SCOPE, null), true);
+  assert.equal(inScope(BUSINESS_SCOPE, null), true);
+  assert.equal(inScope(BUSINESS_SCOPE, "p1"), false);
+  assert.equal(inScope(projectScope("p1"), "p1"), true);
+  assert.equal(inScope(projectScope("p1"), "p2"), false);
+});
+
+test("attendees: names joined with ', ', the rest as +N", () => {
+  assert.equal(attendeeSummary([]), "");
+  assert.equal(attendeeSummary(["Stu Gibson"]), "Stu Gibson");
+  assert.equal(attendeeSummary(["Stu Gibson", { name: "Greg & Virginia", contactId: "c1" }]), "Stu Gibson, Greg & Virginia");
+  assert.equal(attendeeSummary(["Jed", { name: "Ailin" }, "Tim", { name: "Josh" }]), "Jed, Ailin +2");
+  assert.equal(attendeeSummary("not an array"), "");
+});
+
+test("location: older free text maps onto the presets", () => {
+  const site = "41 Boanyo Ave, Kiama NSW 2533";
+  assert.equal(isProjectSite("41 Boanyo Ave", site), true);
+  assert.equal(isProjectSite("41 Boanyo", site), true);
+  assert.equal(isProjectSite("Boanyo", site), false);
+  assert.equal(isProjectSite("14 Byrne", site), false);
+  assert.deepEqual(resolveLocation("41 Boanyo Ave", site), { kind: "onsite", short: "On site", value: `On-site · ${site}` });
+  assert.equal(resolveLocation("Onsite", site).kind, "onsite");
+  assert.equal(resolveLocation("Onsite", site).value, `On-site · ${site}`);
+  assert.equal(resolveLocation("Onsite", null).short, "On site");
+  assert.equal(resolveLocation("Office · 4 Terralong St", site).short, "Office");
+  assert.equal(resolveLocation("Zoom", site).kind, "video");
+  assert.deepEqual(resolveLocation("Clients Home", site), { kind: "custom", short: "Clients Home", value: "Clients Home" });
+  assert.deepEqual(resolveLocation("", site), { kind: "none", short: "", value: "" });
+  assert.deepEqual(resolveLocation(null, site), { kind: "none", short: "", value: "" });
+});
+
+test("action items: one count for the list and the panel", () => {
+  const tasks = [
+    { status: "todo", completedAt: null },
+    { status: "done", completedAt: null },
+    { status: "todo", completedAt: new Date() },
+  ];
+  assert.deepEqual(minuteActionCounts(tasks, []), { open: 1, total: 3 });
+  assert.deepEqual(minuteActionCounts(tasks, [{ completed: false }, { completed: true }]), { open: 2, total: 5 });
+  assert.deepEqual(minuteActionCounts([], null), { open: 0, total: 0 });
+});
+
+console.log(`\n${passed} passed, ${failed} failed\n`);
+process.exit(failed ? 1 : 0);

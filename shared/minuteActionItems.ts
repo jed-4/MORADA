@@ -91,3 +91,19 @@ export function actionItemPlacement(projectId: string | null | undefined, compan
     taskContextId: inProject ? projectId! : companyId,
   };
 }
+
+/**
+ * "3 open / 7": a minute's action items as the list AND the detail panel count
+ * them — task rows (not archived) plus any legacy items still held on the
+ * minute itself. One function so the two can never disagree again (the list
+ * said "5 open / 7" while the panel said "Nothing yet").
+ */
+export function minuteActionCounts(
+  tasks: Array<Pick<MinuteActionTask, "status" | "completedAt">>,
+  legacy: unknown,
+): { open: number; total: number } {
+  const legacyItems = Array.isArray(legacy) ? legacy : [];
+  const legacyOpen = legacyItems.filter((i: any) => i?.completed !== true).length;
+  const tasksOpen = tasks.filter((t) => !isDone(t)).length;
+  return { open: tasksOpen + legacyOpen, total: tasks.length + legacyItems.length };
+}

@@ -350,10 +350,11 @@ import {
 // existing routes already referenced `schema.` without this import and threw
 // a ReferenceError at runtime (every selections-portal request 500ed).
 import * as schema from "@shared/schema";
-import { MINUTE_ACTION_REFERENCE, carriedForward, sortActionItems, actionItemPlacement, isDone } from "@shared/minuteActionItems";
+import { MINUTE_ACTION_REFERENCE, carriedForward, sortActionItems, actionItemPlacement, isDone, minuteActionCounts } from "@shared/minuteActionItems";
 import { attendeeNames } from "@shared/minuteAttendees";
 import { minuteAttachments, formatAuDate, type MinuteAttachment, type MinuteActionCounts } from "@shared/minuteDisplay";
 import { grantedProjectIds, projectVisible } from "./projectGrants";
+import { parseScope } from "@shared/featureScope";
 import { isClaimIssued } from "@shared/claimSchedule";
 import Anthropic from "@anthropic-ai/sdk";
 import { AI_TOOLS } from "./ai/tools";
@@ -3262,13 +3263,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ error: "Unauthorized - no company context" });
       }
       
-      // Handle "null" string to indicate business/company-wide notes
-      const effectiveProjectId = projectId === "null" ? null : projectId as string | undefined;
-      
+      // Which notes: within=project|business|all (shared/featureScope.ts), or
+      // the older forms — projectId=<id>, projectId=null (business) — and,
+      // with neither, the caller's own/assigned notes (dashboard widgets).
+      const listScope = parseScope(req.query as Record<string, unknown>, null);
+      if (req.query.within === "project" && !listScope) {
+        return res.status(400).json({ error: "projectId is required for within=project" });
+      }
+      const effectiveProjectId: string | null | undefined =
+        listScope?.kind === "project" ? listScope.projectId
+        : listScope?.kind === "business" ? null
+        : undefined;
+
       // When a scope filter is provided (e.g. scope=personal), personal notes are identified
       // by ownerId (not assigneeId), so skip the userId filter here — the scope+ownerId
       // filter below will restrict to the current user's notes correctly.
-      const notesUserId = scope ? undefined : user?.id;
+      // within=all reads every company note; canViewNote below is what limits
+      // it to the ones this user may see (membership, permissions, level).
+      const notesUserId = scope || listScope?.kind === "all" ? undefined : user?.id;
       if (effectiveProjectId && !(await enforceProjectCompany(req, res, effectiveProjectId, "Project not found"))) return;
       let notes = await storage.getNotes(effectiveProjectId, companyId, notesUserId);
       
@@ -3669,12 +3681,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ error: "Unauthorized - no company context" });
       }
       
-      const { projectId } = req.query;
-      const groups = await storage.getNoteGroups(
-        companyId, 
-        projectId === 'null' ? null : (projectId as string | undefined)
-      );
-      res.json(groups);
+      // Same scopes and the same "can this user see that project's notes"
+      // rule as GET /api/notes: group names are notes metadata too, and this
+      // used to list any project's groups to anyone in the company.
+      const groupScope = parseScope(req.query as Record<string, unknown>, null);
+      if (req.query.within === "project" && !groupScope) {
+        return res.status(400).json({ error: "projectId is required for within=project" });
+      }
+      const viewer = await noteViewerFor(user);
+      if (!viewer) return res.json([]); // no signed-in user: no groups
+      const memberOf = viewer.projectIds; // null = every project (admin)
+      const mayReadProject = (pid: string) =>
+        viewer.isAdmin || (viewer.canReadProjectNotes && (memberOf === null || memberOf.has(pid)));
+      const mayReadBusiness = viewer.isAdmin || viewer.canReadBusinessNotes;
+
+      if (groupScope?.kind === "project") {
+        if (!(await enforceProjectCompany(req, res, groupScope.projectId, "Project not found"))) return;
+        if (!mayReadProject(groupScope.projectId)) return res.status(404).json({ error: "Project not found" });
+        return res.json(await storage.getNoteGroups(companyId, groupScope.projectId));
+      }
+      if (groupScope?.kind === "business") {
+        return res.json(mayReadBusiness ? await storage.getNoteGroups(companyId, null) : []);
+      }
+      const groups = await storage.getNoteGroups(companyId, undefined);
+      res.json(groups.filter((g: any) => (g.projectId ? mayReadProject(g.projectId) : mayReadBusiness)));
     } catch (error) {
       console.error("Error fetching note groups:", error);
       res.status(500).json({ error: "Failed to fetch note groups" });
@@ -5680,16 +5710,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(403).json({ error: "No company context" });
       // A bare GET /api/minutes used to return every tenant's meeting minutes.
       // If a projectId is supplied it must also be the caller's.
-      const { projectId } = req.query;
+      // project | business | all (shared/featureScope.ts). A bare request is
+      // "all", as it always was; `within=business` is the business's own
+      // minutes only (Business is just another project: no projectId).
+      const scope = parseScope(req.query as Record<string, unknown>);
+      if (!scope) return res.status(400).json({ error: "projectId is required for within=project" });
+      const projectId = scope.kind === "project" ? scope.projectId : undefined;
       // The project must be the caller's company's AND one they are granted:
       // a carpenter who cannot see a job in their project list must not read
       // its minutes by asking for them.
-      if (projectId && !(await enforceMinuteProject(req, res, projectId as string, "Project not found"))) return;
-      let minutes = await storage.getMinutes(companyId, projectId as string | undefined);
+      if (projectId && !(await enforceMinuteProject(req, res, projectId, "Project not found"))) return;
+      let minutes = await storage.getMinutes(companyId, projectId);
+      if (scope.kind === "business") minutes = minutes.filter((m) => !m.projectId);
 
       // The company-wide list: drop minutes on projects this user isn't granted.
       // Business-level minutes (no project) stay — they belong to the company.
-      if (!projectId) {
+      if (scope.kind === "all") {
         const granted = await grantedProjectIds(storage, req.user as any);
         if (granted !== null) {
           const projIds = Array.from(new Set(minutes.map((m) => m.projectId).filter(Boolean) as string[]));
@@ -5717,25 +5753,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
             isNull(schema.notes.archivedAt),
           ))
         : [];
-      const counts = new Map<string, MinuteActionCounts>();
+      const byMinute = new Map<string, typeof tasks>();
       for (const t of tasks) {
         if (!t.referenceId) continue;
-        const c = counts.get(t.referenceId) ?? { open: 0, total: 0 };
-        c.total += 1;
-        if (!isDone(t as any)) c.open += 1;
-        counts.set(t.referenceId, c);
+        const list = byMinute.get(t.referenceId) ?? [];
+        list.push(t);
+        byMinute.set(t.referenceId, list);
       }
-      res.json(minutes.map((m) => {
-        const c = counts.get(m.id) ?? { open: 0, total: 0 };
-        const legacy = Array.isArray((m as any).actionItems) ? (m as any).actionItems : [];
-        return {
-          ...m,
-          actionCounts: {
-            open: c.open + legacy.filter((i: any) => i?.completed !== true).length,
-            total: c.total + legacy.length,
-          },
-        };
-      }));
+      // Counted by the same function the detail panel uses, so "5 open / 7"
+      // here is what the panel lists.
+      res.json(minutes.map((m) => ({
+        ...m,
+        actionCounts: minuteActionCounts((byMinute.get(m.id) ?? []) as any, (m as any).actionItems) satisfies MinuteActionCounts,
+      })));
     } catch (error) {
       console.error("[minutes] list:", error);
       res.status(500).json({ error: "Failed to fetch minutes" });
