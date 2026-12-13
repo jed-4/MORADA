@@ -71,7 +71,7 @@ import TaskListCompact from "@/components/TaskListCompact";
 import TaskEditModal from "@/components/TaskEditModal";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { taskGroups, taskSorts, withTaskEdits, newTaskInGroup, taskMobileCard, type LabelOf } from "@/components/tasks/taskTableParts";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -878,7 +878,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
 
   const effectivelyFilteredTasks = applyTaskFilters(allTasks, effectiveFilters, weekStartDay);
 
-  // ── DataTable column defs for the list view ────────────────────────────
+  // ── Table column defs for the list view ────────────────────────────
   const taskColumns = useMemo<ColumnDef<Task, unknown>[]>(() => {
     const statusColorFor = (key: string | null | undefined) =>
       statusOptions.find((o) => o.key === key)?.color || null;

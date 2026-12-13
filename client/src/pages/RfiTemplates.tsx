@@ -5,7 +5,7 @@ import { PriorityBadge } from "@/components/PriorityBadge";
 import { useQuery } from "@tanstack/react-query";
 import { type RfiTemplate } from "@shared/schema";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {

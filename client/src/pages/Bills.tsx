@@ -1,12 +1,12 @@
 import { useState, useMemo, useEffect } from "react";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarPrimaryButton,
   fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
 } from "@/components/morada-data-table";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
+import { DataTableFilterBar } from "@/components/morada-data-table";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useSearch, useParams } from "wouter";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -1114,7 +1114,7 @@ export default function Bills({ embedded }: { embedded?: boolean } = {}) {
     onError: (e: Error) => toast({ title: "Reconcile failed", description: e.message, variant: "destructive" }),
   });
 
-  // ── DataTable column defs ───────────────────────────────────────────────
+  // ── Table column defs ───────────────────────────────────────────────
   const billColumns = useMemo<ColumnDef<Bill, unknown>[]>(() => {
     const cols: (ColumnDef<Bill, unknown> & { meta?: DataTableColumnMeta })[] = [
       {

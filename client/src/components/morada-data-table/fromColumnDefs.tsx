@@ -19,7 +19,6 @@
  * and expander columns (id "expander").
  */
 import type { ColumnDef } from "@tanstack/react-table";
-import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
 import type { MoradaColumn } from "./types";
 
 const SKIP = new Set(["select", "expander"]);
@@ -28,6 +27,36 @@ type AnyDef<T> = ColumnDef<T, unknown> & {
   accessorKey?: string;
   accessorFn?: (row: T, index: number) => unknown;
 };
+
+/**
+ * Table settings a page hangs on a TanStack column definition's `meta`
+ * (widths, alignment, default-hidden). Read by fromColumnDefs. Kept from the
+ * old DataTable, which is gone; the name stays so pages didn't need renaming.
+ */
+export interface DataTableColumnMeta {
+  /** Default width in px when no persisted width exists. */
+  defaultWidth?: number;
+  /**
+   * Nominates this column to soak up leftover horizontal space, so the columns
+   * reach the right edge instead of trailing off into the blank filler gap.
+   * Every other column keeps its exact saved width. First match wins.
+   */
+  flex?: boolean;
+  /** Right-aligned cell (numbers, totals). */
+  align?: "left" | "right" | "center";
+  /** Fixed (non-draggable, non-resizable, non-hideable) — e.g. checkbox col. */
+  pinned?: boolean;
+  /** Display label shown in context menu / column picker. */
+  headerLabel?: string;
+  /** Hidden by default on first load (when no persisted state exists). */
+  defaultHidden?: boolean;
+  /**
+   * Pinned to the right edge of the table (sticky on horizontal scroll,
+   * non-draggable, non-resizable, always last). Columns with id "actions"
+   * are treated as pinned-right automatically.
+   */
+  pinnedRight?: boolean;
+}
 
 export function fromColumnDefs<T>(
   defs: ColumnDef<T, unknown>[],

@@ -104,7 +104,7 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
   /** Navigate to detailRoute after create. Default true when detailRoute is set. */
   navigateOnCreate?: boolean;
   table: {
-    /** DataTable storage scope — must be copied verbatim from the legacy page. */
+    /** Table storage scope — keep it unchanged so people keep their saved layout. */
     storageKey: string;
     /** Legacy layout key to import once — copied verbatim from the legacy page. */
     legacyConfigKey?: string;

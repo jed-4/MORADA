@@ -5,10 +5,10 @@ import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurcha
 import { useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MoradaDataTable, PropertiesPanel, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
-import { useIsDark, financialRowTints, financialRowBgStyle, FinancialTotalsBar, FinancialTableLegend } from "@/components/data-table/financialTableChrome";
+import { useIsDark, financialRowTints, financialRowBgStyle, FinancialTotalsBar, FinancialTableLegend } from "@/components/morada-data-table/financialTableChrome";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -1483,6 +1483,7 @@ export default function BudgetPage() {
       // The table draws --mdt-row-edge on the row's sticky left edge.
       return {
         backgroundColor: tint,
+        ["--mdt-row-bg"]: `linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
         ["--mdt-row-edge"]: "inset 3px 0 0 hsl(var(--amber))",
       } as CSSProperties;
     }

@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaPageHeader,
@@ -385,7 +385,7 @@ export default function Variations({ embedded }: { embedded?: boolean } = {}) {
     });
   }, [variations, searchTerm, selectedStatus]);
 
-  // ── DataTable column defs ───────────────────────────────────────────────
+  // ── Table column defs ───────────────────────────────────────────────
   type VariationRow = Variation & { isSeen?: boolean };
 
   const variationColumns = useMemo<ColumnDef<VariationRow, unknown>[]>(() => {

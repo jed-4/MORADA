@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
-import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaPageHeader,
@@ -133,7 +133,7 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
     return <Badge className={color}>{label}</Badge>;
   };
 
-  // ── DataTable column defs ───────────────────────────────────────────────
+  // ── Table column defs ───────────────────────────────────────────────
   const rfiColumns = useMemo<ColumnDef<Rfi, unknown>[]>(() => {
     const cols: (ColumnDef<Rfi, unknown> & { meta?: DataTableColumnMeta })[] = [
       {

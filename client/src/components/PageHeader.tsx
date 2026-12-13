@@ -15,8 +15,8 @@ export interface PageHeaderProps {
  * Standard page header for full-page views (settings, docs, detail pages).
  * One title scale app-wide: text-2xl/semibold <h1> + muted description +
  * an actions slot. Replaces the per-page mix of text-sm/text-2xl/text-3xl
- * headers. Data-table list pages keep their compact toolbar pattern
- * (ListPageToolbar) — this is for everything else.
+ * headers. Table list pages use MoradaPageHeader + MoradaTableToolbar
+ * instead — this is for everything else.
  */
 export function PageHeader({ title, description, actions, className, ...rest }: PageHeaderProps) {
   return (

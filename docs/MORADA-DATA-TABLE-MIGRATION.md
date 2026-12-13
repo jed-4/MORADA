@@ -200,6 +200,25 @@ box, as before).
 **PR 9: Delete the old table.** Remove `components/data-table/` once nothing
 imports it, and remove the old saved-layout keys after a grace period.
 
+Done (13 Dec, feat/mdt-pr9-delete-old). `components/data-table/` is gone
+(the 1,000-line DataTable + DataTableColumnPicker). What pages still used
+moved into `components/morada-data-table/`:
+- `DataTableColumnMeta` (the column `meta` type) now lives in fromColumnDefs
+  and is exported from the index; 34 pages' imports repointed.
+- `DataTableFilterBar` (Bills, Allowances, Proposals) moved as-is.
+- `financialTableChrome` (Budget / Overheads tints, totals bar, legends)
+  moved; its row helper now sets `--mdt-row-bg`, which the table paints on
+  pinned cells so a see-through row tint doesn't let figures show through on
+  sideways scroll (a small PR 8 gap — Budget category rows, Expenses groups).
+- `ListPageToolbar.tsx` deleted: nothing imported it.
+- Comments that pointed at the old table updated (Schedule's list view note
+  rewritten: it stays bespoke because of its drag/nest editing).
+**Not done yet:** the old saved-layout keys (`buildpro_table_*`) stay in
+people's browsers. The new table still copies them across on first load, so
+they must not be cleared until everyone has opened every table once. Clear
+them in a later release (a one-off `localStorage` sweep) — not urgent, they're
+a few KB.
+
 ## How each page gets checked
 
 1. Same rows, same numbers as before (money pages: compare every total).

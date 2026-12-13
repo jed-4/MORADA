@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { AlarmClock, Archive, ArrowDownAZ, CircleDot, ExternalLink, Loader2, Plus, Truck, User } from "lucide-react";
-import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,
