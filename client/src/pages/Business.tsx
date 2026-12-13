@@ -24,6 +24,7 @@ const ComingSoonPage = lazy(() => import("./ComingSoonPage"));
 const BusinessMetrics = lazy(() => import("./BusinessMetrics"));
 const BusinessOverheads = lazy(() => import("./BusinessOverheads"));
 const BusinessCashflow = lazy(() => import("./BusinessCashflow"));
+const BusinessAccounting = lazy(() => import("./BusinessAccounting"));
 const BusinessAssets = lazy(() => import("./BusinessAssets"));
 
 export default function Business() {
@@ -39,7 +40,7 @@ export default function Business() {
       BUSINESS_TABS.filter(
         (t) =>
           (t.id !== "overheads" || canViewOverheads) &&
-          (t.id !== "cashflow" || canViewCashflow) &&
+          ((t.id !== "cashflow" && t.id !== "accounting") || canViewCashflow) &&
           (t.id !== "assets" || canViewAssets),
       ),
     [canViewOverheads, canViewCashflow, canViewAssets],
@@ -100,6 +101,21 @@ export default function Business() {
             <h3 className="text-sm font-semibold">No cashflow access</h3>
             <p className="text-xs text-muted-foreground max-w-xs">
               The cashflow forecast is for owners and admins. Contact your administrator to request access.
+            </p>
+          </div>
+        );
+      case "accounting":
+        return canViewCashflow ? (
+          <BusinessAccounting />
+        ) : (
+          <div
+            className="flex flex-col h-full items-center justify-center gap-2 text-center p-8"
+            data-testid="page-accounting-no-access"
+          >
+            <AlertCircle className="h-10 w-10 text-muted-foreground" />
+            <h3 className="text-sm font-semibold">No accounting access</h3>
+            <p className="text-xs text-muted-foreground max-w-xs">
+              Accounting settings are for owners and admins. Contact your administrator to request access.
             </p>
           </div>
         );
