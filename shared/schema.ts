@@ -578,7 +578,7 @@ export const notes: any = pgTable("notes", {
   author: text("author").notNull(), // Legacy author field
   ownerId: varchar("owner_id").references(() => users.id),
   ownerName: text("owner_name"), // Cached for performance
-  visibility: text("visibility").notNull().default("team_only"), // "team_only" | "everyone" | "project_team" | "private"
+  visibility: text("visibility").notNull().default("office"), // shared/noteVisibility.ts: "private" | "office" | "team" | "client" (old rows: "team_only" = office)
   pinned: boolean("pinned").default(false), // Whether note is pinned to top
   customFields: json("custom_fields").default({}), // Record<string, any> for custom field values
   projectId: text("project_id"),
@@ -662,7 +662,9 @@ export const insertNoteSchema = createInsertSchema(notes).omit({
   // Ensure new fields are properly handled
   contentHtml: z.string().optional(),
   contentText: z.string().optional(),
-  visibility: z.enum(["team_only", "everyone", "project_team", "private"]).optional(),
+  // shared/noteVisibility.ts — the four levels, plus the old words that phones
+  // already in people's pockets still send (the server maps them).
+  visibility: z.enum(["private", "office", "team", "client", "team_only", "everyone", "project_team"]).optional(),
   pinned: z.boolean().optional(),
   customFields: z.record(z.any()).optional(),
   scope: z.enum(["personal", "project", "system", "business"]).optional(),
@@ -728,6 +730,25 @@ export const insertNoteSchema = createInsertSchema(notes).omit({
 
 export type InsertNote = z.infer<typeof insertNoteSchema>;
 export type Note = typeof notes.$inferSelect;
+
+// Files attached to a note (Notes → 📎 or drag-and-drop). The bytes live in
+// object storage, uploaded with the same presigned flow as note images; this
+// row is what ties one to its note, so reading it follows the note's own
+// visibility. Deleting the note deletes these rows.
+export const noteAttachments = pgTable("note_attachments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  noteId: varchar("note_id").notNull().references(() => notes.id, { onDelete: "cascade" }),
+  companyId: varchar("company_id").notNull(),
+  fileName: text("file_name").notNull(),
+  objectPath: text("object_path").notNull(),
+  fileSize: integer("file_size"),
+  mimeType: text("mime_type"),
+  uploadedById: varchar("uploaded_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({
+  noteIdx: index("note_attachments_note_id_idx").on(t.noteId),
+}));
+export type NoteAttachment = typeof noteAttachments.$inferSelect;
 
 // Task-specific types
 export const insertTaskSchema = insertNoteSchema.extend({

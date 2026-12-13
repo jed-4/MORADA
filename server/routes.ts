@@ -493,7 +493,10 @@ import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
 import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
 import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
-import { canSeeNote, changesPrivacy, isNoteOwner, letsOthersIn } from "./noteAccess";
+import { canViewNote, changesPrivacy, isNoteOwner, letsOthersIn, namesViewer } from "./noteAccess";
+import { noteViewerFor, userCanWriteNotes } from "./noteViewer";
+import { DEFAULT_NOTE_VISIBILITY, normaliseNoteVisibility } from "@shared/noteVisibility";
+import { htmlToPlainText } from "@shared/notePreview";
 import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
 import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
 import { saveChecklistChange } from "./services/taskChecklist";
@@ -3228,10 +3231,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Tasks live in the notes table, so a note route given a task's id reaches it.
   // A private note is for its owner and whoever they assigned or mentioned.
-  const isHiddenNote = (req: Request, note: any): boolean =>
+  //
+  // A note is hidden by its visibility level (private / office / team /
+  // client), by project membership (only projects the person is on, as GET
+  // /api/projects), and by the projects.notes / business.notes permission.
+  // Hidden answers 404, never 403, so a note's existence doesn't leak.
+  const isHiddenNote = async (req: Request, note: any): Promise<boolean> =>
     note?.type === "task"
       ? !canSeeTask(req.user as any, note)
-      : !canSeeNote(req.user as any, note);
+      : !canViewNote(await noteViewerFor(req.user), note);
+
+  // Writing needs the notes permission for the place the note lives, unless the
+  // person wrote it or it names them (they can always work on their own note).
+  const mayWriteNote = async (req: Request, note: any, action: "edit" | "delete"): Promise<boolean> => {
+    const actor = req.user as any;
+    if (note?.type === "task") return true;
+    if (note?.ownerId && String(note.ownerId) === String(actor?.id)) return true;
+    if (action === "edit" && actor?.id && namesViewer(note, String(actor.id))) return true;
+    return userCanWriteNotes(actor, note?.projectId, action);
+  };
 
   // Notes API Routes
   app.get("/api/notes", async (req, res) => {
@@ -3251,6 +3269,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // by ownerId (not assigneeId), so skip the userId filter here — the scope+ownerId
       // filter below will restrict to the current user's notes correctly.
       const notesUserId = scope ? undefined : user?.id;
+      if (effectiveProjectId && !(await enforceProjectCompany(req, res, effectiveProjectId, "Project not found"))) return;
       let notes = await storage.getNotes(effectiveProjectId, companyId, notesUserId);
       
       // Filter by scope if provided (e.g., scope=personal for mobile personal notes)
@@ -3263,7 +3282,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      res.json(notes.filter(n => canSeeNote(user, n)));
+      const viewer = await noteViewerFor(user);
+      res.json(notes.filter(n => canViewNote(viewer, n)));
     } catch (error) {
       console.error("[Notes API] Error fetching notes:", error);
       res.status(500).json({ error: "Failed to fetch notes" });
@@ -3280,7 +3300,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenNote(req,note)) {
+      if (!note || (await isHiddenNote(req, note))) {
         return res.status(404).json({ error: "Note not found" });
       }
       res.json(note);
@@ -3307,12 +3327,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ error: "Unauthorized - no company context" });
       }
 
+      // Where the note goes is checked like reading it: the caller's company,
+      // a project they are on, and the notes permission for that place.
+      const targetProjectId = validationResult.data.projectId ? String(validationResult.data.projectId) : null;
+      const isPersonal = validationResult.data.scope === "personal" && !targetProjectId;
+      if (targetProjectId) {
+        if (!(await enforceProjectCompany(req, res, targetProjectId, "Project not found"))) return;
+        const viewer = await noteViewerFor(user);
+        if (viewer?.projectIds && !viewer.projectIds.has(String(targetProjectId))) {
+          return res.status(404).json({ error: "Project not found" });
+        }
+      }
+      if (!isPersonal && !(await userCanWriteNotes(user, targetProjectId, "add"))) {
+        return res.status(403).json({ error: "You don't have permission to add notes here" });
+      }
+
       const noteData = {
         ...validationResult.data,
+        visibility: validationResult.data.visibility
+          ? normaliseNoteVisibility(validationResult.data.visibility as string)
+          : DEFAULT_NOTE_VISIBILITY,
         // Sanitise stored HTML — notes are rendered into other users' browsers,
         // so untrusted markup (script/on*/javascript:) is a stored-XSS vector.
         ...(validationResult.data.contentHtml !== undefined
-          ? { contentHtml: sanitizeNoteHtml(validationResult.data.contentHtml) }
+          ? {
+              contentHtml: sanitizeNoteHtml(validationResult.data.contentHtml),
+              // Search + previews (web and phone) read this: tags out, entities decoded.
+              ...(validationResult.data.type !== "task" && validationResult.data.contentHtml
+                ? { contentText: htmlToPlainText(String(validationResult.data.contentHtml)) }
+                : {}),
+            }
           : {}),
         companyId,
         ownerId: user?.id,
@@ -3367,8 +3411,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Verify the note belongs to the user's company before updating
       const currentNote = await storage.getNote(req.params.id, companyId);
-      if (!currentNote || isHiddenNote(req,currentNote)) {
+      if (!currentNote || (await isHiddenNote(req, currentNote))) {
         return res.status(404).json({ error: "Note not found" });
+      }
+      if (!(await mayWriteNote(req, currentNote, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      if (currentNote.type !== "task" && validationResult.data.contentHtml) {
+        // Search + previews (web and phone) read this: tags out, entities decoded.
+        validationResult.data.contentText = htmlToPlainText(String(validationResult.data.contentHtml));
+      }
+      if (currentNote.type !== "task" && validationResult.data.visibility !== undefined) {
+        validationResult.data.visibility = normaliseNoteVisibility(validationResult.data.visibility as string);
+      }
+      // A note can't be moved onto another project from here.
+      if (validationResult.data.projectId !== undefined
+        && (validationResult.data.projectId || null) !== (currentNote.projectId || null)) {
+        delete validationResult.data.projectId;
       }
 
       // Whether a note is private is its owner's call, and so is who owns it:
@@ -3389,7 +3448,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (validationResult.data.pinned === true) {
         // Count currently pinned notes for this project (excluding the note being updated)
         const allNotes = await storage.getNotes(currentNote.projectId || undefined, companyId, user?.id);
-        const pinnedCount = allNotes.filter(n => n.pinned && n.id !== req.params.id && canSeeNote(user, n)).length;
+        const viewer = await noteViewerFor(user);
+        const pinnedCount = allNotes.filter(n => n.pinned && !n.archivedAt && n.id !== req.params.id && canViewNote(viewer, n)).length;
         
         if (pinnedCount >= 3) {
           return res.status(400).json({ 
@@ -3432,10 +3492,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company before deleting
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenNote(req,note)) {
+      if (!note || (await isHiddenNote(req, note))) {
         return res.status(404).json({ error: "Note not found" });
       }
-      
+      if (!(await mayWriteNote(req, note, "delete"))) {
+        return res.status(403).json({ error: "You don't have permission to delete this note" });
+      }
+
       // Someone assigned to a private note can work on it, not destroy it.
       if (note.type !== "task" && note.visibility === "private" && !isNoteOwner(user, note)) {
         return res.status(403).json({ error: "Only the person who wrote this private note can delete it" });
@@ -3463,10 +3526,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenNote(req,note)) {
+      if (!note || (await isHiddenNote(req, note))) {
         return res.status(404).json({ error: "Note not found" });
       }
-      
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+
       const archivedNote = await storage.archiveNote(req.params.id, user.id);
       if (!archivedNote) {
         return res.status(500).json({ error: "Failed to archive note" });
@@ -3490,10 +3556,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify the note belongs to the user's company
       const note = await storage.getNote(req.params.id, companyId);
-      if (!note || isHiddenNote(req,note)) {
+      if (!note || (await isHiddenNote(req, note))) {
         return res.status(404).json({ error: "Note not found" });
       }
-      
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+
       const unarchivedNote = await storage.unarchiveNote(req.params.id);
       if (!unarchivedNote) {
         return res.status(500).json({ error: "Failed to unarchive note" });
@@ -3503,6 +3572,90 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error unarchiving note:", error);
       res.status(500).json({ error: "Failed to unarchive note" });
+    }
+  });
+
+  // ── Note attachments ────────────────────────────────────────────────────
+  // The file is uploaded first with the presigned flow (/api/uploads), which
+  // hands back a signed grant proving this company uploaded that path. Every
+  // route here goes through the note's own visibility check, so who can see a
+  // note's files is exactly who can see the note.
+  const loadVisibleNote = async (req: Request, res: Response) => {
+    const companyId = (req.user as any)?.companyId;
+    if (!companyId) { res.status(401).json({ error: "Unauthorized - no company context" }); return null; }
+    const note = await storage.getNote(req.params.id, companyId);
+    if (!note || note.type === "task" || (await isHiddenNote(req, note))) {
+      res.status(404).json({ error: "Note not found" });
+      return null;
+    }
+    return note;
+  };
+
+  app.get("/api/notes/:id/attachments", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      const rows = await db.select().from(schema.noteAttachments)
+        .where(and(eq(schema.noteAttachments.noteId, note.id), eq(schema.noteAttachments.companyId, note.companyId)))
+        .orderBy(schema.noteAttachments.createdAt);
+      res.json(rows);
+    } catch (error) {
+      console.error("[notes] list attachments failed:", error);
+      res.status(500).json({ error: "Failed to load attachments" });
+    }
+  });
+
+  app.post("/api/notes/:id/attachments", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      const body = z.object({
+        fileName: z.string().min(1).max(255),
+        objectPath: z.string().min(1).max(1024),
+        uploadGrant: z.string().min(1),
+        fileSize: z.number().int().nonnegative().optional(),
+        mimeType: z.string().max(255).optional(),
+      }).safeParse(req.body);
+      if (!body.success) return res.status(400).json({ error: "Invalid attachment" });
+      if (!verifyUploadGrant(body.data.uploadGrant, body.data.objectPath, note.companyId)) {
+        return res.status(403).json({ error: "That upload doesn't belong to this company" });
+      }
+      const [row] = await db.insert(schema.noteAttachments).values({
+        noteId: note.id,
+        companyId: note.companyId,
+        fileName: body.data.fileName,
+        objectPath: body.data.objectPath,
+        fileSize: body.data.fileSize ?? null,
+        mimeType: body.data.mimeType ?? null,
+        uploadedById: String((req.user as any).id),
+      }).returning();
+      res.status(201).json(row);
+    } catch (error) {
+      console.error("[notes] add attachment failed:", error);
+      res.status(500).json({ error: "Failed to attach file" });
+    }
+  });
+
+  app.delete("/api/notes/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      const removed = await db.delete(schema.noteAttachments).where(and(
+        eq(schema.noteAttachments.id, req.params.attachmentId),
+        eq(schema.noteAttachments.noteId, note.id),
+        eq(schema.noteAttachments.companyId, note.companyId),
+      )).returning({ id: schema.noteAttachments.id });
+      if (removed.length === 0) return res.status(404).json({ error: "Attachment not found" });
+      res.status(204).send();
+    } catch (error) {
+      console.error("[notes] remove attachment failed:", error);
+      res.status(500).json({ error: "Failed to remove attachment" });
     }
   });
 

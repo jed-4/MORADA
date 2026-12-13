@@ -4,7 +4,7 @@
  * last crumb (a bill number, a template name) set it themselves.
  */
 import { useQuery } from "@tanstack/react-query";
-import type { PageCrumb } from "@/components/layout/PageFrame";
+import { usePageCrumbMeta, type PageCrumb, type PageCrumbMeta } from "@/components/layout/PageFrame";
 
 /** Section names by URL segment. */
 const LABELS: Record<string, string> = {
@@ -154,4 +154,40 @@ export function useDefaultCrumbs(path: string): PageCrumb[] {
 
   if (segs.length === 1) return [...parent, { label: label(first) }];
   return [...parent, { label: label(first), href: `/${first}` }, { label: second === "new" ? "New" : DETAIL }];
+}
+
+const PHASE_LABELS: Record<string, string> = {
+  lead: "Lead",
+  pre_construction: "Pre-construction",
+  construction: "Construction",
+  post_construction: "Post construction",
+  archive: "Archive",
+};
+
+/**
+ * A project page's strip facts, in the PageFrame meta shape the Minutes pages
+ * use: `22 Boanyo › Notes  ●Active  Construction ……… Client Tim & Josh Lavery`.
+ * Same cached /api/projects read as the crumbs. Call from the page.
+ */
+export function useProjectCrumbMeta(projectId: string | null | undefined) {
+  const { data: projects } = useQuery<{
+    id: string; isArchived?: boolean | null; currentSystemPhase?: string | null; clientName?: string | null;
+  }[]>({
+    queryKey: ["/api/projects"],
+    enabled: !!projectId,
+  });
+  const p = projectId ? projects?.find((x) => x.id === projectId) : undefined;
+  const phase = p?.currentSystemPhase ? PHASE_LABELS[p.currentSystemPhase] ?? null : null;
+  const meta: PageCrumbMeta | null = p
+    ? {
+        pills: [
+          p.isArchived
+            ? { label: "Archived" }
+            : { label: "Active", color: "hsl(151 48% 35%)", dot: true },
+          ...(phase && !p.isArchived ? [{ label: phase }] : []),
+        ],
+        aside: p.clientName ? { label: "Client", value: p.clientName } : undefined,
+      }
+    : null;
+  usePageCrumbMeta(meta);
 }

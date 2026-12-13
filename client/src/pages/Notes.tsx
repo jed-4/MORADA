@@ -1,24 +1,72 @@
+/**
+ * Project → Notes (also Business → Notes, projectId null).
+ *
+ * Figma "Morada UI Review" 153:995. Inside the PageFrame sheet:
+ *
+ *   ┌ 276px list ─────────────┬ writing canvas ─────────────────────────────┐
+ *   │ [Search] ⇅ ⏷ [+ New ⌄]  │ • Saved          [Team only ⌄] 📎 📌 ⋮      │ 34px
+ *   │ PINNED                  │  Title (24px bold)                           │
+ *   │  BUDGET            📌   │  Updated 17 Nov 2026 · Ailin Kianfar         │
+ *   │ ALL NOTES · 12          │  body (selection toolbar, / commands,        │
+ *   │ ▌Phone call…  (active)  │        → Create task on hover)               │
+ *   │  Final Items   Client   │  [attachments strip, only when there are any]│
+ *   └─────────────────────────┴──────────────────────────────────────────────┘
+ *
+ * Who sees which note is decided on the server (server/noteAccess.ts); the
+ * visibility pill only asks it to change. Opening a note never saves it: the
+ * editor reports only real edits (NotionEditor), so updated_at and the list
+ * order stay put while someone reads.
+ */
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
-import { useProject } from "@/contexts/ProjectContext";
 import { useParams } from "wouter";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { format } from "date-fns";
+import {
+  ArrowDownUp,
+  ArrowLeft,
+  Briefcase,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Eye,
+  FileText,
+  Filter,
+  Folder,
+  FolderPlus,
+  Globe,
+  LayoutTemplate,
+  Lock,
+  MoreVertical,
+  Paperclip,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+  X,
+  Archive,
+  ArchiveRestore,
+  type LucideIcon,
+} from "lucide-react";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useToast } from "@/hooks/use-toast";
+import { useUpload } from "@/hooks/use-upload";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
+import NotionEditor from "@/components/NotionEditor";
+import { ToolbarIconButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { useToast } from "@/hooks/use-toast";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest } from "@/lib/queryClient";
-import {
-  type Note,
-  type InsertNote,
-  type NoteGroup,
-  type User as UserType,
-} from "@shared/schema";
-import NotionEditor from "@/components/NotionEditor";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -35,42 +83,22 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import type { Note, NoteGroup, NoteAttachment, User as UserType } from "@shared/schema";
+
+// InsertNote is unusable here (`notes` is declared `any` in the schema), so a
+// PATCH/POST body is a plain record; the server validates it.
+type NotePatch = Record<string, unknown>;
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  FileText,
-  Plus,
-  Search,
-  MoreHorizontal,
-  Trash2,
-  Pin,
-  PinOff,
-  Archive,
-  ArchiveRestore,
-  FolderPlus,
-  Folder,
-  ChevronDown,
-  ChevronRight,
-  ArrowUpDown,
-  Filter,
-  Eye,
-  EyeOff,
-  Check,
-  LayoutTemplate,
-} from "lucide-react";
-import { format } from "date-fns";
-import { cn } from "@/lib/utils";
+  DEFAULT_NOTE_VISIBILITY,
+  NOTE_VISIBILITIES,
+  NOTE_VISIBILITY_HINTS,
+  NOTE_VISIBILITY_LABELS,
+  normaliseNoteVisibility,
+  type NoteVisibility,
+} from "@shared/noteVisibility";
+import { htmlToPlainText, noteBodyHtml, notePreviewText } from "@shared/notePreview";
+import { useProjectCrumbMeta } from "@/lib/pageCrumbs";
 
 interface NotesParams {
   projectId?: string;
@@ -81,343 +109,220 @@ interface NotesProps {
   embedded?: boolean;
 }
 
-// ─── Note list item ──────────────────────────────────────────────────────────
-
-interface NoteListItemProps {
-  note: Note;
-  selected: boolean;
-  onSelect: () => void;
-  onPin: () => void;
-  onArchive: () => void;
-  onDelete: () => void;
-  onMoveToGroup: (groupId: string | null) => void;
-  noteGroups: NoteGroup[];
+interface NoteTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  defaultTitle?: string;
+  contentHtml?: string;
+  contentText?: string;
 }
 
-function NoteListItem({
-  note,
-  selected,
-  onSelect,
-  onPin,
-  onArchive,
-  onDelete,
-  onMoveToGroup,
-  noteGroups,
-}: NoteListItemProps) {
-  const preview = note.contentText?.replace(/\n/g, " ").trim().slice(0, 80) || "";
+type SortKey = "updated" | "created" | "oldest" | "alpha";
+type SaveState = "saved" | "saving" | "error";
 
-  return (
-    <div
-      className={cn(
-        "group relative px-3 py-2.5 cursor-pointer rounded-md mx-1",
-        selected ? "bg-accent" : "hover-elevate"
-      )}
-      onClick={onSelect}
-    >
-      <div className="flex items-start justify-between gap-1">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {note.pinned && <Pin className="h-3 w-3 text-primary shrink-0" />}
-          <span className="text-sm font-medium truncate">
-            {note.title || "Untitled"}
-          </span>
-        </div>
-        <div className="invisible group-hover:visible shrink-0">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="icon"
-                variant="ghost"
-                className="h-6 w-6"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onPin(); }}>
-                {note.pinned ? (
-                  <><PinOff className="h-3.5 w-3.5 mr-2" />Unpin</>
-                ) : (
-                  <><Pin className="h-3.5 w-3.5 mr-2" />Pin to top</>
-                )}
-              </DropdownMenuItem>
-              {noteGroups.length > 0 && (
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <Folder className="h-3.5 w-3.5 mr-2" />
-                    Move to group
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onMoveToGroup(null); }}>
-                      No group
-                    </DropdownMenuItem>
-                    {noteGroups.map((g) => (
-                      <DropdownMenuItem
-                        key={g.id}
-                        onClick={(e) => { e.stopPropagation(); onMoveToGroup(g.id); }}
-                      >
-                        {g.name}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onArchive(); }}>
-                <Archive className="h-3.5 w-3.5 mr-2" />
-                Archive
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-destructive"
-                onClick={(e) => { e.stopPropagation(); onDelete(); }}
-              >
-                <Trash2 className="h-3.5 w-3.5 mr-2" />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-      {preview && (
-        <p className="text-xs text-muted-foreground truncate mt-0.5 pl-0">{preview}</p>
-      )}
-      <p className="text-data text-muted-foreground/70 mt-0.5">
-        {format(new Date(note.updatedAt), "MMM d")}
-      </p>
-    </div>
-  );
+const VISIBILITY_ICONS: Record<NoteVisibility, LucideIcon> = {
+  private: Lock,
+  office: Briefcase,
+  team: Users,
+  client: Globe,
+};
+
+const MAX_PINNED = 3;
+const LIST_WIDTH = 276;
+
+/** "17 Nov 2026" — AU order, year always shown. */
+const auDate = (d: Date | string | null | undefined) => (d ? format(new Date(d), "d MMM yyyy") : "");
+const firstName = (name: string | null | undefined) => (name || "").trim().split(/\s+/)[0] || "";
+
+/** The server's { error } from an apiRequest failure ("403: {...}"), else a fallback. */
+function serverMessage(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : "";
+  const json = msg.slice(msg.indexOf("{"));
+  try {
+    const parsed = JSON.parse(json);
+    return parsed.message || parsed.error || fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-// ─── Main component ───────────────────────────────────────────────────────────
+const formatBytes = (n: number | null | undefined) => {
+  if (!n) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+};
 
-export default function Notes({ projectId: propProjectId, embedded }: NotesProps = {}) {
-  // ── selected / edit state ──────────────────────────────────────────────────
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
-  const isCreatingRef = useRef(false);
-  // Tracks which note id we've already loaded into the editor fields (see sync effect).
-  const syncedNoteIdRef = useRef<string | null>(null);
+// ─── Page ────────────────────────────────────────────────────────────────────
 
-  // ── ui state ───────────────────────────────────────────────────────────────
-  const [searchTerm, setSearchTerm] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("All");
-  const [sortBy, setSortBy] = useState("newest");
-  const [showArchived, setShowArchived] = useState(false);
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
-  const [newGroupName, setNewGroupName] = useState("");
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
-  const [editingGroupName, setEditingGroupName] = useState("");
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [propertiesOpen, setPropertiesOpen] = useState(false);
-  const [editVisibility, setEditVisibility] = useState<string>("team_only");
-  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
-  const [templateSearch, setTemplateSearch] = useState("");
-
-  const { toast } = useToast();
-  const { currentProject } = useProject();
+export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
   const params = useParams<NotesParams>();
+  const effectiveProjectId = propProjectId !== undefined ? propProjectId : params.projectId;
+  useProjectCrumbMeta(effectiveProjectId);
+  const isMobile = useIsMobile();
+  const { toast } = useToast();
+  const { uploadFile } = useUpload();
   usePageTitle({ pageName: "Notes" });
 
-  const effectiveProjectId = propProjectId !== undefined ? propProjectId : params.projectId;
+  // ── selection + edit state ────────────────────────────────────────────────
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  // What the editor starts from. Captured when a note is opened, NOT the live
+  // list row: a refetch after each save would otherwise reset the editor (and
+  // the cursor) to the server's copy mid-sentence.
+  const [editorContent, setEditorContent] = useState("");
+  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const syncedNoteIdRef = useRef<string | null>(null);
+  const isCreatingRef = useRef(false);
 
-  // ── queries ────────────────────────────────────────────────────────────────
+  // ── list state ────────────────────────────────────────────────────────────
+  const [searchTerm, setSearchTerm] = useState("");
+  const [sortBy, setSortBy] = useState<SortKey>("updated");
+  const [visFilter, setVisFilter] = useState<"all" | NoteVisibility>("all");
+  const [showArchived, setShowArchived] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  // ── dialogs ───────────────────────────────────────────────────────────────
+  const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [uploading, setUploading] = useState(0);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // ── queries ───────────────────────────────────────────────────────────────
+  const notesUrl =
+    effectiveProjectId === null
+      ? "/api/notes?projectId=null"
+      : effectiveProjectId
+        ? `/api/notes?projectId=${encodeURIComponent(effectiveProjectId)}`
+        : "/api/notes";
+  const groupsUrl = notesUrl.replace("/api/notes", "/api/note-groups");
+
   const { data: currentUser } = useQuery<UserType>({ queryKey: ["/api/auth/user"] });
 
   const { data: notes = [], isLoading } = useQuery<Note[]>({
     queryKey: ["/api/notes", effectiveProjectId],
-    queryFn: async () => {
-      const url =
-        effectiveProjectId === null
-          ? "/api/notes?projectId=null"
-          : effectiveProjectId
-          ? `/api/notes?projectId=${effectiveProjectId}`
-          : "/api/notes";
-      const res = await fetch(url, { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`);
-      return res.json();
-    },
-    select: (data: any[]) =>
-      data.map((n) => ({
-        ...n,
-        createdAt: new Date(n.createdAt),
-        updatedAt: new Date(n.updatedAt),
-      })),
+    queryFn: () => apiRequest(notesUrl, "GET"),
   });
 
   const { data: noteGroups = [] } = useQuery<NoteGroup[]>({
     queryKey: ["/api/note-groups", effectiveProjectId],
-    queryFn: async () => {
-      const url =
-        effectiveProjectId === null
-          ? "/api/note-groups?projectId=null"
-          : effectiveProjectId
-          ? `/api/note-groups?projectId=${effectiveProjectId}`
-          : "/api/note-groups";
-      const res = await fetch(url, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to fetch note groups");
-      return res.json();
-    },
+    queryFn: () => apiRequest(groupsUrl, "GET"),
   });
-
-  interface NoteTemplate {
-    id: string;
-    name: string;
-    description?: string;
-    defaultTitle?: string;
-    contentHtml?: string;
-    contentText?: string;
-    isActive?: boolean;
-  }
 
   const { data: noteTemplates = [] } = useQuery<NoteTemplate[]>({
     queryKey: ["/api/note-templates", { activeOnly: "true" }],
-    queryFn: async () => {
-      const res = await fetch("/api/note-templates?activeOnly=true", { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
-    },
+    queryFn: () => apiRequest("/api/note-templates?activeOnly=true", "GET").catch(() => []),
     enabled: templateDialogOpen,
   });
 
-  const filteredTemplates = templateSearch.trim()
-    ? noteTemplates.filter(
-        (t) =>
-          t.name.toLowerCase().includes(templateSearch.toLowerCase()) ||
-          (t.description || "").toLowerCase().includes(templateSearch.toLowerCase()),
-      )
-    : noteTemplates;
+  const { data: attachments = [] } = useQuery<NoteAttachment[]>({
+    queryKey: ["/api/notes", selectedNoteId, "attachments"],
+    queryFn: () => apiRequest(`/api/notes/${selectedNoteId}/attachments`, "GET"),
+    enabled: !!selectedNoteId,
+  });
 
   const currentUserName = currentUser
-    ? `${currentUser.firstName || ""} ${currentUser.lastName || ""}`.trim() ||
-      currentUser.email ||
-      "Unknown User"
+    ? `${currentUser.firstName || ""} ${currentUser.lastName || ""}`.trim() || currentUser.email || "Unknown User"
     : "Unknown User";
 
-  // ── mutations ──────────────────────────────────────────────────────────────
-
+  // ── mutations ─────────────────────────────────────────────────────────────
   const invalidateNotes = useCallback(() => {
-    queryClient.invalidateQueries({
-      predicate: (q) =>
-        Array.isArray(q.queryKey) && q.queryKey[0] === "/api/notes",
-    });
-    if (effectiveProjectId) {
-      queryClient.invalidateQueries({
-        queryKey: ["/api/activities", effectiveProjectId],
-      });
-    }
+    queryClient.invalidateQueries({ predicate: (q) => Array.isArray(q.queryKey) && q.queryKey[0] === "/api/notes" });
+    if (effectiveProjectId) queryClient.invalidateQueries({ queryKey: ["/api/activities", effectiveProjectId] });
   }, [effectiveProjectId]);
+  const invalidateGroups = () => queryClient.invalidateQueries({ queryKey: ["/api/note-groups", effectiveProjectId] });
 
   const createNoteMutation = useMutation({
-    mutationFn: async (data: Partial<InsertNote>) =>
-      apiRequest("/api/notes", "POST", data),
+    mutationFn: (data: NotePatch) => apiRequest("/api/notes", "POST", data),
     onSuccess: (newNote: Note) => {
       invalidateNotes();
-      setSelectedNoteId(newNote.id);
-      setEditTitle(newNote.title || "");
-      syncedNoteIdRef.current = newNote.id;
-      setSaveState("idle");
+      openNote(newNote);
       isCreatingRef.current = false;
     },
-    onError: () => {
+    onError: (err) => {
       isCreatingRef.current = false;
-      toast({ title: "Failed to create note", variant: "destructive" });
+      toast({ title: "Couldn't create note", description: serverMessage(err, "Try again."), variant: "destructive" });
     },
   });
 
-  const silentUpdateMutation = useMutation({
-    mutationFn: async ({ id, data }: { id: string; data: Partial<InsertNote> }) =>
-      apiRequest(`/api/notes/${id}`, "PATCH", data),
+  const saveMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: NotePatch }) => apiRequest(`/api/notes/${id}`, "PATCH", data),
     onSuccess: () => {
       invalidateNotes();
-      setSaveState("saved");
-      setTimeout(() => setSaveState("idle"), 2000);
+      setSaveState((s) => (pendingSaveRef.current ? s : "saved"));
     },
-    onError: () => {
-      setSaveState("idle");
-      toast({ title: "Auto-save failed", variant: "destructive" });
+    onError: (err) => {
+      setSaveState("error");
+      toast({ title: "Couldn't save", description: serverMessage(err, "Your last change wasn't saved."), variant: "destructive" });
     },
+  });
+
+  const patchNote = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: NotePatch }) => apiRequest(`/api/notes/${id}`, "PATCH", data),
+    onSuccess: () => invalidateNotes(),
+    onError: (err) => toast({ title: "Couldn't update note", description: serverMessage(err, "Try again."), variant: "destructive" }),
   });
 
   const deleteNoteMutation = useMutation({
-    mutationFn: async (id: string) => apiRequest(`/api/notes/${id}`, "DELETE"),
+    mutationFn: (id: string) => apiRequest(`/api/notes/${id}`, "DELETE"),
     onSuccess: (_, id) => {
       invalidateNotes();
-      if (selectedNoteId === id) setSelectedNoteId(null);
+      if (selectedNoteId === id) closeNote();
       toast({ title: "Note deleted" });
     },
-    onError: () => toast({ title: "Failed to delete note", variant: "destructive" }),
+    onError: (err) => toast({ title: "Couldn't delete note", description: serverMessage(err, "Try again."), variant: "destructive" }),
   });
 
-  const togglePinMutation = useMutation({
-    mutationFn: async ({ id, pinned }: { id: string; pinned: boolean }) =>
-      apiRequest(`/api/notes/${id}`, "PATCH", { pinned }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["/api/notes", effectiveProjectId] }),
-    onError: () => toast({ title: "Failed to pin note", variant: "destructive" }),
-  });
-
-  const archiveNoteMutation = useMutation({
-    mutationFn: async (id: string) => apiRequest(`/api/notes/${id}/archive`, "POST"),
-    onSuccess: (_, id) => {
+  const archiveMutation = useMutation({
+    mutationFn: ({ id, archive }: { id: string; archive: boolean }) =>
+      apiRequest(`/api/notes/${id}/${archive ? "archive" : "unarchive"}`, "POST"),
+    onSuccess: (_, { id, archive }) => {
       invalidateNotes();
-      if (selectedNoteId === id) setSelectedNoteId(null);
-      toast({ title: "Note archived" });
+      if (archive && selectedNoteId === id && !showArchived) closeNote();
+      toast({ title: archive ? "Note archived" : "Note restored" });
     },
-    onError: () => toast({ title: "Failed to archive note", variant: "destructive" }),
-  });
-
-  const unarchiveNoteMutation = useMutation({
-    mutationFn: async (id: string) => apiRequest(`/api/notes/${id}/unarchive`, "POST"),
-    onSuccess: () => { invalidateNotes(); toast({ title: "Note restored" }); },
-    onError: () => toast({ title: "Failed to restore note", variant: "destructive" }),
+    onError: (err) => toast({ title: "Couldn't archive note", description: serverMessage(err, "Try again."), variant: "destructive" }),
   });
 
   const createGroupMutation = useMutation({
-    mutationFn: async (data: { name: string; projectId?: string | null }) =>
-      apiRequest("/api/note-groups", "POST", data),
+    mutationFn: (data: { name: string; projectId?: string | null }) => apiRequest("/api/note-groups", "POST", data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/note-groups", effectiveProjectId] });
-      toast({ title: "Group created" });
+      invalidateGroups();
       setIsCreateGroupOpen(false);
       setNewGroupName("");
+      toast({ title: "Group created" });
     },
-    onError: () => toast({ title: "Failed to create group", variant: "destructive" }),
-  });
-
-  const updateGroupMutation = useMutation({
-    mutationFn: async ({ id, name }: { id: string; name: string }) =>
-      apiRequest(`/api/note-groups/${id}`, "PATCH", { name }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/note-groups", effectiveProjectId] });
-      setEditingGroupId(null);
-      setEditingGroupName("");
-    },
-    onError: () => toast({ title: "Failed to rename group", variant: "destructive" }),
+    onError: () => toast({ title: "Couldn't create group", variant: "destructive" }),
   });
 
   const deleteGroupMutation = useMutation({
-    mutationFn: async (id: string) => apiRequest(`/api/note-groups/${id}`, "DELETE"),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/note-groups", effectiveProjectId] });
-      toast({ title: "Group deleted" });
+    mutationFn: (id: string) => apiRequest(`/api/note-groups/${id}`, "DELETE"),
+    onSuccess: () => { invalidateGroups(); invalidateNotes(); },
+    onError: () => toast({ title: "Couldn't delete group", variant: "destructive" }),
+  });
+
+  const createTaskMutation = useMutation({
+    mutationFn: (title: string) =>
+      apiRequest("/api/tasks", "POST", { title, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) }),
+    onSuccess: (_, title) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+      toast({ title: "Task created", description: title.length > 60 ? `${title.slice(0, 60)}…` : title });
     },
-    onError: () => toast({ title: "Failed to delete group", variant: "destructive" }),
+    onError: (err) => toast({ title: "Couldn't create task", description: serverMessage(err, "Try again."), variant: "destructive" }),
   });
 
-  const moveNoteToGroupMutation = useMutation({
-    mutationFn: async ({ noteId, groupId }: { noteId: string; groupId: string | null }) =>
-      apiRequest(`/api/notes/${noteId}`, "PATCH", { groupId }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["/api/notes", effectiveProjectId] }),
-    onError: () => toast({ title: "Failed to move note", variant: "destructive" }),
+  const removeAttachment = useMutation({
+    mutationFn: (attachmentId: string) => apiRequest(`/api/notes/${selectedNoteId}/attachments/${attachmentId}`, "DELETE"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notes", selectedNoteId, "attachments"] }),
+    onError: (err) => toast({ title: "Couldn't remove file", description: serverMessage(err, "Try again."), variant: "destructive" }),
   });
 
-  // ── filter / sort / group ─────────────────────────────────────────────────
-
+  // ── list: filter, sort, sections ──────────────────────────────────────────
   const { activeNotes, archivedNotes } = useMemo(() => {
     const active: Note[] = [];
     const archived: Note[] = [];
@@ -425,166 +330,146 @@ export default function Notes({ projectId: propProjectId, embedded }: NotesProps
     return { activeNotes: active, archivedNotes: archived };
   }, [notes]);
 
-  const filteredNotes = useMemo(() => {
-    let filtered = activeNotes.filter((note) => {
-      const searchable = [note.title, note.content, note.contentText || "", note.author]
-        .join(" ")
-        .toLowerCase();
-      const matchesSearch = searchable.includes(searchTerm.toLowerCase());
-      const matchesCategory =
-        selectedCategory === "All" || note.category === selectedCategory;
-      return matchesSearch && matchesCategory;
+  const listNotes = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const pool = showArchived ? archivedNotes : activeNotes;
+    const filtered = pool.filter((n) => {
+      if (visFilter !== "all" && normaliseNoteVisibility(n.visibility) !== visFilter) return false;
+      if (!term) return true;
+      return `${n.title} ${notePreviewText(n, 100000)} ${n.ownerName || ""}`.toLowerCase().includes(term);
     });
+    const time = (d: any) => (d ? new Date(d).getTime() : 0);
+    const sorters: Record<SortKey, (a: Note, b: Note) => number> = {
+      updated: (a, b) => time(b.updatedAt) - time(a.updatedAt),
+      created: (a, b) => time(b.createdAt) - time(a.createdAt),
+      oldest: (a, b) => time(a.createdAt) - time(b.createdAt),
+      alpha: (a, b) => (a.title || "").localeCompare(b.title || ""),
+    };
+    return [...filtered].sort(sorters[sortBy]);
+  }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy]);
 
-    switch (sortBy) {
-      case "oldest":
-        filtered.sort(
-          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-        );
-        break;
-      case "alphabetical":
-        filtered.sort((a, b) => a.title.localeCompare(b.title));
-        break;
-      default:
-        filtered.sort(
-          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-        );
+  const sections = useMemo(() => {
+    const out: { key: string; label: string; notes: Note[]; group?: NoteGroup }[] = [];
+    if (showArchived) return [{ key: "archived", label: "Archived", notes: listNotes }];
+    const pinned = listNotes.filter((n) => n.pinned);
+    const rest = listNotes.filter((n) => !n.pinned);
+    if (pinned.length) out.push({ key: "pinned", label: "Pinned", notes: pinned });
+    const groupIds = new Set(noteGroups.map((g) => g.id));
+    for (const g of noteGroups) {
+      out.push({ key: `group:${g.id}`, label: g.name, notes: rest.filter((n) => n.groupId === g.id), group: g });
     }
-    filtered.sort((a, b) => (a.pinned === b.pinned ? 0 : a.pinned ? -1 : 1));
-    return filtered;
-  }, [activeNotes, searchTerm, selectedCategory, sortBy]);
+    const loose = rest.filter((n) => !n.groupId || !groupIds.has(n.groupId));
+    out.push({ key: "all", label: noteGroups.length ? "Other notes" : "All notes", notes: loose });
+    return out;
+  }, [listNotes, noteGroups, showArchived]);
 
-  const { groupedNotes, ungroupedNotes } = useMemo(() => {
-    const grouped: Record<string, Note[]> = {};
-    const ungrouped: Note[] = [];
-    filteredNotes.forEach((note) => {
-      if (note.groupId) {
-        grouped[note.groupId] = grouped[note.groupId] || [];
-        grouped[note.groupId].push(note);
-      } else {
-        ungrouped.push(note);
-      }
-    });
-    return { groupedNotes: grouped, ungroupedNotes: ungrouped };
-  }, [filteredNotes]);
-
-  const categories = useMemo(
-    () => Array.from(new Set(notes.map((n) => n.category).filter(Boolean))),
-    [notes]
+  const orderedVisible = useMemo(
+    () => sections.flatMap((s) => (collapsed.has(s.key) ? [] : s.notes)),
+    [sections, collapsed],
   );
 
-  const toggleGroupExpanded = (id: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
+  const selectedNote = useMemo(() => notes.find((n) => n.id === selectedNoteId) ?? null, [notes, selectedNoteId]);
+  const pinnedCount = activeNotes.filter((n) => n.pinned).length;
 
-  // ── selected note sync ────────────────────────────────────────────────────
+  // ── open / close ──────────────────────────────────────────────────────────
+  // Opening a note only loads it into the editor. Nothing here saves.
+  function openNote(note: Note) {
+    flushPendingSave();
+    setSelectedNoteId(note.id);
+    syncedNoteIdRef.current = note.id;
+    setEditTitle(note.title === "Untitled" ? "" : note.title || "");
+    setEditorContent(noteBodyHtml(note));
+    setSaveState("saved");
+  }
+  function closeNote() {
+    flushPendingSave();
+    setSelectedNoteId(null);
+    syncedNoteIdRef.current = null;
+  }
 
-  const selectedNote = useMemo(
-    () => notes.find((n) => n.id === selectedNoteId) ?? null,
-    [notes, selectedNoteId]
-  );
-
-  // Sync the editor fields from the loaded note once its data actually arrives
-  // (even if selectedNoteId was set before the data loaded), but do NOT re-sync
-  // (and clobber in-progress edits) when the same note simply refetches.
+  // Land on the top note (pinned first) instead of a blank "select a note"
+  // screen. Phones start on the list.
   useEffect(() => {
-    if (isCreatingRef.current) return;
-    if (!selectedNoteId) {
-      syncedNoteIdRef.current = null;
-      return;
-    }
-    if (selectedNote && selectedNote.id !== syncedNoteIdRef.current) {
-      syncedNoteIdRef.current = selectedNote.id;
-      setEditTitle(selectedNote.title || "");
-      setEditVisibility(selectedNote.visibility || "team_only");
-    }
-  }, [selectedNoteId, selectedNote]);
+    if (isLoading || isMobile || isCreatingRef.current) return;
+    if (selectedNote && (showArchived ? selectedNote.archivedAt : !selectedNote.archivedAt)) return;
+    const first = orderedVisible[0] ?? listNotes[0];
+    if (first) openNote(first);
+    else if (selectedNoteId && !selectedNote) setSelectedNoteId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, isMobile, orderedVisible, listNotes, selectedNote, showArchived]);
 
-  // ── auto-save ─────────────────────────────────────────────────────────────
+  // A note picked before the list finished loading still gets its fields once it arrives.
+  useEffect(() => {
+    if (selectedNote && syncedNoteIdRef.current !== selectedNote.id && !isCreatingRef.current) openNote(selectedNote);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNote]);
 
-  // The debounced save is bound to the note id it was scheduled for, so a
-  // delayed save always lands on the right note even if the user switches notes
-  // before the 800ms timer fires. Fields accumulate per note so editing the
-  // title and body in quick succession doesn't drop either one.
-  const pendingSaveRef = useRef<{ noteId: string; data: Partial<InsertNote> } | null>(null);
+  // ── autosave (only on real edits) ─────────────────────────────────────────
+  // Bound to the note id it was scheduled for, so switching notes mid-debounce
+  // still saves to the right one; fields accumulate so title + body both land.
+  const pendingSaveRef = useRef<{ noteId: string; data: NotePatch } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   const flushPendingSave = useCallback(() => {
     clearTimeout(saveTimerRef.current);
     const pending = pendingSaveRef.current;
     pendingSaveRef.current = null;
-    if (pending) {
-      silentUpdateMutation.mutate({ id: pending.noteId, data: pending.data });
-    }
+    if (pending) saveMutation.mutate({ id: pending.noteId, data: pending.data });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const scheduleAutoSave = useCallback(
-    (data: Partial<InsertNote>) => {
-      const noteId = selectedNoteId;
+    (data: NotePatch) => {
+      const noteId = syncedNoteIdRef.current;
       if (!noteId) return;
-      // If a save is still pending for a different note, commit it first so its
-      // fields never bleed into this note's payload.
-      if (pendingSaveRef.current && pendingSaveRef.current.noteId !== noteId) {
-        flushPendingSave();
-      }
-      pendingSaveRef.current = {
-        noteId,
-        data: { ...(pendingSaveRef.current?.data ?? {}), ...data },
-      };
-      clearTimeout(saveTimerRef.current);
+      if (pendingSaveRef.current && pendingSaveRef.current.noteId !== noteId) flushPendingSave();
+      pendingSaveRef.current = { noteId, data: { ...(pendingSaveRef.current?.data ?? {}), ...data } };
       setSaveState("saving");
-      saveTimerRef.current = setTimeout(() => {
-        const pending = pendingSaveRef.current;
-        pendingSaveRef.current = null;
-        if (pending) {
-          silentUpdateMutation.mutate({ id: pending.noteId, data: pending.data });
-        }
-      }, 800);
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(flushPendingSave, 800);
     },
-    [selectedNoteId, flushPendingSave]
+    [flushPendingSave],
   );
 
   const handleTitleChange = (value: string) => {
     setEditTitle(value);
-    // Title-only save (PATCH is partial), so it can never disturb the content and
-    // a content edit can never disturb the title.
-    scheduleAutoSave({ title: value });
+    const stored = selectedNote?.title === "Untitled" ? "" : selectedNote?.title || "";
+    if (value === stored && !pendingSaveRef.current) return;
+    scheduleAutoSave({ title: value.trim() ? value : "Untitled" });
   };
 
   const handleContentChange = useCallback(
-    (html: string) => {
-      const contentText = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-      // Content-only save — crucially omits `title`, so a stale/empty editTitle
-      // can never overwrite the stored title.
-      scheduleAutoSave({ contentHtml: html, contentText, content: contentText });
+    (html: string, text: string) => {
+      // NotionEditor reports only real edits; text comes from the editor, so no
+      // tags or entities ever reach contentText (the server recomputes it too).
+      const plain = text?.trim() ? text.replace(/\s+/g, " ").trim() : htmlToPlainText(html);
+      scheduleAutoSave({ contentHtml: html, contentText: plain, content: plain });
     },
-    [scheduleAutoSave]
+    [scheduleAutoSave],
   );
 
-  // Commit any pending edit when the page unmounts so nothing is lost.
   useEffect(() => () => flushPendingSave(), [flushPendingSave]);
 
-  // ── handlers ──────────────────────────────────────────────────────────────
+  // ── actions ───────────────────────────────────────────────────────────────
+  const newNotePayload = (overrides: NotePatch = {}): NotePatch => ({
+    title: "Untitled",
+    content: "",
+    contentHtml: "",
+    contentText: "",
+    author: currentUserName,
+    ownerName: currentUserName,
+    visibility: DEFAULT_NOTE_VISIBILITY,
+    projectId: effectiveProjectId ?? undefined,
+    category: "General",
+    customFields: {},
+    ...overrides,
+  });
 
   const handleNewNote = () => {
     if (isCreatingRef.current) return;
     isCreatingRef.current = true;
-    createNoteMutation.mutate({
-      title: "Untitled",
-      content: "",
-      contentHtml: "",
-      contentText: "",
-      author: currentUserName,
-      ownerId: currentUser?.id,
-      ownerName: currentUserName,
-      visibility: "team_only",
-      projectId: effectiveProjectId,
-      category: "General",
-      customFields: {},
-    } as any);
+    if (showArchived) setShowArchived(false);
+    createNoteMutation.mutate(newNotePayload());
   };
 
   const handleCreateFromTemplate = (template: NoteTemplate) => {
@@ -592,504 +477,378 @@ export default function Notes({ projectId: propProjectId, embedded }: NotesProps
     isCreatingRef.current = true;
     setTemplateDialogOpen(false);
     setTemplateSearch("");
-    let html = template.contentHtml || "";
-    if (!html && template.contentText) {
-      html = template.contentText
-        .split("\n")
-        .map((line) => `<p>${line || "<br>"}</p>`)
-        .join("");
-    }
-    const payload: Partial<InsertNote> = {
-      title: template.defaultTitle || "Untitled",
-      content: template.contentText || "",
-      contentHtml: html,
-      contentText: template.contentText || "",
-      author: currentUserName,
-      ownerId: currentUser?.id,
-      ownerName: currentUserName,
-      visibility: "team_only",
-      projectId: effectiveProjectId ?? undefined,
-      category: "General",
-    };
-    createNoteMutation.mutate(payload);
+    const html =
+      template.contentHtml ||
+      (template.contentText || "").split("\n").map((line) => `<p>${line || "<br>"}</p>`).join("");
+    createNoteMutation.mutate(
+      newNotePayload({ title: template.defaultTitle || "Untitled", contentHtml: html, contentText: template.contentText || "", content: template.contentText || "" }),
+    );
   };
 
   const handleTogglePin = (note: Note) => {
-    if (!note.pinned) {
-      const pinCount = notes.filter((n) => n.pinned).length;
-      if (pinCount >= 3) {
-        toast({
-          title: "Maximum pinned notes reached",
-          description: "Unpin another note first.",
-          variant: "destructive",
+    if (!note.pinned && pinnedCount >= MAX_PINNED) {
+      toast({ title: `Up to ${MAX_PINNED} pinned notes`, description: "Unpin one first.", variant: "destructive" });
+      return;
+    }
+    patchNote.mutate({ id: note.id, data: { pinned: !note.pinned } });
+  };
+
+  const handleVisibility = (note: Note, visibility: NoteVisibility) => {
+    if (normaliseNoteVisibility(note.visibility) === visibility) return;
+    patchNote.mutate({ id: note.id, data: { visibility } });
+  };
+
+  const handleCreateTask = useCallback(
+    (text: string) => {
+      const title = text.replace(/\s+/g, " ").trim().slice(0, 200);
+      if (title) createTaskMutation.mutate(title);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [effectiveProjectId],
+  );
+
+  const attachFiles = async (files: File[]) => {
+    const note = selectedNote;
+    if (!note || files.length === 0) return;
+    setUploading((n) => n + files.length);
+    for (const file of files) {
+      try {
+        const result: any = await uploadFile(file);
+        if (!result?.objectPath) throw new Error("Upload failed");
+        await apiRequest(`/api/notes/${note.id}/attachments`, "POST", {
+          fileName: file.name,
+          objectPath: result.objectPath,
+          uploadGrant: result.uploadGrant,
+          fileSize: file.size,
+          mimeType: file.type || undefined,
         });
-        return;
+      } catch (err) {
+        toast({ title: `Couldn't attach ${file.name}`, description: serverMessage(err, "Try again."), variant: "destructive" });
+      } finally {
+        setUploading((n) => n - 1);
       }
     }
-    togglePinMutation.mutate({ id: note.id, pinned: !note.pinned });
+    queryClient.invalidateQueries({ queryKey: ["/api/notes", note.id, "attachments"] });
   };
 
-  const handleSaveVisibility = () => {
-    if (!selectedNoteId) return;
-    silentUpdateMutation.mutate({
-      id: selectedNoteId,
-      data: { visibility: editVisibility as any },
-    });
-    setPropertiesOpen(false);
-    toast({ title: "Properties saved" });
+  const exportPdf = (note: Note) => {
+    const w = window.open("", "_blank");
+    if (!w) {
+      toast({ title: "Allow pop-ups to export", variant: "destructive" });
+      return;
+    }
+    const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+    w.document.write(`<!doctype html><html><head><title>${esc(note.title || "Note")}</title>
+      <style>body{font-family:Inter,system-ui,sans-serif;color:#2C2825;max-width:720px;margin:40px auto;padding:0 24px;line-height:1.6}
+      h1.t{font-size:24px;margin:0 0 4px}p.m{color:#6B6561;font-size:12px;margin:0 0 24px}img{max-width:100%}</style></head>
+      <body><h1 class="t">${esc(note.title || "Untitled")}</h1>
+      <p class="m">Updated ${esc(auDate(note.updatedAt))}${note.ownerName ? ` · ${esc(note.ownerName)}` : ""}</p>
+      ${noteBodyHtml(note)}</body></html>`);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
   };
+
+  const toggleSection = (key: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      next.has(key) ? next.delete(key) : next.add(key);
+      return next;
+    });
+
+  const filteredTemplates = templateSearch.trim()
+    ? noteTemplates.filter((t) => `${t.name} ${t.description || ""}`.toLowerCase().includes(templateSearch.toLowerCase()))
+    : noteTemplates;
+
+  const showList = !isMobile || !selectedNote;
+  const showCanvas = !isMobile || !!selectedNote;
+  const filtersOn = visFilter !== "all" || showArchived;
 
   // ── render ────────────────────────────────────────────────────────────────
-
   return (
-    <div className="flex flex-col h-full" data-testid="notes-page">
-      <div className="flex flex-1 min-h-0">
-      {/* ── LEFT PANEL ─────────────────────────────────────────────────── */}
-      <div className="w-72 shrink-0 border-r flex flex-col overflow-hidden">
-        {/* header */}
-        <div className="flex items-center gap-2 px-3 py-2 border-b shrink-0">
-          <h2 className="text-sm font-semibold flex-1">Notes</h2>
-          <Button
-            size="icon"
-            variant="ghost"
-            title="New Group"
-            onClick={() => setIsCreateGroupOpen(true)}
-          >
-            <FolderPlus className="h-4 w-4" />
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setTemplateDialogOpen(true)}
-          >
-            <LayoutTemplate className="h-3.5 w-3.5 mr-1" />
-            From template
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            title="New Note"
-            onClick={handleNewNote}
-            disabled={createNoteMutation.isPending}
-          >
-            <Plus className="h-4 w-4" />
-          </Button>
-        </div>
-
-        {/* search + sort row */}
-        <div className="flex items-center gap-1.5 px-2 py-1.5 border-b shrink-0">
-          <div className="relative flex-1">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-7 pl-7 text-xs"
+    <div className="flex h-full min-h-0" data-testid="notes-page">
+      {/* ── LEFT: note list ─────────────────────────────────────────────── */}
+      {showList && (
+        <aside
+          className={cn(
+            "flex flex-col min-h-0 flex-shrink-0 bg-[#FCFBF9] dark:bg-[hsl(36_7%_13%)]",
+            isMobile ? "w-full" : "border-r border-[#EFECE7] dark:border-[hsl(var(--sheet-border))]",
+          )}
+          style={isMobile ? undefined : { width: LIST_WIDTH }}
+          data-testid="notes-list-pane"
+        >
+          <div className="h-[34px] flex-shrink-0 flex items-center gap-1 px-2 border-b border-[hsl(var(--sheet-border))]">
+            <ToolbarSearchInput value={searchTerm} onChange={setSearchTerm} placeholder="Search notes..." className="md:w-auto flex-1 min-w-0" testId="input-search-notes" />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <ToolbarIconButton icon={ArrowDownUp} label="Sort" active={sortBy !== "updated"} data-testid="button-sort-notes" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-44">
+                <DropdownMenuRadioGroup value={sortBy} onValueChange={(v) => setSortBy(v as SortKey)}>
+                  <DropdownMenuRadioItem value="updated">Recently updated</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="created">Newest first</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="oldest">Oldest first</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="alpha">A–Z</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <ToolbarIconButton icon={Filter} label="Filter" active={filtersOn} data-testid="button-filter-notes" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-48">
+                <DropdownMenuLabel className="text-xs text-muted-foreground font-normal">Who can see</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={visFilter} onValueChange={(v) => setVisFilter(v as any)}>
+                  <DropdownMenuRadioItem value="all">Any</DropdownMenuRadioItem>
+                  {NOTE_VISIBILITIES.map((v) => (
+                    <DropdownMenuRadioItem key={v} value={v}>{NOTE_VISIBILITY_LABELS[v]}</DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setShowArchived((s) => !s)} data-testid="toggle-archived-notes">
+                  {showArchived ? <Check className="h-3.5 w-3.5 mr-2" /> : <Archive className="h-3.5 w-3.5 mr-2" />}
+                  Show archived{archivedNotes.length ? ` (${archivedNotes.length})` : ""}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <NewSplitButton
+              onNew={handleNewNote}
+              onTemplate={() => setTemplateDialogOpen(true)}
+              onGroup={() => setIsCreateGroupOpen(true)}
+              disabled={createNoteMutation.isPending}
             />
           </div>
-          <Select value={sortBy} onValueChange={setSortBy}>
-            <SelectTrigger className="h-7 w-7 p-0 shrink-0 border-0 bg-transparent" title="Sort">
-              <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value="newest">Newest first</SelectItem>
-              <SelectItem value="oldest">Oldest first</SelectItem>
-              <SelectItem value="alphabetical">Alphabetical</SelectItem>
-            </SelectContent>
-          </Select>
-          {categories.length > 0 && (
-            <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-              <SelectTrigger className="h-7 w-7 p-0 shrink-0 border-0 bg-transparent" title="Filter">
-                <Filter className="h-3.5 w-3.5 text-muted-foreground" />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="All">All categories</SelectItem>
-                {categories.map((c) => (
-                  <SelectItem key={c} value={c!}>
-                    {c}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
 
-        {/* notes list */}
-        <div className="flex-1 overflow-y-auto py-1">
-          {isLoading ? (
-            <p className="text-xs text-muted-foreground text-center py-8">Loading…</p>
-          ) : filteredNotes.length === 0 && !showArchived ? (
-            <div className="text-center py-10 px-4">
-              <FileText className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
-              <p className="text-xs text-muted-foreground">
-                {searchTerm ? "No notes found" : "No notes yet"}
+          <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-3" data-testid="notes-list">
+            {isLoading ? (
+              <p className="text-xs text-muted-foreground text-center py-8">Loading…</p>
+            ) : listNotes.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-10 px-4" data-testid="notes-list-empty">
+                {searchTerm || visFilter !== "all" ? "No notes match" : showArchived ? "No archived notes" : "No notes yet"}
               </p>
-              {!searchTerm && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="mt-2 h-7 text-xs"
-                  onClick={handleNewNote}
-                >
-                  <Plus className="h-3.5 w-3.5 mr-1" />
-                  New Note
-                </Button>
-              )}
-            </div>
-          ) : (
-            <>
-              {/* grouped notes */}
-              {noteGroups.map((group) => {
-                const groupNotes = groupedNotes[group.id] || [];
-                const isExpanded = expandedGroups.has(group.id);
-                return (
-                  <div key={group.id} className="mb-0.5">
-                    <div
-                      className="flex items-center gap-1.5 px-2 py-1 cursor-pointer hover-elevate mx-1 rounded-md"
-                      onClick={() => toggleGroupExpanded(group.id)}
-                    >
-                      {isExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5 text-primary shrink-0" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5 text-primary shrink-0" />
+            ) : (
+              sections.map((section) =>
+                section.notes.length === 0 && !section.group ? null : (
+                  <div key={section.key} className="pt-2" data-testid={`notes-section-${section.key}`}>
+                    <div className="group/sec flex items-center gap-1 h-6 px-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSection(section.key)}
+                        className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--mdt-faint))] hover:text-foreground"
+                        aria-expanded={!collapsed.has(section.key)}
+                      >
+                        {collapsed.has(section.key) ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                        {section.group && <Folder className="h-3 w-3" />}
+                        <span className="truncate max-w-[170px]">{section.label}</span>
+                        {section.key !== "pinned" && <span className="font-normal">· {section.notes.length}</span>}
+                      </button>
+                      {section.group && (
+                        <button
+                          type="button"
+                          title="Delete group (its notes stay)"
+                          onClick={() => deleteGroupMutation.mutate(section.group!.id)}
+                          className="ml-auto opacity-0 group-hover/sec:opacity-100 text-[hsl(var(--mdt-faint))] hover:text-destructive"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
                       )}
-                      <Folder className="h-3.5 w-3.5 text-primary shrink-0" />
-                      {editingGroupId === group.id ? (
-                        <Input
-                          value={editingGroupName}
-                          onChange={(e) => setEditingGroupName(e.target.value)}
-                          onBlur={() => {
-                            if (editingGroupName.trim()) {
-                              updateGroupMutation.mutate({
-                                id: group.id,
-                                name: editingGroupName.trim(),
-                              });
-                            } else {
-                              setEditingGroupId(null);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && editingGroupName.trim()) {
-                              updateGroupMutation.mutate({
-                                id: group.id,
-                                name: editingGroupName.trim(),
-                              });
-                            } else if (e.key === "Escape") {
-                              setEditingGroupId(null);
-                            }
-                          }}
-                          className="h-5 text-xs flex-1"
-                          autoFocus
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      ) : (
-                        <span className="text-xs font-medium text-foreground flex-1 truncate">
-                          {group.name}
-                        </span>
-                      )}
-                      <Badge variant="secondary" className="text-data px-1 h-4 shrink-0">
-                        {groupNotes.length}
-                      </Badge>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-5 w-5 invisible group-hover:visible"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <MoreHorizontal className="h-3 w-3" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-36">
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingGroupId(group.id);
-                              setEditingGroupName(group.name);
-                            }}
-                          >
-                            Rename
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            className="text-destructive"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              deleteGroupMutation.mutate(group.id);
-                            }}
-                          >
-                            Delete group
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
                     </div>
-                    {isExpanded &&
-                      groupNotes.map((note) => (
-                        <NoteListItem
+                    {!collapsed.has(section.key) &&
+                      section.notes.map((note) => (
+                        <NoteRow
                           key={note.id}
                           note={note}
-                          selected={selectedNoteId === note.id}
-                          onSelect={() => setSelectedNoteId(note.id)}
-                          onPin={() => handleTogglePin(note)}
-                          onArchive={() => archiveNoteMutation.mutate(note.id)}
-                          onDelete={() => setConfirmDeleteId(note.id)}
-                          onMoveToGroup={(gid) =>
-                            moveNoteToGroupMutation.mutate({ noteId: note.id, groupId: gid })
-                          }
-                          noteGroups={noteGroups}
+                          selected={note.id === selectedNoteId}
+                          onSelect={() => openNote(note)}
                         />
                       ))}
                   </div>
-                );
-              })}
+                ),
+              )
+            )}
+          </div>
+        </aside>
+      )}
 
-              {/* ungrouped notes */}
-              {ungroupedNotes.map((note) => (
-                <NoteListItem
-                  key={note.id}
-                  note={note}
-                  selected={selectedNoteId === note.id}
-                  onSelect={() => setSelectedNoteId(note.id)}
-                  onPin={() => handleTogglePin(note)}
-                  onArchive={() => archiveNoteMutation.mutate(note.id)}
-                  onDelete={() => setConfirmDeleteId(note.id)}
-                  onMoveToGroup={(gid) =>
-                    moveNoteToGroupMutation.mutate({ noteId: note.id, groupId: gid })
-                  }
-                  noteGroups={noteGroups}
+      {/* ── RIGHT: writing canvas ──────────────────────────────────────── */}
+      {showCanvas && (
+        <section className="flex-1 min-w-0 flex flex-col min-h-0 bg-[hsl(var(--sheet))]" data-testid="notes-canvas-pane">
+          <div className="h-[34px] flex-shrink-0 flex items-center gap-1 px-2.5 border-b border-[hsl(var(--sheet-border))]">
+            {isMobile && (
+              <ToolbarIconButton icon={ArrowLeft} label="All notes" onClick={closeNote} data-testid="button-back-to-list" />
+            )}
+            {selectedNote && <SaveIndicator state={saveState} />}
+            <div className="flex-1" />
+            {selectedNote && (
+              <>
+                <VisibilityPill
+                  value={normaliseNoteVisibility(selectedNote.visibility)}
+                  onChange={(v) => handleVisibility(selectedNote, v)}
                 />
-              ))}
-            </>
-          )}
+                <ToolbarIconButton icon={Paperclip} label="Attach file" onClick={() => fileInputRef.current?.click()} data-testid="button-attach-file" />
+                <ToolbarIconButton
+                  icon={selectedNote.pinned ? PinOff : Pin}
+                  label={selectedNote.pinned ? "Unpin" : "Pin to top"}
+                  active={!!selectedNote.pinned}
+                  onClick={() => handleTogglePin(selectedNote)}
+                  data-testid="button-pin-note"
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <ToolbarIconButton icon={MoreVertical} label="More" data-testid="button-note-menu" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48">
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger><Folder className="h-3.5 w-3.5 mr-2" />Move to group</DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className="w-44">
+                        <DropdownMenuItem onClick={() => patchNote.mutate({ id: selectedNote.id, data: { groupId: null } })}>
+                          {!selectedNote.groupId && <Check className="h-3.5 w-3.5 mr-2" />}No group
+                        </DropdownMenuItem>
+                        {noteGroups.map((g) => (
+                          <DropdownMenuItem key={g.id} onClick={() => patchNote.mutate({ id: selectedNote.id, data: { groupId: g.id } })}>
+                            {selectedNote.groupId === g.id && <Check className="h-3.5 w-3.5 mr-2" />}{g.name}
+                          </DropdownMenuItem>
+                        ))}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={() => setIsCreateGroupOpen(true)}><FolderPlus className="h-3.5 w-3.5 mr-2" />New group…</DropdownMenuItem>
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                    <DropdownMenuItem onClick={() => exportPdf(selectedNote)}><Download className="h-3.5 w-3.5 mr-2" />Export PDF</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => archiveMutation.mutate({ id: selectedNote.id, archive: !selectedNote.archivedAt })}>
+                      {selectedNote.archivedAt ? <ArchiveRestore className="h-3.5 w-3.5 mr-2" /> : <Archive className="h-3.5 w-3.5 mr-2" />}
+                      {selectedNote.archivedAt ? "Restore" : "Archive"}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setConfirmDeleteId(selectedNote.id)}>
+                      <Trash2 className="h-3.5 w-3.5 mr-2" />Delete
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
 
-          {/* archived toggle */}
-          {archivedNotes.length > 0 && (
-            <div className="border-t mt-2">
-              <button
-                className="flex items-center gap-2 w-full px-3 py-2 text-xs text-muted-foreground hover-elevate"
-                onClick={() => setShowArchived((v) => !v)}
-              >
-                {showArchived ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-                {showArchived ? "Hide archived" : `Show archived (${archivedNotes.length})`}
-              </button>
-              {showArchived &&
-                archivedNotes.map((note) => (
-                  <div
-                    key={note.id}
-                    className={cn(
-                      "group relative px-3 py-2 cursor-pointer rounded-md mx-1 opacity-60",
-                      selectedNoteId === note.id ? "bg-accent" : "hover-elevate"
-                    )}
-                    onClick={() => setSelectedNoteId(note.id)}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs text-muted-foreground truncate flex-1">
-                        {note.title || "Untitled"}
-                      </span>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-5 w-5 invisible group-hover:visible shrink-0"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          unarchiveNoteMutation.mutate(note.id);
-                        }}
-                        title="Restore"
-                      >
-                        <ArchiveRestore className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ── RIGHT PANEL ────────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {selectedNote ? (
-          <>
-            {/* top bar */}
-            <div className="flex items-center gap-2 px-6 py-2 border-b shrink-0">
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 text-xs gap-1 text-muted-foreground"
-                onClick={() => setPropertiesOpen(true)}
-              >
-                Properties
-              </Button>
-              <div className="flex-1" />
-              {saveState === "saving" && (
-                <span className="text-table text-muted-foreground">Saving…</span>
-              )}
-              {saveState === "saved" && (
-                <span className="text-table text-muted-foreground flex items-center gap-1">
-                  <Check className="h-3 w-3" />
-                  Saved
-                </span>
-              )}
-              <Button
-                size="icon"
-                variant="ghost"
-                title="Archive note"
-                onClick={() => archiveNoteMutation.mutate(selectedNote.id)}
-              >
-                <Archive className="h-4 w-4" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                title="Delete note"
-                onClick={() => setConfirmDeleteId(selectedNote.id)}
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </div>
-
-            {/* editor area */}
-            <div className="flex-1 overflow-y-auto">
-              <div className="max-w-3xl mx-auto px-10 py-10">
+          {selectedNote ? (
+            <div
+              className={cn("flex-1 min-h-0 overflow-y-auto relative", dragOver && "ring-2 ring-inset ring-primary/40")}
+              onDragOver={(e) => {
+                if (Array.from(e.dataTransfer.types).includes("Files")) { e.preventDefault(); setDragOver(true); }
+              }}
+              onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
+              onDrop={(e) => {
+                setDragOver(false);
+                if (e.defaultPrevented) return; // an image the editor already put in the body
+                const files = Array.from(e.dataTransfer.files ?? []);
+                if (files.length) { e.preventDefault(); attachFiles(files); }
+              }}
+              data-testid="note-canvas"
+            >
+              <div className={cn("max-w-[880px] px-6 md:px-14 pt-8 pb-16", isMobile && "px-4 pt-5")}>
                 <input
                   value={editTitle}
                   onChange={(e) => handleTitleChange(e.target.value)}
                   placeholder="Untitled"
-                  className="w-full text-3xl font-bold bg-transparent border-none outline-none placeholder:text-muted-foreground/40 mb-6"
+                  className="w-full text-2xl font-bold leading-tight bg-transparent border-none outline-none text-foreground placeholder:text-muted-foreground/40"
+                  data-testid="input-note-title"
                 />
+                <p className="mt-1 mb-4 text-xs text-[hsl(var(--mdt-faint))]" data-testid="text-note-subtitle">
+                  Updated {auDate(selectedNote.updatedAt)}
+                  {selectedNote.ownerName ? ` · ${selectedNote.ownerName}` : ""}
+                  {selectedNote.archivedAt ? " · Archived" : ""}
+                </p>
                 <NotionEditor
                   key={selectedNote.id}
-                  content={selectedNote.contentHtml || ""}
+                  content={editorContent}
                   onChange={handleContentChange}
+                  onCreateTask={handleCreateTask}
+                  showBlockMenu={false}
+                  className="note-canvas text-[15px] text-foreground"
                   placeholder="Start writing, or press '/' for commands…"
                 />
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 flex items-center justify-center flex-col gap-3 text-center px-8">
-            <FileText className="h-12 w-12 text-muted-foreground/30" />
-            <p className="text-sm text-muted-foreground">
-              Select a note to view, or create a new one
-            </p>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                size="sm"
-                onClick={handleNewNote}
-                disabled={createNoteMutation.isPending}
-              >
-                <Plus className="h-4 w-4 mr-1" />
-                New Note
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setTemplateDialogOpen(true)}
-              >
-                <LayoutTemplate className="h-4 w-4 mr-1" />
-                From Template
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
-      </div>
 
-      {/* ── CREATE GROUP DIALOG ───────────────────────────────────────── */}
+                {(attachments.length > 0 || uploading > 0) && (
+                  <div className="mt-8 pt-3 border-t border-[#EFECE7] dark:border-[hsl(var(--sheet-border))]" data-testid="note-attachments">
+                    <div className="flex flex-wrap gap-1.5">
+                      {attachments.map((a) => (
+                        <div
+                          key={a.id}
+                          className="group/att inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border border-[hsl(var(--sheet-border))] text-xs max-w-[260px]"
+                        >
+                          <Paperclip className="h-3 w-3 text-[hsl(var(--mdt-faint))] flex-shrink-0" />
+                          <a href={a.objectPath} target="_blank" rel="noreferrer" className="truncate hover:underline" title={a.fileName}>
+                            {a.fileName}
+                          </a>
+                          {a.fileSize ? <span className="text-[hsl(var(--mdt-faint))] flex-shrink-0">{formatBytes(a.fileSize)}</span> : null}
+                          <button
+                            type="button"
+                            aria-label={`Remove ${a.fileName}`}
+                            onClick={() => removeAttachment.mutate(a.id)}
+                            className="h-5 w-5 inline-flex items-center justify-center rounded text-[hsl(var(--mdt-faint))] opacity-0 group-hover/att:opacity-100 hover:text-destructive"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                      {uploading > 0 && (
+                        <span className="inline-flex items-center h-7 px-2 text-xs text-muted-foreground">Uploading {uploading}…</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => { attachFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
+              />
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-8" data-testid="notes-empty">
+              <FileText className="h-8 w-8 text-muted-foreground/30" />
+              <p className="text-sm text-muted-foreground">
+                {isLoading ? "Loading…" : notes.length === 0 ? "No notes yet" : "No notes match"}
+              </p>
+              {!isLoading && notes.length === 0 && (
+                <Button size="sm" onClick={handleNewNote} disabled={createNoteMutation.isPending} data-testid="button-first-note">
+                  <Plus className="h-4 w-4 mr-1" />New note
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ── dialogs ────────────────────────────────────────────────────── */}
       <Dialog open={isCreateGroupOpen} onOpenChange={setIsCreateGroupOpen}>
         <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>New Group</DialogTitle>
-          </DialogHeader>
-          <div className="flex gap-2 mt-2">
-            <Input
-              placeholder="Group name…"
-              value={newGroupName}
-              onChange={(e) => setNewGroupName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && newGroupName.trim()) {
-                  createGroupMutation.mutate({
-                    name: newGroupName.trim(),
-                    projectId: effectiveProjectId,
-                  });
-                }
-              }}
-              autoFocus
-            />
-            <Button
-              onClick={() => {
-                if (newGroupName.trim()) {
-                  createGroupMutation.mutate({
-                    name: newGroupName.trim(),
-                    projectId: effectiveProjectId,
-                  });
-                }
-              }}
-              disabled={!newGroupName.trim() || createGroupMutation.isPending}
-            >
-              Create
-            </Button>
-          </div>
+          <DialogHeader><DialogTitle>New group</DialogTitle></DialogHeader>
+          <form
+            className="flex gap-2 mt-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (newGroupName.trim()) createGroupMutation.mutate({ name: newGroupName.trim(), projectId: effectiveProjectId });
+            }}
+          >
+            <Input placeholder="Group name…" value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} autoFocus />
+            <Button type="submit" disabled={!newGroupName.trim() || createGroupMutation.isPending}>Create</Button>
+          </form>
         </DialogContent>
       </Dialog>
 
-      {/* ── PROPERTIES DIALOG ─────────────────────────────────────────── */}
-      <Dialog open={propertiesOpen} onOpenChange={setPropertiesOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Note Properties</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 mt-2">
-            <div>
-              <label className="text-xs text-muted-foreground block mb-1">Owner</label>
-              <p className="text-sm">{selectedNote?.ownerName || currentUserName}</p>
-            </div>
-            <div>
-              <label className="text-xs text-muted-foreground block mb-1">Who can view</label>
-              <Select value={editVisibility} onValueChange={setEditVisibility}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="private">Private</SelectItem>
-                  <SelectItem value="team_only">Team only</SelectItem>
-                  <SelectItem value="project_team">Project team</SelectItem>
-                  <SelectItem value="everyone">Everyone</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <Button onClick={handleSaveVisibility} className="w-full">
-              Save
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* ── CONFIRM DELETE ─────────────────────────────────────────────── */}
-      <AlertDialog
-        open={!!confirmDeleteId}
-        onOpenChange={(open) => !open && setConfirmDeleteId(null)}
-      >
+      <AlertDialog open={!!confirmDeleteId} onOpenChange={(open) => !open && setConfirmDeleteId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete note?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This action cannot be undone. The note will be permanently deleted.
-            </AlertDialogDescription>
+            <AlertDialogDescription>This can't be undone. Archive it instead to keep it out of the way.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (confirmDeleteId) {
-                  deleteNoteMutation.mutate(confirmDeleteId);
-                  setConfirmDeleteId(null);
-                }
+                if (confirmDeleteId) deleteNoteMutation.mutate(confirmDeleteId);
+                setConfirmDeleteId(null);
               }}
             >
               Delete
@@ -1100,50 +859,153 @@ export default function Notes({ projectId: propProjectId, embedded }: NotesProps
 
       <Dialog open={templateDialogOpen} onOpenChange={(open) => { setTemplateDialogOpen(open); if (!open) setTemplateSearch(""); }}>
         <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Create from Template</DialogTitle>
-          </DialogHeader>
+          <DialogHeader><DialogTitle>New note from template</DialogTitle></DialogHeader>
           <div className="relative mb-3">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search templates..."
-              value={templateSearch}
-              onChange={(e) => setTemplateSearch(e.target.value)}
-              className="pl-8"
-            />
+            <Input placeholder="Search templates..." value={templateSearch} onChange={(e) => setTemplateSearch(e.target.value)} className="pl-8" />
           </div>
-          <div className="max-h-72 overflow-y-auto -mx-1 px-1">
+          <div className="max-h-72 overflow-y-auto -mx-1 px-1 space-y-0.5">
             {filteredTemplates.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">
-                {noteTemplates.length === 0 ? "No templates available" : "No matching templates"}
+                {noteTemplates.length === 0 ? "No templates yet" : "No matching templates"}
               </p>
             ) : (
-              <div className="space-y-1">
-                {filteredTemplates.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center gap-2 rounded-md px-3 py-2.5 hover-elevate"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium">{t.name}</div>
-                      {t.description && (
-                        <div className="text-xs text-muted-foreground mt-0.5 line-clamp-1">{t.description}</div>
-                      )}
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handleCreateFromTemplate(t)}
-                    >
-                      Use
-                    </Button>
-                  </div>
-                ))}
-              </div>
+              filteredTemplates.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleCreateFromTemplate(t)}
+                  className="w-full text-left rounded-md px-3 py-2 hover:bg-[hsl(var(--mdt-hover))]"
+                >
+                  <div className="text-sm font-medium">{t.name}</div>
+                  {t.description && <div className="text-xs text-muted-foreground mt-0.5 line-clamp-1">{t.description}</div>}
+                </button>
+              ))
             )}
           </div>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+// ─── Pieces ──────────────────────────────────────────────────────────────────
+
+function NoteRow({ note, selected, onSelect }: { note: Note; selected: boolean; onSelect: () => void }) {
+  const preview = notePreviewText(note);
+  const visibility = normaliseNoteVisibility(note.visibility);
+  const author = firstName(note.ownerName);
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={selected ? "true" : undefined}
+      className={cn(
+        "relative w-full text-left rounded-md px-2.5 py-2 mt-0.5 transition-colors",
+        selected
+          ? "bg-[#EFECE7] text-[#2C2825] dark:bg-[hsl(34_7%_22%)] dark:text-[hsl(40_20%_94%)]"
+          : "hover:bg-[hsl(var(--mdt-hover))] text-foreground",
+      )}
+      data-testid={`note-row-${note.id}`}
+      data-selected={selected ? "true" : undefined}
+    >
+      {selected && <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-primary" aria-hidden />}
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="text-[13px] font-semibold truncate flex-1">{note.title || "Untitled"}</span>
+        {visibility === "client" && (
+          <span className="flex-shrink-0 h-4 px-1.5 rounded text-[10px] leading-4 font-medium bg-[hsl(var(--primary-light))] text-primary dark:bg-primary/20" data-testid="pill-client">
+            Client
+          </span>
+        )}
+        {visibility === "private" && <Lock className="h-3 w-3 flex-shrink-0 opacity-50" aria-label="Only me" />}
+        {note.pinned && <Pin className="h-3 w-3 flex-shrink-0 opacity-50" aria-label="Pinned" />}
+      </div>
+      {preview && (
+        <p className={cn("text-xs truncate mt-0.5", selected ? "text-[#4A4540] dark:text-[hsl(40_10%_78%)]" : "text-muted-foreground")} data-testid="note-row-preview">
+          {preview}
+        </p>
+      )}
+      <p className={cn("text-[11px] mt-0.5", selected ? "text-[#6B6561] dark:text-[hsl(40_6%_65%)]" : "text-[hsl(var(--mdt-faint))]")}>
+        {auDate(note.updatedAt)}
+        {author ? ` · ${author}` : ""}
+      </p>
+    </button>
+  );
+}
+
+/** One purple split button: "+ New" makes a note; ⌄ offers template / group. */
+function NewSplitButton({ onNew, onTemplate, onGroup, disabled }: {
+  onNew: () => void;
+  onTemplate: () => void;
+  onGroup: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex-shrink-0 inline-flex h-6 rounded-md bg-primary text-primary-foreground text-xs font-medium overflow-hidden">
+      <button type="button" onClick={onNew} disabled={disabled} className="inline-flex items-center gap-1 pl-2 pr-1.5 hover:bg-white/10 disabled:opacity-60" data-testid="button-new-note">
+        <Plus className="h-3.5 w-3.5" />New
+      </button>
+      <span className="w-px my-1 bg-white/30" aria-hidden />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="More ways to add" className="px-1 hover:bg-white/10 data-[state=open]:bg-white/10" data-testid="button-new-note-menu">
+            <ChevronDown className="h-3 w-3" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onClick={onTemplate} data-testid="menu-note-from-template"><LayoutTemplate className="h-3.5 w-3.5 mr-2" />From template</DropdownMenuItem>
+          <DropdownMenuItem onClick={onGroup} data-testid="menu-new-group"><FolderPlus className="h-3.5 w-3.5 mr-2" />New group</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function SaveIndicator({ state }: { state: SaveState }) {
+  const tone = state === "saved" ? "bg-[hsl(var(--sage))]" : state === "saving" ? "bg-[hsl(var(--amber))]" : "bg-[hsl(var(--coral))]";
+  const label = state === "saved" ? "Saved" : state === "saving" ? "Saving…" : "Not saved";
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-[hsl(var(--mdt-faint))]" data-testid="note-save-state" data-state={state}>
+      <span className={cn("h-[6px] w-[6px] rounded-full", tone)} aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+/** "Team only ⌄" — change who can see the note without opening anything. */
+function VisibilityPill({ value, onChange }: { value: NoteVisibility; onChange: (v: NoteVisibility) => void }) {
+  const Icon = VISIBILITY_ICONS[value];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 h-6 px-2 mr-1 rounded-full border border-[hsl(var(--sheet-border))] text-xs text-foreground hover:bg-[hsl(var(--mdt-hover))] data-[state=open]:bg-[hsl(var(--mdt-hover))]"
+          data-testid="button-note-visibility"
+        >
+          <Icon className="h-3 w-3 text-muted-foreground" />
+          {NOTE_VISIBILITY_LABELS[value]}
+          <ChevronDown className="h-3 w-3 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuLabel className="text-xs text-muted-foreground font-normal flex items-center gap-1.5">
+          <Eye className="h-3 w-3" />Who can see this note
+        </DropdownMenuLabel>
+        {NOTE_VISIBILITIES.map((v) => {
+          const ItemIcon = VISIBILITY_ICONS[v];
+          return (
+            <DropdownMenuItem key={v} onClick={() => onChange(v)} className="items-start gap-2 py-1.5" data-testid={`visibility-${v}`}>
+              <ItemIcon className="h-3.5 w-3.5 mt-0.5 text-muted-foreground" />
+              <span className="flex-1">
+                <span className="block text-sm">{NOTE_VISIBILITY_LABELS[v]}</span>
+                <span className="block text-xs text-muted-foreground">{NOTE_VISIBILITY_HINTS[v]}</span>
+              </span>
+              {v === value && <Check className="h-3.5 w-3.5 mt-0.5 text-primary" />}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
