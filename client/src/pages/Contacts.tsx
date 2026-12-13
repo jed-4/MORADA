@@ -2,7 +2,23 @@ import { useState, useMemo, useEffect } from "react";
 import { useLocation, useSearch } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaBulkAction,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -38,6 +54,10 @@ import {
   ChevronRight,
   Filter,
   Settings2,
+  Tag,
+  Clock,
+  ArrowDownAZ,
+  ExternalLink,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { type Contact } from "@shared/schema";
@@ -69,14 +89,6 @@ const TYPE_META = Object.fromEntries(CONTACT_TYPES.map((t) => [t.value, t])) as 
 
 const TABLE_STORAGE_KEY = "contacts";
 
-const PICKER_COLUMNS = [
-  { id: "name", label: "Business Name" },
-  { id: "keyPerson", label: "Key Person" },
-  { id: "role", label: "Role" },
-  { id: "phone", label: "Phone" },
-  { id: "email", label: "Email" },
-  { id: "type", label: "Type" },
-];
 
 export default function Contacts() {
   const { toast } = useToast();
@@ -92,7 +104,7 @@ export default function Contacts() {
   const [isMergeDialogOpen, setIsMergeDialogOpen] = useState(false);
   const [mergeSourceId, setMergeSourceId] = useState<string | undefined>();
   const [showArchived, setShowArchived] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const isMobile = useIsMobile();
 
   const { data: contacts = [], isLoading } = useQuery<Contact[]>({
     queryKey: ["/api/contacts"],
@@ -156,7 +168,6 @@ export default function Contacts() {
       apiRequest("/api/contacts/bulk-action", "POST", data),
     onSuccess: (result: { success: number; errors: string[] }, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/contacts"] });
-      setSelectedIds(new Set());
       const actionLabels: Record<string, string> = {
         archive: "archived",
         restore: "restored",
@@ -215,8 +226,6 @@ export default function Contacts() {
     client: searchedContacts.filter((c) => c.contactType === "client").length,
   }), [searchedContacts]);
 
-  const activeFilterCount = showArchived ? 1 : 0;
-
   const unreviewedCount = useMemo(() => {
     return contacts.filter(c => !c.isArchived && c.reviewStatus !== "reviewed").length;
   }, [contacts]);
@@ -254,35 +263,10 @@ export default function Contacts() {
     restoreMutation.mutate(contactId);
   };
 
-  const toggleSelection = (id: string) => {
-    const newSet = new Set(selectedIds);
-    if (newSet.has(id)) {
-      newSet.delete(id);
-    } else {
-      newSet.add(id);
-    }
-    setSelectedIds(newSet);
-  };
 
-  const toggleSelectAll = () => {
-    if (selectedIds.size === filteredContacts.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filteredContacts.map(c => c.id)));
-    }
-  };
 
-  const handleBulkArchive = () => {
-    bulkActionMutation.mutate({ ids: Array.from(selectedIds), action: "archive" });
-  };
 
-  const handleBulkRestore = () => {
-    bulkActionMutation.mutate({ ids: Array.from(selectedIds), action: "restore" });
-  };
 
-  const handleBulkChangeType = (type: string) => {
-    bulkActionMutation.mutate({ ids: Array.from(selectedIds), action: "changeType", contactType: type });
-  };
 
   const handleEdit = (contact: Contact) => {
     setContactToEdit(contact);
@@ -296,28 +280,6 @@ export default function Contacts() {
 
   const contactColumns = useMemo<ColumnDef<Contact, unknown>[]>(() => {
     return [
-      {
-        id: "select",
-        header: () => (
-          <Checkbox
-            checked={filteredContacts.length > 0 && selectedIds.size === filteredContacts.length}
-            onCheckedChange={toggleSelectAll}
-            data-testid="checkbox-select-all"
-          />
-        ),
-        cell: ({ row }) => (
-          <span onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={selectedIds.has(row.original.id)}
-              onCheckedChange={() => toggleSelection(row.original.id)}
-              data-testid={`checkbox-contact-${row.original.id}`}
-            />
-          </span>
-        ),
-        enableSorting: false,
-        size: 32,
-        meta: { defaultWidth: 32, align: "center", pinned: true, headerLabel: "Select" } satisfies DataTableColumnMeta,
-      },
       {
         id: "name",
         header: "Business Name",
@@ -337,7 +299,7 @@ export default function Contacts() {
                   {getInitials(contact)}
                 </AvatarFallback>
               </Avatar>
-              <span className="text-sm font-medium truncate">
+              <span className="font-medium truncate">
                 {contact.name || contact.company || "-"}
               </span>
               {contact.isArchived && (
@@ -361,9 +323,9 @@ export default function Contacts() {
           const contact = row.original;
           const name = [contact.firstName, contact.lastName].filter(Boolean).join(" ");
           return name ? (
-            <span className="text-sm">{name}</span>
+            <span className="truncate">{name}</span>
           ) : (
-            <span className="text-sm text-muted-foreground">-</span>
+            <Dash />
           );
         },
         size: 160,
@@ -377,9 +339,9 @@ export default function Contacts() {
           const contact = row.original;
           const value = contact.contactType === "team" ? contact.role : contact.position;
           return value ? (
-            <span className="text-sm">{value}</span>
+            <span className="truncate">{value}</span>
           ) : (
-            <span className="text-sm text-muted-foreground">-</span>
+            <Dash />
           );
         },
         size: 140,
@@ -395,13 +357,13 @@ export default function Contacts() {
           return displayPhone ? (
             <a
               href={`tel:${displayPhone}`}
-              className="text-sm text-primary hover:underline"
+              className="truncate text-primary hover:underline"
               onClick={(e) => e.stopPropagation()}
             >
               {displayPhone}
             </a>
           ) : (
-            <span className="text-sm text-muted-foreground">-</span>
+            <Dash />
           );
         },
         size: 140,
@@ -416,13 +378,13 @@ export default function Contacts() {
           return contact.email ? (
             <a
               href={`mailto:${contact.email}`}
-              className="text-sm text-primary hover:underline"
+              className="truncate text-primary hover:underline"
               onClick={(e) => e.stopPropagation()}
             >
               {contact.email}
             </a>
           ) : (
-            <span className="text-sm text-muted-foreground">-</span>
+            <Dash />
           );
         },
         size: 200,
@@ -434,7 +396,7 @@ export default function Contacts() {
         accessorFn: (c) => c.contactType || "",
         cell: ({ row }) => {
           const meta = TYPE_META[row.original.contactType as ContactType];
-          if (!meta) return <span className="text-sm text-muted-foreground">-</span>;
+          if (!meta) return <Dash />;
           return (
             <Badge variant="secondary" className={`text-xs font-normal ${meta.badge}`}>
               {meta.label}
@@ -442,340 +404,143 @@ export default function Contacts() {
           );
         },
         size: 110,
-        meta: { defaultWidth: 110, align: "center", headerLabel: "Type" } satisfies DataTableColumnMeta,
-      },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => {
-          const contact = row.original;
-          return (
-            <span onClick={(e) => e.stopPropagation()}>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    className="h-6 w-6 flex items-center justify-center rounded-md text-muted-foreground hover-elevate active-elevate-2"
-                    data-testid={`button-actions-${contact.id}`}
-                    aria-label="Actions"
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onClick={() => handleEdit(contact)}
-                    data-testid={`menu-edit-${contact.id}`}
-                  >
-                    <Pencil className="h-4 w-4 mr-2" />
-                    Edit
-                  </DropdownMenuItem>
-                  {!contact.isArchived && (
-                    <DropdownMenuItem
-                      onClick={() => {
-                        setMergeSourceId(contact.id);
-                        setIsMergeDialogOpen(true);
-                      }}
-                      data-testid={`menu-merge-${contact.id}`}
-                    >
-                      <Merge className="h-4 w-4 mr-2" />
-                      Merge Into...
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  {contact.isArchived ? (
-                    <DropdownMenuItem
-                      onClick={() => handleRestore(contact.id)}
-                      data-testid={`menu-restore-${contact.id}`}
-                    >
-                      <ArchiveRestore className="h-4 w-4 mr-2" />
-                      Restore
-                    </DropdownMenuItem>
-                  ) : (
-                    <DropdownMenuItem
-                      onClick={() => handleArchive(contact)}
-                      data-testid={`menu-archive-${contact.id}`}
-                    >
-                      <Archive className="h-4 w-4 mr-2" />
-                      Archive
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </span>
-          );
-        },
-        size: 56,
-        meta: { defaultWidth: 56, align: "center", headerLabel: "Actions" } satisfies DataTableColumnMeta,
+        meta: { defaultWidth: 110, headerLabel: "Type" } satisfies DataTableColumnMeta,
       },
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredContacts, selectedIds]);
+  }, []);
+
+  const tableColumns = useMemo(
+    () => fromColumnDefs(contactColumns).map((c) => (c.id === "type" ? { ...c, groupedBy: "type" } : c)),
+    [contactColumns],
+  );
+  const groups = useMemo<MoradaGroupOption<Contact>[]>(() => [
+    {
+      id: "type",
+      label: "Type",
+      icon: Tag,
+      key: (c) => c.contactType || "__none__",
+      groupLabel: (k) => TYPE_META[k as ContactType]?.plural ?? "No type",
+      allKeys: () => [...CONTACT_TYPES.map((t) => t.value), "__none__"],
+    },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<Contact>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => (a.name || a.company || "").localeCompare(b.name || b.company || ""), columnId: "name" },
+    { id: "newest", label: "Newest first", icon: Clock, compare: (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(), descending: true },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: TABLE_STORAGE_KEY,
+    viewKey: selectedTab,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: TABLE_STORAGE_KEY,
+    legacyConfigKey: "contacts-column-config-v1",
+  });
+
+  const ids = (rs: Contact[]) => rs.map((r) => r.id);
+  const pickerItem = "w-full flex items-center gap-2 px-2 py-1.5 rounded text-[13px] text-left hover:bg-muted";
+  const bulkActions: MoradaBulkAction<Contact>[] = [
+    {
+      id: "type",
+      label: "Change type",
+      icon: Tag,
+      renderPicker: (rs, close) => (
+        <div data-testid="select-bulk-change-type">
+          {CONTACT_TYPES.filter((t) => t.value !== "team").map((t) => (
+            <button key={t.value} type="button" className={pickerItem}
+              onClick={() => { bulkActionMutation.mutate({ ids: ids(rs), action: "changeType", contactType: t.value }); close(); }}>
+              Set as {t.label}
+            </button>
+          ))}
+        </div>
+      ),
+    },
+    ...(showArchived ? [{
+      id: "restore",
+      label: "Restore",
+      icon: ArchiveRestore,
+      run: (rs: Contact[]) => bulkActionMutation.mutate({ ids: ids(rs.filter((r) => r.isArchived)), action: "restore" }),
+    }] : []),
+    {
+      id: "archive",
+      label: "Archive",
+      icon: Archive,
+      destructive: true,
+      run: (rs) => bulkActionMutation.mutate({ ids: ids(rs.filter((r) => !r.isArchived)), action: "archive" }),
+    },
+  ];
+
+  const addForTab = () => handleAddContact(selectedTab === "all" ? undefined : (selectedTab as ContactType));
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Breadcrumb strip — matches Tasks / Timesheets / Price Lists. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <span className="text-xs text-muted-foreground">Resources</span>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <span className="text-xs font-medium text-foreground" data-testid="text-page-title">
-          Contacts
-        </span>
-      </div>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-contacts">
+      <MoradaPageHeader
+        crumbs={[{ label: "Resources" }]}
+        title="Contacts"
+        count={contacts.length}
+        countTitle={`${contacts.length} contacts`}
+        subtitle="Your team, trades, suppliers and clients in one list."
+      />
 
-      {/* Header panel — one condensed row, card top. Replaces the two stacked
-          full-bleed bars, which were the legacy Nov-2025 pattern. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-3 gap-2">
-          {/* LEFT: search, filters, type segments */}
-          <div className="flex items-center gap-1 min-w-0">
-            <div className="relative w-44 flex-shrink-0">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
-              <Input
-                placeholder="Search..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="h-6 pl-7 pr-6 py-0 text-xs border bg-transparent"
-                data-testid="input-search-contacts"
-              />
-              {searchTerm && (
-                <button
-                  onClick={() => setSearchTerm("")}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  aria-label="Clear search"
-                  data-testid="button-clear-search"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-
-            {/* One filter control with a count badge. */}
-            <Popover>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <PopoverTrigger asChild>
-                    <button
-                      className={`relative h-6 w-6 flex items-center justify-center rounded-md border transition-all hover-elevate active-elevate-2 ${
-                        activeFilterCount > 0
-                          ? "bg-primary/10 text-primary border-primary/20"
-                          : "border-border/50 text-muted-foreground"
-                      }`}
-                      data-testid="button-filter-contacts"
-                      aria-label="Filter"
-                    >
-                      <Filter className="h-3 w-3" />
-                      {activeFilterCount > 0 && (
-                        <span
-                          className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-white text-[9px] leading-[14px] font-semibold text-center"
-                          data-testid="badge-filter-count"
-                        >
-                          {activeFilterCount}
-                        </span>
-                      )}
-                    </button>
-                  </PopoverTrigger>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Filter</TooltipContent>
-              </Tooltip>
-
-              <PopoverContent align="start" className="w-56 p-3 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Filters
-                  </span>
-                  {activeFilterCount > 0 && (
-                    <button
-                      onClick={() => setShowArchived(false)}
-                      className="text-xs text-muted-foreground hover:text-foreground hover-elevate active-elevate-2 px-1 rounded"
-                      data-testid="button-clear-filters"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-xs text-muted-foreground">
-                    Show archived
-                    {archivedCount > 0 && (
-                      <span className="ml-1 text-muted-foreground/60">({archivedCount})</span>
-                    )}
-                  </span>
-                  <Checkbox
-                    checked={showArchived}
-                    onCheckedChange={(v) => setShowArchived(v === true)}
-                    data-testid="checkbox-show-archived"
-                  />
-                </label>
-              </PopoverContent>
-            </Popover>
-
-            <div className="h-4 w-px bg-border mx-1 flex-shrink-0" />
-
-            {/* Contact type is the page's primary axis, so it stays a visible
-                segmented control rather than collapsing into the popover. */}
-            <div className="flex items-center gap-0.5 min-w-0" data-testid="tabs-contact-type">
-              {tabs.map((tab) => {
-                const isActive = selectedTab === tab.value;
-                return (
-                  <button
-                    key={tab.value}
-                    onClick={() => setSelectedTab(tab.value)}
-                    className={`h-6 px-2 text-xs rounded-md border transition-all hover-elevate active-elevate-2 flex items-center gap-1 flex-shrink-0 ${
-                      isActive
-                        ? "bg-primary text-white border-primary/20"
-                        : "border-border/50 text-muted-foreground"
-                    }`}
-                    data-testid={`tab-${tab.value}`}
-                  >
-                    {tab.label}
-                    <span className={isActive ? "text-white/70" : "text-muted-foreground/60"}>
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* RIGHT: review nudge, columns, primary CTA, overflow */}
-          <div className="flex items-center gap-1 flex-shrink-0">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search contacts"
+        testIdPrefix="contacts"
+        className={isMobile ? undefined : "px-8"}
+        left={
+          <MoradaViewTabs
+            tabs={tabs.map((t) => ({ id: t.value, label: t.label, count: t.count }))}
+            active={selectedTab}
+            onChange={setSelectedTab}
+          />
+        }
+        filters={
+          <ToolbarButton
+            icon={Archive}
+            label={isMobile ? undefined : "Archived"}
+            bordered={isMobile}
+            aria-label="Show archived"
+            active={showArchived}
+            badge={showArchived ? archivedCount : undefined}
+            onClick={() => setShowArchived(!showArchived)}
+            aria-pressed={showArchived}
+            data-testid="checkbox-show-archived"
+          />
+        }
+        actions={
+          <>
             {unreviewedCount > 0 && (
-              <button
+              <ToolbarButton
+                icon={Zap}
+                label={`Review ${unreviewedCount}`}
                 onClick={() => setIsQuickReviewOpen(true)}
-                className="h-6 px-2 text-xs rounded-md border border-status-warning/40 text-status-warning hover-elevate active-elevate-2 flex items-center gap-1"
+                className="text-status-warning hover:text-status-warning"
                 data-testid="button-quick-review"
-              >
-                <Zap className="h-3 w-3" />
-                Review
-                <span className="text-status-warning/70">{unreviewedCount}</span>
-              </button>
+              />
             )}
+            <ToolbarButton icon={Upload} label="Import" onClick={() => setIsImportDialogOpen(true)} data-testid="menu-import-contacts" />
+            <ToolbarButton
+              icon={Merge}
+              label="Merge duplicates"
+              onClick={() => { setMergeSourceId(undefined); setIsMergeDialogOpen(true); }}
+              data-testid="menu-merge-contacts"
+            />
+            <ToolbarPrimaryButton icon={Plus} onClick={addForTab} data-testid="button-add-contact">
+              New contact
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
 
-            <Popover>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <PopoverTrigger asChild>
-                    <button
-                      className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 text-muted-foreground hover-elevate active-elevate-2"
-                      data-testid="button-columns"
-                      aria-label="Columns"
-                    >
-                      <Settings2 className="h-3 w-3" />
-                    </button>
-                  </PopoverTrigger>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Columns</TooltipContent>
-              </Tooltip>
-              <PopoverContent className="w-56 p-0" align="end">
-                <DataTableColumnPicker storageKey={TABLE_STORAGE_KEY} columns={PICKER_COLUMNS} />
-              </PopoverContent>
-            </Popover>
-
-            <div className="h-4 w-px bg-border mx-0.5" />
-
-            <button
-              onClick={() => handleAddContact(selectedTab === "all" ? undefined : (selectedTab as ContactType))}
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-              data-testid="button-add-contact"
-            >
-              <Plus className="h-3 w-3" />
-              Add Contact
-            </button>
-
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 text-muted-foreground hover-elevate active-elevate-2"
-                      data-testid="button-options"
-                      aria-label="Options"
-                    >
-                      <MoreHorizontal className="h-3 w-3" />
-                    </button>
-                  </DropdownMenuTrigger>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Options</TooltipContent>
-              </Tooltip>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem onClick={() => setIsImportDialogOpen(true)} data-testid="menu-import-contacts">
-                  <Upload className="h-3.5 w-3.5 mr-2" />
-                  Import
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => { setMergeSourceId(undefined); setIsMergeDialogOpen(true); }}
-                  data-testid="menu-merge-contacts"
-                >
-                  <Merge className="h-3.5 w-3.5 mr-2" />
-                  Merge duplicates
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-
-        {/* Bulk action bar — a second row inside the card, only while selecting. */}
-        {selectedIds.size > 0 && (
-          <div className="h-8 border-t border-border bg-primary/5 flex items-center px-3 gap-2">
-            <span className="text-xs font-medium" data-testid="text-selected-count">
-              {selectedIds.size} selected
-            </span>
-            <div className="h-4 w-px bg-border" />
-            <Select onValueChange={handleBulkChangeType}>
-              <SelectTrigger
-                className="h-6 w-auto min-w-[110px] text-xs border-border/50"
-                data-testid="select-bulk-change-type"
-              >
-                <SelectValue placeholder="Change type" />
-              </SelectTrigger>
-              <SelectContent>
-                {CONTACT_TYPES.filter((t) => t.value !== "team").map((t) => (
-                  <SelectItem key={t.value} value={t.value}>
-                    Set as {t.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <button
-              onClick={handleBulkArchive}
-              disabled={bulkActionMutation.isPending}
-              className="h-6 px-2 text-xs rounded-md border border-border/50 hover-elevate active-elevate-2 flex items-center gap-1 disabled:opacity-50"
-              data-testid="button-bulk-archive"
-            >
-              <Archive className="h-3 w-3" />
-              Archive
-            </button>
-            {showArchived && (
-              <button
-                onClick={handleBulkRestore}
-                disabled={bulkActionMutation.isPending}
-                className="h-6 px-2 text-xs rounded-md border border-border/50 hover-elevate active-elevate-2 flex items-center gap-1 disabled:opacity-50"
-                data-testid="button-bulk-restore"
-              >
-                <ArchiveRestore className="h-3 w-3" />
-                Restore
-              </button>
-            )}
-            <div className="flex-1" />
-            <button
-              onClick={() => setSelectedIds(new Set())}
-              className="h-6 px-2 text-xs rounded-md border border-border/50 text-muted-foreground hover-elevate active-elevate-2 flex items-center gap-1"
-              data-testid="button-clear-selection"
-            >
-              <X className="h-3 w-3" />
-              Clear
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Body closes the card. One scroll container — the DataTable is h-full,
-          so it must not be nested inside another overflow-auto. */}
-      <div className="flex-1 min-h-0 border-x border-b border-border rounded-b-lg bg-card overflow-hidden">
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
-          <div className="p-3 space-y-2" data-testid="loading-contacts">
+          <div className="space-y-2" data-testid="loading-contacts">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="flex items-center gap-3">
                 <Skeleton className="h-6 w-6 rounded-full flex-shrink-0" />
@@ -783,33 +548,77 @@ export default function Contacts() {
                 <Skeleton className="h-3 w-32" />
                 <Skeleton className="h-3 w-28" />
                 <Skeleton className="h-3 w-40" />
-                <Skeleton className="h-4 w-16 rounded-full" />
               </div>
             ))}
           </div>
         ) : (
-          <DataTable
-            data={filteredContacts}
-            columns={contactColumns}
-            storageKey={TABLE_STORAGE_KEY}
-            legacyConfigKey="contacts-column-config-v1"
+          <MoradaDataTable
+            rows={filteredContacts}
             rowKey={(c) => c.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="contacts-table"
             onRowClick={(c) => handleEdit(c)}
-            rowClassName={(c) =>
-              [
-                selectedIds.has(c.id) ? "bg-primary/8 dark:bg-primary/10" : "",
-                c.isArchived ? "opacity-55" : "",
-              ].filter(Boolean).join(" ")
-            }
+            rowMuted={(c) => !!c.isArchived}
+            bulkActions={bulkActions}
+            hoverActions={(c) => (
+              <button type="button" className={HOVER_PILL} onClick={() => handleEdit(c)} data-testid={`button-open-${c.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            )}
+            rowMenu={(contact) => (
+              <>
+                <DropdownMenuItem onClick={() => handleEdit(contact)} data-testid={`menu-edit-${contact.id}`}>
+                  <Pencil className="h-4 w-4 mr-2" />Edit
+                </DropdownMenuItem>
+                {!contact.isArchived && (
+                  <DropdownMenuItem
+                    onClick={() => { setMergeSourceId(contact.id); setIsMergeDialogOpen(true); }}
+                    data-testid={`menu-merge-${contact.id}`}
+                  >
+                    <Merge className="h-4 w-4 mr-2" />Merge into…
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                {contact.isArchived ? (
+                  <DropdownMenuItem onClick={() => handleRestore(contact.id)} data-testid={`menu-restore-${contact.id}`}>
+                    <ArchiveRestore className="h-4 w-4 mr-2" />Restore
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onClick={() => handleArchive(contact)} data-testid={`menu-archive-${contact.id}`}>
+                    <Archive className="h-4 w-4 mr-2" />Archive
+                  </DropdownMenuItem>
+                )}
+              </>
+            )}
+            onAdd={(groupKey) => handleAddContact(
+              state.groupBy === "type" && groupKey && groupKey in TYPE_META
+                ? (groupKey as ContactType)
+                : selectedTab === "all" ? undefined : (selectedTab as ContactType),
+            )}
+            addLabel="New contact"
+            mobileCard={{
+              icon: (c) => (
+                <Avatar className="h-5 w-5" style={{ backgroundColor: c.avatarUrl ? undefined : (c.avatarColor || "#64748b") }}>
+                  {c.avatarUrl && <AvatarImage src={c.avatarUrl} alt="" />}
+                  <AvatarFallback className="text-white text-[9px]" style={{ backgroundColor: "transparent" }}>{getInitials(c)}</AvatarFallback>
+                </Avatar>
+              ),
+              title: (c) => c.name || c.company || "Unnamed",
+              meta: (c) => (
+                <span className="truncate">
+                  {[TYPE_META[c.contactType as ContactType]?.label, [c.firstName, c.lastName].filter(Boolean).join(" "), c.mobile || c.phone]
+                    .filter(Boolean).join(" · ")}
+                </span>
+              ),
+            }}
             emptyState={
               <EmptyState
                 icon={Users}
                 title={searchTerm ? "No contacts match your search" : "No contacts yet"}
-                description={
-                  searchTerm
-                    ? "Try a different search term"
-                    : "Add team members, trades, suppliers and clients"
-                }
+                description={searchTerm ? "Try a different search term" : "Add team members, trades, suppliers and clients"}
               />
             }
           />

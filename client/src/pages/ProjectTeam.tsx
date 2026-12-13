@@ -2,18 +2,23 @@ import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRoute } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  ToolbarPrimaryButton,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Input } from "@/components/ui/input";
-import { UserPlus, Trash2, Search, Users, Building2 } from "lucide-react";
+import { UserPlus, Trash2, Users, Shield, ArrowDownAZ } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { getUserDisplayName, getUserInitials } from "@/lib/utils";
@@ -36,6 +41,7 @@ export default function ProjectTeam() {
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmAction, setConfirmAction] = useState<{ title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => void } | null>(null);
   const { toast } = useToast();
+  const isMobile = useIsMobile();
 
   const { data: project } = useQuery<{ name?: string }>({
     queryKey: [`/api/projects/${projectId}`],
@@ -46,8 +52,6 @@ export default function ProjectTeam() {
     },
     enabled: !!projectId,
   });
-
-  const pageTitle = project?.name ? `${project.name} - Team` : "Project Team";
 
   const { data: teamMembers = [], isLoading } = useQuery<TeamUser[]>({
     queryKey: [`/api/projects/${projectId}/team`],
@@ -113,24 +117,24 @@ export default function ProjectTeam() {
         header: "User",
         accessorFn: (u) => `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim(),
         cell: ({ row }) => (
-          <div className="flex items-center gap-3" data-testid={`cell-user-${row.original.id}`}>
-            <Avatar className="h-8 w-8">
-              <AvatarFallback className="text-xs bg-primary/10 text-primary">
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-user-${row.original.id}`}>
+            <Avatar className="h-6 w-6">
+              <AvatarFallback className="text-[10px] bg-primary/10 text-primary">
                 {getUserInitials(row.original)}
               </AvatarFallback>
             </Avatar>
-            <span className="font-medium text-sm">{getUserDisplayName(row.original)}</span>
+            <span className="font-medium truncate">{getUserDisplayName(row.original)}</span>
           </div>
         ),
         size: 240,
-        meta: { defaultWidth: 240, headerLabel: "User" },
+        meta: { defaultWidth: 240, flex: true, headerLabel: "User" },
       },
       {
         id: "email",
         header: "Email",
         accessorFn: (u) => u.email ?? "",
         cell: ({ row }) => (
-          <span className="text-sm text-muted-foreground" data-testid={`cell-email-${row.original.id}`}>
+          <span className="truncate text-muted-foreground" data-testid={`cell-email-${row.original.id}`}>
             {row.original.email}
           </span>
         ),
@@ -158,135 +162,124 @@ export default function ProjectTeam() {
         meta: { defaultWidth: 160, headerLabel: "Role" },
       },
       {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <div className="flex justify-end" data-testid={`cell-actions-${row.original.id}`}>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-6 w-6"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleRemoveUser(row.original.id);
-              }}
-              data-testid={`button-remove-${row.original.id}`}
-            >
-              <Trash2 className="h-3 w-3 text-destructive" />
-            </Button>
-          </div>
-        ),
-        size: 80,
-        meta: { defaultWidth: 80, align: "right", pinned: true, headerLabel: "Actions" },
+        id: "kind",
+        header: "Kind",
+        accessorFn: (u) => (u.userCategory === "supplier" ? "Supplier" : "Team"),
+        cell: ({ row }) => <span>{row.original.userCategory === "supplier" ? "Supplier" : "Team"}</span>,
+        meta: { defaultWidth: 110, headerLabel: "Kind", defaultHidden: true },
       },
     ];
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columns).map((c) => (c.id === "kind" ? { ...c, groupedBy: "kind" } : c)),
+    [columns],
+  );
+  const groups = useMemo<MoradaGroupOption<TeamUser>[]>(() => [
+    {
+      id: "kind",
+      label: "Team / Supplier",
+      icon: Users,
+      key: (u) => (u.userCategory === "supplier" ? "supplier" : "team"),
+      groupLabel: (k) => (k === "supplier" ? "Suppliers" : "Team members"),
+      allKeys: () => ["team", "supplier"],
+      keepEmpty: true,
+    },
+    {
+      id: "role",
+      label: "Role",
+      icon: Shield,
+      key: (u) => u.role?.name || "__none__",
+      groupLabel: (k) => (k === "__none__" ? "No role" : k),
+    },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<TeamUser>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => getUserDisplayName(a).localeCompare(getUserDisplayName(b)), columnId: "user" },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "project-team",
+    viewKey: "all",
+    columns: tableColumns,
+    // The page has always shown the team and the suppliers apart.
+    defaultGroupBy: "kind",
+    defaultSortBy: "name",
+    legacyScope: "project-team-members",
+    legacyConfigKey: "project-team-column-config-v1",
+  });
+
+  // Only people this page knows the kind of; anyone else was never shown.
+  const rows = useMemo(
+    () => [...filteredTeamUsers, ...filteredSupplierUsers],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [teamMembers, searchQuery],
+  );
+
   return (
-    <div className="flex flex-col h-full" data-testid="project-team-page">
-      {/* Row 1 - Title Bar */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-2">
-          <h1 className="text-sm font-semibold text-foreground" data-testid="text-page-title">
-            {pageTitle}
-          </h1>
-        </div>
-        <Button
-          onClick={() => setIsAssignDialogOpen(true)}
-          className="h-6 px-2 text-xs bg-primary hover:bg-primary/90"
-          data-testid="button-assign-user"
-        >
-          <UserPlus className="h-3 w-3 mr-1" />
-          Assign User
-        </Button>
-      </div>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="project-team-page">
+      <MoradaPageHeader
+        crumbs={project?.name ? [{ label: project.name, href: `/projects/${projectId}` }] : []}
+        title="Team"
+        count={teamUsers.length + supplierUsers.length}
+        countTitle={`${teamUsers.length} team, ${supplierUsers.length} suppliers`}
+        subtitle="Who can see and work on this project."
+      />
 
-      {/* Row 2 - Search */}
-      <div className="h-9 bg-background flex items-center px-2 border-b border-border flex-shrink-0">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-          <Input
-            type="text"
-            placeholder="Search team members..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-6 pl-7 pr-2 text-xs"
-            data-testid="input-search-team"
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search people"
+        testIdPrefix="team"
+        className={isMobile ? undefined : "px-8"}
+        actions={
+          <ToolbarPrimaryButton icon={UserPlus} onClick={() => setIsAssignDialogOpen(true)} data-testid="button-assign-user">
+            Assign user
+          </ToolbarPrimaryButton>
+        }
+      />
+
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        {isLoading ? (
+          <div className="text-center py-8 text-muted-foreground text-sm">Loading team...</div>
+        ) : (
+          <MoradaDataTable
+            rows={rows}
+            rowKey={(u) => u.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="team-table"
+            rowMenu={(u) => (
+              <DropdownMenuItem onClick={() => handleRemoveUser(u.id)} className="text-destructive" data-testid={`button-remove-${u.id}`}>
+                <Trash2 className="h-4 w-4 mr-2" />Remove from project
+              </DropdownMenuItem>
+            )}
+            onAdd={() => setIsAssignDialogOpen(true)}
+            addLabel="Assign user"
+            mobileCard={{
+              icon: (u) => (
+                <Avatar className="h-5 w-5">
+                  <AvatarFallback className="text-[9px] bg-primary/10 text-primary">{getUserInitials(u)}</AvatarFallback>
+                </Avatar>
+              ),
+              title: (u) => getUserDisplayName(u),
+              meta: (u) => <span className="truncate">{[u.role?.name, u.email].filter(Boolean).join(" · ")}</span>,
+            }}
+            emptyState={
+              <EmptyState
+                variant="inline"
+                title={searchQuery ? `No one found matching "${searchQuery}"` : "No one is assigned to this project yet"}
+                className="py-8"
+              />
+            }
           />
-        </div>
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 min-h-0 p-4 overflow-auto">
-        <div className="flex flex-col gap-6">
-          {/* Team Members Section */}
-          <Card className="border-2">
-            <CardContent className="p-0">
-              <div className="flex items-center gap-2 px-4 py-3 border-b">
-                <Users className="h-4 w-4 text-primary" />
-                <h2 className="text-sm font-semibold">Team Members</h2>
-              </div>
-              {isLoading ? (
-                <div className="text-center py-8 text-muted-foreground text-sm">
-                  Loading team members...
-                </div>
-              ) : filteredTeamUsers.length === 0 ? (
-                <EmptyState
-                  variant="inline"
-                  title={searchQuery
-                    ? `No team members found matching "${searchQuery}"`
-                    : "No team members assigned to this project"}
-                  className="py-8"
-                />
-              ) : (
-                <DataTable
-                  data={filteredTeamUsers}
-                  columns={columns}
-                  storageKey="project-team-members"
-                  legacyConfigKey="project-team-column-config-v1"
-                  rowKey={(row) => row.id}
-                />
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Divider */}
-          <Separator />
-
-          {/* Suppliers Section */}
-          <Card className="border-2">
-            <CardContent className="p-0">
-              <div className="flex items-center gap-2 px-4 py-3 border-b">
-                <Building2 className="h-4 w-4 text-primary" />
-                <h2 className="text-sm font-semibold">Suppliers</h2>
-              </div>
-              {isLoading ? (
-                <div className="text-center py-8 text-muted-foreground text-sm">
-                  Loading suppliers...
-                </div>
-              ) : filteredSupplierUsers.length === 0 ? (
-                <EmptyState
-                  variant="inline"
-                  title={searchQuery
-                    ? `No suppliers found matching "${searchQuery}"`
-                    : "No suppliers assigned to this project"}
-                  className="py-8"
-                />
-              ) : (
-                <DataTable
-                  data={filteredSupplierUsers}
-                  columns={columns}
-                  storageKey="project-team-suppliers"
-                  legacyConfigKey="project-team-column-config-v1"
-                  rowKey={(row) => row.id}
-                />
-              )}
-            </CardContent>
-          </Card>
-        </div>
+        )}
       </div>
 
       <AssignUserDialog

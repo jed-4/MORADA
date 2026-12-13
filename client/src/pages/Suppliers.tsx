@@ -4,11 +4,21 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Button } from "@/components/ui/button";
 import { type ColumnDef } from "@tanstack/react-table";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Popover,
   PopoverContent,
@@ -59,7 +69,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertSupplierSchema, type Supplier, type InsertSupplier, type CostCode, type SupplierContact, type SupplierInsurance, type SupplierLabel } from "@shared/schema";
-import { Plus, MoreHorizontal, Pencil, Trash2, Store, Search, X, Building2, Users, Shield, Mail, Tag, Calendar, AlertTriangle, ChevronRight, Link2, Settings2, Loader2, Columns3 } from "lucide-react";
+import { Plus, MoreHorizontal, Pencil, Trash2, Store, Search, X, Building2, Users, Shield, Mail, Tag, Calendar, AlertTriangle, ChevronRight, Link2, Settings2, Loader2, Columns3, CalendarClock, Clock, ArrowDownAZ, ExternalLink } from "lucide-react";
 import { EmailHistoryList } from "@/components/email-log/EmailHistoryList";
 import { z } from "zod";
 import { BulkXeroContactMappingDialog } from "@/components/BulkXeroMappingDialog";
@@ -127,6 +137,7 @@ export default function Suppliers() {
   const [confirmAction, setConfirmAction] = useState<{ title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => void } | null>(null);
   const { toast } = useToast();
   usePageTitle({ pageName: "Suppliers" });
+  const isMobile = useIsMobile();
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -558,21 +569,20 @@ export default function Suppliers() {
         header: "Name",
         accessorFn: (s) => s.name,
         cell: ({ row }) => (
-          <div className="flex items-center gap-2 text-sm font-medium" data-testid={`text-supplier-name-${row.original.id}`}>
+          <span className="font-medium truncate" data-testid={`text-supplier-name-${row.original.id}`}>
             {row.original.name}
-            <ChevronRight className="h-3 w-3 text-muted-foreground" />
-          </div>
+          </span>
         ),
         size: 220,
-        meta: { defaultWidth: 220, headerLabel: "Name" },
+        meta: { defaultWidth: 220, flex: true, headerLabel: "Name" },
       },
       {
         id: "email",
         header: "Email",
         accessorFn: (s) => s.email ?? "",
         cell: ({ row }) => (
-          <span className="text-sm" data-testid={`text-supplier-email-${row.original.id}`}>
-            {row.original.email || <span className="text-muted-foreground">-</span>}
+          <span className="truncate" data-testid={`text-supplier-email-${row.original.id}`}>
+            {row.original.email || <Dash />}
           </span>
         ),
         size: 200,
@@ -583,8 +593,8 @@ export default function Suppliers() {
         header: "Phone",
         accessorFn: (s) => s.phone ?? "",
         cell: ({ row }) => (
-          <span className="text-sm" data-testid={`text-supplier-phone-${row.original.id}`}>
-            {row.original.phone || <span className="text-muted-foreground">-</span>}
+          <span className="truncate" data-testid={`text-supplier-phone-${row.original.id}`}>
+            {row.original.phone || <Dash />}
           </span>
         ),
         size: 140,
@@ -595,8 +605,8 @@ export default function Suppliers() {
         header: "ABN",
         accessorFn: (s) => s.abn ?? "",
         cell: ({ row }) => (
-          <span className="text-sm" data-testid={`text-supplier-abn-${row.original.id}`}>
-            {row.original.abn || <span className="text-muted-foreground">-</span>}
+          <span className="truncate" data-testid={`text-supplier-abn-${row.original.id}`}>
+            {row.original.abn || <Dash />}
           </span>
         ),
         size: 140,
@@ -605,10 +615,10 @@ export default function Suppliers() {
       {
         id: "paymentTerms",
         header: "Payment Terms",
-        accessorFn: (s) => getPaymentTermsLabel(s.paymentTerms),
+        accessorFn: (s) => (s.paymentTerms ? getPaymentTermsLabel(s.paymentTerms) : ""),
         cell: ({ row }) => (
-          <span className="text-sm" data-testid={`text-supplier-payment-terms-${row.original.id}`}>
-            {getPaymentTermsLabel(row.original.paymentTerms)}
+          <span className="truncate" data-testid={`text-supplier-payment-terms-${row.original.id}`}>
+            {row.original.paymentTerms ? getPaymentTermsLabel(row.original.paymentTerms) : <Dash />}
           </span>
         ),
         size: 140,
@@ -632,172 +642,119 @@ export default function Suppliers() {
         size: 120,
         meta: { defaultWidth: 120, headerLabel: "Xero Status" },
       },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7"
-                onClick={(e) => e.stopPropagation()}
-                data-testid={`button-actions-${row.original.id}`}
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleEditSupplier(row.original);
-                }}
-                data-testid={`button-edit-${row.original.id}`}
-              >
-                <Pencil className="h-4 w-4 mr-2" />
-                Edit
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteSupplier(row.original.id);
-                }}
-                className="text-destructive"
-                data-testid={`button-delete-${row.original.id}`}
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ),
-        size: 60,
-        meta: { defaultWidth: 60, align: "center", headerLabel: "Actions" },
-      },
     ];
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const pickerColumns = useMemo(
-    () => [
-      { id: "name", label: "Name" },
-      { id: "email", label: "Email" },
-      { id: "phone", label: "Phone" },
-      { id: "abn", label: "ABN" },
-      { id: "paymentTerms", label: "Payment Terms" },
-      { id: "xeroStatus", label: "Xero Status" },
-      { id: "actions", label: "Actions" },
-    ],
-    [],
-  );
+  const tableColumns = useMemo(() => fromColumnDefs(supplierColumns), [supplierColumns]);
+  const groups = useMemo<MoradaGroupOption<Supplier>[]>(() => [
+    {
+      id: "xero",
+      label: "Xero",
+      icon: Link2,
+      key: (s) => (s.xeroContactId ? "linked" : "not"),
+      groupLabel: (k) => (k === "linked" ? "Linked to Xero" : "Not linked"),
+      allKeys: () => ["linked", "not"],
+    },
+    {
+      id: "paymentTerms",
+      label: "Payment terms",
+      icon: CalendarClock,
+      key: (s) => s.paymentTerms || "__none__",
+      groupLabel: (k) => (k === "__none__" ? "No payment terms" : getPaymentTermsLabel(k)),
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], []);
+  const sorts = useMemo<MoradaSortOption<Supplier>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => (a.name || "").localeCompare(b.name || ""), columnId: "name" },
+    { id: "newest", label: "Newest first", icon: Clock, compare: (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(), descending: true },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "suppliers",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "suppliers",
+    legacyConfigKey: "suppliers-column-config-v1",
+  });
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Row 1 - Page Title + Action Button (36px) */}
-      <div className="h-9 bg-background flex items-center justify-between px-3 gap-4 flex-shrink-0 border-b">
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
-            Suppliers
-          </h2>
-          <Badge variant="secondary" className="text-xs" data-testid="text-supplier-count">
-            {suppliers.length} {suppliers.length === 1 ? 'supplier' : 'suppliers'}
-          </Badge>
-        </div>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-suppliers">
+      <MoradaPageHeader
+        title="Suppliers"
+        count={suppliers.length}
+        countTitle={`${suppliers.length} ${suppliers.length === 1 ? "supplier" : "suppliers"}`}
+        subtitle="Hardware stores and material suppliers, with their contacts and insurances."
+      />
 
-        <div className="flex items-center gap-1.5">
-          {isXeroConnected && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={() => setIsBulkXeroMappingOpen(true)}
-              data-testid="button-bulk-xero-map"
-            >
-              <Link2 className="w-3 h-3 mr-0.5" />
-              Map to Xero
-            </Button>
-          )}
-          <Button
-            size="sm"
-            className="h-6 px-2 text-xs bg-primary hover:bg-primary/90 text-white border-primary/20"
-            onClick={handleAddSupplier}
-            data-testid="button-add-supplier"
-          >
-            <Plus className="w-3 h-3 mr-0.5" />
-            Add Supplier
-          </Button>
-        </div>
-      </div>
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search suppliers"
+        testIdPrefix="suppliers"
+        className={isMobile ? undefined : "px-8"}
+        actions={
+          <>
+            {isXeroConnected && (
+              <ToolbarButton icon={Link2} label="Map to Xero" onClick={() => setIsBulkXeroMappingOpen(true)} data-testid="button-bulk-xero-map" />
+            )}
+            <ToolbarPrimaryButton icon={Plus} onClick={handleAddSupplier} data-testid="button-add-supplier">
+              New supplier
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
 
-      {/* Row 2 - Search (36px) */}
-      <div className="h-9 bg-background flex items-center px-3 gap-2 flex-shrink-0 border-b">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            type="text"
-            placeholder="Search suppliers..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-7 pl-7 pr-7 text-xs"
-            data-testid="input-search-suppliers"
-          />
-          {searchQuery && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setSearchQuery("")}
-              className="absolute right-1 top-1/2 -translate-y-1/2 h-5 w-5"
-              data-testid="button-clear-search"
-            >
-              <X className="h-3 w-3" />
-            </Button>
-          )}
-        </div>
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon"
-              className="h-7 w-7"
-              data-testid="button-column-picker"
-              title="Columns"
-              aria-label="Columns"
-            >
-              <Columns3 className="w-3.5 h-3.5" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="p-0 w-auto">
-            <DataTableColumnPicker storageKey="suppliers" columns={pickerColumns} />
-          </PopoverContent>
-        </Popover>
-      </div>
-
-      {/* Content Area */}
-      <div className="flex-1 overflow-auto">
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
-          <div className="text-center py-12 text-muted-foreground">Loading suppliers...</div>
-        ) : suppliers.length === 0 ? (
-          <div className="text-center py-12">
-            <Store className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
-            <p className="text-muted-foreground">
-              {searchQuery ? "No suppliers match your search" : "No suppliers yet"}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              {searchQuery ? "Try a different search term" : "Add hardware stores and material suppliers"}
-            </p>
-          </div>
+          <div className="text-center py-12 text-muted-foreground text-sm">Loading suppliers...</div>
         ) : (
-          <DataTable
-            data={suppliers}
-            columns={supplierColumns}
-            storageKey="suppliers"
-            legacyConfigKey="suppliers-column-config-v1"
+          <MoradaDataTable
+            rows={suppliers}
             rowKey={(s) => s.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="suppliers-table"
             onRowClick={(s) => setSelectedSupplier(s)}
+            hoverActions={(s) => (
+              <button type="button" className={HOVER_PILL} onClick={() => setSelectedSupplier(s)} data-testid={`button-open-${s.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            )}
+            rowMenu={(s) => (
+              <>
+                <DropdownMenuItem onClick={() => setSelectedSupplier(s)} data-testid={`button-open-menu-${s.id}`}>
+                  <ExternalLink className="h-4 w-4 mr-2" />Open
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleEditSupplier(s)} data-testid={`button-edit-${s.id}`}>
+                  <Pencil className="h-4 w-4 mr-2" />Edit
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleDeleteSupplier(s.id)} className="text-destructive" data-testid={`button-delete-${s.id}`}>
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              </>
+            )}
+            onAdd={() => handleAddSupplier()}
+            addLabel="New supplier"
+            mobileCard={{
+              title: (s) => s.name,
+              meta: (s) => <span className="truncate">{[s.phone, s.email].filter(Boolean).join(" · ") || "No details yet"}</span>,
+            }}
+            emptyState={
+              <div>
+                <Store className="h-10 w-10 mx-auto text-muted-foreground mb-3" />
+                <p>{searchQuery ? "No suppliers match your search" : "No suppliers yet"}</p>
+                <p className="text-xs mt-1">{searchQuery ? "Try a different search term" : "Add hardware stores and material suppliers"}</p>
+              </div>
+            }
           />
         )}
       </div>
