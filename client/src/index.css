@@ -1848,3 +1848,8 @@ input[type="number"] {
 .mdt[data-sx-right="true"] [role="row"] > :not(.mdt-stick-r) + .mdt-stick-r {
   box-shadow: -2px 0 4px rgba(0, 0, 0, 0.06);
 }
+
+/* Notes: the bullet / to-do line under the mouse, behind its "→ Create task" pill. */
+.ProseMirror li.note-line-hover { background: hsl(var(--mdt-hover)); border-radius: 6px; }
+/* Room on the right of each line for that pill, so it never sits on the text. */
+@media (hover: hover) { .note-canvas .ProseMirror > ul > li, .note-canvas .ProseMirror > ol > li { padding-right: 7rem; } }

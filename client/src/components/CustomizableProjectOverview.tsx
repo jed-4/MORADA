@@ -356,6 +356,9 @@ export default function CustomizableProjectOverview() {
   // Fetch project dashboard theme
   const { data: theme } = useQuery<DashboardTheme | null>({
     queryKey: ["/api/dashboard-themes/project", currentProject?.id],
+    // The route is /api/dashboard-themes/:dashboardType?projectId=…; the default
+    // fetcher would join the key into /project/<id> and 404 on every project page.
+    queryFn: () => apiRequest(`/api/dashboard-themes/project?projectId=${encodeURIComponent(currentProject!.id)}`, "GET"),
     enabled: !!currentProject?.id && !isClient,
   });
 

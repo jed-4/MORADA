@@ -1,0 +1,258 @@
+/**
+ * Notes access over HTTP, as the web page and the phone call it.
+ *
+ * A site worker could read every project note (BUDGET included) on their
+ * phone: /api/notes checked only the company and "private". This boots the
+ * real routes with strict auth (NODE_ENV=test, so the development permission
+ * bypass is OFF) against the dev database, builds one throwaway company with
+ * an admin, a PM and a field worker on two projects, and checks every note
+ * route. Everything it creates is deleted again.
+ *
+ * Run with:  NODE_ENV=test npx tsx --env-file=.env server/__tests__/notes-access-http.test.ts
+ */
+process.env.NODE_ENV = process.env.NODE_ENV || "test";
+
+import express from "express";
+import assert from "node:assert";
+import { registerRoutes } from "../routes";
+import { storage } from "../storage";
+import { pool } from "../db";
+
+let baseUrl = "";
+let httpServer: any = null;
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+
+async function test(name: string, fn: () => Promise<void> | void) {
+  try { await fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (err: any) { failed++; failures.push(name); console.error(`  ✗ ${name}\n      ${err?.message || err}`); }
+}
+
+function extractCookie(res: Response): string | null {
+  for (const c of ((res.headers as any).getSetCookie?.() ?? []) as string[]) {
+    if (c.startsWith("connect.sid=")) return c.split(";")[0];
+  }
+  return null;
+}
+
+async function api(method: string, path: string, opts: { cookie?: string | null; body?: any } = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Forwarded-Proto": "https", // secure session cookie over the plain-HTTP test socket
+      ...(opts.cookie ? { Cookie: opts.cookie } : {}),
+    },
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await res.text();
+  let body: any = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  return { status: res.status, body, raw: res };
+}
+
+const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const password = "NotesAccess123!";
+const userIds: string[] = [];
+let companyId = "";
+
+async function register(label: string): Promise<string> {
+  const email = `notes-access-${label}-${unique}@notetest.local`;
+  const r = await api("POST", "/api/auth/register", {
+    body: { email, password, firstName: label, lastName: "Test", agreeToTerms: true },
+  });
+  assert.strictEqual(r.status, 200, `register ${label}: ${JSON.stringify(r.body)}`);
+  userIds.push(r.body.user.id);
+  return email;
+}
+
+async function login(email: string): Promise<string> {
+  const r = await api("POST", "/api/auth/login", { body: { email, password } });
+  assert.strictEqual(r.status, 200, `login ${email}: ${JSON.stringify(r.body)}`);
+  const cookie = extractCookie(r.raw);
+  assert.ok(cookie, "no session cookie");
+  return cookie!;
+}
+
+async function permissionId(key: string): Promise<string> {
+  for (let i = 0; i < 20; i++) {
+    const found = (await storage.getPermissions()).find((p) => p.key === key);
+    if (found) return found.id;
+    await new Promise((r) => setTimeout(r, 500)); // boot seeding is async
+  }
+  throw new Error(`permission ${key} was never seeded`);
+}
+
+/** A custom (not built-in) team role with exactly these grants. */
+async function makeRole(name: string, grants: Record<string, string[]>): Promise<string> {
+  const role = await storage.createUserRole({ companyId, name: `${name} ${unique}`, userCategory: "team", isBuiltIn: false } as any);
+  for (const [key, actions] of Object.entries(grants)) {
+    await storage.createRolePermission({ roleId: role.id, permissionId: await permissionId(key), allowedActions: actions } as any);
+  }
+  return role.id;
+}
+
+async function teamMember(label: string, roleId: string, projectIds: string[]): Promise<string> {
+  const email = await register(label);
+  const id = userIds[userIds.length - 1];
+  await pool.query(`UPDATE users SET company_id = $1, role_id = $2, user_category = 'team' WHERE id = $3`, [companyId, roleId, id]);
+  for (const p of projectIds) await storage.grantProjectAccess(id, p, "full", id);
+  return login(email);
+}
+
+async function main() {
+  const app = express();
+  app.use(express.json({ limit: "5mb" }));
+  httpServer = await registerRoutes(app);
+  await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
+  baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
+  console.log(`\nNotes access over HTTP (server on ${baseUrl})\n`);
+
+  // Admin (General Manager, built-in) owns the company.
+  const adminEmail = await register("admin");
+  const adminId = userIds[0];
+  const company = await storage.createCompany({ name: `Notes Access Co ${unique}` } as any, adminId);
+  companyId = company.id;
+  const admin = await login(adminEmail);
+
+  try {
+    const p1 = await storage.createProject({ name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+    const p2 = await storage.createProject({ name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
+
+    const carpenterRole = await makeRole("Carpenter", { "projects.notes": ["view", "add", "edit"] });
+    const pmRole = await makeRole("PM", { "projects.notes": ["view", "add", "edit", "delete"], "projects.notes_office": ["view"] });
+    const noNotesRole = await makeRole("Labourer", {});
+
+    const owen = await teamMember("owen", carpenterRole, [p1.id]);
+    const pm = await teamMember("pm", pmRole, [p1.id]);
+    const temp = await teamMember("temp", noNotesRole, [p1.id]);
+
+    const make = async (projectId: string, title: string, visibility?: string) => {
+      const r = await api("POST", "/api/notes", {
+        cookie: admin,
+        body: { title, content: "", contentHtml: `<p>${title}&nbsp;body</p>`, projectId, category: "General", ...(visibility ? { visibility } : {}) },
+      });
+      assert.strictEqual(r.status, 201, `create ${title}: ${JSON.stringify(r.body)}`);
+      return r.body;
+    };
+    const budget = await make(p1.id, "BUDGET", "office");
+    const legacy = await make(p1.id, "OLD DEFAULT", "team_only"); // what old builds still send
+    const site = await make(p1.id, "SITE", "team");
+    const finals = await make(p1.id, "FINAL ITEMS", "client");
+    const mine = await make(p1.id, "ADMIN PRIVATE", "private");
+    const other = await make(p2.id, "P2 TEAM", "team");
+    const unset = await make(p1.id, "NO LEVEL GIVEN");
+
+    const titles = async (cookie: string, projectId: string) => {
+      const r = await api("GET", `/api/notes?projectId=${projectId}`, { cookie });
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      return (r.body as any[]).map((n) => n.title).sort();
+    };
+
+    await test("stored levels: no level → office; old 'team_only' → office; plain text has no entities", async () => {
+      assert.strictEqual(unset.visibility, "office");
+      assert.strictEqual(legacy.visibility, "office");
+      assert.strictEqual(site.contentText, "SITE body");
+    });
+
+    await test("field worker on P1 sees only Team + Client notes", async () => {
+      assert.deepStrictEqual(await titles(owen, p1.id), ["FINAL ITEMS", "SITE"]);
+    });
+
+    await test("field worker can't open, edit, archive, delete or list files of an office note (404)", async () => {
+      assert.strictEqual((await api("GET", `/api/notes/${budget.id}`, { cookie: owen })).status, 404);
+      assert.strictEqual((await api("PATCH", `/api/notes/${budget.id}`, { cookie: owen, body: { title: "x" } })).status, 404);
+      assert.strictEqual((await api("POST", `/api/notes/${budget.id}/archive`, { cookie: owen })).status, 404);
+      assert.strictEqual((await api("DELETE", `/api/notes/${budget.id}`, { cookie: owen })).status, 404);
+      assert.strictEqual((await api("GET", `/api/notes/${budget.id}/attachments`, { cookie: owen })).status, 404);
+      assert.strictEqual((await api("GET", `/api/notes/${mine.id}`, { cookie: owen })).status, 404);
+    });
+
+    await test("field worker sees nothing on a project they aren't on, and can't write there", async () => {
+      assert.deepStrictEqual(await titles(owen, p2.id), []);
+      assert.strictEqual((await api("GET", `/api/notes/${other.id}`, { cookie: owen })).status, 404);
+      const r = await api("POST", "/api/notes", { cookie: owen, body: { title: "sneak", content: "", projectId: p2.id } });
+      assert.strictEqual(r.status, 404, JSON.stringify(r.body));
+    });
+
+    await test("field worker's own note: created Office only, still theirs to read and edit", async () => {
+      const r = await api("POST", "/api/notes", { cookie: owen, body: { title: "Owen site note", content: "", projectId: p1.id } });
+      assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+      assert.strictEqual(r.body.visibility, "office");
+      assert.strictEqual((await api("GET", `/api/notes/${r.body.id}`, { cookie: owen })).status, 200);
+      assert.strictEqual((await api("PATCH", `/api/notes/${r.body.id}`, { cookie: owen, body: { title: "Owen site note 2" } })).status, 200);
+      // …and the phone's bare /api/notes (mine + assigned) includes it.
+      const bare = await api("GET", "/api/notes", { cookie: owen });
+      assert.ok((bare.body as any[]).some((n) => n.id === r.body.id));
+      assert.ok(!(bare.body as any[]).some((n) => n.id === budget.id));
+    });
+
+    await test("PM with the office tick sees Office + Team + Client on P1, not the admin's private note", async () => {
+      assert.deepStrictEqual(await titles(pm, p1.id), ["BUDGET", "FINAL ITEMS", "NO LEVEL GIVEN", "OLD DEFAULT", "Owen site note 2", "SITE"]);
+      assert.deepStrictEqual(await titles(pm, p2.id), []);
+    });
+
+    await test("a role without projects.notes sees no project notes at all", async () => {
+      assert.deepStrictEqual(await titles(temp, p1.id), []);
+      assert.strictEqual((await api("GET", `/api/notes/${site.id}`, { cookie: temp })).status, 404);
+      const r = await api("POST", "/api/notes", { cookie: temp, body: { title: "x", content: "", projectId: p1.id } });
+      assert.strictEqual(r.status, 403, JSON.stringify(r.body));
+    });
+
+    await test("field worker can edit a Team note but not delete it (no delete tick)", async () => {
+      assert.strictEqual((await api("PATCH", `/api/notes/${site.id}`, { cookie: owen, body: { title: "SITE" } })).status, 200);
+      assert.strictEqual((await api("DELETE", `/api/notes/${site.id}`, { cookie: owen })).status, 403);
+    });
+
+    await test("admin sees every level on both projects", async () => {
+      assert.deepStrictEqual(await titles(admin, p1.id), ["ADMIN PRIVATE", "BUDGET", "FINAL ITEMS", "NO LEVEL GIVEN", "OLD DEFAULT", "Owen site note 2", "SITE"]);
+      assert.deepStrictEqual(await titles(admin, p2.id), ["P2 TEAM"]);
+    });
+
+    await test("opening the office note up to Team lets the field worker in", async () => {
+      assert.strictEqual((await api("PATCH", `/api/notes/${budget.id}`, { cookie: admin, body: { visibility: "team" } })).status, 200);
+      assert.strictEqual((await api("GET", `/api/notes/${budget.id}`, { cookie: owen })).status, 200);
+    });
+
+    await test("another company's project can't be listed", async () => {
+      const r = await api("GET", `/api/notes?projectId=does-not-exist-${unique}`, { cookie: owen });
+      assert.ok(r.status === 404 || (r.status === 200 && r.body.length === 0), `got ${r.status}`);
+    });
+  } finally {
+    await cleanup();
+  }
+
+  console.log(`\n${passed} passed, ${failed} failed\n`);
+  if (failed > 0) console.error("Failed tests:\n  - " + failures.join("\n  - "));
+}
+
+async function cleanup() {
+  const stmts: Array<[string, any[]]> = [
+    [`DELETE FROM notes WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM user_project_access WHERE user_id = ANY($1)`, [userIds]],
+    [`DELETE FROM projects WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM user_roles WHERE company_id = $1)`, [companyId]],
+    [`DELETE FROM sessions WHERE sess->>'userId' = ANY($1)`, [userIds]],
+    [`DELETE FROM users WHERE id = ANY($1)`, [userIds]],
+    [`DELETE FROM user_roles WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM companies WHERE id = $1`, [companyId]],
+  ];
+  for (const [sql, params] of stmts) {
+    try { await pool.query(sql, params); } catch (err: any) { console.warn(`[cleanup] ${sql.slice(0, 40)}… skipped: ${err?.message || err}`); }
+  }
+}
+
+main()
+  .then(async () => {
+    try { await new Promise<void>((resolve) => httpServer?.close(() => resolve())); } catch {}
+    try { await pool.end(); } catch {}
+    process.exit(failed > 0 ? 1 : 0);
+  })
+  .catch(async (err) => {
+    console.error("\nFATAL: test harness crashed\n", err);
+    try { await cleanup(); } catch {}
+    try { await new Promise<void>((resolve) => httpServer?.close(() => resolve())); } catch {}
+    try { await pool.end(); } catch {}
+    process.exit(1);
+  });

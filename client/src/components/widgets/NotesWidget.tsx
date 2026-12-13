@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { DEFAULT_NOTE_VISIBILITY, NOTE_VISIBILITIES, NOTE_VISIBILITY_LABELS, normaliseNoteVisibility, type NoteVisibility } from "@shared/noteVisibility";
+import { notePreviewText } from "@shared/notePreview";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -25,7 +27,7 @@ function plainToHtml(text: string): string {
     .join("");
 }
 
-type Visibility = "team_only" | "everyone" | "project_team" | "private";
+type Visibility = NoteVisibility;
 
 // Curated picker set — building-flavoured, stored in customFields.icon
 const NOTE_EMOJIS = [
@@ -56,16 +58,9 @@ function displayTitle(note: Note): string {
 }
 
 function previewLine(note: Note): string {
-  const body = (note.contentText || note.content || "").trim();
-  return body.split("\n")[0] || "";
+  return notePreviewText(note);
 }
 
-const VISIBILITY_LABELS: Record<string, string> = {
-  team_only: "Team only",
-  everyone: "Everyone",
-  project_team: "Project team",
-  private: "Private",
-};
 
 function EmojiPicker({ value, onChange, large }: { value: string; onChange: (v: string) => void; large?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -133,7 +128,7 @@ export default function NotesWidget({ widget, onUpdate, isConfiguring, onCloseCo
   const [formHtml, setFormHtml] = useState("");
   const [formText, setFormText] = useState("");
   const [formEmoji, setFormEmoji] = useState("");
-  const [formVisibility, setFormVisibility] = useState<Visibility>("team_only");
+  const [formVisibility, setFormVisibility] = useState<Visibility>(DEFAULT_NOTE_VISIBILITY);
 
   const maxNotes = widget.config?.maxNotes || 3;
   const { currentProject } = useProject();
@@ -169,7 +164,7 @@ export default function NotesWidget({ widget, onUpdate, isConfiguring, onCloseCo
     setFormHtml(note.contentHtml || (note.content ? plainToHtml(note.content) : ""));
     setFormText(note.contentText || note.content || "");
     setFormEmoji(noteIcon(note) || "");
-    setFormVisibility((note.visibility as Visibility) || "team_only");
+    setFormVisibility(normaliseNoteVisibility(note.visibility));
     setDrawerNoteId(note.id);
     setDrawerOpen(true);
   };
@@ -179,7 +174,7 @@ export default function NotesWidget({ widget, onUpdate, isConfiguring, onCloseCo
     setFormHtml("");
     setFormText("");
     setFormEmoji("");
-    setFormVisibility("team_only");
+    setFormVisibility(DEFAULT_NOTE_VISIBILITY);
     setDrawerNoteId("new");
     setDrawerOpen(true);
   };
@@ -511,10 +506,9 @@ export default function NotesWidget({ widget, onUpdate, isConfiguring, onCloseCo
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="private">Private</SelectItem>
-                      <SelectItem value="team_only">Team only</SelectItem>
-                      <SelectItem value="project_team">Project team</SelectItem>
-                      <SelectItem value="everyone">Everyone</SelectItem>
+                      {NOTE_VISIBILITIES.map((v) => (
+                        <SelectItem key={v} value={v}>{NOTE_VISIBILITY_LABELS[v]}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   {activeNote && (

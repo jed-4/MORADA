@@ -22,6 +22,12 @@ export interface PageCrumb {
   href?: string;
 }
 
+/** Quiet extras on the breadcrumb strip: pills after the crumbs, a note on the right. */
+export interface PageCrumbMeta {
+  pills?: { label: string; tone?: "positive" | "neutral"; testId?: string }[];
+  right?: { label: string; value: string } | null;
+}
+
 interface FrameState {
   path: string;
   crumbs: PageCrumb[] | null;
@@ -35,10 +41,12 @@ const FrameContext = createContext<{
 } | null>(null);
 
 /** Wraps the signed-in router. Draws the strip + sheet unless the page opted out. */
-export function PageFrame({ children, useDefaultCrumbs }: {
+export function PageFrame({ children, useDefaultCrumbs, useCrumbMeta }: {
   children: React.ReactNode;
   /** Hook: the breadcrumb for a page that hasn't set its own (from the URL). */
   useDefaultCrumbs: (path: string) => PageCrumb[];
+  /** Hook: pills + right-hand note for the strip (project status, client). */
+  useCrumbMeta?: (path: string) => PageCrumbMeta | null;
 }) {
   const [location] = useLocation();
   const [state, set] = useState<FrameState>({ path: "", crumbs: null, bare: false });
@@ -49,6 +57,7 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   const crumbs = own?.crumbs
     ?? (own?.title && fallback.length ? [...fallback.slice(0, -1), { label: own.title }] : fallback);
   const bare = own?.bare ?? false;
+  const meta = useCrumbMeta?.(location) ?? null;
 
   return (
     <FrameContext.Provider value={ctx}>
@@ -56,7 +65,7 @@ export function PageFrame({ children, useDefaultCrumbs }: {
         children
       ) : (
         <div className="flex flex-col flex-1 min-h-0" data-testid="page-frame">
-          <PageCrumbs crumbs={crumbs} />
+          <PageCrumbs crumbs={crumbs} meta={meta} />
           <div
             className="page-sheet flex-1 min-h-0 flex flex-col overflow-hidden rounded-[8px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))]"
             data-testid="page-sheet"
@@ -69,7 +78,7 @@ export function PageFrame({ children, useDefaultCrumbs }: {
   );
 }
 
-function PageCrumbs({ crumbs }: { crumbs: PageCrumb[] }) {
+function PageCrumbs({ crumbs, meta }: { crumbs: PageCrumb[]; meta?: PageCrumbMeta | null }) {
   return (
     <nav
       className="h-[26px] flex-shrink-0 flex items-center gap-1.5 px-1.5 text-xs min-w-0"
@@ -92,6 +101,27 @@ function PageCrumbs({ crumbs }: { crumbs: PageCrumb[] }) {
           </span>
         );
       })}
+      {meta?.pills?.map((p) => (
+        <span
+          key={p.label}
+          className={cn(
+            "flex-shrink-0 inline-flex items-center gap-1 h-[18px] px-1.5 rounded text-[11px] leading-none",
+            p.tone === "positive"
+              ? "bg-[hsl(var(--sage-light))] text-[hsl(147_30%_32%)] dark:bg-[hsl(147_20%_18%)] dark:text-[hsl(147_39%_65%)]"
+              : "bg-muted text-muted-foreground",
+          )}
+          data-testid={p.testId}
+        >
+          {p.tone === "positive" && <span className="h-[5px] w-[5px] rounded-full bg-[hsl(var(--sage))]" aria-hidden />}
+          {p.label}
+        </span>
+      ))}
+      {meta?.right && (
+        <span className="ml-auto flex-shrink-0 flex items-center gap-1.5 truncate" data-testid="crumb-meta-right">
+          <span className="text-muted-foreground">{meta.right.label}</span>
+          <span className="text-foreground truncate">{meta.right.value}</span>
+        </span>
+      )}
     </nav>
   );
 }

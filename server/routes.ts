@@ -494,6 +494,7 @@ import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
 import { canViewNote, changesPrivacy, isNoteOwner, letsOthersIn, namesViewer } from "./noteAccess";
 import { noteViewerFor, userCanWriteNotes } from "./noteViewer";
 import { DEFAULT_NOTE_VISIBILITY, normaliseNoteVisibility } from "@shared/noteVisibility";
+import { htmlToPlainText } from "@shared/notePreview";
 import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
 import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
 import { saveChecklistChange } from "./services/taskChecklist";
@@ -3326,7 +3327,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Where the note goes is checked like reading it: the caller's company,
       // a project they are on, and the notes permission for that place.
-      const targetProjectId = validationResult.data.projectId || null;
+      const targetProjectId = validationResult.data.projectId ? String(validationResult.data.projectId) : null;
       const isPersonal = validationResult.data.scope === "personal" && !targetProjectId;
       if (targetProjectId) {
         if (!(await enforceProjectCompany(req, res, targetProjectId, "Project not found"))) return;
@@ -3347,7 +3348,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Sanitise stored HTML — notes are rendered into other users' browsers,
         // so untrusted markup (script/on*/javascript:) is a stored-XSS vector.
         ...(validationResult.data.contentHtml !== undefined
-          ? { contentHtml: sanitizeNoteHtml(validationResult.data.contentHtml) }
+          ? {
+              contentHtml: sanitizeNoteHtml(validationResult.data.contentHtml),
+              // Search + previews (web and phone) read this: tags out, entities decoded.
+              ...(validationResult.data.type !== "task" && validationResult.data.contentHtml
+                ? { contentText: htmlToPlainText(String(validationResult.data.contentHtml)) }
+                : {}),
+            }
           : {}),
         companyId,
         ownerId: user?.id,
@@ -3407,6 +3414,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (!(await mayWriteNote(req, currentNote, "edit"))) {
         return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      if (currentNote.type !== "task" && validationResult.data.contentHtml) {
+        // Search + previews (web and phone) read this: tags out, entities decoded.
+        validationResult.data.contentText = htmlToPlainText(String(validationResult.data.contentHtml));
       }
       if (currentNote.type !== "task" && validationResult.data.visibility !== undefined) {
         validationResult.data.visibility = normaliseNoteVisibility(validationResult.data.visibility as string);
@@ -3559,6 +3570,90 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error unarchiving note:", error);
       res.status(500).json({ error: "Failed to unarchive note" });
+    }
+  });
+
+  // ── Note attachments ────────────────────────────────────────────────────
+  // The file is uploaded first with the presigned flow (/api/uploads), which
+  // hands back a signed grant proving this company uploaded that path. Every
+  // route here goes through the note's own visibility check, so who can see a
+  // note's files is exactly who can see the note.
+  const loadVisibleNote = async (req: Request, res: Response) => {
+    const companyId = (req.user as any)?.companyId;
+    if (!companyId) { res.status(401).json({ error: "Unauthorized - no company context" }); return null; }
+    const note = await storage.getNote(req.params.id, companyId);
+    if (!note || note.type === "task" || (await isHiddenNote(req, note))) {
+      res.status(404).json({ error: "Note not found" });
+      return null;
+    }
+    return note;
+  };
+
+  app.get("/api/notes/:id/attachments", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      const rows = await db.select().from(schema.noteAttachments)
+        .where(and(eq(schema.noteAttachments.noteId, note.id), eq(schema.noteAttachments.companyId, note.companyId)))
+        .orderBy(schema.noteAttachments.createdAt);
+      res.json(rows);
+    } catch (error) {
+      console.error("[notes] list attachments failed:", error);
+      res.status(500).json({ error: "Failed to load attachments" });
+    }
+  });
+
+  app.post("/api/notes/:id/attachments", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      const body = z.object({
+        fileName: z.string().min(1).max(255),
+        objectPath: z.string().min(1).max(1024),
+        uploadGrant: z.string().min(1),
+        fileSize: z.number().int().nonnegative().optional(),
+        mimeType: z.string().max(255).optional(),
+      }).safeParse(req.body);
+      if (!body.success) return res.status(400).json({ error: "Invalid attachment" });
+      if (!verifyUploadGrant(body.data.uploadGrant, body.data.objectPath, note.companyId)) {
+        return res.status(403).json({ error: "That upload doesn't belong to this company" });
+      }
+      const [row] = await db.insert(schema.noteAttachments).values({
+        noteId: note.id,
+        companyId: note.companyId,
+        fileName: body.data.fileName,
+        objectPath: body.data.objectPath,
+        fileSize: body.data.fileSize ?? null,
+        mimeType: body.data.mimeType ?? null,
+        uploadedById: String((req.user as any).id),
+      }).returning();
+      res.status(201).json(row);
+    } catch (error) {
+      console.error("[notes] add attachment failed:", error);
+      res.status(500).json({ error: "Failed to attach file" });
+    }
+  });
+
+  app.delete("/api/notes/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
+    try {
+      const note = await loadVisibleNote(req, res);
+      if (!note) return;
+      if (!(await mayWriteNote(req, note, "edit"))) {
+        return res.status(403).json({ error: "You don't have permission to edit this note" });
+      }
+      const removed = await db.delete(schema.noteAttachments).where(and(
+        eq(schema.noteAttachments.id, req.params.attachmentId),
+        eq(schema.noteAttachments.noteId, note.id),
+        eq(schema.noteAttachments.companyId, note.companyId),
+      )).returning({ id: schema.noteAttachments.id });
+      if (removed.length === 0) return res.status(404).json({ error: "Attachment not found" });
+      res.status(204).send();
+    } catch (error) {
+      console.error("[notes] remove attachment failed:", error);
+      res.status(500).json({ error: "Failed to remove attachment" });
     }
   });
 

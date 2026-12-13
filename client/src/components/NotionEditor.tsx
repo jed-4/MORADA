@@ -27,6 +27,9 @@ import {
   RemoveFormatting,
   Image as ImageIcon,
   ChevronRight,
+  ChevronDown,
+  Link2,
+  ArrowRight,
 } from 'lucide-react';
 
 interface NotionEditorProps {
@@ -35,6 +38,13 @@ interface NotionEditorProps {
   placeholder?: string;
   className?: string;
   editable?: boolean;
+  /**
+   * Turns a line into a task: shows "→ Task" in the selection toolbar and a
+   * "→ Create task" pill when hovering a bullet or to-do line.
+   */
+  onCreateTask?: (text: string) => void;
+  /** The block picker that appears on empty lines. Off for a quieter page. */
+  showBlockMenu?: boolean;
 }
 
 type SlashItem = {
@@ -64,8 +74,22 @@ export default function NotionEditor({
   placeholder = 'Write something, or type \'/\' for commands…',
   className,
   editable = true,
+  onCreateTask,
+  showBlockMenu = true,
 }: NotionEditorProps) {
   const isInternalChange = useRef(false);
+  // The last HTML handed to onChange (or loaded). TipTap normalises what it's
+  // given (&nbsp;, attribute order…) and v3's setContent emits an update, so
+  // just OPENING a note used to report a "change" and autosave it — bumping
+  // updated_at and jumping old notes to the top. Only a document that differs
+  // from this is a real edit.
+  const lastHtmlRef = useRef<string | null>(null);
+  const onCreateTaskRef = useRef(onCreateTask);
+  onCreateTaskRef.current = onCreateTask;
+  const [blockPickerOpen, setBlockPickerOpen] = useState(false);
+  const [linkEditing, setLinkEditing] = useState<string | null>(null);
+  const [hoverLine, setHoverLine] = useState<{ top: number; text: string; el: HTMLElement } | null>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const [slashMenu, setSlashMenu] = useState<{ open: boolean; query: string; x: number; y: number }>({
     open: false, query: '', x: 0, y: 0,
@@ -88,7 +112,7 @@ export default function NotionEditor({
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ underline: false }),
+      StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true } }),
       Underline,
       TextStyle,
       TaskList,
@@ -140,9 +164,16 @@ export default function NotionEditor({
         return handled;
       },
     },
+    onCreate: ({ editor: e }) => {
+      lastHtmlRef.current = e.getHTML();
+    },
     onUpdate: ({ editor: e }) => {
-      isInternalChange.current = true;
-      onChange?.(e.getHTML(), e.getText());
+      const html = e.getHTML();
+      if (html !== lastHtmlRef.current) {
+        lastHtmlRef.current = html;
+        isInternalChange.current = true;
+        onChange?.(html, e.getText());
+      }
 
       const { selection, doc } = e.state;
       const { $head } = selection;
@@ -176,9 +207,11 @@ export default function NotionEditor({
         }
       } else {
         setBubbleMenu(prev => ({ ...prev, visible: false }));
+        setBlockPickerOpen(false);
+        setLinkEditing(null);
       }
 
-      if (editable) {
+      if (editable && showBlockMenu) {
         const { $head } = selection;
         const isEmpty = $head.parent.textContent === '' && $head.parent.type.name === 'paragraph';
         if (isEmpty && empty) {
@@ -213,7 +246,8 @@ export default function NotionEditor({
       return;
     }
     if (content !== editor.getHTML()) {
-      editor.commands.setContent(content || '');
+      editor.commands.setContent(content || '', { emitUpdate: false });
+      lastHtmlRef.current = editor.getHTML();
     }
   }, [editor, content]);
 
@@ -290,8 +324,52 @@ export default function NotionEditor({
 
   if (!editor) return null;
 
+  // "→ Create task" on the bullet / to-do line under the mouse.
+  const trackHover = (e: React.MouseEvent) => {
+    if (!onCreateTask || !editable) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-create-task-pill]')) return;
+    const li = target.closest('.ProseMirror li') as HTMLElement | null;
+    if (!li || !wrapperRef.current) {
+      if (hoverLine) { hoverLine.el.classList.remove('note-line-hover'); setHoverLine(null); }
+      return;
+    }
+    if (hoverLine?.el === li) return;
+    hoverLine?.el.classList.remove('note-line-hover');
+    li.classList.add('note-line-hover');
+    const ownText = Array.from(li.children)
+      .filter((c) => !/^(UL|OL)$/.test(c.tagName))
+      .map((c) => c.textContent ?? '')
+      .join(' ')
+      .trim();
+    const top = li.getBoundingClientRect().top - wrapperRef.current.getBoundingClientRect().top;
+    setHoverLine({ top, text: ownText, el: li });
+  };
+  const clearHover = () => {
+    if (hoverLine) { hoverLine.el.classList.remove('note-line-hover'); setHoverLine(null); }
+  };
+
   return (
-    <div className={cn('relative', className)}>
+    <div
+      ref={wrapperRef}
+      className={cn('relative', className)}
+      onMouseMove={trackHover}
+      onMouseLeave={clearHover}
+    >
+      {onCreateTask && hoverLine && hoverLine.text && (
+        <button
+          type="button"
+          data-create-task-pill
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { onCreateTaskRef.current?.(hoverLine.text); clearHover(); }}
+          className="absolute right-1.5 z-10 h-5 px-1.5 inline-flex items-center gap-1 rounded-full bg-[hsl(var(--primary-light))] text-[11px] font-medium text-primary hover:bg-primary hover:text-primary-foreground transition-colors"
+          style={{ top: hoverLine.top + 3 }}
+          data-testid="line-create-task"
+        >
+          <ArrowRight className="h-3 w-3" />
+          Create task
+        </button>
+      )}
       {/* Hidden file input for image uploads (slash command / floating menu) */}
       <input
         ref={fileInputRef}
@@ -301,44 +379,111 @@ export default function NotionEditor({
         onChange={handleFilePicked}
       />
 
-      {/* Bubble Menu — text selection toolbar */}
+      {/* Selection toolbar (Figma "Editor · Floating selection toolbar"):
+          a 32px white pill — Text ⌄ | B I U S | Link | → Task. */}
       {bubbleMenu.visible && (
         <div
-          className="fixed z-50 flex items-center gap-0.5 rounded-md border bg-popover shadow-md p-1"
+          className="fixed z-50 flex items-center h-8 px-1 rounded-[8px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] shadow-[0_4px_14px_rgba(44,40,37,0.10)]"
           style={{ left: bubbleMenu.x, top: bubbleMenu.y, transform: 'translate(-50%, -100%)' }}
-          onMouseDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }}
+          data-testid="selection-toolbar"
         >
-          <BubbleBtn onClick={() => editor.chain().focus().toggleBold().run()} active={editor.isActive('bold')} title="Bold">
-            <Bold className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <BubbleBtn onClick={() => editor.chain().focus().toggleItalic().run()} active={editor.isActive('italic')} title="Italic">
-            <Italic className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <BubbleBtn onClick={() => editor.chain().focus().toggleUnderline().run()} active={editor.isActive('underline')} title="Underline">
-            <UnderlineIcon className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <BubbleBtn onClick={() => editor.chain().focus().toggleStrike().run()} active={editor.isActive('strike')} title="Strikethrough">
-            <Strikethrough className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <div className="w-px h-4 bg-border mx-0.5" />
-          <BubbleBtn onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()} active={editor.isActive('heading', { level: 1 })} title="Heading 1">
-            <Heading1 className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <BubbleBtn onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()} active={editor.isActive('heading', { level: 2 })} title="Heading 2">
-            <Heading2 className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <BubbleBtn onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()} active={editor.isActive('heading', { level: 3 })} title="Heading 3">
-            <Heading3 className="h-3.5 w-3.5" />
-          </BubbleBtn>
-          <div className="w-px h-4 bg-border mx-0.5" />
-          <BubbleBtn onClick={() => editor.chain().focus().clearNodes().unsetAllMarks().run()} active={false} title="Clear formatting">
-            <RemoveFormatting className="h-3.5 w-3.5" />
-          </BubbleBtn>
+          {linkEditing !== null ? (
+            <input
+              autoFocus
+              value={linkEditing}
+              onChange={(e) => setLinkEditing(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const href = linkEditing.trim();
+                  const chain = editor.chain().focus().extendMarkRange('link');
+                  if (href) chain.setLink({ href: /^(https?:|mailto:|tel:|\/)/i.test(href) ? href : `https://${href}` }).run();
+                  else chain.unsetLink().run();
+                  setLinkEditing(null);
+                } else if (e.key === 'Escape') {
+                  setLinkEditing(null);
+                  editor.commands.focus();
+                }
+              }}
+              placeholder="Paste a link, Enter to apply"
+              className="h-6 w-56 px-2 text-xs bg-transparent outline-none"
+              data-testid="selection-link-input"
+            />
+          ) : (
+            <>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setBlockPickerOpen((v) => !v)}
+                  className="h-6 px-1.5 flex items-center gap-0.5 rounded text-xs text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
+                  data-testid="selection-block-type"
+                >
+                  {currentBlockLabel(editor)}
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+                {blockPickerOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 w-40 rounded-[8px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] shadow-lg py-1">
+                    {BLOCK_TYPES.filter((b) => b.id !== 'hr' && b.id !== 'toggle').map((bt) => (
+                      <button
+                        key={bt.id}
+                        type="button"
+                        onClick={() => { bt.action(editor); setBlockPickerOpen(false); }}
+                        className="flex items-center gap-2 w-full px-2.5 py-1 text-xs text-left hover:bg-[hsl(var(--mdt-hover))]"
+                      >
+                        <bt.icon className="h-3.5 w-3.5 text-muted-foreground" />
+                        {bt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <ToolbarDivider />
+              <BubbleBtn onClick={() => editor.chain().focus().toggleBold().run()} active={editor.isActive('bold')} title="Bold">
+                <Bold className="h-3.5 w-3.5" />
+              </BubbleBtn>
+              <BubbleBtn onClick={() => editor.chain().focus().toggleItalic().run()} active={editor.isActive('italic')} title="Italic">
+                <Italic className="h-3.5 w-3.5" />
+              </BubbleBtn>
+              <BubbleBtn onClick={() => editor.chain().focus().toggleUnderline().run()} active={editor.isActive('underline')} title="Underline">
+                <UnderlineIcon className="h-3.5 w-3.5" />
+              </BubbleBtn>
+              <BubbleBtn onClick={() => editor.chain().focus().toggleStrike().run()} active={editor.isActive('strike')} title="Strikethrough">
+                <Strikethrough className="h-3.5 w-3.5" />
+              </BubbleBtn>
+              <ToolbarDivider />
+              <BubbleBtn
+                onClick={() => setLinkEditing((editor.getAttributes('link').href as string | undefined) ?? '')}
+                active={editor.isActive('link')}
+                title="Link"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+              </BubbleBtn>
+              {onCreateTask && (
+                <>
+                  <ToolbarDivider />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { from, to } = editor.state.selection;
+                      const text = editor.state.doc.textBetween(from, to, ' ').trim();
+                      if (text) onCreateTaskRef.current?.(text);
+                    }}
+                    className="h-6 px-1.5 flex items-center gap-1 rounded text-xs font-medium text-primary hover:bg-[hsl(var(--primary-light))]"
+                    data-testid="selection-create-task"
+                  >
+                    <ArrowRight className="h-3 w-3" />
+                    Task
+                  </button>
+                </>
+              )}
+            </>
+          )}
         </div>
       )}
 
       {/* Floating Menu — shown on empty paragraphs */}
-      {floatingMenu.visible && (
+      {showBlockMenu && floatingMenu.visible && (
         <div
           className="fixed z-50 flex items-center gap-0.5 rounded-md border bg-popover shadow-md p-1"
           style={{ left: floatingMenu.x - 8, top: floatingMenu.y, transform: 'translate(-100%, -50%)' }}
@@ -449,10 +594,10 @@ function BubbleBtn({
         onClick();
       }}
       className={cn(
-        'h-6 w-6 flex items-center justify-center rounded',
+        'h-6 w-6 flex items-center justify-center rounded transition-colors',
         active
-          ? 'bg-foreground text-background'
-          : 'text-muted-foreground hover-elevate active-elevate-2'
+          ? 'bg-[hsl(var(--primary-light))] text-primary'
+          : 'text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]'
       )}
     >
       {children}
@@ -460,6 +605,22 @@ function BubbleBtn({
   );
 }
 
+
+function ToolbarDivider() {
+  return <div className="w-px h-4 bg-[hsl(var(--border))] mx-1" aria-hidden />;
+}
+
+function currentBlockLabel(editor: any): string {
+  if (editor.isActive('heading', { level: 1 })) return 'Heading 1';
+  if (editor.isActive('heading', { level: 2 })) return 'Heading 2';
+  if (editor.isActive('heading', { level: 3 })) return 'Heading 3';
+  if (editor.isActive('taskList')) return 'To-do';
+  if (editor.isActive('bulletList')) return 'Bullets';
+  if (editor.isActive('orderedList')) return 'Numbered';
+  if (editor.isActive('blockquote')) return 'Quote';
+  if (editor.isActive('codeBlock')) return 'Code';
+  return 'Text';
+}
 
 /**
  * Notion's clipboard HTML → markup our extensions parse.

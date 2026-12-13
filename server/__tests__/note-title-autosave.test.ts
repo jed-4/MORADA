@@ -120,7 +120,7 @@ async function createTenant(label: string): Promise<Tenant> {
   const password = "NoteTest123!";
 
   const reg = await api("POST", "/api/auth/register", {
-    body: { email, password, firstName: label, lastName: "NoteTest" },
+    body: { email, password, firstName: label, lastName: "NoteTest", agreeToTerms: true },
   });
   assert.strictEqual(reg.status, 200, `register ${label} failed: ${JSON.stringify(reg.body)}`);
   const userId = reg.body.user.id;
@@ -232,7 +232,7 @@ async function main() {
         body: { visibility: "everyone", category: "Updated" },
       });
       assert.strictEqual(r.status, 200, `patch failed: ${JSON.stringify(r.body)}`);
-      assert.strictEqual(r.body.visibility, "everyone", "visibility was not updated");
+      assert.strictEqual(r.body.visibility, "team", "visibility was not updated (old \"everyone\" is stored as \"team\")");
       assert.strictEqual(
         await getNoteTitle(T, note.id),
         "Title Survives",
