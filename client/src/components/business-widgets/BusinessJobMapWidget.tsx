@@ -4,13 +4,12 @@ import { useLocation } from "wouter";
 import { Loader2, MapPin } from "lucide-react";
 import type { Project } from "@shared/schema";
 import type { WidgetProps } from "@/types/widgets";
-import { Button } from "@/components/ui/button";
 import { WidgetSkeleton } from "@/components/ui/WidgetSkeleton";
 import { WidgetError } from "@/components/ui/WidgetError";
 import { WidgetEmpty } from "@/components/ui/WidgetEmpty";
 import { useToast } from "@/hooks/use-toast";
 import { geocodeAndSaveProject, pinIcon, useMapsConfig } from "@/lib/googleMaps";
-import { MapCanvas, MapLoadError, MapNotSetUp, useGoogleMap } from "@/components/maps/useGoogleMap";
+import { MapCanvas, MapLoadError, MapNotSetUp, MINIMAL_MAP_OPTIONS, useGoogleMap } from "@/components/maps/useGoogleMap";
 
 type ProjectRow = Project & { clientName?: string | null };
 
@@ -35,7 +34,7 @@ export default function BusinessJobMapWidget({ onSetTitleAction }: WidgetProps) 
   const config = useMapsConfig();
   const apiKey = config.data?.apiKey ?? null;
   const projectsQ = useQuery<ProjectRow[]>({ queryKey: ["/api/projects"] });
-  const { ref, maps, map, error } = useGoogleMap(apiKey);
+  const { ref, maps, map, error } = useGoogleMap(apiKey, MINIMAL_MAP_OPTIONS);
   const markersRef = useRef<any[]>([]);
   const infoRef = useRef<any>(null);
   const [backfill, setBackfill] = useState<{ done: number; total: number } | null>(null);
@@ -112,31 +111,41 @@ export default function BusinessJobMapWidget({ onSetTitleAction }: WidgetProps) 
   const noAddress = missing.length - findable.length;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2" data-testid="widget-job-map">
+    // Bleeds over the card's body padding so the map runs to the card's edges
+    // (the card's own rounded overflow clips the corners).
+    <div className="relative -mx-4 -mb-4 h-[calc(100%+1rem)] min-h-[220px]" data-testid="widget-job-map">
       {error ? (
-        <MapLoadError message={error} className="flex-1" />
+        <MapLoadError message={error} className="absolute inset-0 rounded-none border-0" />
       ) : (
-        <MapCanvas mapRef={ref} ready={!!map} className="flex-1 min-h-[220px]" />
+        <MapCanvas mapRef={ref} ready={!!map} bare className="absolute inset-0" />
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span data-testid="text-job-map-counts">
-          {located.length} of {live.length} live job{live.length === 1 ? "" : "s"} on the map
-          {missing.length > 0 && ` · ${missing.length} without a location`}
-          {noAddress > 0 && ` (${noAddress} with no address)`}
-        </span>
-        {findable.length > 0 && (
-          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={runBackfill} disabled={!!backfill} data-testid="button-backfill-locations">
-            {backfill ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                Finding {backfill.done}/{backfill.total}…
-              </>
-            ) : (
-              `Find locations for ${findable.length} job${findable.length === 1 ? "" : "s"} without one`
-            )}
-          </Button>
-        )}
-      </div>
+      {/* Only says anything when a job is missing from the map. Top-left, so it
+          never sits over Google's logo (bottom-left) or terms (bottom-right). */}
+      {missing.length > 0 && (
+        <div className="absolute left-2 top-2 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1.5 rounded-md bg-bp-card/90 px-2 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur-sm">
+          <span data-testid="text-job-map-counts" title={noAddress > 0 ? `${noAddress} with no address` : undefined}>
+            {missing.length} of {live.length} job{live.length === 1 ? "" : "s"} not on the map
+          </span>
+          {findable.length > 0 && (
+            <button
+              type="button"
+              className="font-medium text-primary hover:underline disabled:opacity-60"
+              onClick={runBackfill}
+              disabled={!!backfill}
+              data-testid="button-backfill-locations"
+            >
+              {backfill ? (
+                <span className="inline-flex items-center">
+                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  Finding {backfill.done}/{backfill.total}…
+                </span>
+              ) : (
+                "Find them"
+              )}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
