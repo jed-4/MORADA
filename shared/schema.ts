@@ -9013,6 +9013,7 @@ export const updateCashflowSettingsSchema = z.object({
   manualOpeningBalanceCents: z.number().int().nullable(),
   basFrequency: z.enum(["quarterly", "monthly"]),
   basViaAgent: z.boolean(),
+  gstBasis: z.enum(["cash", "accrual"]),
 }).partial();
 export type CashflowSettings = typeof cashflowSettings.$inferSelect;
 
@@ -10627,6 +10628,22 @@ export const bankBalanceAdjustments = pgTable("bank_balance_adjustments", {
   companyIdx: index("bank_balance_adjustments_company_idx").on(t.companyId),
 }));
 export type BankBalanceAdjustment = typeof bankBalanceAdjustments.$inferSelect;
+
+// 0165: how Morada shows each Xero bank account (Business → Accounting).
+// No row = Xero's name, purpose "other", shown. Which accounts are operating
+// cash stays in cashflow_settings.bank_account_ids (one source of truth).
+export const bankAccountSettings = pgTable("bank_account_settings", {
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  accountId: text("account_id").notNull(),
+  purpose: text("purpose").notNull().default("other"),
+  displayName: text("display_name"),
+  hidden: boolean("hidden").notNull().default(false),
+  sortOrder: integer("sort_order").notNull().default(0),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.companyId, t.accountId] }),
+}));
+export type BankAccountSettingRow = typeof bankAccountSettings.$inferSelect;
 
 // 0159: the Financial Summary's last Xero read, so restarts don't re-read Xero.
 // raw = FinancialSummaryRaw; partAt = { [part]: epoch ms }.

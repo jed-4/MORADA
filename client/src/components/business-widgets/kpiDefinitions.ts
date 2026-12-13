@@ -162,11 +162,11 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
   // the widget keeps only keys defined here.
   cash_xero: {
     key: "cash_xero",
-    label: "Cash Position",
+    label: "Operating Cash",
     labelDetail: "Xero",
-    description: "Combined Xero balance of your cash accounts (Cashflow settings)",
+    description: "Combined Xero balance of your operating accounts (Cashflow settings)",
     source:
-      "The Xero balance of the bank accounts chosen in Business → Cashflow settings (every account if none are chosen) — the same cash figure as the Financial Summary. Read from Xero at 4am and 12pm, and when Refresh is pressed on the Financial Summary.",
+      "The Xero balance of the operating bank accounts chosen in Business → Cashflow settings (every account if none are chosen), after any cash adjustments — the same figure as the Financial Summary's Operating cash. Read from Xero at 4am and 12pm, and when Refresh is pressed on the Financial Summary.",
     format: "currency",
     accent: "teal",
     financialGated: true,
