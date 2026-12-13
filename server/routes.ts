@@ -17340,11 +17340,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { openAdjustments } = await import("./services/cashAdjustments");
       const { adjustmentTotals } = await import("@shared/financialSummary");
       const adjBy = adjustmentTotals(await openAdjustments(companyId));
+      // Short names from Business → Accounting (0165).
+      const { getBankAccountSettings } = await import("./services/bankAccountSettings");
+      const shortName = new Map(
+        (await getBankAccountSettings(companyId))
+          .filter((s) => s.displayName && s.displayName.trim())
+          .map((s) => [s.accountId, s.displayName!.trim()]),
+      );
       const accounts = filtered.map((a) => {
         const adj = (adjBy.get(a.accountId) ?? 0) / 100;
         return {
           id: a.accountId,
-          name: a.name,
+          name: shortName.get(a.accountId) ?? a.name,
           statementBalance: a.statementBalance + adj,
           xeroBalance: a.xeroBalance + adj,
           bankBalance: a.xeroBalance,
@@ -17428,6 +17435,84 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err) {
       console.error("[DELETE /api/business/cash-adjustments/:id] error:", err);
       res.status(500).json({ error: "Failed to delete" });
+    }
+  });
+
+  // ── Business → Accounting: bank accounts (0165) ─────────────────────────
+  // Every Xero bank account with its balance, short name, purpose, hidden
+  // flag and whether it counts as operating cash. Balances come from the
+  // Financial Summary's saved read (4am / 12pm Sydney); ?refresh=1 re-reads
+  // (at most every 5 minutes). READ-ONLY to Xero.
+  app.get("/api/business/bank-accounts", requireAuth, requirePermission("business.cashflow", "view"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const { readFsSettings } = await import("@shared/financialSummary");
+      const { getFinancialSummary } = await import("./services/financialSummary");
+      const settings = readFsSettings({ sections: { cash: true, forecast: false, comingIn: false, goingOut: false, pnl: false } });
+      const summary = await getFinancialSummary(companyId, settings, { refresh: req.query.refresh === "1" });
+      if (summary.status === "not_connected") return res.json({ status: "not_connected" });
+      if (summary.status === "error") return res.json({ status: "error", error: summary.error });
+      const { cash } = summary.figures;
+      const operatingIds = new Set(
+        cash.accountSource === "cashflow" && cash.cashflowAccountIds ? cash.cashflowAccountIds : cash.allAccounts.map((a) => a.id),
+      );
+      res.json({
+        status: "ok",
+        fetchedAt: summary.fetchedAt,
+        nextReadAt: summary.nextReadAt ?? null,
+        stale: summary.stale,
+        error: summary.error,
+        // "all" = nothing ticked yet, so every account counts.
+        operatingSource: cash.accountSource,
+        operatingCents: cash.totalCents,
+        allTotalCents: cash.allTotalCents,
+        accounts: cash.allAccounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          xeroName: a.xeroName ?? a.name,
+          purpose: a.purpose ?? "other",
+          hidden: !!a.hidden,
+          operating: operatingIds.has(a.id),
+          balanceCents: a.balanceCents,
+          bankCents: a.bankCents ?? a.balanceCents,
+          adjustCents: a.adjustCents ?? 0,
+        })),
+        adjustments: cash.adjustments,
+      });
+    } catch (err) {
+      console.error("[/api/business/bank-accounts] error:", err);
+      res.status(500).json({ error: "Failed to load bank accounts" });
+    }
+  });
+
+  app.put("/api/business/bank-accounts/:accountId", requireAuth, requirePermission("business.cashflow", "edit"), async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized" });
+      const accountId = String(req.params.accountId);
+      if (!accountId || accountId.length > 64) return res.status(400).json({ error: "Unknown account" });
+      const { isBankAccountPurpose } = await import("@shared/financialSummary");
+      const body = req.body ?? {};
+      const patch: { purpose?: any; displayName?: string | null; hidden?: boolean } = {};
+      if (body.purpose !== undefined) {
+        if (!isBankAccountPurpose(body.purpose)) return res.status(400).json({ error: "Pick a purpose" });
+        patch.purpose = body.purpose;
+      }
+      if (body.displayName !== undefined) {
+        if (body.displayName !== null && typeof body.displayName !== "string") return res.status(400).json({ error: "Invalid name" });
+        const t = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 40) : "";
+        patch.displayName = t || null;
+      }
+      if (body.hidden !== undefined) {
+        if (typeof body.hidden !== "boolean") return res.status(400).json({ error: "Invalid hidden" });
+        patch.hidden = body.hidden;
+      }
+      const { saveBankAccountSetting } = await import("./services/bankAccountSettings");
+      res.json(await saveBankAccountSetting(companyId, accountId, patch));
+    } catch (err) {
+      console.error("[PUT /api/business/bank-accounts/:accountId] error:", err);
+      res.status(500).json({ error: "Failed to save" });
     }
   });
 
