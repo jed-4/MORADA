@@ -11,14 +11,14 @@ import {
   SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Check, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { MoradaSwitch } from "./bits";
 import type { MoradaColumn, MoradaGroupOption, MoradaSortOption, MoradaViewTab } from "./types";
-import type { MoradaTableState } from "./useMoradaTableState";
+import { parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
 
 // ── View tabs ────────────────────────────────────────────────────────────────
 export function MoradaViewTabs({ tabs, active, onChange, className }: {
@@ -278,12 +278,16 @@ export function PropertiesPanel<T>({ columns, state }: { columns: MoradaColumn<T
 }
 
 // ── Group & sort ─────────────────────────────────────────────────────────────
-export function GroupSortPanel<T>({ groups, sorts, state, noneLabel = "None" }: {
+export function GroupSortPanel<T>({ groups, sorts, state, columns, noneLabel = "None" }: {
   groups: MoradaGroupOption<T>[];
   sorts: MoradaSortOption<T>[];
   state: MoradaTableState;
+  /** To name a sort picked by clicking a column header. */
+  columns?: MoradaColumn<T>[];
   noneLabel?: string;
 }) {
+  const colSort = parseColumnSort(state.sortBy);
+  const colSortLabel = colSort ? columns?.find((c) => c.id === colSort.columnId)?.label ?? colSort.columnId : null;
   const choice = (active: boolean, Icon: LucideIcon | undefined, text: string, onClick: () => void, testId: string) => (
     <button
       key={testId}
@@ -310,6 +314,7 @@ export function GroupSortPanel<T>({ groups, sorts, state, noneLabel = "None" }: 
         </div>
       )}
       <div className={cn(sectionLabel, "mt-1 border-t border-border")}>Sort</div>
+      {colSort && choice(true, colSort.descending ? ArrowDownWideNarrow : ArrowUpNarrowWide, `${colSortLabel} ${colSort.descending ? "(high to low)" : "(low to high)"}`, () => {}, "mdt-sort-column")}
       {sorts.map((s) => choice(state.sortBy === s.id, s.icon, s.label, () => state.setSortBy(s.id), `mdt-sort-${s.id}`))}
       <div className="mt-1 border-t border-border px-2 py-2">
         <button type="button" onClick={state.resetGroupSort} className="text-xs text-muted-foreground hover:text-foreground" data-testid="mdt-group-sort-reset">

@@ -1805,3 +1805,11 @@ input[type="number"] {
   --mdt-danger: 0 60% 62%;
   --mdt-bar: 30 6% 22%;
 }
+
+/* MoradaDataTable pinned columns: a soft edge only while something is scrolled under them. */
+.mdt[data-sx-left="true"] [role="row"] > .mdt-stick-l + .mdt-stick-l {
+  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.06);
+}
+.mdt[data-sx-right="true"] [role="row"] > :not(.mdt-stick-r) + .mdt-stick-r {
+  box-shadow: -2px 0 4px rgba(0, 0, 0, 0.06);
+}

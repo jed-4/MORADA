@@ -310,6 +310,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
     return [
       {
         id: "title", label: "Name", icon: Type, width: "flex", minWidth: 280, primary: true,
+        sortValue: (t) => t.title,
         cell: (t) => (
           <>
             {t.isRecurringTemplate
@@ -321,6 +322,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "category", label: "Category", icon: Layers, width: 118, groupedBy: "category",
+        sortValue: (t) => (t.category ? getCategoryInfo(t.category)?.name || t.category : null),
         cell: (t) => {
           const info = t.category ? getCategoryInfo(t.category) : null;
           return info ? <TonePill color={info.color || undefined} className="max-w-full"><span className="truncate">{info.name}</span></TonePill> : <Dash />;
@@ -328,6 +330,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "assignee", label: "Assignee", icon: User, width: 168,
+        sortValue: (t) => assignee(t).names[0] ?? null,
         cell: (t) => {
           const a = assignee(t);
           if (!a.names.length) return <Dash />;
@@ -344,6 +347,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "repeats", label: "Repeats", icon: Repeat, width: 156,
+        sortValue: (t) => compactRepeat(t) || null,
         cell: (t) => {
           const s = compactRepeat(t);
           return s ? <span className="block truncate" title={repeatSummary(draftFromTemplate(t))}>{s}</span> : <Dash />;
@@ -351,6 +355,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "scope", label: operationalOnly ? "Runs in" : "Scope", icon: FolderOpen, width: 150,
+        sortValue: (t) => scopeLabel(t).text,
         cell: (t) => {
           const s = scopeLabel(t);
           // The usual answer is muted so the exceptions stand out.
@@ -361,6 +366,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "steps", label: "Steps", icon: ListChecks, width: 72, align: "right",
+        sortValue: (t) => steps(t) || null,
         cell: (t) => {
           const n = steps(t);
           return n
@@ -370,6 +376,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "active", label: "Active", icon: ToggleRight, width: 64, align: "center",
+        sortValue: (t) => !isOff(t),
         cell: (t) => (
           <span className="flex justify-center">
             <MoradaSwitch
@@ -385,8 +392,8 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
         ),
       },
       {
-        id: "sop", label: "SOP", icon: BookOpen, width: 170,
-        isEmpty: (t) => !t.sopDocId,
+        id: "sop", label: "SOP", icon: BookOpen, width: 170, hiddenByDefault: true,
+        sortValue: (t) => (t.sopDocId ? docById.get(t.sopDocId)?.title || null : null),
         hint: allSopEmpty ? `Empty on all ${templates.length} templates` : undefined,
         cell: (t) => {
           const d = t.sopDocId ? docById.get(t.sopDocId) : undefined;
@@ -402,6 +409,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       },
       {
         id: "updated", label: "Last updated", icon: Clock, width: 120, hiddenByDefault: true,
+        sortValue: (t) => (t.updatedAt ? new Date(t.updatedAt) : null),
         cell: (t) => <span className="text-muted-foreground">{fmtDate(t.updatedAt) || "—"}</span>,
       },
     ];
@@ -450,7 +458,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
 
   const storageKey = operationalOnly ? "operational-tasks" : "task-templates";
   const state = useMoradaTableState({
-    storageKey, viewKey: kind, columns, rows: templates, defaultGroupBy: "category", defaultSortBy: "name",
+    storageKey, viewKey: kind, columns, defaultGroupBy: "category", defaultSortBy: "name",
   });
   const [groupSortOpen, setGroupSortOpen] = useState<"group" | "sort" | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -571,7 +579,7 @@ export const TaskLibrary = forwardRef<TaskLibraryHandle, TaskLibraryProps>(({ se
       <PopoverContent className="w-64 p-0" align="end">{filterPanel}</PopoverContent>
     </Popover>
   );
-  const groupSortPanel = <GroupSortPanel groups={groups} sorts={sorts} state={state} />;
+  const groupSortPanel = <GroupSortPanel groups={groups} sorts={sorts} state={state} columns={columns} />;
 
   return (
     <div className="mdt-scope flex flex-col h-full min-h-0" data-testid="task-library">

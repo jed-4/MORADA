@@ -15,21 +15,33 @@ export interface MoradaColumn<T> {
   /** Header text, also used in Properties. */
   label: string;
   icon?: LucideIcon;
-  /** Fixed width in px, or "flex" to take the remaining space (one column). */
+  /**
+   * Default width in px, or "flex" to take the remaining space (one column).
+   * People can drag a column's edge to resize it; their width is saved and
+   * kept exactly. A flex column's saved width becomes its least width.
+   */
   width: number | "flex";
   /** For a flex column: the least it may shrink to. */
   minWidth?: number;
+  /** Drag-to-resize. On by default. */
+  resizable?: boolean;
+  /**
+   * The value to sort by when someone clicks this column's header. Leave out
+   * and the header isn't clickable.
+   */
+  sortValue?: (row: T) => string | number | boolean | Date | null | undefined;
+  /** Stick to the right edge (e.g. a page's own actions column), like the ⋮ menu. */
+  pinRight?: boolean;
   align?: "left" | "right" | "center";
   cell: (row: T) => ReactNode;
   /** The row's title column: it carries the hover Open / Run pills. Always shown. */
   primary?: boolean;
-  /** Starts under Properties → Hidden. */
-  hiddenByDefault?: boolean;
   /**
-   * True when this row has nothing to show in the column. A column that is empty
-   * on every row starts hidden (until the person changes Properties).
+   * Starts under Properties → Hidden. Each page decides this per column: the
+   * table never hides a column just because it is empty today (on a new
+   * project every column is empty).
    */
-  isEmpty?: (row: T) => boolean;
+  hiddenByDefault?: boolean;
   /** Small note in Properties, e.g. "Empty on all 71 templates". Worked out when isEmpty is set. */
   hint?: string;
   /**

@@ -1,5 +1,5 @@
 export { MoradaDataTable, type MoradaDataTableProps } from "./MoradaDataTable";
-export { useMoradaTableState, mergeOrder, type MoradaTableState } from "./useMoradaTableState";
+export { useMoradaTableState, mergeOrder, parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
 export {
   MoradaViewTabs, ToolbarButton, ToolbarSearch, ResponsivePanel, PropertiesPanel, GroupSortPanel,
 } from "./MoradaToolbar";
@@ -7,3 +7,4 @@ export { Dash, MoradaSwitch, TonePill, InitialsAvatar, initialsOf } from "./bits
 export type {
   MoradaColumn, MoradaGroupOption, MoradaSortOption, MoradaBulkAction, MoradaMobileCard, MoradaViewTab,
 } from "./types";
+export { fromColumnDefs } from "./fromColumnDefs";
