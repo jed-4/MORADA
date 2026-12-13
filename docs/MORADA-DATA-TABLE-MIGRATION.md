@@ -114,6 +114,26 @@ totals row, so it needs feature F.
 **PR 5: Work (3).** Builds feature G (typing into cells).
 Tasks, Business Tasks, Timesheets.
 
+Done (13 Dec, feat/mdt-pr5-work). Feature G: a column with `edit` turns its
+cells into inputs on click (the title column through a hover pencil, since a
+click on the row opens the record). Enter saves and moves down, Tab /
+Shift+Tab move across editable cells (wrapping rows), Esc cancels, clicking
+away saves, and nothing is sent when the value didn't change. Text, number
+and date inputs; `canEdit` locks rows, `validate` refuses a value. Desktop
+only. Editable: task title + due date (Tasks, Business Tasks, through
+saveTask), timesheet description (not on approved entries: the dialog
+re-submits those). The table can also take its selection from the page
+(`selected` + `onSelectedChange`), which Timesheets uses to keep its own bulk
+bar (hours summary, bulk edit, allowance, delete confirm).
+Only the List views moved; Board and Calendar are unchanged. Tasks opens
+grouped by Status; Business Tasks keeps its saved grouping (preferences and
+saved views now set the table's group). Shared task groups, sorts and phone
+card live in components/tasks/taskTableParts.tsx. Timesheets sorts by the
+named sorts only (date / user, ending on the timesheet id) so a split
+timesheet's rows stay together; column-header sorting is off there. The old
+"selected row stays highlighted while its dialog is open" and the split-row
+left border are gone.
+
 **PR 6: Bills and allowances (2).** Bills, Allowances.
 
 **PR 7: Proposals and quotes (3).** Builds feature E (expandable rows).

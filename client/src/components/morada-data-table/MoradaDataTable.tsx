@@ -18,6 +18,11 @@
  * (⋮ always on touch screens). Selecting (Shift+click for a range, Esc to
  * clear) brings up a floating bulk bar.
  *
+ * Typing into cells: a column with `edit` turns its cells into inputs on
+ * click (the title column through its hover pencil, since a click there opens
+ * the record). Enter saves and moves down, Tab / Shift+Tab move across the
+ * editable cells (wrapping to the next row), Esc cancels, clicking away saves.
+ *
  * Big lists: with fixed-height rows, only the rows near the screen are drawn,
  * so thousands of rows stay smooth.
  *
@@ -27,14 +32,14 @@
  * useMoradaTableState so the toolbar panels and the table share it.
  */
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, MoreVertical, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, MoreVertical, Pencil, Plus, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { TonePill } from "./bits";
 import type {
-  MoradaBulkAction, MoradaColumn, MoradaGroupOption, MoradaMobileCard, MoradaSortOption,
+  MoradaBulkAction, MoradaCellEdit, MoradaColumn, MoradaGroupOption, MoradaMobileCard, MoradaSortOption,
 } from "./types";
 import { parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
 
@@ -65,6 +70,12 @@ export interface MoradaDataTableProps<T> {
   /** Items for the row's ⋮ menu (DropdownMenuItem elements). */
   rowMenu?: (row: T) => React.ReactNode;
   bulkActions?: MoradaBulkAction<T>[];
+  /**
+   * Selection kept by the page (row keys), for a page with its own bulk bar.
+   * Leave out and the table keeps it. Without bulkActions no bar is shown.
+   */
+  selected?: ReadonlySet<string>;
+  onSelectedChange?: (next: Set<string>) => void;
   /** "+" on each group row, or the "+ Add" row when ungrouped. Gets the group key (null when ungrouped). */
   onAdd?: (groupKey: string | null) => void;
   addLabel?: string;
@@ -96,11 +107,79 @@ const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k ==
  * the rows coming into view.
  */
 const RowShell = memo(
-  function RowShell({ render }: { r: unknown; isSel: boolean; selecting: boolean; version: number; render: () => React.ReactNode }) {
+  function RowShell({ render }: { r: unknown; isSel: boolean; selecting: boolean; version: number; editCol: string | null; render: () => React.ReactNode }) {
     return <>{render()}</>;
   },
-  (a, b) => a.r === b.r && a.isSel === b.isSel && a.selecting === b.selecting && a.version === b.version,
+  (a, b) => a.r === b.r && a.isSel === b.isSel && a.selecting === b.selecting && a.version === b.version && a.editCol === b.editCol,
 );
+
+type EditMove = "down" | "next" | "prev" | null;
+
+/**
+ * The input that stands in for a cell while it's being typed into. Saves at
+ * most once (Enter, Tab and clicking away all end here), and only a change.
+ */
+function CellEditor<T>({ row, edit, onDone, testId }: {
+  row: T;
+  edit: MoradaCellEdit<T>;
+  onDone: (move: EditMove) => void;
+  testId: string;
+}) {
+  const start = useMemo(() => edit.value(row), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [draft, setDraft] = useState(start);
+  const [error, setError] = useState<string | null>(null);
+  const done = useRef(false);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+    if (edit.kind !== "date") ref.current?.select();
+  }, [edit.kind]);
+  const finish = (move: EditMove, keep: boolean) => {
+    if (done.current) return;
+    if (keep) {
+      const value = edit.kind === "number" ? draft.trim() : draft;
+      if (value !== start) {
+        const problem = edit.validate?.(value, row) ?? null;
+        if (problem) { setError(problem); ref.current?.focus(); return; }
+        edit.save(row, value);
+      }
+    }
+    done.current = true;
+    onDone(move);
+  };
+  return (
+    <span className="relative block w-full" onClick={(e) => e.stopPropagation()}>
+      <input
+        ref={ref}
+        type={edit.kind === "date" ? "date" : "text"}
+        inputMode={edit.kind === "number" ? "decimal" : undefined}
+        value={draft}
+        placeholder={edit.placeholder}
+        onChange={(e) => { setDraft(e.target.value); setError(null); }}
+        onKeyDown={(e) => {
+          // Keep the table's own Esc (clear selection) and the row's click out of it.
+          e.stopPropagation();
+          if (e.key === "Enter") { e.preventDefault(); finish("down", true); }
+          else if (e.key === "Tab") { e.preventDefault(); finish(e.shiftKey ? "prev" : "next", true); }
+          else if (e.key === "Escape") { e.preventDefault(); finish(null, false); }
+        }}
+        onBlur={() => finish(null, true)}
+        className={cn(
+          "w-full h-7 -my-0.5 px-1.5 rounded-sm bg-card text-[13px] outline-none ring-2 ring-primary/40",
+          error && "ring-destructive/60",
+          edit.kind === "number" && "text-right tabular-nums",
+        )}
+        aria-invalid={!!error || undefined}
+        data-testid={testId}
+      />
+      {error && (
+        <span className="absolute left-0 top-full mt-1 z-20 whitespace-nowrap rounded bg-destructive px-1.5 py-0.5 text-[11px] text-destructive-foreground">
+          {error}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function compareValues(a: unknown, b: unknown): number {
   const blank = (v: unknown) => v === null || v === undefined || v === "";
@@ -115,7 +194,7 @@ function compareValues(a: unknown, b: unknown): number {
 
 export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, hoverActions, rowMenu,
-  bulkActions = [], onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 36,
+  bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 36,
   filterBar, virtualizeAt = 150, testId = "mdt",
 }: MoradaDataTableProps<T>) {
   const isMobile = useIsMobile();
@@ -232,7 +311,16 @@ export function MoradaDataTable<T>({
   };
 
   // ── selection ───────────────────────────────────────────────────────────
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [ownSelected, setOwnSelected] = useState<Set<string>>(new Set());
+  const selected = (selectedProp as Set<string> | undefined) ?? ownSelected;
+  const selectedNow = useRef(selected); selectedNow.current = selected;
+  const onSelChange = useRef(onSelectedChange); onSelChange.current = onSelectedChange;
+  const setSelected = useCallback((u: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+    const next = typeof u === "function" ? u(selectedNow.current) : u;
+    if (next === selectedNow.current) return;
+    selectedNow.current = next;
+    if (onSelChange.current) onSelChange.current(next); else setOwnSelected(next);
+  }, []);
   const [anchor, setAnchor] = useState<string | null>(null);
   const flatVisible = useMemo(
     () => grouped.flatMap((g) => (group && state.isCollapsed(g.key) ? [] : shownRows(g))).map(rowKey),
@@ -284,6 +372,51 @@ export function MoradaDataTable<T>({
   const selecting = selected.size > 0;
   const selectedRows = useMemo(() => (selecting ? rows.filter((r) => selected.has(rowKey(r))) : []), [selecting, rows, selected, rowKey]);
   const clearSelection = () => setSelected(new Set());
+
+  // ── typing into cells ───────────────────────────────────────────────────
+  const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
+  const rowById = useMemo(() => new Map(rows.map((r) => [rowKey(r), r])), [rows, rowKey]);
+  const editableCols = useMemo(() => visible.filter((c) => c.edit).map((c) => c.id), [visible]);
+  const canEditCell = useCallback((rowId: string, colId: string) => {
+    const r = rowById.get(rowId);
+    const c = byId.get(colId);
+    return !!r && !!c?.edit && (c.edit.canEdit?.(r) ?? true);
+  }, [rowById, byId]);
+  const startEdit = useCallback((rowId: string, colId: string) => {
+    if (isMobile || !canEditCell(rowId, colId)) return;
+    setEditing({ row: rowId, col: colId });
+  }, [isMobile, canEditCell]);
+  const finishEdit = useCallback((from: { row: string; col: string }, move: EditMove) => {
+    const order = orderRef.current;
+    const cols = editableCols;
+    let next: { row: string; col: string } | null = null;
+    if (move === "down") {
+      for (let i = order.indexOf(from.row) + 1; i < order.length && !next; i++) {
+        if (canEditCell(order[i], from.col)) next = { row: order[i], col: from.col };
+      }
+    } else if (move === "next" || move === "prev") {
+      // Walk cell by cell through the editable columns, wrapping onto the next
+      // (or previous) row, and stop at the first one this row allows.
+      const step = move === "next" ? 1 : -1;
+      let ri = order.indexOf(from.row);
+      let ci = cols.indexOf(from.col);
+      for (let guard = 0; guard < order.length * Math.max(1, cols.length) && !next; guard++) {
+        ci += step;
+        if (ci >= cols.length) { ci = 0; ri += 1; }
+        if (ci < 0) { ci = cols.length - 1; ri -= 1; }
+        if (ri < 0 || ri >= order.length) break;
+        if (canEditCell(order[ri], cols[ci])) next = { row: order[ri], col: cols[ci] };
+      }
+    }
+    setEditing(next);
+  }, [editableCols, canEditCell]);
+  // Rows are memoised and keep the handlers they last drew with: read through a ref.
+  const editApi = useRef({ startEdit, finishEdit });
+  editApi.current = { startEdit, finishEdit };
+  // The row being edited left the list (filtered, deleted): stop editing it.
+  useEffect(() => {
+    if (editing && !rowById.has(editing.row)) setEditing(null);
+  }, [editing, rowById]);
 
   const nothing = grouped.every((g) => g.rows.length === 0) && !(group && (state.showEmptyGroups || (group.keepEmpty && grouped.length > 0)));
 
@@ -358,6 +491,22 @@ export function MoradaDataTable<T>({
     };
   }, [measure, isMobile, nothing]);
   useEffect(() => { measure(); }, [minWidth, measure]);
+  // Enter / Tab can move the editor onto a row that's off screen (and, in a
+  // big list, not drawn yet): bring it into view so it draws and takes focus.
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!editing || !el) return;
+    const idx = lines.findIndex((l) => l.kind === "row" && l.key === editing.row);
+    if (idx < 0) return;
+    const rowTop = offsets[idx] + HEADER_H;
+    const rowBottom = offsets[idx + 1] + HEADER_H;
+    if (el.scrollHeight > el.clientHeight + 1) {
+      if (rowTop < el.scrollTop + HEADER_H) el.scrollTop = rowTop - HEADER_H;
+      else if (rowBottom > el.scrollTop + el.clientHeight) el.scrollTop = rowBottom - el.clientHeight;
+    } else {
+      el.querySelector(`[data-testid="${testId}-row-${CSS.escape(editing.row)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [editing, lines, offsets, testId]);
 
   // ── render ──────────────────────────────────────────────────────────────
   if (nothing) {
@@ -533,12 +682,29 @@ export function MoradaDataTable<T>({
         </span>
         {visible.map((c, i) => {
           const stick = cellStick(c);
+          const isEditing = editing?.row === id && editing.col === c.id;
+          const editable = !!c.edit && !isMobile && (c.edit.canEdit?.(r) ?? true);
+          const editor = isEditing && c.edit ? (
+            <CellEditor
+              row={r}
+              edit={c.edit}
+              onDone={(move) => editApi.current.finishEdit({ row: id, col: c.id }, move)}
+              testId={`${testId}-edit-${c.id}-${id}`}
+            />
+          ) : null;
           return (
             <Fragment key={c.id}>
               {!hasFlex && i === fillerAt && filler("filler")}
               <span
                 role="cell"
+                onClick={editable && !c.primary && !isEditing ? (e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                  e.stopPropagation();
+                  editApi.current.startEdit(id, c.id);
+                } : undefined}
                 className={cn(
+                  editable && !c.primary && !isEditing && "cursor-text hover:shadow-[inset_0_0_0_1px_hsl(var(--border))] rounded-sm",
+                  isEditing && "overflow-visible",
                   "min-w-0 overflow-hidden",
                   fixedRows ? "whitespace-nowrap" : "whitespace-normal break-words",
                   narrow(c) ? "px-1" : "px-2",
@@ -552,16 +718,28 @@ export function MoradaDataTable<T>({
                 )}
                 style={stick.style}
               >
-                {c.primary ? (
+                {editor ?? (c.primary ? (
                   <>
                     <span className={cn("min-w-0 flex items-center gap-2", fixedRows && "truncate")}>{c.cell(r)}</span>
+                    {editable && (
+                      <button
+                        type="button"
+                        className="hidden group-hover/row:flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-black/5"
+                        onClick={(e) => { e.stopPropagation(); editApi.current.startEdit(id, c.id); }}
+                        aria-label={`Edit ${c.label.toLowerCase()}`}
+                        title="Edit"
+                        data-testid={`${testId}-edit-start-${c.id}-${id}`}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    )}
                     {hoverActions && (
                       <span className="hidden group-hover/row:flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                         {hoverActions(r)}
                       </span>
                     )}
                   </>
-                ) : c.cell(r)}
+                ) : c.cell(r))}
               </span>
             </Fragment>
           );
@@ -609,7 +787,7 @@ export function MoradaDataTable<T>({
     if (line.kind === "row") {
       const id = line.key;
       return (
-        <RowShell key={id} r={line.r} isSel={selected.has(id)} selecting={selecting} version={version} render={() => renderRow(line.r)} />
+        <RowShell key={id} r={line.r} isSel={selected.has(id)} selecting={selecting} version={version} editCol={editing?.row === id ? editing.col : null} render={() => renderRow(line.r)} />
       );
     }
     if (line.kind === "pager") {

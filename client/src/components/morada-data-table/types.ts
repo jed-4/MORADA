@@ -50,6 +50,27 @@ export interface MoradaColumn<T> {
    * say it, so the column steps out; under any other grouping it comes back.
    */
   groupedBy?: string;
+  /**
+   * Typing straight into the cell. Click the cell (the title column: its
+   * pencil) to edit; Enter saves and moves down, Tab / Shift+Tab move across,
+   * Esc cancels, clicking away saves. Nothing is saved when the value didn't
+   * change. Desktop only — phone cards open the record instead.
+   */
+  edit?: MoradaCellEdit<T>;
+}
+
+export interface MoradaCellEdit<T> {
+  /** text (default), number, or date (value as yyyy-MM-dd, "" for none). */
+  kind?: "text" | "number" | "date";
+  /** The value the editor starts with. */
+  value: (row: T) => string;
+  /** Called only when the value changed. */
+  save: (row: T, value: string) => void;
+  /** Some rows can't be edited here (locked, someone else's). */
+  canEdit?: (row: T) => boolean;
+  placeholder?: string;
+  /** Refuse a value: return a message (shown under the cell) or null. Esc still cancels. */
+  validate?: (value: string, row: T) => string | null;
 }
 
 export interface MoradaGroupOption<T> {
