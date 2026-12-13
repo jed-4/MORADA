@@ -56,7 +56,7 @@ import { useUpload } from "@/hooks/use-upload";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import NotionEditor from "@/components/NotionEditor";
+import { SafeNotionEditor } from "@/components/SafeNotionEditor";
 import { ToolbarIconButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -756,8 +756,9 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                   {selectedNote.ownerName ? ` · ${selectedNote.ownerName}` : ""}
                   {selectedNote.archivedAt ? " · Archived" : ""}
                 </p>
-                <NotionEditor
-                  key={selectedNote.id}
+                <SafeNotionEditor
+                  recordId={selectedNote.id}
+                  context="editor:note"
                   content={editorContent}
                   onChange={handleContentChange}
                   onCreateTask={handleCreateTask}

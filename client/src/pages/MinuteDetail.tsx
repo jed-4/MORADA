@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProjectSelect } from "@/components/ProjectSelect";
+import { SafeNotionEditor } from "@/components/SafeNotionEditor";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/use-permission";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -36,7 +37,7 @@ import type { MinutePdfModel } from "@/components/minutes/MinutePdfDocument";
 
 // The Notion-style editor: floating selection toolbar and "/" commands. Shared
 // with Notes — used here as-is.
-const NotionEditor = lazy(() => import("@/components/NotionEditor"));
+
 
 type Draft = {
   title: string;
@@ -492,16 +493,15 @@ export default function MinuteDetail() {
               }}
               data-testid="editor-notes"
             >
-              <Suspense fallback={<div className="h-40 rounded bg-muted/40 animate-pulse" />}>
-                <NotionEditor
-                  key={minute.id}
-                  content={editorHtml}
-                  onChange={onEditorChange}
-                  editable={canEdit}
-                  placeholder="Discussion, decisions, who is doing what… type '/' for blocks"
-                  className="min-h-[320px]"
-                />
-              </Suspense>
+              <SafeNotionEditor
+                recordId={minute.id}
+                context="editor:minute"
+                content={editorHtml}
+                onChange={onEditorChange}
+                editable={canEdit}
+                placeholder="Discussion, decisions, who is doing what… type '/' for blocks"
+                className="min-h-[320px]"
+              />
             </div>
           </div>
         </main>

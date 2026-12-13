@@ -55,3 +55,21 @@ if (failed > 0) process.exit(1);
   assert.equal(noteBodyHtml({ contentHtml: null, content: "" }), "");
   console.log("✓ noteBodyHtml falls back to escaped plain text");
 }
+
+// toEditorHtml — legacy minutes / notes must open, never crash the editor
+{
+  const { toEditorHtml } = await import("../../shared/notePreview");
+  const assert = (await import("node:assert/strict")).default;
+  assert.equal(toEditorHtml("<p>ok</p>"), "<p>ok</p>");
+  assert.equal(toEditorHtml("a < b\nc"), "<p>a &lt; b</p><p>c</p>");
+  assert.equal(toEditorHtml(null), "");
+  assert.equal(toEditorHtml(""), "");
+  const doc = { type: "doc", content: [
+    { type: "heading", content: [{ type: "text", text: "Agenda" }] },
+    { type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Roof <done>" }] }] }] },
+  ] };
+  assert.equal(toEditorHtml(doc), "<p>Agenda</p><p>Roof &lt;done&gt;</p>");
+  assert.equal(toEditorHtml(JSON.stringify(doc)), "<p>Agenda</p><p>Roof &lt;done&gt;</p>");
+  assert.equal(toEditorHtml('{"type": broken'), '<p>{&quot;type&quot;: broken</p>');
+  console.log("✓ toEditorHtml handles HTML, text, JSON docs, broken JSON and null");
+}

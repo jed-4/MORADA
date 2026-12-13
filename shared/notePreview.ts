@@ -71,3 +71,62 @@ export function noteBodyHtml(note: {
     .map((line) => `<p>${escapeHtml(line)}</p>`)
     .join("");
 }
+
+/** Plain text → one escaped paragraph per line. */
+export function plainTextToHtml(text: string): string {
+  if (!text || !text.trim()) return "";
+  return text
+    .split(/\r?\n/)
+    .map((line) => `<p>${escapeHtml(line)}</p>`)
+    .join("");
+}
+
+type PmNode = { type?: string; text?: string; content?: PmNode[] };
+
+const BLOCK_TYPES = new Set([
+  "paragraph", "heading", "listItem", "taskItem", "blockquote", "codeBlock", "detailsSummary",
+]);
+
+/** Text of a ProseMirror / TipTap JSON document, one entry per block. */
+function pmJsonLines(node: PmNode, out: string[] = []): string[] {
+  if (!node || typeof node !== "object") return out;
+  if (node.type && BLOCK_TYPES.has(node.type) && !node.content?.some((c) => c.type && BLOCK_TYPES.has(c.type))) {
+    const text = (node.content ?? []).map((c) => (typeof c.text === "string" ? c.text : "")).join("");
+    out.push(text);
+    return out;
+  }
+  for (const child of node.content ?? []) pmJsonLines(child, out);
+  return out;
+}
+
+/**
+ * What the rich-text editor should open, from whatever a record stored:
+ * HTML (as is), plain text (paragraphs), a ProseMirror/TipTap JSON document —
+ * as an object or a JSON string — (its text, one paragraph per block), or
+ * nothing. Never throws: legacy minutes and notes must open, not crash.
+ */
+export function toEditorHtml(raw: unknown): string {
+  try {
+    if (raw == null) return "";
+    if (typeof raw === "object") {
+      const lines = pmJsonLines(raw as PmNode);
+      return lines.map((l) => `<p>${escapeHtml(l)}</p>`).join("");
+    }
+    const s = String(raw);
+    const t = s.trim();
+    if (!t) return "";
+    if (t.startsWith("{") && t.includes('"type"')) {
+      try {
+        return toEditorHtml(JSON.parse(t));
+      } catch {
+        return plainTextToHtml(s);
+      }
+    }
+    // Has at least one real tag → HTML. Otherwise it's text that may contain
+    // a stray "<" (e.g. "< 2m") and must be escaped.
+    if (/<\/?[a-z][\w-]*[^>]*>/i.test(t)) return s;
+    return plainTextToHtml(s);
+  } catch {
+    return "";
+  }
+}
