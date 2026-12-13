@@ -87,6 +87,16 @@ and `keepEmpty` (a category with no codes still shows). New shared pieces:
 **PR 3: Projects (4).**
 Business Projects, Archived Projects, Project Info tab, Business Assets.
 
+Done (13 Dec, feat/mdt-pr3-projects). Projects, Assets and Project Info sit
+inside the Business / Metrics tab bars, so they get a toolbar only, no big
+page header (it would repeat the tab name). Archived Projects is its own page
+and gets the header, with a breadcrumb back to /business/projects. Projects
+keeps the Board view; its controls moved onto a toolbar row. Assets opens
+grouped by Vehicles / Plant / Equipment and sorted overdue-first, the same as
+before. The description moved out of the Project cell into its own column,
+hidden by default. Project Info's name is plain text now that the whole row
+opens the project (it was a link inside a link).
+
 **PR 4: Project records (5).**
 RFIs, Variations, Purchase Orders, Client Invoices, HBCF Certificates
 (+ HBCF Tracker).

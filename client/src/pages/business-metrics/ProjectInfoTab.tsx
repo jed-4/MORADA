@@ -1,9 +1,19 @@
-import { useMemo } from "react";
-import { Link } from "wouter";
+import { useMemo, useState } from "react";
+import { useLocation } from "wouter";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, User } from "lucide-react";
-import { DataTable, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { AlertCircle, ArrowDownAZ, CircleDot, DollarSign, User } from "lucide-react";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaTableToolbar,
+  Dash,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency } from "@/lib/formatters";
 import type { ContractMetrics } from "@shared/projectMetrics";
@@ -32,7 +42,7 @@ export interface ProjectInfoRow {
 
 // ── Column registry ─────────────────────────────────────────────────────────
 // Add new columns here and they automatically become available in the table
-// (visibility / order persisted via DataTable's built-in column picker).
+// (visibility / order / widths saved by MoradaDataTable, under Properties).
 type ProjectInfoColumn = ColumnDef<ProjectInfoRow, unknown> & {
   meta: DataTableColumnMeta;
 };
@@ -51,7 +61,7 @@ const moneyCell = (row: ProjectInfoRow, value: number | null | undefined) => {
       </span>
     );
   }
-  return <span className="tabular-nums text-xs">{formatCurrency(value ?? null)}</span>;
+  return <span className="tabular-nums">{formatCurrency(value ?? null)}</span>;
 };
 
 export const PROJECT_INFO_COLUMN_REGISTRY: ProjectInfoColumn[] = [
@@ -60,17 +70,14 @@ export const PROJECT_INFO_COLUMN_REGISTRY: ProjectInfoColumn[] = [
     header: "Project",
     accessorFn: (r) => r.name,
     cell: ({ row }) => (
-      <Link href={`/projects/${row.original.id}`}>
-        <a
-          className="text-xs font-medium hover:underline focus-visible:underline"
-          data-testid={`link-project-${row.original.id}`}
-        >
-          {row.original.name}
-        </a>
-      </Link>
+      // The whole row opens the project, so the name is plain text (a link inside a
+      // clickable row nested <a> in <a>).
+      <span className="font-medium truncate" data-testid={`link-project-${row.original.id}`}>
+        {row.original.name}
+      </span>
     ),
     size: 280,
-    meta: { defaultWidth: 280, headerLabel: "Project" },
+    meta: { defaultWidth: 280, flex: true, headerLabel: "Project" },
   },
   {
     id: "client",
@@ -79,14 +86,14 @@ export const PROJECT_INFO_COLUMN_REGISTRY: ProjectInfoColumn[] = [
     cell: ({ row }) =>
       row.original.clientName ? (
         <span
-          className="flex items-center gap-1.5 min-w-0 text-xs"
+          className="flex items-center gap-1.5 min-w-0"
           data-testid={`text-client-${row.original.id}`}
         >
           <User className="h-3 w-3 text-muted-foreground shrink-0" />
           <span className="truncate">{row.original.clientName}</span>
         </span>
       ) : (
-        <span className="text-muted-foreground/40 text-xs">—</span>
+        <Dash />
       ),
     size: 180,
     meta: { defaultWidth: 180, headerLabel: "Client" },
@@ -101,7 +108,7 @@ export const PROJECT_INFO_COLUMN_REGISTRY: ProjectInfoColumn[] = [
           {humanise(row.original.projectStatus)}
         </Badge>
       ) : (
-        <span className="text-muted-foreground/40 text-xs">—</span>
+        <Dash />
       ),
     size: 150,
     meta: { defaultWidth: 150, headerLabel: "Status" },
@@ -117,7 +124,7 @@ export const PROJECT_INFO_COLUMN_REGISTRY: ProjectInfoColumn[] = [
           {humanise(value)}
         </Badge>
       ) : (
-        <span className="text-muted-foreground/40 text-xs">—</span>
+        <Dash />
       );
     },
     size: 170,
@@ -212,6 +219,38 @@ export default function ProjectInfoTab() {
     [clientProjects, metricsQueries],
   );
 
+  const [, navigate] = useLocation();
+  const isMobile = useIsMobile();
+  const [search, setSearch] = useState("");
+  const tableColumns = useMemo(
+    () => fromColumnDefs(PROJECT_INFO_COLUMN_REGISTRY).map((c) => (c.id === "status" ? { ...c, groupedBy: "status" } : c)),
+    [],
+  );
+  const groups = useMemo<MoradaGroupOption<ProjectInfoRow>[]>(() => [
+    { id: "status", label: "Status", icon: CircleDot, key: (r) => r.projectStatus || "__none__", groupLabel: (k) => (k === "__none__" ? "No status" : humanise(k)) },
+    { id: "client", label: "Client", icon: User, key: (r) => r.clientName || "__none__", groupLabel: (k) => (k === "__none__" ? "No client" : k) },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<ProjectInfoRow>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => a.name.localeCompare(b.name), columnId: "name" },
+    {
+      id: "contract", label: "Biggest contract", icon: DollarSign, descending: true, columnId: "contractIncGst",
+      compare: (a, b) => (b.metrics?.originalContractPriceIncGstCents ?? 0) - (a.metrics?.originalContractPriceIncGstCents ?? 0),
+    },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "business-metrics-project-info",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "business-metrics-project-info",
+  });
+  const q = search.trim().toLowerCase();
+  const shown = useMemo(
+    () => (q ? rows.filter((r) => [r.name, r.clientName].some((v) => v?.toLowerCase().includes(q))) : rows),
+    [rows, q],
+  );
+
   if (projectsError) {
     return (
       <div className="flex h-full items-center justify-center p-6">
@@ -229,18 +268,39 @@ export default function ProjectInfoTab() {
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="flex-1 min-h-0">
-        <DataTable
-          data={rows}
-          columns={PROJECT_INFO_COLUMN_REGISTRY}
-          storageKey="business-metrics-project-info"
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search projects"
+        testIdPrefix="project-info"
+        className={isMobile ? "pt-3" : "px-8 pt-2"}
+      />
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <MoradaDataTable
+          rows={shown}
           rowKey={(r) => r.id}
-          emptyState={
-            <div className="p-6 text-sm text-muted-foreground">
-              {projectsLoading ? "Loading projects…" : "No projects yet."}
-            </div>
-          }
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="project-info-table"
+          onRowClick={(r) => navigate(`/projects/${r.id}`)}
+          mobileCard={{
+            title: (r) => r.name,
+            meta: (r) => (
+              <span className="truncate">
+                {[r.projectStatus ? humanise(r.projectStatus) : null, r.clientName,
+                  r.metrics ? formatCurrency(r.metrics.originalContractPriceIncGstCents ?? null) : null]
+                  .filter(Boolean).join(" · ")}
+              </span>
+            ),
+          }}
+          emptyState={projectsLoading ? "Loading projects…" : q ? "No projects match your search." : "No projects yet."}
         />
       </div>
     </div>
