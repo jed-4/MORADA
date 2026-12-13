@@ -56,6 +56,39 @@ export function useGoogleMap(apiKey: string | null | undefined, options?: Record
   return { ref, maps, map, error };
 }
 
+/**
+ * Quiet map look for dashboard widgets: no buttons, no business / transit
+ * icons, muted warm colours so the job pins are what you see.
+ *
+ * Google's own logo and "Map data / Terms" line at the bottom must stay — the
+ * Maps terms of service require that attribution on every map — so this hides
+ * only what can legally go (keyboardShortcuts: false drops that link from it).
+ * `styles` only works without a Map ID, which is the case here (classic markers).
+ */
+export const MINIMAL_MAP_OPTIONS: Record<string, unknown> = {
+  disableDefaultUI: true,
+  keyboardShortcuts: false,
+  clickableIcons: false,
+  backgroundColor: "#F4F1EC",
+  styles: [
+    { featureType: "poi", stylers: [{ visibility: "off" }] },
+    { featureType: "transit", stylers: [{ visibility: "off" }] },
+    { featureType: "road", elementType: "labels.icon", stylers: [{ visibility: "off" }] },
+    { featureType: "administrative.land_parcel", stylers: [{ visibility: "off" }] },
+    { featureType: "administrative.neighborhood", stylers: [{ visibility: "off" }] },
+    { elementType: "geometry", stylers: [{ color: "#F4F1EC" }] },
+    { elementType: "labels.text.fill", stylers: [{ color: "#8A8480" }] },
+    { elementType: "labels.text.stroke", stylers: [{ color: "#F9F6F1" }] },
+    { featureType: "road", elementType: "geometry", stylers: [{ color: "#FFFFFF" }] },
+    { featureType: "road.highway", elementType: "geometry", stylers: [{ color: "#ECE6DC" }] },
+    { featureType: "road", elementType: "labels", stylers: [{ visibility: "simplified" }] },
+    { featureType: "water", elementType: "geometry", stylers: [{ color: "#DCE6EA" }] },
+    { featureType: "water", elementType: "labels", stylers: [{ visibility: "off" }] },
+    { featureType: "landscape.natural", elementType: "geometry", stylers: [{ color: "#EEEBE3" }] },
+    { featureType: "administrative", elementType: "geometry.stroke", stylers: [{ color: "#D9D3CA" }] },
+  ],
+};
+
 /** Shown wherever a map would be when no GOOGLE_MAPS_API_KEY is configured. */
 export function MapNotSetUp({ className }: { className?: string }) {
   return (
@@ -89,13 +122,16 @@ export function MapCanvas({
   mapRef,
   ready,
   className,
+  bare = false,
 }: {
   mapRef: React.MutableRefObject<HTMLDivElement | null>;
   ready: boolean;
   className?: string;
+  /** No border or rounding — for a map that fills its card edge to edge. */
+  bare?: boolean;
 }) {
   return (
-    <div className={cn("relative overflow-hidden rounded-md border", className)}>
+    <div className={cn("relative overflow-hidden", !bare && "rounded-md border", className)}>
       <div ref={mapRef} className="absolute inset-0" />
       {!ready && (
         <div className="absolute inset-0 flex items-center justify-center bg-muted/40">
