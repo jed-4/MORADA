@@ -483,11 +483,17 @@ function AccountsBars({ f }: { f: FinancialSummaryFigures }) {
 // ── Cash adjustments (0161) ────────────────────────────────────────────────
 
 /** Refetch everything that shows the cash position. */
-async function invalidateCash() {
+export async function invalidateCash() {
   await queryClient.invalidateQueries({
     predicate: (q) => {
       const k = String(q.queryKey[0] ?? "");
-      return k.startsWith("/api/business/financial-summary") || k.startsWith("/api/kpis/cash-xero") || k.startsWith("/api/business/cash-adjustments");
+      return (
+        k.startsWith("/api/business/financial-summary") ||
+        k.startsWith("/api/kpis/cash-xero") ||
+        k.startsWith("/api/business/cash-adjustments") ||
+        k.startsWith("/api/business/bank-accounts") ||
+        k.startsWith("/api/cashflow")
+      );
     },
   });
 }
@@ -1465,7 +1471,12 @@ function EditPanel({
           <div className="py-2" data-testid="fs-edit-operating">
             <div className="text-[14px] text-bp-card-foreground">Operating accounts</div>
             <div className="text-[12px] text-bp-muted">
-              added up as operating cash — for the whole company (KPIs, Cashflow and every Financial Summary)
+              added up as operating cash — for the whole company (KPIs, Cashflow and every Financial Summary).
+              Short names, purposes and hidden accounts are on{" "}
+              <Link href="/business/accounting" className="text-primary underline-offset-2 hover:underline" data-testid="fs-edit-open-accounting">
+                Business → Accounting
+              </Link>
+              .
             </div>
             {accounts != null && (
               <div className={cn("mt-2 space-y-0.5 rounded-md border border-bp-border p-1.5", savingOps && "opacity-70")}>
@@ -1595,14 +1606,17 @@ function EditPanel({
 
 /** Popover under the ⋮ menu (desktop) or bottom sheet (phone). */
 /** Edit → Cash adjustments: money spoken for but not moved yet. */
-function AdjustmentsEditor({
+export function AdjustmentsEditor({
   accounts,
   adjustments,
   canEdit,
+  bare = false,
 }: {
   accounts: BankAccount[];
   adjustments: FinancialSummaryFigures["cash"]["adjustments"];
   canEdit: boolean;
+  /** No heading of its own (Business → Accounting gives it one). */
+  bare?: boolean;
 }) {
   const { busy, add, done, remove } = useAdjustmentActions();
   const [accountId, setAccountId] = useState("");
@@ -1624,12 +1638,16 @@ function AdjustmentsEditor({
     }
   };
   return (
-    <div className="py-2" data-testid="fs-edit-adjustments">
-      <div className="text-[14px] text-bp-card-foreground">Cash adjustments</div>
-      <div className="text-[12px] text-bp-muted">
-        money spoken for but not moved yet, e.g. a transfer to the home loan offset. Operating cash counts the adjusted
-        balance; press Transferred once it's gone through so it isn't taken off twice.
-      </div>
+    <div className={bare ? undefined : "py-2"} data-testid="fs-edit-adjustments">
+      {!bare && (
+        <>
+          <div className="text-[14px] text-bp-card-foreground">Cash adjustments</div>
+          <div className="text-[12px] text-bp-muted">
+            money spoken for but not moved yet, e.g. a transfer to the home loan offset. Operating cash counts the adjusted
+            balance; press Transferred once it's gone through so it isn't taken off twice.
+          </div>
+        </>
+      )}
       {adjustments.length > 0 && (
         <div className="mt-2 space-y-1 rounded-md border border-bp-border p-1.5">
           {adjustments.map((a) => (
@@ -1953,7 +1971,13 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
         title: widget.title || "Financial Summary",
         // Bank accounts come with the cash read; until Cash or Forecast is
         // on (and loaded) the picker says it's loading.
-        accounts: q.data?.status === "ok" && q.data.figures.cash.allAccounts.length ? q.data.figures.cash.allAccounts : cash ? [] : null,
+        // Hidden accounts (Business → Accounting) stay out of the picker.
+        accounts:
+          q.data?.status === "ok" && q.data.figures.cash.allAccounts.length
+            ? q.data.figures.cash.allAccounts.filter((a) => !a.hidden)
+            : cash
+            ? []
+            : null,
         cashflowCounted: q.data?.status === "ok" ? q.data.figures.cash.cashflowAccountIds : null,
         adjustments: q.data?.status === "ok" ? q.data.figures.cash.adjustments : [],
         onChange: (next) => saveFs(next.s, next.title.trim() || "Financial Summary"),

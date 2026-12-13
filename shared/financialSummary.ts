@@ -221,9 +221,38 @@ export function adjustmentTotals(adjs: CashAdjustment[] | undefined): Map<string
 /** An open adjustment still there after this many days gets a reminder. */
 export const ADJUSTMENT_REMIND_DAYS = 14;
 
+/** What a bank account is for (Business → Accounting, 0165). */
+export const BANK_ACCOUNT_PURPOSES = [
+  { value: "operating", label: "Operating" },
+  { value: "profit", label: "Profit" },
+  { value: "savings", label: "Savings" },
+  { value: "tax", label: "Tax" },
+  { value: "loan_offset", label: "Loan offset" },
+  { value: "credit_card", label: "Credit card" },
+  { value: "other", label: "Other" },
+] as const;
+export type BankAccountPurpose = (typeof BANK_ACCOUNT_PURPOSES)[number]["value"];
+export const isBankAccountPurpose = (v: unknown): v is BankAccountPurpose =>
+  BANK_ACCOUNT_PURPOSES.some((p) => p.value === v);
+
+/** How Morada shows one Xero bank account. No setting = Xero's name, shown. */
+export interface BankAccountSetting {
+  accountId: string;
+  purpose: BankAccountPurpose;
+  /** Short name; null = Xero's name. */
+  displayName: string | null;
+  /** Closed or unused: left out of lists and the All accounts total. */
+  hidden: boolean;
+}
+
 export interface BankAccount {
   id: string;
+  /** The short name from Business → Accounting, else Xero's name. */
   name: string;
+  /** Xero's own name (set in figures). */
+  xeroName?: string;
+  purpose?: BankAccountPurpose;
+  hidden?: boolean;
   /** What the cash position counts: Xero's balance plus any open adjustments. */
   balanceCents: number;
   /** Xero's own balance (set when the account has an open adjustment, or always in figures). */
@@ -375,6 +404,19 @@ function daysPast(due: DateKey, today: DateKey): number {
 // ── The build ───────────────────────────────────────────────────────────────
 
 /** Which accounts a widget counts, and why. */
+/** Each account with its short name, purpose and hidden flag (Xero's name kept as xeroName). */
+export function applyAccountSettings<T extends { id: string; name: string }>(
+  accounts: T[],
+  settings: BankAccountSetting[] | undefined,
+): (T & { xeroName: string; purpose: BankAccountPurpose; hidden: boolean })[] {
+  const by = new Map((settings ?? []).map((s) => [s.accountId, s]));
+  return accounts.map((a) => {
+    const s = by.get(a.id);
+    const short = s?.displayName?.trim();
+    return { ...a, name: short || a.name, xeroName: a.name, purpose: s?.purpose ?? "other", hidden: !!s?.hidden };
+  });
+}
+
 export function pickAccounts(
   all: BankAccount[],
   widgetIds: string[] | null,
@@ -402,6 +444,8 @@ export function buildFinancialSummary(
     cashflowAccountIds?: string[] | null;
     /** Open cash adjustments (0161); they change what each account counts. */
     adjustments?: CashAdjustment[];
+    /** Short names, purposes and hidden accounts (0165). */
+    accountSettings?: BankAccountSetting[];
     claims?: ExtraEvent[];
     overheads?: ExtraEvent[];
     gst?: { frequency: BasFrequency; viaAgent: boolean; basis: "cash" | "accrual" };
@@ -423,10 +467,14 @@ export function buildFinancialSummary(
   // Open adjustments move each account's counted balance; Xero's own
   // balance is kept beside it (bankCents).
   const adjBy = adjustmentTotals(opts.adjustments);
-  const bankAccounts: BankAccount[] = raw.bankAccounts.map((a) => {
+  const named = applyAccountSettings(raw.bankAccounts, opts.accountSettings);
+  const bankAccounts: BankAccount[] = named.map((a) => {
     const adj = adjBy.get(a.id) ?? 0;
     return { ...a, bankCents: a.balanceCents, adjustCents: adj, balanceCents: a.balanceCents + adj };
   });
+  // Hidden accounts (closed, unused) stay out of lists and the All accounts
+  // total — but an operating account still counts in operating cash.
+  const visible = bankAccounts.filter((a) => !a.hidden);
   const operating = pickAccounts(bankAccounts, null, opts.cashflowAccountIds ?? null);
   const operatingIds = new Set(operating.accounts.map((a) => a.id));
   const monday = (id: string) => (raw.mondayCents ? raw.mondayCents[id] ?? 0 : null);
@@ -434,7 +482,7 @@ export function buildFinancialSummary(
   const bankTotalCents = operating.accounts.reduce((s, a) => s + (a.bankCents ?? a.balanceCents), 0);
   const lastMondayCents = raw.mondayCents ? operating.accounts.reduce((s, a) => s + (monday(a.id) ?? 0), 0) : null;
   // What this widget lists: its own ticks, else every account.
-  const listed = pickAccounts(bankAccounts, settings.accountIds, null).accounts;
+  const listed = pickAccounts(visible, settings.accountIds, null).accounts;
   const accounts = listed
     .map((a) => ({ ...a, mondayCents: monday(a.id), inCashPosition: operatingIds.has(a.id) }))
     .sort((a, b) => b.balanceCents - a.balanceCents);
@@ -588,15 +636,15 @@ export function buildFinancialSummary(
         .sort((a, b) => b.balanceCents - a.balanceCents)
         .map((a) => a.name),
       showCashPosition: settings.showCashPosition,
-      allTotalCents: bankAccounts.reduce((s, a) => s + a.balanceCents, 0),
-      allCount: bankAccounts.length,
+      allTotalCents: visible.reduce((s, a) => s + a.balanceCents, 0),
+      allCount: visible.length,
       showAllTotal: settings.showAllTotal,
       allAccounts: bankAccounts,
       accountSource: operating.source === "cashflow" ? "cashflow" : "all",
       cashflowAccountIds: opts.cashflowAccountIds ?? null,
       adjustments: (opts.adjustments ?? [])
         .filter((a) => !a.doneAt)
-        .map((a) => ({ ...a, accountName: raw.bankAccounts.find((b) => b.id === a.accountId)?.name ?? "Account no longer in Xero" })),
+        .map((a) => ({ ...a, accountName: named.find((b) => b.id === a.accountId)?.name ?? "Account no longer in Xero" })),
       bankTotalCents,
       lastMondayCents,
       lastMonday: lastMondayOf(today),

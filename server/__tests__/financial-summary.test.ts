@@ -268,6 +268,36 @@ check("operating cash names its accounts; All accounts adds up every account", (
   assert.strictEqual(readFsSettings({}).showAllTotal, true);
 });
 
+check("Accounting settings: short names show everywhere; hidden accounts leave lists and All accounts", () => {
+  const f = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: DEFAULT_FS_SETTINGS,
+    cashflowAccountIds: ["a"],
+    adjustments: [{ id: "1", accountId: "a", amountCents: -100_000, note: null, createdAt: "2026-12-10T00:00:00Z", doneAt: null }],
+    accountSettings: [
+      { accountId: "a", purpose: "operating", displayName: "  Ops  ", hidden: false },
+      { accountId: "b", purpose: "savings", displayName: null, hidden: true },
+    ],
+  });
+  assert.deepStrictEqual(f.cash.operatingNames, ["Ops"]);
+  assert.deepStrictEqual(f.cash.accounts.map((a) => a.id), ["a"]); // b hidden
+  assert.strictEqual(f.cash.accounts[0].xeroName, "Everyday");
+  assert.strictEqual(f.cash.accounts[0].purpose, "operating");
+  assert.strictEqual(f.cash.allCount, 1);
+  assert.strictEqual(f.cash.allTotalCents, 9_900_000);
+  assert.strictEqual(f.cash.adjustments[0].accountName, "Ops");
+  // The picker still gets every account, hidden flagged.
+  assert.strictEqual(f.cash.allAccounts.find((a) => a.id === "b")?.hidden, true);
+  // A hidden account that is operating still counts in operating cash.
+  const g = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: DEFAULT_FS_SETTINGS,
+    cashflowAccountIds: ["b"],
+    accountSettings: [{ accountId: "b", purpose: "other", displayName: null, hidden: true }],
+  });
+  assert.strictEqual(g.cash.totalCents, 2_000_000);
+});
+
 check("open cash adjustments move the counted balance; Xero's stays beside it; done ones don't count", () => {
   const adj = (id: string, accountId: string, amountCents: number, doneAt: string | null = null) =>
     ({ id, accountId, amountCents, note: "to offset", createdAt: "2026-12-10T00:00:00Z", doneAt });

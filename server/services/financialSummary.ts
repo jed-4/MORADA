@@ -23,6 +23,7 @@ import { fyStartMonthFrom } from "@shared/businessPeriod";
 import { xeroService } from "./xeroService";
 import { getCashflowSettings, getForecast } from "./cashflowService";
 import { openAdjustments } from "./cashAdjustments";
+import { getBankAccountSettings } from "./bankAccountSettings";
 import { toDateKey, type DateKey } from "@shared/cashflow/dates";
 import { summarisePnl, toCents, toGstDoc, toOpenDoc } from "./financialSummaryReaders";
 import { basPeriodFor } from "@shared/cashflow/gst";
@@ -366,15 +367,20 @@ export async function getFinancialSummary(
     }
   }
 
-  // Open cash adjustments (0161). They used to be missing here, so the
-  // widget's operating cash ignored adjustments that the KPI counted.
-  const adjustments = await openAdjustments(companyId);
+  // Open cash adjustments (0161) and each account's short name / hidden
+  // flag (0165). Both used to be missing here, so the widget's operating
+  // cash ignored adjustments that the KPI counted.
+  const [adjustments, accountSettings] = await Promise.all([
+    openAdjustments(companyId),
+    getBankAccountSettings(companyId),
+  ]);
 
   const figures = buildFinancialSummary(entry.raw, {
     today: ctx.today,
     settings,
     cashflowAccountIds,
     adjustments,
+    accountSettings,
     claims: extras.claims,
     overheads: extras.overheads,
     gst: { frequency: basFrequency, viaAgent: cf.basViaAgent, basis: cf.gstBasis === "accrual" ? "accrual" : "cash" },
