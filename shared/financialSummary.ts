@@ -84,8 +84,10 @@ export interface FinancialSummarySettings {
    * screen shows one cash figure.)
    */
   accountIds: string[] | null;
-  /** Show the "Cash position" total under the accounts listed. */
+  /** Show the "Operating cash" total (the operating accounts) under the accounts. */
   showCashPosition: boolean;
+  /** Show "All accounts", every Xero bank account added up, under it. */
+  showAllTotal: boolean;
   /**
    * The safety buffer measures this one account (an operations account).
    * null = the total of the accounts counted.
@@ -105,6 +107,7 @@ export const DEFAULT_FS_SETTINGS: FinancialSummarySettings = {
   bufferCents: 5_000_000,
   accountIds: null,
   showCashPosition: true,
+  showAllTotal: true,
   bufferAccountId: null,
   cashView: "total",
   claims: false,
@@ -134,6 +137,7 @@ export function readFsSettings(raw: unknown, legacySections?: unknown): Financia
     bufferCents: Number.isFinite(buffer) && buffer >= 0 ? Math.round(buffer) : DEFAULT_FS_SETTINGS.bufferCents,
     accountIds: idList(r.accountIds),
     showCashPosition: typeof r.showCashPosition === "boolean" ? r.showCashPosition : DEFAULT_FS_SETTINGS.showCashPosition,
+    showAllTotal: typeof r.showAllTotal === "boolean" ? r.showAllTotal : DEFAULT_FS_SETTINGS.showAllTotal,
     bufferAccountId,
     cashView: FS_CASH_VIEWS.includes(r.cashView as FsCashView) ? (r.cashView as FsCashView) : DEFAULT_FS_SETTINGS.cashView,
     claims: typeof r.claims === "boolean" ? r.claims : DEFAULT_FS_SETTINGS.claims,
@@ -278,8 +282,15 @@ export interface FinancialSummaryFigures {
     accounts: (BankAccount & { mondayCents: number | null; inCashPosition: boolean })[];
     /** How many accounts make up the cash position. */
     operatingCount: number;
-    /** The widget shows the Cash position row under the accounts. */
+    /** Their names, biggest balance first ("Lighthouse Projects, Westpac, Amex"). */
+    operatingNames: string[];
+    /** The widget shows the Operating cash row under the accounts. */
     showCashPosition: boolean;
+    /** Every Xero bank account added up (adjusted), and how many. */
+    allTotalCents: number;
+    allCount: number;
+    /** The widget shows the All accounts row. */
+    showAllTotal: boolean;
     /** Every Xero bank account, for the account picker. */
     allAccounts: BankAccount[];
     /** Where the cash position's accounts came from. */
@@ -430,7 +441,7 @@ export function buildFinancialSummary(
   const bufferAccount = settings.bufferAccountId ? bankAccounts.find((a) => a.id === settings.bufferAccountId) : undefined;
   const buffer = bufferAccount
     ? { accountId: bufferAccount.id, name: bufferAccount.name, balanceCents: bufferAccount.balanceCents }
-    : { accountId: null, name: "Cash position", balanceCents: totalCents };
+    : { accountId: null, name: "Operating cash", balanceCents: totalCents };
 
   // Forecast
   const weeks: FsWeek[] = Array.from({ length: settings.weeks }, (_, i) => ({
@@ -572,7 +583,14 @@ export function buildFinancialSummary(
       totalCents,
       accounts,
       operatingCount: operating.accounts.length,
+      operatingNames: operating.accounts
+        .slice()
+        .sort((a, b) => b.balanceCents - a.balanceCents)
+        .map((a) => a.name),
       showCashPosition: settings.showCashPosition,
+      allTotalCents: bankAccounts.reduce((s, a) => s + a.balanceCents, 0),
+      allCount: bankAccounts.length,
+      showAllTotal: settings.showAllTotal,
       allAccounts: bankAccounts,
       accountSource: operating.source === "cashflow" ? "cashflow" : "all",
       cashflowAccountIds: opts.cashflowAccountIds ?? null,

@@ -154,7 +154,7 @@ export function readFsConfig(widget: Widget, legacySections?: unknown): { settin
 /** The settings the server needs (cashView is drawing only). */
 function serverSettings(s: FinancialSummarySettings) {
   // Display-only choices stay out of the query key.
-  const { cashView: _v, showCashPosition: _p, ...rest } = s;
+  const { cashView: _v, showCashPosition: _p, showAllTotal: _a, ...rest } = s;
   return rest;
 }
 
@@ -294,7 +294,7 @@ function BufferBar({ f }: { f: FinancialSummaryFigures }) {
           tip={
             base.accountId
               ? `Measured against ${base.name} only (${money(base.balanceCents)}). Change it in Edit.`
-              : `Measured against the cash position (${money(base.balanceCents)}). Pick one operations account in Edit.`
+              : `Measured against operating cash (${money(base.balanceCents)}). Pick one operations account in Edit.`
           }
           className="min-w-0 truncate text-bp-muted"
         >
@@ -316,13 +316,25 @@ function BufferBar({ f }: { f: FinancialSummaryFigures }) {
   );
 }
 
-/** "Cash position $182,460 ↑ $12k vs last Monday" — the tally under the accounts. */
+/** "Lighthouse Projects, Westpac, Amex" — what the operating cash adds up. */
+const operatingNames = (f: FinancialSummaryFigures) =>
+  f.cash.operatingNames.length ? f.cash.operatingNames.join(", ") : plural(f.cash.operatingCount, "account");
+
+/** "Operating cash $182,460 ↑ $12k vs last Monday" — the tally under the accounts. */
 function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean }) {
   const { totalCents, lastMondayCents } = f.cash;
   return (
     <div className={cn("flex flex-wrap items-baseline gap-x-2 gap-y-0.5", !big && "border-t border-bp-border pt-2")} data-testid="fs-cash-position">
-      {!big && <span className="text-[12px] font-medium text-bp-card-foreground">Cash position</span>}
-      <Src tip={`Xero · ${plural(f.cash.operatingCount, "bank account")} added up: ${sourceNote(f)}. The same cash figure as the KPIs and Cashflow.`} className={cn(!big && "ml-auto")}>
+      {big ? (
+        <span className="basis-full truncate text-[12px] text-bp-muted" data-testid="fs-cash-operating-names">
+          Operating cash · {operatingNames(f)}
+        </span>
+      ) : (
+        <span className="min-w-0 truncate text-[12px] font-medium text-bp-card-foreground" title={operatingNames(f)}>
+          Operating cash <span className="font-normal text-bp-muted">· {operatingNames(f)}</span>
+        </span>
+      )}
+      <Src tip={`Xero · ${plural(f.cash.operatingCount, "operating account")} added up: ${sourceNote(f)}. The same figure as the KPIs' Operating Cash and Cashflow.`} className={cn(!big && "ml-auto")}>
         <span
           className={cn(
             "font-semibold tabular-nums text-bp-card-foreground",
@@ -348,6 +360,23 @@ function CashPosition({ f, big }: { f: FinancialSummaryFigures; big?: boolean })
   );
 }
 
+/** "All accounts $391,200" — every Xero bank account added up. */
+function AllAccountsTotal({ f, big }: { f: FinancialSummaryFigures; big?: boolean }) {
+  if (!f.cash.showAllTotal || f.cash.allCount <= f.cash.operatingCount) return null;
+  return (
+    <div
+      className={cn("flex items-baseline gap-2 text-[12px]", big ? "pt-1" : "border-t border-dashed border-bp-border pt-1.5")}
+      data-testid="fs-cash-all-total"
+    >
+      <span className="text-bp-muted">All accounts</span>
+      <span className="text-[11px] text-bp-muted">· {plural(f.cash.allCount, "account")}</span>
+      <Src tip="Every Xero bank account added up, including the ones not in operating cash (after any cash adjustments)." className="ml-auto">
+        <span className="font-medium tabular-nums text-bp-card-foreground">{money(f.cash.allTotalCents)}</span>
+      </Src>
+    </div>
+  );
+}
+
 const signedMoney = (cents: number) => `${cents < 0 ? "−" : "+"}${money(Math.abs(cents))}`;
 const bankOf = (a: CountedAccount) => a.bankCents ?? a.balanceCents;
 
@@ -366,7 +395,7 @@ function AdjustLine({ f, a, className }: { f: FinancialSummaryFigures; a: Counte
 
 const isBufferAcct = (f: FinancialSummaryFigures, a: CountedAccount) => f.cash.buffer.accountId === a.id;
 const NotCountedTag = () => (
-  <span className="ml-1 rounded bg-bp-subtle px-1 py-px text-[10px] text-bp-muted">not in cash position</span>
+  <span className="ml-1 rounded bg-bp-subtle px-1 py-px text-[10px] text-bp-muted">not operating</span>
 );
 const BufferTag = () => (
   <span className="ml-1 rounded bg-primary/10 px-1 py-px text-[10px] font-medium text-primary">buffer</span>
@@ -378,7 +407,7 @@ function AccountsList({ f }: { f: FinancialSummaryFigures }) {
       {f.cash.accounts.map((a) => (
         <div key={a.id} data-testid={`fs-acct-${a.id}`}>
           <div className="flex items-baseline gap-2 text-[13px]">
-            <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")} title={a.inCashPosition ? undefined : "Not in the cash position (not an operating account)"}>
+            <span className={cn("min-w-0 flex-1 truncate", a.inCashPosition ? "text-bp-card-foreground" : "text-bp-muted")} title={a.inCashPosition ? undefined : "Not in operating cash (not an operating account)"}>
               {a.name}
               {isBufferAcct(f, a) && <BufferTag />}
               {!a.inCashPosition && <NotCountedTag />}
@@ -537,16 +566,20 @@ function CashBlock({ f, fetchedAt, stale, view }: { f: FinancialSummaryFigures; 
         >
           <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-status-success-bg px-2 py-0.5 text-[11px] text-status-success">
             <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            Xero · {plural(view === "total" ? f.cash.operatingCount : accounts.length, "account")}
+            Xero · {view === "total" ? plural(f.cash.operatingCount, "operating account") : plural(accounts.length, "account")}
           </span>
         </Src>
       </div>
       {view === "total" ? (
-        <CashPosition f={f} big />
+        <>
+          <CashPosition f={f} big />
+          <AllAccountsTotal f={f} big />
+        </>
       ) : (
         <>
           {view === "list" ? <AccountsList f={f} /> : view === "tiles" ? <AccountsTiles f={f} /> : <AccountsBars f={f} />}
           {f.cash.showCashPosition && <CashPosition f={f} />}
+          <AllAccountsTotal f={f} />
         </>
       )}
       <div className="mt-1">
@@ -1271,7 +1304,7 @@ function EditPanel({
   };
   const extrasHint = (base: string) => (!canCashflow ? "needs the Cashflow permission" : base);
   const SECTION_HINTS: Record<FsSection, string> = {
-    cash: "bank balances and the cash position",
+    cash: "bank balances and operating cash",
     forecast: "weekly closing cash",
     comingIn: "what you're owed, oldest first",
     goingOut: "bills due this week and next",
@@ -1387,7 +1420,7 @@ function EditPanel({
           )}
           <div className="py-2" data-testid="fs-edit-accounts">
             <div className="text-[14px] text-bp-card-foreground">Accounts shown</div>
-            <div className="text-[12px] text-bp-muted">tick the accounts to list; Cash position is the total row at the bottom</div>
+            <div className="text-[12px] text-bp-muted">tick the accounts to list; the totals are the rows at the bottom</div>
             {accounts == null ? (
               <div className="pt-2 text-[12px] text-bp-muted">Loading accounts from Xero…</div>
             ) : (
@@ -1412,19 +1445,27 @@ function EditPanel({
                   data-testid="fs-edit-show-cash-position"
                 >
                   <Checkbox checked={d.showCashPosition} onCheckedChange={(v) => set({ showCashPosition: v === true })} />
-                  <span className="min-w-0 flex-1">Cash position</span>
+                  <span className="min-w-0 flex-1">Operating cash</span>
                   <span className="text-[11px] font-normal text-bp-muted">total of the operating accounts</span>
+                </label>
+                <label
+                  className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[13px] font-medium hover:bg-bp-subtle"
+                  data-testid="fs-edit-show-all-total"
+                >
+                  <Checkbox checked={d.showAllTotal} onCheckedChange={(v) => set({ showAllTotal: v === true })} />
+                  <span className="min-w-0 flex-1">All accounts</span>
+                  <span className="text-[11px] font-normal text-bp-muted">every bank account added up</span>
                 </label>
               </div>
             )}
             {d.cashView === "total" && (
-              <div className="pt-1.5 text-[11px] text-bp-muted">“Show as Total” shows the cash position only; pick List, Tiles or Bars to see these accounts.</div>
+              <div className="pt-1.5 text-[11px] text-bp-muted">“Show as Total” shows operating cash (and All accounts if ticked); pick List, Tiles or Bars to see each account.</div>
             )}
           </div>
           <div className="py-2" data-testid="fs-edit-operating">
             <div className="text-[14px] text-bp-card-foreground">Operating accounts</div>
             <div className="text-[12px] text-bp-muted">
-              added up as the cash position — for the whole company (KPIs, Cashflow and every Financial Summary)
+              added up as operating cash — for the whole company (KPIs, Cashflow and every Financial Summary)
             </div>
             {accounts != null && (
               <div className={cn("mt-2 space-y-0.5 rounded-md border border-bp-border p-1.5", savingOps && "opacity-70")}>
@@ -1477,7 +1518,7 @@ function EditPanel({
           )}
           {row(
             "Measured against",
-            d.bufferAccountId ? "Cash in bank checks this account; the forecast uses the cash position" : "every counted account added up",
+            d.bufferAccountId ? "Cash in bank checks this account; the forecast uses operating cash" : "every counted account added up",
             <Select
               value={d.bufferAccountId && accounts?.some((a) => a.id === d.bufferAccountId) ? d.bufferAccountId : TOTAL_BUFFER}
               onValueChange={(v) => v && set({ bufferAccountId: v === TOTAL_BUFFER ? null : v })}
@@ -1486,7 +1527,7 @@ function EditPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={TOTAL_BUFFER}>Cash position</SelectItem>
+                <SelectItem value={TOTAL_BUFFER}>Operating cash</SelectItem>
                 {(accounts ?? []).map((a) => (
                   <SelectItem key={a.id} value={a.id}>
                     {a.name}
@@ -1586,7 +1627,7 @@ function AdjustmentsEditor({
     <div className="py-2" data-testid="fs-edit-adjustments">
       <div className="text-[14px] text-bp-card-foreground">Cash adjustments</div>
       <div className="text-[12px] text-bp-muted">
-        money spoken for but not moved yet, e.g. a transfer to the home loan offset. The cash position counts the adjusted
+        money spoken for but not moved yet, e.g. a transfer to the home loan offset. Operating cash counts the adjusted
         balance; press Transferred once it's gone through so it isn't taken off twice.
       </div>
       {adjustments.length > 0 && (
@@ -1945,7 +1986,7 @@ export default function BusinessFinancialsWidget({ widget, onUpdate, isConfiguri
       <div className="space-y-4">
         {stale && <StaleBanner fetchedAt={d.fetchedAt} error={d.error} onRefresh={() => void refresh()} refreshing={refreshing} />}
         <div className={cn(d.stale && "opacity-60")}>
-          {layout({ f: { ...d.figures, cash: { ...d.figures.cash, showCashPosition: settings.showCashPosition } }, fetchedAt: d.fetchedAt, stale })}
+          {layout({ f: { ...d.figures, cash: { ...d.figures.cash, showCashPosition: settings.showCashPosition, showAllTotal: settings.showAllTotal } }, fetchedAt: d.fetchedAt, stale })}
         </div>
       </div>
     );

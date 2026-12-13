@@ -253,6 +253,21 @@ check("cash position = Cashflow's operating accounts (else all); the widget only
   assert.strictEqual(gone.cash.accountSource, "all");
   assert.strictEqual(gone.cash.totalCents, 12_000_000);
 });
+check("operating cash names its accounts; All accounts adds up every account", () => {
+  const f = buildFinancialSummary(raw(), {
+    today: TODAY,
+    settings: { ...DEFAULT_FS_SETTINGS, showAllTotal: false },
+    cashflowAccountIds: ["a"],
+    adjustments: [{ id: "1", accountId: "b", amountCents: -500_000, note: null, createdAt: "2026-12-10T00:00:00Z", doneAt: null }],
+  });
+  assert.strictEqual(f.cash.totalCents, 10_000_000);
+  assert.deepStrictEqual(f.cash.operatingNames, ["Everyday"]);
+  assert.strictEqual(f.cash.allCount, 2);
+  assert.strictEqual(f.cash.allTotalCents, 11_500_000); // 100k + (20k − 5k adjustment)
+  assert.strictEqual(f.cash.showAllTotal, false);
+  assert.strictEqual(readFsSettings({}).showAllTotal, true);
+});
+
 check("open cash adjustments move the counted balance; Xero's stays beside it; done ones don't count", () => {
   const adj = (id: string, accountId: string, amountCents: number, doneAt: string | null = null) =>
     ({ id, accountId, amountCents, note: "to offset", createdAt: "2026-12-10T00:00:00Z", doneAt });
@@ -276,7 +291,7 @@ check("open cash adjustments move the counted balance; Xero's stays beside it; d
 });
 check("buffer measures one account when chosen, else the cash position", () => {
   const t = buildFinancialSummary(raw(), { today: TODAY, settings: DEFAULT_FS_SETTINGS });
-  assert.deepStrictEqual(t.cash.buffer, { accountId: null, name: "Cash position", balanceCents: 12_000_000 });
+  assert.deepStrictEqual(t.cash.buffer, { accountId: null, name: "Operating cash", balanceCents: 12_000_000 });
   const ops = buildFinancialSummary(raw(), { today: TODAY, settings: { ...DEFAULT_FS_SETTINGS, bufferAccountId: "b" } });
   assert.deepStrictEqual(ops.cash.buffer, { accountId: "b", name: "Tax", balanceCents: 2_000_000 });
 });

@@ -22,6 +22,7 @@ import { eq } from "drizzle-orm";
 import { fyStartMonthFrom } from "@shared/businessPeriod";
 import { xeroService } from "./xeroService";
 import { getCashflowSettings, getForecast } from "./cashflowService";
+import { openAdjustments } from "./cashAdjustments";
 import { toDateKey, type DateKey } from "@shared/cashflow/dates";
 import { summarisePnl, toCents, toGstDoc, toOpenDoc } from "./financialSummaryReaders";
 import { basPeriodFor } from "@shared/cashflow/gst";
@@ -365,10 +366,15 @@ export async function getFinancialSummary(
     }
   }
 
+  // Open cash adjustments (0161). They used to be missing here, so the
+  // widget's operating cash ignored adjustments that the KPI counted.
+  const adjustments = await openAdjustments(companyId);
+
   const figures = buildFinancialSummary(entry.raw, {
     today: ctx.today,
     settings,
     cashflowAccountIds,
+    adjustments,
     claims: extras.claims,
     overheads: extras.overheads,
     gst: { frequency: basFrequency, viaAgent: cf.basViaAgent, basis: cf.gstBasis === "accrual" ? "accrual" : "cash" },
