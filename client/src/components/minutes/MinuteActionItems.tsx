@@ -10,8 +10,8 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { personName } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import TaskEditModal from "@/components/TaskEditModal";
-import { isDone } from "@shared/minuteActionItems";
-import { firstName, formatAuDayMonth } from "@shared/minuteDisplay";
+import { isDone, minuteActionCounts } from "@shared/minuteActionItems";
+import { firstName, formatAuDate } from "@shared/minuteDisplay";
 
 /**
  * Action items, compact. Each one IS a task (see shared/minuteActionItems.ts),
@@ -34,7 +34,7 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
 
   const key = ["/api/minutes", minuteId, "action-items"];
-  const { data = { items: [], carriedForward: [] } } = useQuery<{ items: any[]; carriedForward: any[] }>({
+  const { data = { items: [], carriedForward: [] }, isLoading, isError, refetch } = useQuery<{ items: any[]; carriedForward: any[] }>({
     queryKey: key,
     queryFn: async () => {
       const r = await fetch(`/api/minutes/${minuteId}/action-items`, { credentials: "include" });
@@ -109,9 +109,10 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
 
   const open = data.items.filter((t) => !isDone(t));
   const done = data.items.filter((t) => isDone(t));
-  const legacyOpen = legacy.filter((i) => i?.completed !== true).length;
-  const openCount = open.length + legacyOpen;
-  const doneCount = done.length + (legacy.length - legacyOpen);
+  // Counted exactly as the minutes list counts them (minuteActionCounts).
+  const counts = minuteActionCounts(data.items, legacy);
+  const openCount = counts.open;
+  const doneCount = counts.total - counts.open;
 
   const submit = () => { if (title.trim() && !add.isPending) add.mutate(); };
 
@@ -143,7 +144,7 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
             <div className="min-w-0 flex-1">
               <p className={cn("text-[13px] leading-[18px]", item?.completed && "line-through text-muted-foreground")}>{item?.description}</p>
               <p className="text-[11px] text-muted-foreground">
-                {[item?.assignee ? firstName(item.assignee) : null, item?.dueDate ? `due ${formatAuDayMonth(item.dueDate)}` : null, "not a task yet"].filter(Boolean).join(" · ")}
+                {[item?.assignee ? firstName(item.assignee) : null, item?.dueDate ? `due ${formatAuDate(item.dueDate)}` : null, "not a task yet"].filter(Boolean).join(" · ")}
               </p>
             </div>
             {canEdit && (
@@ -176,7 +177,21 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
           )
         )}
 
-        {openCount + doneCount === 0 && !adding && (
+        {isLoading && (
+          <div className="space-y-1.5 py-1" data-testid="action-items-loading">
+            <div className="h-4 rounded bg-muted/60 animate-pulse" />
+            <div className="h-4 w-2/3 rounded bg-muted/60 animate-pulse" />
+          </div>
+        )}
+
+        {isError && (
+          <p className="text-[12px] text-muted-foreground py-1" data-testid="action-items-error">
+            Couldn't load the action items.{" "}
+            <button type="button" className="underline hover:text-foreground" onClick={() => refetch()}>Try again</button>
+          </p>
+        )}
+
+        {!isLoading && !isError && openCount + doneCount === 0 && !adding && (
           <p className="text-[12px] text-muted-foreground py-1">Nothing yet. Each item becomes a task in the assignee's To-Dos.</p>
         )}
 
@@ -213,7 +228,7 @@ export function MinuteActionItems({ minuteId, projectId, legacy, canEdit }: {
               <Popover>
                 <PopoverTrigger asChild>
                   <button type="button" className="inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]" data-testid="button-action-due">
-                    <CalendarDays className="h-3 w-3" />{due ? `due ${formatAuDayMonth(due)}` : "Due date"}
+                    <CalendarDays className="h-3 w-3" />{due ? `due ${formatAuDate(due)}` : "Due date"}
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-auto p-1">
@@ -250,7 +265,7 @@ function ActionRow({ task, who, onToggle, onOpen, canEdit, carried }: {
   const done = isDone(task);
   const meta = [
     who || null,
-    done && task.completedAt ? `done ${formatAuDayMonth(task.completedAt)}` : task.dueDate ? `due ${formatAuDayMonth(task.dueDate)}` : null,
+    done && task.completedAt ? `done ${formatAuDate(task.completedAt)}` : task.dueDate ? `due ${formatAuDate(task.dueDate)}` : null,
     carried ? "earlier meeting" : null,
   ].filter(Boolean).join(" · ");
   return (

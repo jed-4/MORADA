@@ -618,15 +618,20 @@ export function SidebarNav() {
     const onBusiness = location.startsWith('/business');
     if (onBusiness && activeSection !== "business") {
       setActiveSection("business");
-      // Phone: select the section, but leave the sheet shut.
-      if (!isNarrowNow()) setIsDrawerOpen(true);
+      // Open it by itself only when pinned: pinned, the drawer is a column
+      // of its own and pushes the page over. Unpinned it FLOATS over the
+      // page — and opening it on every /business route laid it across
+      // Business → Minutes' Meeting column. Unpinned, the rail opens it on
+      // hover as usual. Phone: select the section, leave the sheet shut.
+      if (!isNarrowNow() && isPinned) setIsDrawerOpen(true);
       setIsFavoritesOpen(false);
     } else if (!onBusiness && activeSection === "business") {
       setActiveSection(isPinned ? "projects" : null);
       if (!isPinned) setIsDrawerOpen(false);
     }
-    // Phone: any route change closes the sheet.
-    if (isNarrowNow()) {
+    // A floating drawer (phone sheet, or unpinned on desktop) closes on any
+    // route change, so the page you just opened is never under it.
+    if (isNarrowNow() || !isPinned) {
       setIsDrawerOpen(false);
       setIsFavoritesOpen(false);
     }

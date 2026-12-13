@@ -6,7 +6,9 @@
  * real routes with strict auth (NODE_ENV=test, so the development permission
  * bypass is OFF) against the dev database, builds one throwaway company with
  * an admin, a PM and a field worker on two projects, and checks every note
- * route. Everything it creates is deleted again.
+ * route — in every list scope (project, business, all: shared/featureScope.ts)
+ * — and the minutes list in the same scopes. Everything it creates is deleted
+ * again.
  *
  * Run with:  NODE_ENV=test npx tsx --env-file=.env server/__tests__/notes-access-http.test.ts
  */
@@ -120,8 +122,11 @@ async function main() {
     const p1 = await storage.createProject({ name: `P1 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
     const p2 = await storage.createProject({ name: `P2 ${unique}`, companyId, ownerId: adminId, projectStatus: "construction", projectSubStatus: "construction_active" } as any);
 
-    const carpenterRole = await makeRole("Carpenter", { "projects.notes": ["view", "add", "edit"] });
-    const pmRole = await makeRole("PM", { "projects.notes": ["view", "add", "edit", "delete"], "projects.notes_office": ["view"] });
+    const carpenterRole = await makeRole("Carpenter", { "projects.notes": ["view", "add", "edit"], "projects.minutes": ["view"] });
+    const pmRole = await makeRole("PM", {
+      "projects.notes": ["view", "add", "edit", "delete"], "projects.notes_office": ["view"],
+      "business.notes": ["view", "add"], "projects.minutes": ["view", "add"],
+    });
     const noNotesRole = await makeRole("Labourer", {});
 
     const owen = await teamMember("owen", carpenterRole, [p1.id]);
@@ -215,6 +220,101 @@ async function main() {
       assert.strictEqual((await api("GET", `/api/notes/${budget.id}`, { cookie: owen })).status, 200);
     });
 
+    // ── Scopes: project | business | all (shared/featureScope.ts) ─────────
+    const makeBiz = async (title: string, visibility: string) => {
+      const r = await api("POST", "/api/notes", { cookie: admin, body: { title, content: "", projectId: null, category: "General", visibility } });
+      assert.strictEqual(r.status, 201, `create ${title}: ${JSON.stringify(r.body)}`);
+      return r.body;
+    };
+    await makeBiz("BIZ TEAM", "team");
+    await makeBiz("BIZ OFFICE", "office");
+    const scoped = async (cookie: string, qs: string) => {
+      const r = await api("GET", `/api/notes?${qs}`, { cookie });
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      return (r.body as any[]).map((n) => n.title).sort();
+    };
+
+    await test("within=project returns what projectId= returns", async () => {
+      assert.deepStrictEqual(await scoped(owen, `within=project&projectId=${p1.id}`), await titles(owen, p1.id));
+      assert.deepStrictEqual(await scoped(pm, `within=project&projectId=${p1.id}`), await titles(pm, p1.id));
+      assert.strictEqual((await api("GET", "/api/notes?within=project", { cookie: pm })).status, 400);
+    });
+
+    await test("within=business: business notes for roles with business.notes only", async () => {
+      assert.deepStrictEqual(await scoped(owen, "within=business"), []);
+      assert.deepStrictEqual(await scoped(pm, "within=business"), ["BIZ OFFICE", "BIZ TEAM"]);
+      assert.deepStrictEqual(await scoped(admin, "within=business"), ["BIZ OFFICE", "BIZ TEAM"]);
+      assert.deepStrictEqual(await scoped(temp, "within=business"), []);
+    });
+
+    await test("within=all, field worker: their projects' Team/Client notes and their own — nothing else", async () => {
+      const all = await scoped(owen, "within=all");
+      for (const t of ["SITE", "FINAL ITEMS", "Owen site note 2"]) assert.ok(all.includes(t), `missing ${t}: ${all}`);
+      for (const t of ["P2 TEAM", "ADMIN PRIVATE", "NO LEVEL GIVEN", "OLD DEFAULT", "BIZ TEAM", "BIZ OFFICE"]) {
+        assert.ok(!all.includes(t), `field worker saw ${t} in All Items`);
+      }
+    });
+
+    await test("within=all, PM: office notes on their project and the business, not P2 or private", async () => {
+      const all = await scoped(pm, "within=all");
+      for (const t of ["NO LEVEL GIVEN", "OLD DEFAULT", "SITE", "BIZ TEAM", "BIZ OFFICE"]) assert.ok(all.includes(t), `missing ${t}: ${all}`);
+      for (const t of ["P2 TEAM", "ADMIN PRIVATE"]) assert.ok(!all.includes(t), `PM saw ${t}`);
+    });
+
+    await test("within=all, admin: everything, both projects and the business", async () => {
+      const all = await scoped(admin, "within=all");
+      for (const t of ["P2 TEAM", "ADMIN PRIVATE", "BIZ OFFICE", "SITE", "Owen site note 2"]) assert.ok(all.includes(t), `missing ${t}`);
+    });
+
+    await test("within=all, role without notes permissions: nothing", async () => {
+      assert.deepStrictEqual(await scoped(temp, "within=all"), []);
+    });
+
+    await test("note groups follow the same membership rule in every scope", async () => {
+      const g = await api("POST", "/api/note-groups", { cookie: admin, body: { name: `P2 group ${unique}`, projectId: p2.id } });
+      assert.ok(g.status === 200 || g.status === 201, JSON.stringify(g.body));
+      const names = async (cookie: string, qs: string) => ((await api("GET", `/api/note-groups?${qs}`, { cookie })).body as any[]).map((x) => x.name);
+      assert.ok(!(await names(owen, "within=all")).includes(`P2 group ${unique}`), "field worker saw another project's group");
+      assert.ok((await names(admin, "within=all")).includes(`P2 group ${unique}`));
+      assert.strictEqual((await api("GET", `/api/note-groups?within=project&projectId=${p2.id}`, { cookie: owen })).status, 404);
+    });
+
+    // ── Minutes in the same scopes ────────────────────────────────────────
+    const minute = async (title: string, projectId: string | null) => {
+      const r = await api("POST", "/api/minutes", { cookie: admin, body: { title, meetingDate: new Date().toISOString(), attendees: [], projectId } });
+      assert.ok(r.status === 200 || r.status === 201, `minute ${title}: ${JSON.stringify(r.body)}`);
+      return r.body;
+    };
+    await minute("M P1", p1.id);
+    await minute("M P2", p2.id);
+    await minute("M BIZ", null);
+    const minuteTitles = async (cookie: string, qs: string) => {
+      const r = await api("GET", `/api/minutes?${qs}`, { cookie });
+      return { status: r.status, titles: r.status === 200 ? (r.body as any[]).map((m) => m.title).sort() : [] };
+    };
+
+    await test("minutes within=all: field worker gets their project + business, never P2", async () => {
+      assert.deepStrictEqual((await minuteTitles(owen, "within=all")).titles, ["M BIZ", "M P1"]);
+      assert.deepStrictEqual((await minuteTitles(admin, "within=all")).titles, ["M BIZ", "M P1", "M P2"]);
+    });
+
+    await test("minutes within=business is the business's own minutes only", async () => {
+      assert.deepStrictEqual((await minuteTitles(admin, "within=business")).titles, ["M BIZ"]);
+      assert.deepStrictEqual((await minuteTitles(pm, "within=business")).titles, ["M BIZ"]);
+    });
+
+    await test("minutes within=project: one job; another job is refused", async () => {
+      assert.deepStrictEqual((await minuteTitles(owen, `within=project&projectId=${p1.id}`)).titles, ["M P1"]);
+      assert.notStrictEqual((await minuteTitles(owen, `within=project&projectId=${p2.id}`)).status, 200);
+      assert.deepStrictEqual((await minuteTitles(pm, `projectId=${p1.id}`)).titles, ["M P1"]); // older form
+    });
+
+    await test("minutes: a role without projects.minutes can't list any scope", async () => {
+      for (const qs of ["within=all", "within=business", `within=project&projectId=${p1.id}`]) {
+        assert.strictEqual((await minuteTitles(temp, qs)).status, 403, qs);
+      }
+    });
+
     await test("another company's project can't be listed", async () => {
       const r = await api("GET", `/api/notes?projectId=does-not-exist-${unique}`, { cookie: owen });
       assert.ok(r.status === 404 || (r.status === 200 && r.body.length === 0), `got ${r.status}`);
@@ -230,6 +330,8 @@ async function main() {
 async function cleanup() {
   const stmts: Array<[string, any[]]> = [
     [`DELETE FROM notes WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM note_groups WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM minutes WHERE project_id IN (SELECT id FROM projects WHERE company_id = $1) OR owner_id = ANY($2)`, [companyId, userIds]],
     [`DELETE FROM user_project_access WHERE user_id = ANY($1)`, [userIds]],
     [`DELETE FROM projects WHERE company_id = $1`, [companyId]],
     [`DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM user_roles WHERE company_id = $1)`, [companyId]],

@@ -172,3 +172,14 @@ export function attendeeLabel(attendee: unknown): string {
   const extra = (typeof a.role === "string" && a.role) || (typeof a.company === "string" && a.company) || "";
   return extra ? `${name} · ${extra}` : attendeeLabel(name);
 }
+
+/**
+ * The attendees cell: "Stu Gibson, Greg & Virginia +2". Names are always
+ * separated by ", "; past `max`, the rest become "+N" (the full list goes in
+ * the cell's tooltip).
+ */
+export function attendeeSummary(attendees: unknown, max = 2): string {
+  const names = attendeeNames(attendees).map((n) => n.replace(/\s+/g, " ").trim());
+  if (names.length <= max) return names.join(", ");
+  return `${names.slice(0, max).join(", ")} +${names.length - max}`;
+}

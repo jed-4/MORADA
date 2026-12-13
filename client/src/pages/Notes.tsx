@@ -18,7 +18,6 @@
  * order stay put while someone reads.
  */
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
-import { useParams } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
@@ -56,7 +55,7 @@ import { useUpload } from "@/hooks/use-upload";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import NotionEditor from "@/components/NotionEditor";
+import { SafeNotionEditor } from "@/components/SafeNotionEditor";
 import { ToolbarIconButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -98,11 +97,10 @@ import {
   type NoteVisibility,
 } from "@shared/noteVisibility";
 import { htmlToPlainText, noteBodyHtml, notePreviewText } from "@shared/notePreview";
-import { useProjectCrumbMeta } from "@/lib/pageCrumbs";
-
-interface NotesParams {
-  projectId?: string;
-}
+import {
+  NOTES_FEATURE, inScope, scopeKey, scopeNewItemProjectId, scopeQuery, scopeShowsProject,
+  useFeatureScope, useScopeCrumbs, useScopeProjects,
+} from "@/lib/featureScope";
 
 interface NotesProps {
   projectId?: string | null;
@@ -118,7 +116,18 @@ interface NoteTemplate {
   contentText?: string;
 }
 
-type SortKey = "updated" | "created" | "oldest" | "alpha";
+// "newest" sorts by the date each row shows (last updated), newest first —
+// the default in every scope.
+type SortKey = "newest" | "oldest" | "created" | "alpha";
+
+/**
+ * An "Untitled" note with no text: a draft someone opened and left. Hidden
+ * from the list (behind a filter) — never deleted.
+ */
+function isEmptyDraft(n: Note): boolean {
+  const title = (n.title || "").trim();
+  return (!title || title === "Untitled") && !notePreviewText(n).trim() && !n.pinned;
+}
 type SaveState = "saved" | "saving" | "error";
 
 const VISIBILITY_ICONS: Record<NoteVisibility, LucideIcon> = {
@@ -156,10 +165,15 @@ const formatBytes = (n: number | null | undefined) => {
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
-export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
-  const params = useParams<NotesParams>();
-  const effectiveProjectId = propProjectId !== undefined ? propProjectId : params.projectId;
-  useProjectCrumbMeta(effectiveProjectId);
+export default function Notes(_props: NotesProps = {}) {
+  // One page for a job's notes, the business's own notes, and All Items →
+  // Notes. Which one comes from the URL only (shared/featureScope.ts) — never
+  // from the project the sidebar last had open.
+  const scope = useFeatureScope();
+  const effectiveProjectId = scopeNewItemProjectId(scope);
+  const showProject = scopeShowsProject(scope);
+  useScopeCrumbs(scope, NOTES_FEATURE);
+  const { byId: projectsById } = useScopeProjects();
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const { uploadFile } = useUpload();
@@ -178,7 +192,9 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
 
   // ── list state ────────────────────────────────────────────────────────────
   const [searchTerm, setSearchTerm] = useState("");
-  const [sortBy, setSortBy] = useState<SortKey>("updated");
+  const [sortBy, setSortBy] = useState<SortKey>("newest");
+  const [projectFilter, setProjectFilter] = useState<string>("any");
+  const [showDrafts, setShowDrafts] = useState(false);
   const [visFilter, setVisFilter] = useState<"all" | NoteVisibility>("all");
   const [showArchived, setShowArchived] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -194,24 +210,23 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // ── queries ───────────────────────────────────────────────────────────────
-  const notesUrl =
-    effectiveProjectId === null
-      ? "/api/notes?projectId=null"
-      : effectiveProjectId
-        ? `/api/notes?projectId=${encodeURIComponent(effectiveProjectId)}`
-        : "/api/notes";
-  const groupsUrl = notesUrl.replace("/api/notes", "/api/note-groups");
+  const notesUrl = `/api/notes?${scopeQuery(scope)}`;
+  const groupsUrl = `/api/note-groups?${scopeQuery(scope)}`;
+  // Groups belong to one project (or the business), so All Items lists notes
+  // without them.
+  const useGroups = scope.kind !== "all";
 
   const { data: currentUser } = useQuery<UserType>({ queryKey: ["/api/auth/user"] });
 
   const { data: notes = [], isLoading } = useQuery<Note[]>({
-    queryKey: ["/api/notes", effectiveProjectId],
+    queryKey: ["/api/notes", scopeKey(scope)],
     queryFn: () => apiRequest(notesUrl, "GET"),
   });
 
   const { data: noteGroups = [] } = useQuery<NoteGroup[]>({
-    queryKey: ["/api/note-groups", effectiveProjectId],
+    queryKey: ["/api/note-groups", scopeKey(scope)],
     queryFn: () => apiRequest(groupsUrl, "GET"),
+    enabled: useGroups,
   });
 
   const { data: noteTemplates = [] } = useQuery<NoteTemplate[]>({
@@ -235,7 +250,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
     queryClient.invalidateQueries({ predicate: (q) => Array.isArray(q.queryKey) && q.queryKey[0] === "/api/notes" });
     if (effectiveProjectId) queryClient.invalidateQueries({ queryKey: ["/api/activities", effectiveProjectId] });
   }, [effectiveProjectId]);
-  const invalidateGroups = () => queryClient.invalidateQueries({ queryKey: ["/api/note-groups", effectiveProjectId] });
+  const invalidateGroups = () => queryClient.invalidateQueries({ queryKey: ["/api/note-groups"] });
 
   const createNoteMutation = useMutation({
     mutationFn: (data: NotePatch) => apiRequest("/api/notes", "POST", data),
@@ -334,19 +349,34 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
     const term = searchTerm.trim().toLowerCase();
     const pool = showArchived ? archivedNotes : activeNotes;
     const filtered = pool.filter((n) => {
+      if (!inScope(scope, n.projectId)) return false; // a just-moved note, before the refetch
       if (visFilter !== "all" && normaliseNoteVisibility(n.visibility) !== visFilter) return false;
+      if (projectFilter !== "any" && (n.projectId || "business") !== projectFilter) return false;
+      // Empty drafts stay out of the list unless asked for — but never the
+      // one that's open (a brand-new note is an empty draft until you type).
+      if (!showDrafts && !showArchived && n.id !== selectedNoteId && isEmptyDraft(n)) return false;
       if (!term) return true;
       return `${n.title} ${notePreviewText(n, 100000)} ${n.ownerName || ""}`.toLowerCase().includes(term);
     });
     const time = (d: any) => (d ? new Date(d).getTime() : 0);
     const sorters: Record<SortKey, (a: Note, b: Note) => number> = {
-      updated: (a, b) => time(b.updatedAt) - time(a.updatedAt),
+      newest: (a, b) => time(b.updatedAt) - time(a.updatedAt),
+      oldest: (a, b) => time(a.updatedAt) - time(b.updatedAt),
       created: (a, b) => time(b.createdAt) - time(a.createdAt),
-      oldest: (a, b) => time(a.createdAt) - time(b.createdAt),
       alpha: (a, b) => (a.title || "").localeCompare(b.title || ""),
     };
     return [...filtered].sort(sorters[sortBy]);
-  }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy]);
+  }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy, scope, projectFilter, showDrafts, selectedNoteId]);
+
+  const draftCount = useMemo(() => activeNotes.filter(isEmptyDraft).length, [activeNotes]);
+  // Projects that have notes here, for the All Items project filter.
+  const projectOptions = useMemo(() => {
+    if (!showProject) return [];
+    const ids = Array.from(new Set(notes.map((n) => n.projectId || "business")));
+    return ids
+      .map((id) => ({ id, name: id === "business" ? "Business" : projectsById.get(id)?.name ?? "Other project" }))
+      .sort((a, b) => (a.id === "business" ? -1 : b.id === "business" ? 1 : a.name.localeCompare(b.name)));
+  }, [showProject, notes, projectsById]);
 
   const sections = useMemo(() => {
     const out: { key: string; label: string; notes: Note[]; group?: NoteGroup }[] = [];
@@ -354,14 +384,15 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
     const pinned = listNotes.filter((n) => n.pinned);
     const rest = listNotes.filter((n) => !n.pinned);
     if (pinned.length) out.push({ key: "pinned", label: "Pinned", notes: pinned });
-    const groupIds = new Set(noteGroups.map((g) => g.id));
-    for (const g of noteGroups) {
+    const groups = useGroups ? noteGroups : [];
+    const groupIds = new Set(groups.map((g) => g.id));
+    for (const g of groups) {
       out.push({ key: `group:${g.id}`, label: g.name, notes: rest.filter((n) => n.groupId === g.id), group: g });
     }
     const loose = rest.filter((n) => !n.groupId || !groupIds.has(n.groupId));
-    out.push({ key: "all", label: noteGroups.length ? "Other notes" : "All notes", notes: loose });
+    out.push({ key: "all", label: groups.length ? "Other notes" : "All notes", notes: loose });
     return out;
-  }, [listNotes, noteGroups, showArchived]);
+  }, [listNotes, noteGroups, showArchived, useGroups]);
 
   const orderedVisible = useMemo(
     () => sections.flatMap((s) => (collapsed.has(s.key) ? [] : s.notes)),
@@ -562,7 +593,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
 
   const showList = !isMobile || !selectedNote;
   const showCanvas = !isMobile || !!selectedNote;
-  const filtersOn = visFilter !== "all" || showArchived;
+  const filtersOn = visFilter !== "all" || showArchived || showDrafts || projectFilter !== "any";
 
   // ── render ────────────────────────────────────────────────────────────────
   return (
@@ -581,13 +612,13 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
             <ToolbarSearchInput value={searchTerm} onChange={setSearchTerm} placeholder="Search notes..." className="md:w-auto flex-1 min-w-0" testId="input-search-notes" />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <ToolbarIconButton icon={ArrowDownUp} label="Sort" active={sortBy !== "updated"} data-testid="button-sort-notes" />
+                <ToolbarIconButton icon={ArrowDownUp} label="Sort" active={sortBy !== "newest"} data-testid="button-sort-notes" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="w-44">
                 <DropdownMenuRadioGroup value={sortBy} onValueChange={(v) => setSortBy(v as SortKey)}>
-                  <DropdownMenuRadioItem value="updated">Recently updated</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="created">Newest first</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="newest" data-testid="sort-newest">Newest first</DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="oldest">Oldest first</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="created">Date created</DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="alpha">A–Z</DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
@@ -604,7 +635,27 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                     <DropdownMenuRadioItem key={v} value={v}>{NOTE_VISIBILITY_LABELS[v]}</DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
+                {projectOptions.length > 1 && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs text-muted-foreground font-normal">Project</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup value={projectFilter} onValueChange={setProjectFilter}>
+                      <DropdownMenuRadioItem value="any" data-testid="filter-project-any">Any project</DropdownMenuRadioItem>
+                      {projectOptions.map((p) => (
+                        <DropdownMenuRadioItem key={p.id} value={p.id} data-testid={`filter-project-${p.id}`}>
+                          <span className="truncate">{p.name}</span>
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </>
+                )}
                 <DropdownMenuSeparator />
+                {draftCount > 0 && (
+                  <DropdownMenuItem onClick={() => setShowDrafts((s) => !s)} data-testid="toggle-empty-drafts">
+                    {showDrafts ? <Check className="h-3.5 w-3.5 mr-2" /> : <FileText className="h-3.5 w-3.5 mr-2" />}
+                    Show empty drafts ({draftCount})
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => setShowArchived((s) => !s)} data-testid="toggle-archived-notes">
                   {showArchived ? <Check className="h-3.5 w-3.5 mr-2" /> : <Archive className="h-3.5 w-3.5 mr-2" />}
                   Show archived{archivedNotes.length ? ` (${archivedNotes.length})` : ""}
@@ -614,7 +665,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
             <NewSplitButton
               onNew={handleNewNote}
               onTemplate={() => setTemplateDialogOpen(true)}
-              onGroup={() => setIsCreateGroupOpen(true)}
+              onGroup={useGroups ? () => setIsCreateGroupOpen(true) : undefined}
               disabled={createNoteMutation.isPending}
             />
           </div>
@@ -624,7 +675,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
               <p className="text-xs text-muted-foreground text-center py-8">Loading…</p>
             ) : listNotes.length === 0 ? (
               <p className="text-xs text-muted-foreground text-center py-10 px-4" data-testid="notes-list-empty">
-                {searchTerm || visFilter !== "all" ? "No notes match" : showArchived ? "No archived notes" : "No notes yet"}
+                {searchTerm || visFilter !== "all" || projectFilter !== "any" ? "No notes match" : showArchived ? "No archived notes" : "No notes yet"}
               </p>
             ) : (
               sections.map((section) =>
@@ -658,6 +709,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                         <NoteRow
                           key={note.id}
                           note={note}
+                          projectName={showProject ? (note.projectId ? projectsById.get(note.projectId)?.name ?? "" : "Business") : undefined}
                           selected={note.id === selectedNoteId}
                           onSelect={() => openNote(note)}
                         />
@@ -698,6 +750,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                     <ToolbarIconButton icon={MoreVertical} label="More" data-testid="button-note-menu" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-48">
+                    {useGroups && (
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger><Folder className="h-3.5 w-3.5 mr-2" />Move to group</DropdownMenuSubTrigger>
                       <DropdownMenuSubContent className="w-44">
@@ -713,6 +766,7 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                         <DropdownMenuItem onClick={() => setIsCreateGroupOpen(true)}><FolderPlus className="h-3.5 w-3.5 mr-2" />New group…</DropdownMenuItem>
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
+                    )}
                     <DropdownMenuItem onClick={() => exportPdf(selectedNote)}><Download className="h-3.5 w-3.5 mr-2" />Export PDF</DropdownMenuItem>
                     <DropdownMenuItem onClick={() => archiveMutation.mutate({ id: selectedNote.id, archive: !selectedNote.archivedAt })}>
                       {selectedNote.archivedAt ? <ArchiveRestore className="h-3.5 w-3.5 mr-2" /> : <Archive className="h-3.5 w-3.5 mr-2" />}
@@ -756,8 +810,9 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
                   {selectedNote.ownerName ? ` · ${selectedNote.ownerName}` : ""}
                   {selectedNote.archivedAt ? " · Archived" : ""}
                 </p>
-                <NotionEditor
-                  key={selectedNote.id}
+                <SafeNotionEditor
+                  recordId={selectedNote.id}
+                  context="editor:note"
                   content={editorContent}
                   onChange={handleContentChange}
                   onCreateTask={handleCreateTask}
@@ -891,7 +946,13 @@ export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
 
 // ─── Pieces ──────────────────────────────────────────────────────────────────
 
-function NoteRow({ note, selected, onSelect }: { note: Note; selected: boolean; onSelect: () => void }) {
+function NoteRow({ note, selected, onSelect, projectName }: {
+  note: Note;
+  selected: boolean;
+  onSelect: () => void;
+  /** All Items: which job the note is on ("Business" for none). */
+  projectName?: string;
+}) {
   const preview = notePreviewText(note);
   const visibility = normaliseNoteVisibility(note.visibility);
   const author = firstName(note.ownerName);
@@ -928,6 +989,7 @@ function NoteRow({ note, selected, onSelect }: { note: Note; selected: boolean; 
       <p className={cn("text-[11px] mt-0.5", selected ? "text-[#6B6561] dark:text-[hsl(40_6%_65%)]" : "text-[hsl(var(--mdt-faint))]")}>
         {auDate(note.updatedAt)}
         {author ? ` · ${author}` : ""}
+        {projectName ? ` · ${projectName}` : ""}
       </p>
     </button>
   );
@@ -937,7 +999,7 @@ function NoteRow({ note, selected, onSelect }: { note: Note; selected: boolean; 
 function NewSplitButton({ onNew, onTemplate, onGroup, disabled }: {
   onNew: () => void;
   onTemplate: () => void;
-  onGroup: () => void;
+  onGroup?: () => void;
   disabled?: boolean;
 }) {
   return (
@@ -954,7 +1016,7 @@ function NewSplitButton({ onNew, onTemplate, onGroup, disabled }: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
           <DropdownMenuItem onClick={onTemplate} data-testid="menu-note-from-template"><LayoutTemplate className="h-3.5 w-3.5 mr-2" />From template</DropdownMenuItem>
-          <DropdownMenuItem onClick={onGroup} data-testid="menu-new-group"><FolderPlus className="h-3.5 w-3.5 mr-2" />New group</DropdownMenuItem>
+          {onGroup && <DropdownMenuItem onClick={onGroup} data-testid="menu-new-group"><FolderPlus className="h-3.5 w-3.5 mr-2" />New group</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

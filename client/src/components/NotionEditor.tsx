@@ -6,7 +6,9 @@ import { TaskList } from '@tiptap/extension-task-list';
 import { TaskItem } from '@tiptap/extension-task-item';
 import { Image } from '@tiptap/extension-image';
 import { Details, DetailsSummary, DetailsContent } from '@tiptap/extension-details';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import type { Editor } from '@tiptap/core';
+import { htmlToPlainText, plainTextToHtml, toEditorHtml } from '@shared/notePreview';
 import { cn } from '@/lib/utils';
 import { useUpload } from '@/hooks/use-upload';
 import {
@@ -47,6 +49,22 @@ interface NotionEditorProps {
   showBlockMenu?: boolean;
 }
 
+/**
+ * The editor's HTML, or null when it can't be read: not created yet, or
+ * already destroyed. @tiptap/react destroys the editor when a Suspense
+ * boundary above hides the page; when React re-shows it, effects re-run
+ * against that dead editor, and getHTML() threw "reading 'cached'" — every
+ * minutes page crashed (Sentry JAVASCRIPT-REACT-1P).
+ */
+function readHtml(ed: Editor | null | undefined): string | null {
+  if (!ed || ed.isDestroyed || !(ed as any).schema) return null;
+  try {
+    return ed.getHTML();
+  } catch {
+    return null;
+  }
+}
+
 type SlashItem = {
   id: string;
   label: string;
@@ -69,7 +87,7 @@ const BLOCK_TYPES = [
 ];
 
 export default function NotionEditor({
-  content = '',
+  content: rawContent = '',
   onChange,
   placeholder = 'Write something, or type \'/\' for commands…',
   className,
@@ -77,6 +95,8 @@ export default function NotionEditor({
   onCreateTask,
   showBlockMenu = true,
 }: NotionEditorProps) {
+  // Whatever the record stored (HTML, text, a JSON doc) → HTML it can open.
+  const content = useMemo(() => toEditorHtml(rawContent), [rawContent]);
   const isInternalChange = useRef(false);
   // The last HTML handed to onChange (or loaded). TipTap normalises what it's
   // given (&nbsp;, attribute order…) and v3's setContent emits an update, so
@@ -169,10 +189,11 @@ export default function NotionEditor({
       },
     },
     onCreate: ({ editor: e }) => {
-      lastHtmlRef.current = e.getHTML();
+      lastHtmlRef.current = readHtml(e);
     },
     onUpdate: ({ editor: e }) => {
-      const html = e.getHTML();
+      const html = readHtml(e);
+      if (html === null) return;
       if (loadingRef.current || lastHtmlRef.current === null) {
         // Still loading (or not created yet): this is the document as opened.
         lastHtmlRef.current = html;
@@ -252,14 +273,21 @@ export default function NotionEditor({
       isInternalChange.current = false;
       return;
     }
-    if (content !== editor.getHTML()) {
+    const current = readHtml(editor);
+    if (current === null) return; // not ready, or torn down by a Suspense hide
+    if (content !== current) {
       loadingRef.current = true;
       try {
         editor.commands.setContent(content || '', { emitUpdate: false });
+      } catch {
+        // Content the schema can't take: open its text instead of crashing.
+        try {
+          editor.commands.setContent(plainTextToHtml(htmlToPlainText(content)), { emitUpdate: false });
+        } catch { /* leave the editor as it is */ }
       } finally {
         loadingRef.current = false;
       }
-      lastHtmlRef.current = editor.getHTML();
+      lastHtmlRef.current = readHtml(editor);
     }
   }, [editor, content]);
 

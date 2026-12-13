@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProjectSelect } from "@/components/ProjectSelect";
+import { SafeNotionEditor } from "@/components/SafeNotionEditor";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/use-permission";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -20,7 +21,7 @@ import type { Minute } from "@shared/schema";
 import { attendeeLabel, attendeeName, type MinuteAttendee } from "@shared/minuteAttendees";
 import { isDone } from "@shared/minuteActionItems";
 import {
-  cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatAuDayMonth, formatFileSize,
+  cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatFileSize,
   minuteAttachments, minuteSource,
 } from "@shared/minuteDisplay";
 import { MinuteDateTimeField } from "@/components/minutes/MinuteDateTimeField";
@@ -29,14 +30,15 @@ import { MinuteAttendeesPicker } from "@/components/minutes/MinuteAttendeesPicke
 import { MinuteActionItems } from "@/components/minutes/MinuteActionItems";
 import { MinuteAttachments } from "@/components/minutes/MinuteAttachments";
 import { SendMinuteDialog } from "@/components/minutes/SendMinuteDialog";
-import { useMinuteProject, useMinutesCrumbs } from "@/components/minutes/useMinutesCrumbs";
+import { useMinuteProject } from "@/components/minutes/useMinutesCrumbs";
+import { MINUTES_FEATURE, scopeItemPath, scopeListPath, useFeatureScope, useScopeCrumbs } from "@/lib/featureScope";
 import { linkifyHtml } from "@/components/minutes/linkify";
-import { locationIcon, locationKind } from "@/components/minutes/minuteLocation";
+import { locationIcon, resolveLocation } from "@/components/minutes/minuteLocation";
 import type { MinutePdfModel } from "@/components/minutes/MinutePdfDocument";
 
 // The Notion-style editor: floating selection toolbar and "/" commands. Shared
 // with Notes — used here as-is.
-const NotionEditor = lazy(() => import("@/components/NotionEditor"));
+
 
 type Draft = {
   title: string;
@@ -182,7 +184,19 @@ export default function MinuteDetail() {
   // ── Context ───────────────────────────────────────────────────────────────
   const projectId = minute?.projectId ?? routeProjectId ?? null;
   const { project } = useMinuteProject(projectId);
-  useMinutesCrumbs(projectId, minute ? (draft?.title ?? minute.title) : undefined);
+  // Opened from All Items (/minutes/:id) it stays "All items › Minutes › …";
+  // from a job or Business, that list. Same crumbs as every scope's list.
+  const scope = useFeatureScope();
+  // The title grows to fit its text (see the textarea below).
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const titleText = draft?.title ?? "";
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [titleText, isMobile]);
+  useScopeCrumbs(scope, MINUTES_FEATURE, minute ? (draft?.title ?? minute.title) : undefined);
 
   const { data: settings } = useQuery<any>({ queryKey: ["/api/company-settings"] });
   const { data: users = [] } = useQuery<any[]>({
@@ -202,7 +216,7 @@ export default function MinuteDetail() {
 
   const source = minuteSource({ recordingUrl: minute?.recordingUrl, contentText: draft?.contentText, contentHtml: draft?.contentHtml });
   const attachments = minuteAttachments((minute as any)?.attachments);
-  const listHref = projectId ? `/projects/${projectId}/minutes` : "/business/minutes";
+  const listHref = scopeListPath(scope, MINUTES_FEATURE);
 
   // ── AI summary ────────────────────────────────────────────────────────────
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -231,7 +245,7 @@ export default function MinuteDetail() {
       queryClient.setQueryData(["/api/minutes", id], m);
       queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
       setMoveOpen(false);
-      navigate(m.projectId ? `/projects/${m.projectId}/minutes/${m.id}` : `/business/minutes/${m.id}`);
+      navigate(scopeItemPath(scope, MINUTES_FEATURE, m));
     },
     onError: (e: any) => toast({ title: "Could not move the minutes", description: e?.message, variant: "destructive" }),
   });
@@ -279,8 +293,8 @@ export default function MinuteDetail() {
       aiSummary: minute?.aiSummary || null,
       notes: [], // filled by withNotes()
       actions: [
-        ...actions.map((t) => ({ title: t.title, who: nameOf(t), due: t.dueDate ? formatAuDayMonth(t.dueDate) : null, done: isDone(t) })),
-        ...legacy.map((i) => ({ title: String(i?.description ?? ""), who: i?.assignee ? firstName(i.assignee) : null, due: i?.dueDate ? formatAuDayMonth(i.dueDate) : null, done: i?.completed === true })),
+        ...actions.map((t) => ({ title: t.title, who: nameOf(t), due: t.dueDate ? formatAuDate(t.dueDate) : null, done: isDone(t) })),
+        ...legacy.map((i) => ({ title: String(i?.description ?? ""), who: i?.assignee ? firstName(i.assignee) : null, due: i?.dueDate ? formatAuDate(i.dueDate) : null, done: i?.completed === true })),
       ],
       attachments: attachments.map((a) => ({ name: a.name, size: formatFileSize(a.size) || null })),
     };
@@ -348,7 +362,10 @@ export default function MinuteDetail() {
     );
   }
 
-  const LocIcon = locationIcon(locationKind(draft.location));
+  // Older free-text locations ("41 Boanyo Ave", "Onsite") show as the preset
+  // they mean. Display only: nothing is saved until the user picks one.
+  const place = resolveLocation(draft.location, projectRow?.location ?? null);
+  const LocIcon = locationIcon(place.kind);
   const saveLabel =
     saveState === "saving" ? "Saving…" :
     saveState === "dirty" ? "Unsaved changes" :
@@ -434,13 +451,18 @@ export default function MinuteDetail() {
       <div className={cn("flex-1 min-h-0", isMobile ? "overflow-y-auto" : "flex")}>
         <main className={cn("min-w-0", isMobile ? "px-4 py-5" : "flex-1 overflow-y-auto px-9 py-7")} data-testid="minute-main">
           <div className="max-w-[820px]">
-            <input
+            {/* A textarea so a long title wraps (a phone cut it off at the
+                edge); one line of text all the same — Enter doesn't add one. */}
+            <textarea
+              ref={titleRef}
+              rows={1}
               value={draft.title}
-              onChange={(e) => edit({ title: e.target.value })}
+              onChange={(e) => edit({ title: e.target.value.replace(/\r?\n/g, " ") })}
+              onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
               placeholder="Untitled meeting"
               readOnly={!canEdit}
               aria-label="Meeting title"
-              className="w-full bg-transparent border-0 outline-none p-0 text-[24px] leading-[32px] font-bold tracking-[-0.01em] placeholder:text-muted-foreground/60"
+              className="block w-full resize-none overflow-hidden bg-transparent border-0 outline-none p-0 text-[24px] leading-[32px] font-bold tracking-[-0.01em] placeholder:text-muted-foreground/60"
               data-testid="input-minute-title"
             />
 
@@ -492,16 +514,15 @@ export default function MinuteDetail() {
               }}
               data-testid="editor-notes"
             >
-              <Suspense fallback={<div className="h-40 rounded bg-muted/40 animate-pulse" />}>
-                <NotionEditor
-                  key={minute.id}
-                  content={editorHtml}
-                  onChange={onEditorChange}
-                  editable={canEdit}
-                  placeholder="Discussion, decisions, who is doing what… type '/' for blocks"
-                  className="min-h-[320px]"
-                />
-              </Suspense>
+              <SafeNotionEditor
+                recordId={minute.id}
+                context="editor:minute"
+                content={editorHtml}
+                onChange={onEditorChange}
+                editable={canEdit}
+                placeholder="Discussion, decisions, who is doing what… type '/' for blocks"
+                className="min-h-[320px]"
+              />
             </div>
           </div>
         </main>
@@ -524,7 +545,7 @@ export default function MinuteDetail() {
               <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><LocIcon className="h-3.5 w-3.5" />Location</dt>
               <dd className="min-w-0">
                 <MinuteLocationPicker
-                  value={draft.location}
+                  value={place.value}
                   onChange={(v) => edit({ location: v })}
                   siteAddress={projectId ? (projectRow?.location ?? null) : undefined}
                   siteLabel={project?.name ?? null}
