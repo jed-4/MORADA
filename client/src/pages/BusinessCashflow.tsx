@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { FlaskConical, FolderOpen, LineChart, Loader2, Receipt, Settings2 } from "lucide-react";
 import { usePermission } from "@/hooks/use-permission";
@@ -7,7 +8,6 @@ import type { PeriodGranularity } from "@shared/cashflow";
 import { ForecastTab } from "@/components/cashflow/ForecastTab";
 import { ProjectsTab } from "@/components/cashflow/ProjectsTab";
 import { ExpensesTab } from "@/components/cashflow/ExpensesTab";
-import { SettingsDialog } from "@/components/cashflow/SettingsDialog";
 import { WhatIfsTab } from "@/components/cashflow/WhatIfsTab";
 import {
   forecastKey,
@@ -67,7 +67,7 @@ export default function BusinessCashflow() {
       /* private window — the choice just won't be remembered */
     }
   };
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [, navigate] = useLocation();
   const canEditSettings = usePermission("business.cashflow", "edit");
 
   // Start on the company's default period; the toggle overrides it for this visit.
@@ -136,7 +136,8 @@ export default function BusinessCashflow() {
           {canEditSettings && (
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              // Forecast settings live on Business → Accounting now.
+              onClick={() => navigate("/business/accounting")}
               className="h-6 w-auto px-2 text-xs border border-border/50 rounded-md text-muted-foreground hover-elevate active-elevate-2 flex items-center gap-1"
               data-testid="button-cashflow-settings"
             >
@@ -156,7 +157,6 @@ export default function BusinessCashflow() {
       {activeTab === "expenses" && <ExpensesTab />}
       {activeTab === "whatifs" && (period ? <ForecastPanel period={period} months={months} view="whatifs" /> : null)}
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </div>
   );
 }
