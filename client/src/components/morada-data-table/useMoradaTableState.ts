@@ -61,6 +61,9 @@ export interface MoradaTableState {
   setShowEmptyGroups: (on: boolean) => void;
   isCollapsed: (groupKey: string) => boolean;
   toggleCollapsed: (groupKey: string) => void;
+  /** Rows opened to show their child rows (subRows), by row key. Remembered. */
+  isExpanded: (rowKey: string) => boolean;
+  toggleExpanded: (rowKey: string) => void;
   /** Saved px widths, by column id. Absent = the column's default. */
   widths: Record<string, number>;
   setWidth: (id: string, px: number) => void;
@@ -102,6 +105,8 @@ function importLegacy(storageKey: string, scope: string, legacyConfigKey?: strin
       const vis = JSON.parse(hidden) as Record<string, boolean>;
       save(lsKey(storageKey, "hidden"), Object.keys(vis).filter((k) => vis[k] === false));
     }
+    const expanded = old("expanded");
+    if (expanded && !has("expanded")) localStorage.setItem(lsKey(storageKey, "expanded"), expanded);
     const widths = old("widths");
     if (widths && !has("widths")) localStorage.setItem(lsKey(storageKey, "widths"), widths);
     const sort = old("sort");
@@ -148,6 +153,7 @@ export function useMoradaTableState<T>({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => load(collapsedKey, {}));
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [widths, setWidths] = useState<Record<string, number>>(() => load(lsKey(storageKey, "widths"), {}));
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => load(lsKey(storageKey, "expanded"), {}));
 
   // A different view tab has its own collapsed groups.
   useEffect(() => { setCollapsed(load(collapsedKey, {})); }, [collapsedKey]);
@@ -198,6 +204,16 @@ export function useMoradaTableState<T>({
     });
   }, [groupBy, collapsedKey]);
 
+  const isExpanded = useCallback((k: string) => !!expanded[k], [expanded]);
+  const toggleExpanded = useCallback((k: string) => {
+    setExpanded((prev) => {
+      const next = { ...prev };
+      if (next[k]) delete next[k]; else next[k] = true;
+      save(lsKey(storageKey, "expanded"), next);
+      return next;
+    });
+  }, [storageKey]);
+
   const resetColumns = useCallback(() => {
     setSavedOrder(null); setSavedHidden(null); setWidths({});
     save(lsKey(storageKey, "order"), undefined);
@@ -210,7 +226,7 @@ export function useMoradaTableState<T>({
 
   return {
     order, setOrder, hidden, setHidden, widths, setWidth, groupBy, setGroupBy, sortBy, setSortBy,
-    showEmptyGroups, setShowEmptyGroups, isCollapsed, toggleCollapsed,
+    showEmptyGroups, setShowEmptyGroups, isCollapsed, toggleCollapsed, isExpanded, toggleExpanded,
     resetColumns, resetGroupSort, propertiesOpen, setPropertiesOpen,
   };
 }

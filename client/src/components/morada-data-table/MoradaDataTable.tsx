@@ -23,6 +23,12 @@
  * the record). Enter saves and moves down, Tab / Shift+Tab move across the
  * editable cells (wrapping to the next row), Esc cancels, clicking away saves.
  *
+ * Child rows: with `subRows`, a row that has children gets a chevron in its
+ * title cell and opens to show them, indented, under it (Proposals' earlier
+ * revisions, an RFQ's suppliers). Children follow their parent's place in the
+ * sort and grouping, keep the order the page gives them, can't be selected,
+ * and stay open across visits.
+ *
  * Big lists: with fixed-height rows, only the rows near the screen are drawn,
  * so thousands of rows stay smooth.
  *
@@ -87,6 +93,11 @@ export interface MoradaDataTableProps<T> {
   rowHeight?: 36 | "auto";
   /** The page's own filter chips, shown above the table. */
   filterBar?: React.ReactNode;
+  /**
+   * Child rows shown under a row when it's opened (chevron in the title cell).
+   * Their keys must not clash with any top-level row's key.
+   */
+  subRows?: (row: T) => T[] | null | undefined;
   /** Draw only the visible rows once the list has this many lines (36px rows only). */
   virtualizeAt?: number;
   testId?: string;
@@ -96,7 +107,7 @@ interface Group<T> { key: string; label: string; tone?: string; rows: T[] }
 /** One line under the header. Worked out once per data/layout change, not per scroll. */
 type Line<T> =
   | { kind: "group"; key: string; g: Group<T>; collapsed: boolean }
-  | { kind: "row"; key: string; r: T }
+  | { kind: "row"; key: string; r: T; depth: 0 | 1; kids: number }
   | { kind: "pager"; key: string; g: Group<T>; shown: number }
   | { kind: "add"; key: string };
 const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k === "pager" ? PAGER_H : ROW_H);
@@ -107,10 +118,10 @@ const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k ==
  * the rows coming into view.
  */
 const RowShell = memo(
-  function RowShell({ render }: { r: unknown; isSel: boolean; selecting: boolean; version: number; editCol: string | null; render: () => React.ReactNode }) {
+  function RowShell({ render }: { r: unknown; isSel: boolean; selecting: boolean; version: number; editCol: string | null; open: boolean; render: () => React.ReactNode }) {
     return <>{render()}</>;
   },
-  (a, b) => a.r === b.r && a.isSel === b.isSel && a.selecting === b.selecting && a.version === b.version && a.editCol === b.editCol,
+  (a, b) => a.r === b.r && a.isSel === b.isSel && a.selecting === b.selecting && a.version === b.version && a.editCol === b.editCol && a.open === b.open,
 );
 
 type EditMove = "down" | "next" | "prev" | null;
@@ -195,7 +206,7 @@ function compareValues(a: unknown, b: unknown): number {
 export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, hoverActions, rowMenu,
   bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 36,
-  filterBar, virtualizeAt = 150, testId = "mdt",
+  filterBar, subRows, virtualizeAt = 150, testId = "mdt",
 }: MoradaDataTableProps<T>) {
   const isMobile = useIsMobile();
   const fixedRows = rowHeight === 36;
@@ -420,6 +431,9 @@ export function MoradaDataTable<T>({
 
   const nothing = grouped.every((g) => g.rows.length === 0) && !(group && (state.showEmptyGroups || (group.keepEmpty && grouped.length > 0)));
 
+  // Any row with children: then every title cell keeps the chevron's space so titles line up.
+  const hasAnyKids = useMemo(() => !!subRows && rows.some((r) => (subRows(r)?.length ?? 0) > 0), [rows, subRows]);
+
   const lines = useMemo(() => {
     const out: Line<T>[] = [];
     for (const g of grouped) {
@@ -429,13 +443,20 @@ export function MoradaDataTable<T>({
         out.push({ kind: "group", key: `g-${g.key}`, g, collapsed });
         if (collapsed) continue;
       }
-      for (const r of shown) out.push({ kind: "row", key: rowKey(r), r });
+      for (const r of shown) {
+        const key = rowKey(r);
+        const kids = subRows?.(r) ?? [];
+        out.push({ kind: "row", key, r, depth: 0, kids: kids.length });
+        if (kids.length && state.isExpanded(key)) {
+          for (const c of kids) out.push({ kind: "row", key: rowKey(c), r: c, depth: 1, kids: 0 });
+        }
+      }
       if (pageSize && g.rows.length > pageSize) out.push({ kind: "pager", key: `p-${g.key}`, g, shown: shown.length });
     }
     if (!group && onAdd) out.push({ kind: "add", key: "add" });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grouped, group, state.isCollapsed, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, rowKey]);
+  }, [grouped, group, state.isCollapsed, state.isExpanded, subRows, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, rowKey]);
   const offsets = useMemo(() => {
     const o = new Array<number>(lines.length + 1);
     o[0] = 0;
@@ -648,25 +669,47 @@ export function MoradaDataTable<T>({
     </div>
   );
 
-  const renderRow = (r: T) => {
+  const renderRow = (r: T, depth: 0 | 1 = 0, kids = 0) => {
     const id = rowKey(r);
-    const isSel = selected.has(id);
+    const isSel = depth === 0 && selected.has(id);
     const muted = rowMuted?.(r);
     const menu = rowMenu?.(r);
+    const open = kids > 0 && state.isExpanded(id);
+    // The chevron (or its space, so titles line up) and the child indent.
+    const nest = hasAnyKids ? (
+      depth === 1 ? (
+        <span className="w-9 flex-shrink-0" aria-hidden />
+      ) : kids > 0 ? (
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); state.toggleExpanded(id); }}
+          aria-expanded={open}
+          aria-label={open ? "Hide the rows under this one" : `Show ${kids} row${kids === 1 ? "" : "s"} under this one`}
+          title={open ? "Hide" : `Show ${kids}`}
+          className="h-5 w-5 -ml-1 flex-shrink-0 flex items-center justify-center rounded text-muted-foreground hover:bg-black/5"
+          data-testid={`${testId}-expand-${id}`}
+        >
+          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        </button>
+      ) : (
+        <span className="w-4 -ml-1 flex-shrink-0" aria-hidden />
+      )
+    ) : null;
     return (
       <div
         key={id}
         role="row"
         aria-selected={isSel}
+        aria-level={hasAnyKids ? depth + 1 : undefined}
         onClick={(e) => {
-          if (selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) { toggleRow(id, e.shiftKey); return; }
+          if (depth === 0 && selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) { toggleRow(id, e.shiftKey); return; }
           onRowClick?.(r);
         }}
         className={cn(
           "group/row grid border-b border-border text-[13px] transition-colors",
           fixedRows ? "h-9 items-center" : "min-h-[44px] items-start py-1.5",
           onRowClick && "cursor-pointer",
-          isSel ? "bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
+          isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
           muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
         )}
         style={{ gridTemplateColumns: template }}
@@ -678,7 +721,7 @@ export function MoradaDataTable<T>({
           className={cn(stickLeft, "left-0 self-stretch flex items-center justify-center", selecting || isSel ? "[&>*]:opacity-100" : "[&>*]:opacity-0 group-hover/row:[&>*]:opacity-100 focus-within:[&>*]:opacity-100")}
           onClick={(e) => e.stopPropagation()}
         >
-          <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />
+          {depth === 0 && <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />}
         </span>
         {visible.map((c, i) => {
           const stick = cellStick(c);
@@ -720,6 +763,7 @@ export function MoradaDataTable<T>({
               >
                 {editor ?? (c.primary ? (
                   <>
+                    {nest}
                     <span className={cn("min-w-0 flex items-center gap-2", fixedRows && "truncate")}>{c.cell(r)}</span>
                     {editable && (
                       <button
@@ -787,7 +831,7 @@ export function MoradaDataTable<T>({
     if (line.kind === "row") {
       const id = line.key;
       return (
-        <RowShell key={id} r={line.r} isSel={selected.has(id)} selecting={selecting} version={version} editCol={editing?.row === id ? editing.col : null} render={() => renderRow(line.r)} />
+        <RowShell key={id} r={line.r} isSel={line.depth === 0 && selected.has(id)} selecting={selecting} version={version} editCol={editing?.row === id ? editing.col : null} open={line.kids > 0 && state.isExpanded(id)} render={() => renderRow(line.r, line.depth, line.kids)} />
       );
     }
     if (line.kind === "pager") {

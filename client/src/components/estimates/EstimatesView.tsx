@@ -34,9 +34,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type ColumnDef } from "@tanstack/react-table";
 import {
-  DataTable,
   type DataTableColumnMeta,
 } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable, MoradaTableToolbar, fromColumnDefs, useMoradaTableState,
+  type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   DndContext,
   DragOverlay,
@@ -138,10 +142,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
 
   const tableStorageKey = scoped ? "project-estimates" : "estimates";
 
-  // Every column is shown and there is no picker to change that, so drop any
-  // visibility saved by the picker that used to be here — otherwise a column
-  // someone hid stays hidden with no way back. Runs during render, before
-  // DataTable reads the key on mount.
+  // The old table had no picker, so any visibility it once saved is stale —
+  // drop it so it isn't imported as hidden columns. Runs during render, before
+  // the table state reads its keys. Properties can hide columns again now.
   useMemo(() => {
     try {
       window.localStorage.removeItem(`buildpro_table_hidden_${tableStorageKey}`);
@@ -651,6 +654,56 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [projects, estimateStatuses, scoped, revisionCounts]);
 
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(() => fromColumnDefs(estimateColumns, { primary: "name" }).map((c) =>
+    c.id === "status" || c.id === "project" ? { ...c, groupedBy: c.id } : c,
+  ), [estimateColumns]);
+
+  // A status with no configured option ("contract" today) still reads as a name.
+  const statusLabel = (k: string) =>
+    estimateStatuses.find((s) => s.key === k)?.name || (k ? k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "No status");
+  const statusRank = (k: string) => {
+    const opt = estimateStatuses.find((s) => s.key === k);
+    return opt ? opt.sortOrder : 999;
+  };
+  const tableGroups = useMemo<MoradaGroupOption<Estimate>[]>(() => [
+    {
+      id: "status", label: "Status", key: (e) => e.status || "",
+      groupLabel: statusLabel,
+      tone: (k) => estimateStatuses.find((s) => s.key === k)?.color || undefined,
+      allKeys: () => estimateStatuses.filter((s) => s.isActive).sort((a, b) => a.sortOrder - b.sortOrder).map((s) => s.key),
+    },
+    ...(scoped ? [] : [{
+      id: "project", label: "Project", key: (e: Estimate) => e.projectId || "",
+      groupLabel: (k: string) => getProjectName(k),
+      tone: (k: string) => projects.find((p) => p.id === k)?.color || undefined,
+    }]),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [estimateStatuses, projects, scoped]);
+
+  const tableSorts = useMemo<MoradaSortOption<Estimate>[]>(() => {
+    const time = (d: unknown) => (d ? new Date(d as string).getTime() || 0 : 0);
+    const contractFirst = (e: Estimate) => (e.status === "contract" ? 0 : 1);
+    return [
+      // The signed contract leads — it's the one that matters at a glance.
+      { id: "contract", label: "Contract first, then newest", compare: (a, b) => contractFirst(a) - contractFirst(b) || time(b.createdAt) - time(a.createdAt) },
+      { id: "newest", label: "Newest first", compare: (a, b) => time(b.createdAt) - time(a.createdAt) },
+      { id: "name", label: "Name (A–Z)", columnId: "name", compare: (a, b) => (a.name || "").localeCompare(b.name || "") },
+      { id: "status", label: "Status", columnId: "status", compare: (a, b) => statusRank(a.status) - statusRank(b.status) },
+    ];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [estimateStatuses]);
+
+  const tableState = useMoradaTableState({
+    storageKey: tableStorageKey,
+    viewKey: showArchived ? "archived" : "active",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "contract",
+    legacyScope: tableStorageKey,
+    legacyConfigKey: scoped ? undefined : "estimates-column-config-v1",
+  });
+
   const handleRowClick = (estimate: Estimate) => {
     // `from` tells the estimate's back button to return to whichever view
     // opened it — this project's list, or the cross-project one.
@@ -875,7 +928,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto p-2">
+      <div className={effectiveView === 'list' && !isMobile ? "flex-1 min-h-0 flex flex-col px-3 pt-1 pb-3" : "flex-1 overflow-auto p-2"}>
         {/* Estimates Display */}
         {estimatesLoading ? (
           <div className="text-center py-8">
@@ -922,15 +975,45 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
           <>
             {/* List View */}
             {effectiveView === 'list' && (
-              <div className="w-full h-full">
-                <DataTable
-                  data={visibleEstimates}
-                  columns={estimateColumns}
-                  storageKey={tableStorageKey}
-                  legacyConfigKey={scoped ? undefined : "estimates-column-config-v1"}
-                  rowKey={(e) => e.id}
-                  onRowClick={handleRowClick}
+              <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="estimates-list">
+                <MoradaTableToolbar
+                  state={tableState}
+                  columns={tableColumns}
+                  groups={tableGroups}
+                  sorts={tableSorts}
+                  testIdPrefix="estimates"
+                  className={isMobile ? "pt-1" : "px-1"}
                 />
+                <div className={isMobile ? "pt-3 pb-24" : "flex-1 min-h-0 flex flex-col pt-3"}>
+                  <MoradaDataTable
+                    rows={visibleEstimates}
+                    rowKey={(e) => e.id}
+                    columns={tableColumns}
+                    state={tableState}
+                    groups={tableGroups}
+                    sorts={tableSorts}
+                    testId="estimates-table"
+                    onRowClick={handleRowClick}
+                    rowMenu={(e) => (
+                      <DropdownMenuItem onSelect={() => handleRowClick(e)} data-testid={`menu-item-open-${e.id}`}>
+                        Open
+                      </DropdownMenuItem>
+                    )}
+                    mobileCard={{
+                      icon: (e) => {
+                        const project = projects.find((p) => p.id === e.projectId);
+                        return <ProjectIcon icon={project?.icon || "Briefcase"} color={project?.color || "#3b82f6"} className="w-4 h-4" />;
+                      },
+                      title: (e) => <span className="truncate">{e.name}</span>,
+                      meta: (e) => (
+                        <span className="truncate">
+                          {[statusLabel(e.status), revisionCountFor(e) > 1 ? getRevLabel(e.version) : null, scoped ? null : getProjectName(e.projectId)].filter(Boolean).join(" · ")}
+                        </span>
+                      ),
+                      trailing: (e) => <EstimateTotalCell estimateId={e.id} />,
+                    }}
+                  />
+                </div>
               </div>
             )}
 
