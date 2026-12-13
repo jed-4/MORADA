@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -21,7 +21,7 @@ import type { Minute } from "@shared/schema";
 import { attendeeLabel, attendeeName, type MinuteAttendee } from "@shared/minuteAttendees";
 import { isDone } from "@shared/minuteActionItems";
 import {
-  cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatAuDayMonth, formatFileSize,
+  cleanPersonName, firstName, formatAuDate, formatAuDateTime, formatFileSize,
   minuteAttachments, minuteSource,
 } from "@shared/minuteDisplay";
 import { MinuteDateTimeField } from "@/components/minutes/MinuteDateTimeField";
@@ -187,6 +187,15 @@ export default function MinuteDetail() {
   // Opened from All Items (/minutes/:id) it stays "All items › Minutes › …";
   // from a job or Business, that list. Same crumbs as every scope's list.
   const scope = useFeatureScope();
+  // The title grows to fit its text (see the textarea below).
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const titleText = draft?.title ?? "";
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [titleText, isMobile]);
   useScopeCrumbs(scope, MINUTES_FEATURE, minute ? (draft?.title ?? minute.title) : undefined);
 
   const { data: settings } = useQuery<any>({ queryKey: ["/api/company-settings"] });
@@ -284,8 +293,8 @@ export default function MinuteDetail() {
       aiSummary: minute?.aiSummary || null,
       notes: [], // filled by withNotes()
       actions: [
-        ...actions.map((t) => ({ title: t.title, who: nameOf(t), due: t.dueDate ? formatAuDayMonth(t.dueDate) : null, done: isDone(t) })),
-        ...legacy.map((i) => ({ title: String(i?.description ?? ""), who: i?.assignee ? firstName(i.assignee) : null, due: i?.dueDate ? formatAuDayMonth(i.dueDate) : null, done: i?.completed === true })),
+        ...actions.map((t) => ({ title: t.title, who: nameOf(t), due: t.dueDate ? formatAuDate(t.dueDate) : null, done: isDone(t) })),
+        ...legacy.map((i) => ({ title: String(i?.description ?? ""), who: i?.assignee ? firstName(i.assignee) : null, due: i?.dueDate ? formatAuDate(i.dueDate) : null, done: i?.completed === true })),
       ],
       attachments: attachments.map((a) => ({ name: a.name, size: formatFileSize(a.size) || null })),
     };
@@ -442,13 +451,18 @@ export default function MinuteDetail() {
       <div className={cn("flex-1 min-h-0", isMobile ? "overflow-y-auto" : "flex")}>
         <main className={cn("min-w-0", isMobile ? "px-4 py-5" : "flex-1 overflow-y-auto px-9 py-7")} data-testid="minute-main">
           <div className="max-w-[820px]">
-            <input
+            {/* A textarea so a long title wraps (a phone cut it off at the
+                edge); one line of text all the same — Enter doesn't add one. */}
+            <textarea
+              ref={titleRef}
+              rows={1}
               value={draft.title}
-              onChange={(e) => edit({ title: e.target.value })}
+              onChange={(e) => edit({ title: e.target.value.replace(/\r?\n/g, " ") })}
+              onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
               placeholder="Untitled meeting"
               readOnly={!canEdit}
               aria-label="Meeting title"
-              className="w-full bg-transparent border-0 outline-none p-0 text-[24px] leading-[32px] font-bold tracking-[-0.01em] placeholder:text-muted-foreground/60"
+              className="block w-full resize-none overflow-hidden bg-transparent border-0 outline-none p-0 text-[24px] leading-[32px] font-bold tracking-[-0.01em] placeholder:text-muted-foreground/60"
               data-testid="input-minute-title"
             />
 
