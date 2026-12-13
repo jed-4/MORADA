@@ -1,541 +1,404 @@
-import { useState } from "react";
-import { Card, CardContent } from "@/components/ui/card";
+import { useMemo, useState } from "react";
+import { useLocation, useParams } from "wouter";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  MoradaDataTable,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarPrimaryButton,
+  Dash,
+  TonePill,
+  InitialsAvatar,
+  DataTableFilterBar,
+  useMoradaTableState,
+  type MoradaColumn,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/EmptyState";
-import { useProject } from "@/contexts/ProjectContext";
-import { useParams, useLocation } from "wouter";
-import { usePageTitle } from "@/hooks/usePageTitle";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { useToast } from "@/hooks/use-toast";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { queryClient, apiRequest } from "@/lib/queryClient";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { 
-  insertMinuteSchema, 
-  type Minute, 
-  type InsertMinute 
-} from "@shared/schema";
+import { useProject } from "@/contexts/ProjectContext";
+import { useToast } from "@/hooks/use-toast";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { ProjectIcon } from "@/components/ProjectIcon";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  ClipboardList,
-  Plus,
-  Search,
-  MoreVertical,
-  Edit3,
-  Trash2,
-  Calendar as CalendarIcon,
-  MapPin,
-  Users as UsersIcon,
-  Building2,
-  Pencil,
-  ChevronRight,
+  Plus, FileText, Pencil, Trash2, CalendarDays, Clock, ArrowDownAZ, Link2, MapPin, FolderOpen, ClipboardList,
 } from "lucide-react";
-import { format } from "date-fns";
-import { ProjectSelect } from "@/components/ProjectSelect";
-import { HybridAttendeeSelector, type Attendee } from "@/components/HybridAttendeeSelector";
+import type { Minute } from "@shared/schema";
 import { attendeeNames } from "@shared/minuteAttendees";
+import {
+  formatAuDate, firstName, minuteSource, type MinuteActionCounts,
+} from "@shared/minuteDisplay";
+import { locationIcon, locationKind, locationShort, presetValue, ON_SITE } from "@/components/minutes/minuteLocation";
+import { useMinutesCrumbs } from "@/components/minutes/useMinutesCrumbs";
 
-/** A Date as the value a <input type="datetime-local"> expects, in LOCAL time. */
-function toLocalDateTimeInput(value: Date | string | null | undefined): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+type MinuteRow = Minute & { actionCounts?: MinuteActionCounts };
+
+/** Where a minute opens: inside its project, or under Business. */
+export function minutePath(m: { id: string; projectId?: string | null }): string {
+  return m.projectId ? `/projects/${m.projectId}/minutes/${m.id}` : `/business/minutes/${m.id}`;
 }
-import { z } from "zod";
+
+function monthKey(d: Date | string): string {
+  const date = new Date(d);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function monthLabel(key: string): string {
+  const [y, m] = key.split("-").map(Number);
+  if (!y || !m) return "No date";
+  return new Date(y, m - 1, 1).toLocaleDateString("en-AU", { month: "long", year: "numeric" });
+}
+
+/** "Jed Smith", "Jed Smith +1", or "Jed, Ailin, Tim, Josh". */
+function attendeeSummary(names: string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} +1`;
+  return names.map(firstName).join(", ");
+}
 
 export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
-  const { id: projectId } = useParams();
-  // Cards used to navigate with window.location.href, which reloads the whole
-  // SPA — about 25 seconds on this app before anything appears. It reads as
-  // "the minute won't open". Client-side routing is instant.
-  const [, navigate] = useLocation();
+  const params = useParams<{ projectId?: string }>();
+  const [location, navigate] = useLocation();
   const { currentProject } = useProject();
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [editingMinute, setEditingMinute] = useState<Minute | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [confirmAction, setConfirmAction] = useState<{ title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => void } | null>(null);
   const { toast } = useToast();
-  const pageTitle = usePageTitle({ pageName: "Minutes" });
+  const isMobile = useIsMobile();
 
-  // Determine context: use URL projectId, or current project context, or null for business
-  const contextProjectId = projectId || currentProject?.id || null;
+  // Business → Minutes lists every minute the user may see (with a Project
+  // column); inside a job, that job's. The old page used useParams().id —
+  // never set on these routes — and so always fell back to whichever project
+  // the sidebar happened to hold, even on the Business tab.
+  const isBusiness = location.startsWith("/business");
+  const projectId = isBusiness ? null : params.projectId || (embedded ? currentProject?.id : null) || currentProject?.id || null;
 
-  // Form setup
-  const form = useForm<InsertMinute>({
-    resolver: zodResolver(insertMinuteSchema),
-    defaultValues: {
-      title: "",
-      meetingDate: new Date(),
-      location: "",
-      attendees: [],
-      contentHtml: "",
-      contentText: "",
-      projectId: contextProjectId || undefined,
+  useMinutesCrumbs(projectId);
+
+  const [search, setSearch] = useState("");
+  const [view, setView] = useState<"all" | "open">("all");
+  const [sourceFilter, setSourceFilter] = useState<string[]>([]);
+  const [placeFilter, setPlaceFilter] = useState<string[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<MinuteRow | null>(null);
+
+  const listKey = ["/api/minutes", projectId || "business"] as const;
+  const { data: minutes = [], isLoading } = useQuery<MinuteRow[]>({
+    queryKey: listKey,
+    queryFn: async () => {
+      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+      const r = await fetch(`/api/minutes${qs}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to fetch minutes");
+      return r.json();
     },
   });
 
-  // Fetch all projects for display
-  const { data: allProjects = [] } = useQuery<Array<{ id: string; name: string }>>({
+  const { data: projects = [] } = useQuery<Array<{ id: string; name: string; icon?: string | null; color?: string | null; location?: string | null }>>({
     queryKey: ["/api/projects"],
   });
+  const projectOf = (id: string | null | undefined) => (id ? projects.find((p) => p.id === id) : undefined);
 
-  // Fetch minutes
-  const { data: minutes = [], isLoading } = useQuery<Minute[]>({
-    queryKey: ["/api/minutes", contextProjectId || "business"],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (contextProjectId) {
-        params.append("projectId", contextProjectId);
-      }
-      const response = await fetch(`/api/minutes?${params}`, {
-        cache: 'no-cache',
-        headers: {
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache'
-        }
-      });
-      if (!response.ok) throw new Error("Failed to fetch minutes");
-      return response.json();
-    },
-  });
-
-  // Helper to get project name by ID
-  const getProjectName = (projectId: string | null) => {
-    if (!projectId) return "Business";
-    const project = allProjects.find((p: any) => p.id === projectId);
-    return project?.name || "Unknown Project";
-  };
-
-  // Create mutation
+  // "+ New Minutes" makes the minute and opens it: everything is edited in
+  // place there, so a form dialog in front of it was a second place to type.
   const createMutation = useMutation({
-    mutationFn: async (data: InsertMinute) => {
-      return await apiRequest("/api/minutes", "POST", data);
+    mutationFn: async () => {
+      const project = projectOf(projectId);
+      return apiRequest("/api/minutes", "POST", {
+        title: "",
+        meetingDate: new Date(),
+        location: project?.location ? presetValue(ON_SITE, project.location) : "",
+        attendees: [],
+        projectId: projectId || null,
+      }) as Promise<Minute>;
     },
-    onSuccess: () => {
-      // Invalidate all minute queries to ensure fresh data
+    onSuccess: (m) => {
       queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
-      // Force refetch of the current context
-      queryClient.refetchQueries({ queryKey: ["/api/minutes", contextProjectId || "business"] });
-      toast({ title: "Meeting minutes created successfully" });
-      setIsDialogOpen(false);
-      form.reset();
+      navigate(minutePath(m));
     },
-    onError: () => {
-      toast({ title: "Failed to create meeting minutes", variant: "destructive" });
-    },
+    onError: (e: any) => toast({ title: "Could not create the minutes", description: e?.message, variant: "destructive" }),
   });
 
-  // Update mutation
-  const updateMutation = useMutation({
-    mutationFn: async ({ id, data }: { id: string; data: Partial<InsertMinute> }) => {
-      return await apiRequest(`/api/minutes/${id}`, "PATCH", data);
-    },
-    onSuccess: () => {
-      // Invalidate all minute queries to ensure fresh data
-      queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
-      // Force refetch of the current context
-      queryClient.refetchQueries({ queryKey: ["/api/minutes", contextProjectId || "business"] });
-      toast({ title: "Meeting minutes updated successfully" });
-      setIsDialogOpen(false);
-      setEditingMinute(null);
-      form.reset();
-    },
-    onError: () => {
-      toast({ title: "Failed to update meeting minutes", variant: "destructive" });
-    },
-  });
-
-  // Delete mutation
   const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await apiRequest(`/api/minutes/${id}`, "DELETE");
-    },
+    mutationFn: async (id: string) => apiRequest(`/api/minutes/${id}`, "DELETE"),
     onSuccess: () => {
-      // Invalidate all minute queries to ensure fresh data
       queryClient.invalidateQueries({ queryKey: ["/api/minutes"] });
-      // Force refetch of the current context
-      queryClient.refetchQueries({ queryKey: ["/api/minutes", contextProjectId || "business"] });
-      toast({ title: "Meeting minutes deleted successfully" });
+      toast({ title: "Minutes deleted" });
     },
-    onError: () => {
-      toast({ title: "Failed to delete meeting minutes", variant: "destructive" });
-    },
+    onError: (e: any) => toast({ title: "Could not delete the minutes", description: e?.message, variant: "destructive" }),
   });
 
-  const handleSubmit = (data: InsertMinute) => {
-    if (editingMinute) {
-      updateMutation.mutate({ id: editingMinute.id, data });
-    } else {
-      createMutation.mutate(data);
+  const openCount = minutes.filter((m) => (m.actionCounts?.open ?? 0) > 0).length;
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return minutes.filter((m) => {
+      if (view === "open" && !((m.actionCounts?.open ?? 0) > 0)) return false;
+      if (sourceFilter.length && !sourceFilter.includes(minuteSource(m).kind)) return false;
+      if (placeFilter.length && !placeFilter.includes(locationKind(m.location))) return false;
+      if (!q) return true;
+      // Notes are searched too — "who said the dishwasher" is what people look for.
+      return (
+        (m.title || "").toLowerCase().includes(q) ||
+        (m.location || "").toLowerCase().includes(q) ||
+        (m.contentText || "").toLowerCase().includes(q) ||
+        attendeeNames(m.attendees).some((a) => a.toLowerCase().includes(q))
+      );
+    });
+  }, [minutes, search, view, sourceFilter, placeFilter]);
+
+  const columns = useMemo<MoradaColumn<MinuteRow>[]>(() => {
+    const cols: MoradaColumn<MinuteRow>[] = [
+      {
+        id: "title",
+        label: "Meeting",
+        width: "flex",
+        minWidth: 220,
+        primary: true,
+        sortValue: (m) => (m.title || "").toLowerCase(),
+        cell: (m) => (
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-title-${m.id}`}>
+            <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+            <span className={m.title ? "truncate font-medium" : "truncate text-muted-foreground"}>
+              {m.title || "Untitled meeting"}
+            </span>
+          </div>
+        ),
+      },
+    ];
+    if (!projectId) {
+      cols.push({
+        id: "project",
+        label: "Project",
+        width: 170,
+        groupedBy: "project",
+        sortValue: (m) => projectOf(m.projectId)?.name ?? "",
+        cell: (m) => {
+          const p = projectOf(m.projectId);
+          if (!m.projectId) return <span className="text-muted-foreground">Business</span>;
+          if (!p) return <Dash />;
+          return (
+            <span className="flex items-center gap-1.5 min-w-0">
+              <ProjectIcon icon={p.icon as any} color={p.color as any} className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{p.name}</span>
+            </span>
+          );
+        },
+      });
     }
-  };
-
-  const handleEdit = (minute: Minute) => {
-    setEditingMinute(minute);
-    form.reset({
-      title: minute.title,
-      meetingDate: new Date(minute.meetingDate),
-      location: minute.location || "",
-      attendees: (minute.attendees as Attendee[]) || [],
-      contentHtml: minute.contentHtml || "",
-      contentText: minute.contentText || "",
-      projectId: minute.projectId || undefined,
-    });
-    setIsDialogOpen(true);
-  };
-
-  const handleDelete = (id: string) => {
-    setConfirmAction({
-      title: "Delete these meeting minutes?",
-      description: "This cannot be undone.",
-      confirmLabel: "Delete",
-      destructive: true,
-      run: () => deleteMutation.mutate(id),
-    });
-  };
-
-  const filteredMinutes = minutes.filter((minute) => {
-    const search = searchQuery.toLowerCase();
-    return (
-      minute.title.toLowerCase().includes(search) ||
-      minute.location?.toLowerCase().includes(search) ||
-      // Through attendeeNames, because an attendee is not always a string. It
-      // can be {name, userId} or {name, contactId}, and `a.toLowerCase()` on
-      // one of those threw — taking the whole minutes list down with it.
-      attendeeNames(minute.attendees).some((a) => a.toLowerCase().includes(search))
+    cols.push(
+      {
+        id: "date",
+        label: "Date",
+        width: 130,
+        sortValue: (m) => new Date(m.meetingDate).getTime(),
+        cell: (m) => <span className="tabular-nums" data-testid={`cell-date-${m.id}`}>{formatAuDate(m.meetingDate)}</span>,
+      },
+      {
+        id: "attendees",
+        label: "Attendees",
+        width: 210,
+        cell: (m) => {
+          const names = attendeeNames(m.attendees);
+          if (!names.length) return <Dash />;
+          return (
+            <span className="flex items-center gap-1.5 min-w-0" title={names.join(", ")}>
+              <InitialsAvatar name={names[0]} size={18} />
+              <span className="truncate">{attendeeSummary(names)}</span>
+            </span>
+          );
+        },
+      },
+      {
+        id: "actions",
+        label: "Action items",
+        width: 130,
+        sortValue: (m) => m.actionCounts?.open ?? 0,
+        cell: (m) => {
+          const c = m.actionCounts ?? { open: 0, total: 0 };
+          if (c.open === 0) {
+            return <span className="text-[hsl(var(--mdt-faint))]" data-testid={`cell-actions-${m.id}`}>{c.total ? `0 open / ${c.total}` : "0 open"}</span>;
+          }
+          return (
+            <span
+              className="inline-flex items-center gap-1 h-5 px-1.5 rounded text-[11px] font-medium bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))] dark:text-[hsl(270_30%_78%)]"
+              data-testid={`cell-actions-${m.id}`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {c.open} open / {c.total}
+            </span>
+          );
+        },
+      },
+      {
+        id: "location",
+        label: "Location",
+        width: 130,
+        groupedBy: "place",
+        cell: (m) => {
+          const short = locationShort(m.location);
+          if (!short) return <Dash />;
+          const Icon = locationIcon(locationKind(m.location));
+          return (
+            <span className="flex items-center gap-1.5 min-w-0" title={m.location ?? undefined}>
+              <Icon className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+              <span className="truncate">{short}</span>
+            </span>
+          );
+        },
+      },
+      {
+        id: "source",
+        label: "Source",
+        width: 110,
+        groupedBy: "source",
+        cell: (m) => {
+          const src = minuteSource(m);
+          return (
+            <span className="inline-flex items-center h-5 px-1.5 rounded border border-[hsl(var(--sheet-border))] text-[11px] text-foreground/80" data-testid={`cell-source-${m.id}`}>
+              {src.kind === "granola" ? "Granola" : "Manual"}
+            </span>
+          );
+        },
+      },
     );
+    return cols;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, projects]);
+
+  const groups = useMemo<MoradaGroupOption<MinuteRow>[]>(() => {
+    const g: MoradaGroupOption<MinuteRow>[] = [
+      { id: "month", label: "Month", icon: CalendarDays, key: (m) => monthKey(m.meetingDate), groupLabel: monthLabel },
+      { id: "source", label: "Source", icon: Link2, key: (m) => minuteSource(m).kind, groupLabel: (k) => (k === "granola" ? "Granola" : "Manual") },
+      { id: "place", label: "Location", icon: MapPin, key: (m) => locationShort(m.location) || "", groupLabel: (k) => k || "No location" },
+    ];
+    if (!projectId) {
+      g.unshift({ id: "project", label: "Project", icon: FolderOpen, key: (m) => m.projectId || "", groupLabel: (k) => (k ? projectOf(k)?.name ?? "Unknown project" : "Business") });
+    }
+    return g;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, projects]);
+
+  const sorts = useMemo<MoradaSortOption<MinuteRow>[]>(() => [
+    { id: "newest", label: "Newest first", icon: Clock, descending: true, columnId: "date", compare: (a, b) => new Date(b.meetingDate).getTime() - new Date(a.meetingDate).getTime() },
+    { id: "oldest", label: "Oldest first", icon: CalendarDays, columnId: "date", compare: (a, b) => new Date(a.meetingDate).getTime() - new Date(b.meetingDate).getTime() },
+    { id: "title", label: "Meeting A–Z", icon: ArrowDownAZ, columnId: "title", compare: (a, b) => (a.title || "").localeCompare(b.title || "") },
+  ], []);
+
+  const state = useMoradaTableState({
+    storageKey: projectId ? "project-minutes" : "business-minutes",
+    viewKey: view,
+    columns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
   });
+
+  const sortLabel = state.sortBy === "newest" ? "sorted by date, newest first"
+    : state.sortBy === "oldest" ? "sorted by date, oldest first"
+    : state.sortBy === "title" ? "sorted by meeting name" : "";
+  const create = () => { if (!createMutation.isPending) createMutation.mutate(); };
 
   return (
-    <div className="flex flex-col h-full">
-      {/* One toolbar row, matching Bills and the other list pages: search on the
-          left, actions on the right. The page title used to be repeated here as
-          an <h2> showing usePageTitle's "All Projects · Minutes", directly under
-          the breadcrumb that already said the same thing — so the page read
-          "All Projects / Minutes" and then "All Projects · Minutes" again. */}
-      <div className="h-9 bg-background flex items-center gap-2 px-3 border-b border-border flex-shrink-0">
-        <div className="relative flex-shrink-0">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-          <Input
-            placeholder="Search minutes..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-7 pr-2 py-0 h-6 text-xs w-44 border border-border/50"
-            data-testid="input-search"
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-minutes">
+      <MoradaTableToolbar
+        state={state}
+        columns={columns}
+        groups={groups}
+        sorts={sorts}
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search minutes..."
+        testIdPrefix="minutes"
+        filters={
+          <DataTableFilterBar
+            facets={[
+              { key: "source", label: "Source", options: [{ value: "manual", label: "Manual" }, { value: "granola", label: "Granola" }], selected: sourceFilter, onChange: setSourceFilter },
+              {
+                key: "place", label: "Location",
+                options: [
+                  { value: "onsite", label: "On site" }, { value: "office", label: "Office" },
+                  { value: "phone", label: "Phone" }, { value: "video", label: "Video" }, { value: "custom", label: "Other address" },
+                ],
+                selected: placeFilter, onChange: setPlaceFilter,
+              },
+            ]}
           />
-        </div>
-        <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">
-          {filteredMinutes.length} {filteredMinutes.length === 1 ? 'minute' : 'minutes'}
-        </span>
-
-        <div className="flex-1" />
-
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-            <DialogTrigger asChild>
-              <button
-                onClick={() => { setEditingMinute(null); form.reset(); }}
-                className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 flex-shrink-0"
-                data-testid="button-create-minute"
-              >
-                <Plus className="w-3 h-3" />
-                <span>New Minutes</span>
-              </button>
-            </DialogTrigger>
-          <DialogContent className="max-w-xl">
-            <DialogHeader>
-              <DialogTitle>{editingMinute ? "Edit meeting details" : "New meeting minutes"}</DialogTitle>
-              <DialogDescription>
-                {editingMinute
-                  ? "The notes themselves are written in the minutes — save this and open it."
-                  : "Set the meeting up here, then open it to write the notes."}
-              </DialogDescription>
-            </DialogHeader>
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-3">
-                <FormField
-                  control={form.control}
-                  name="title"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs">Meeting title</FormLabel>
-                      <FormControl>
-                        <Input placeholder="e.g. Weekly site meeting" className="h-8 text-sm" {...field} data-testid="input-title" />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <FormField
-                    control={form.control}
-                    name="meetingDate"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs">Date and time</FormLabel>
-                        <FormControl>
-                          {/* Formatted in LOCAL time. This used to render with
-                              toISOString(), which is UTC — so an Australian
-                              meeting showed 11 hours out and saving it moved
-                              the meeting. */}
-                          <Input
-                            type="datetime-local"
-                            className="h-8 text-sm"
-                            value={toLocalDateTimeInput(field.value as any)}
-                            onChange={(e) => field.onChange(e.target.value ? new Date(e.target.value) : null)}
-                            data-testid="input-meeting-date"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="location"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs">Location</FormLabel>
-                        <FormControl>
-                          <Input placeholder="Site office, Zoom…" className="h-8 text-sm" {...field} value={field.value || ""} data-testid="input-location" />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                {/* Which job these belong to. There was no way to set this at
-                    all: minutes silently took whatever page you happened to be
-                    on, and could never be moved afterwards. */}
-                <FormField
-                  control={form.control}
-                  name="projectId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs">Project</FormLabel>
-                      <FormControl>
-                        <ProjectSelect
-                          value={field.value || undefined}
-                          onValueChange={(v) => field.onChange(v || null)}
-                          placeholder="Business (no project)"
-                          allowNone
-                          className="h-8 text-sm"
-                          data-testid="select-project"
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="attendees"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs">Attendees</FormLabel>
-                      <FormControl>
-                        {/* The same selector the minutes themselves use, so a
-                            name typed here can be a real contact instead of a
-                            string in a comma-separated list. */}
-                        <HybridAttendeeSelector
-                          value={(field.value as Attendee[]) || []}
-                          onChange={(next) => field.onChange(next)}
-                          projectId={(form.watch("projectId") as string) || undefined}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setIsDialogOpen(false)} data-testid="button-cancel">
-                    Cancel
-                  </Button>
-                  <Button type="submit" size="sm" disabled={createMutation.isPending || updateMutation.isPending} data-testid="button-submit">
-                    {editingMinute ? "Save" : "Create minutes"}
-                  </Button>
-                </div>
-              </form>
-            </Form>
-          </DialogContent>
-        </Dialog>
-      </div>
-
-      {/* Content Area - Card Grid */}
-      <div className="flex-1 overflow-auto p-3">
-        {isLoading ? (
-          <div className="flex items-center justify-center h-full text-muted-foreground">
-            Loading...
-          </div>
-        ) : filteredMinutes.length === 0 ? (
-          <EmptyState
-            variant="card"
-            icon={ClipboardList}
-            title="No meeting minutes found"
-            description={searchQuery ? "Try adjusting your search" : "Get started by creating your first meeting minutes"}
+        }
+        left={
+          <MoradaViewTabs
+            tabs={[{ id: "all", label: "All", count: minutes.length }, { id: "open", label: "With open actions", count: openCount }]}
+            active={view}
+            onChange={(id) => setView(id as "all" | "open")}
           />
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {filteredMinutes.map((minute) => (
-              <MinuteCard
-                key={minute.id}
-                minute={minute}
-                navigate={navigate}
-                getProjectName={getProjectName}
-                contextProjectId={contextProjectId}
-                handleEdit={handleEdit}
-                handleDelete={handleDelete}
-              />
-            ))}
+        }
+        actions={
+          <ToolbarPrimaryButton icon={Plus} onClick={create} disabled={createMutation.isPending} data-testid="button-create-minute">
+            New Minutes
+          </ToolbarPrimaryButton>
+        }
+      />
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
+        <MoradaDataTable
+          rows={filtered}
+          rowKey={(m) => m.id}
+          columns={columns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="minutes-table"
+          onRowClick={(m) => navigate(minutePath(m))}
+          rowMenu={(m) => (
+            <>
+              <DropdownMenuItem onClick={() => navigate(minutePath(m))} data-testid={`menu-edit-${m.id}`}>
+                <Pencil className="h-4 w-4 mr-2" />Edit
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteTarget(m)} data-testid={`menu-delete-${m.id}`}>
+                <Trash2 className="h-4 w-4 mr-2" />Delete
+              </DropdownMenuItem>
+            </>
+          )}
+          onAdd={() => create()}
+          addLabel="New minutes"
+          mobileCard={{
+            icon: () => <FileText className="h-4 w-4 text-muted-foreground" />,
+            title: (m) => <span>{m.title || "Untitled meeting"}</span>,
+            meta: (m) => (
+              <span className="truncate">
+                {[formatAuDate(m.meetingDate), locationShort(m.location), (m.actionCounts?.open ?? 0) > 0 ? `${m.actionCounts!.open} open` : null]
+                  .filter(Boolean).join(" · ")}
+              </span>
+            ),
+          }}
+          emptyState={isLoading ? (
+            <div className="space-y-2 p-3" data-testid="minutes-skeleton">
+              {[0, 1, 2].map((i) => <div key={i} className="h-7 rounded bg-muted/60 animate-pulse" />)}
+            </div>
+          ) : search || view !== "all" || sourceFilter.length || placeFilter.length ? "No minutes match." : (
+            <EmptyState
+              variant="inline"
+              icon={ClipboardList}
+              title="No meeting minutes yet"
+              description="Record site meetings, client walk-throughs and phone calls — with attendees and action items."
+              action={{ label: "New Minutes", onClick: create, icon: Plus, "data-testid": "button-create-minute-empty" }}
+              className="py-10"
+            />
+          )}
+        />
+        {!isMobile && minutes.length > 0 && (
+          <div className="h-7 flex-shrink-0 flex items-center px-3 text-[11px] text-[hsl(var(--mdt-faint))] border-t border-[hsl(var(--sheet-border))]" data-testid="minutes-footer">
+            {filtered.length} {filtered.length === 1 ? "minute" : "minutes"}{sortLabel ? ` · ${sortLabel}` : ""}
           </div>
         )}
       </div>
-
       <ConfirmDialog
-        open={!!confirmAction}
-        onOpenChange={(o) => { if (!o) setConfirmAction(null); }}
-        title={confirmAction?.title ?? ""}
-        description={confirmAction?.description}
-        confirmLabel={confirmAction?.confirmLabel ?? "Confirm"}
-        destructive={confirmAction?.destructive}
-        onConfirm={() => { confirmAction?.run(); setConfirmAction(null); }}
+        open={!!deleteTarget}
+        onOpenChange={(o) => { if (!o) setDeleteTarget(null); }}
+        title="Delete these meeting minutes?"
+        description={`"${deleteTarget?.title || "Untitled meeting"}" will be deleted. Its action items stay in To-Dos. This cannot be undone.`}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => { if (deleteTarget) deleteMutation.mutate(deleteTarget.id); setDeleteTarget(null); }}
       />
     </div>
-  );
-}
-
-// Minute Card Component
-function MinuteCard({ 
-  minute, 
-  getProjectName, 
-  contextProjectId, 
-  handleEdit, 
-  handleDelete,
-  navigate,
-}: {
-  minute: Minute;
-  getProjectName: (projectId: string | null) => string;
-  contextProjectId: string | null;
-  handleEdit: (minute: Minute) => void;
-  handleDelete: (id: string) => void;
-  navigate: (to: string) => void;
-}) {
-  const [isHovered, setIsHovered] = useState(false);
-  const attendees = attendeeNames(minute.attendees);
-  
-  return (
-    <Card
-      className={`h-20 transition-all duration-200 cursor-pointer rounded-xl border-border/50 ${
-        isHovered ? 'shadow-xl scale-[1.01]' : 'shadow-sm'
-      }`}
-      onClick={() => navigate(`/minutes/${minute.id}`)}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      data-testid={`minute-card-${minute.id}`}
-    >
-      <CardContent className="p-2 h-full flex flex-col justify-between">
-        {/* Top row: Title + Date Badge */}
-        <div className="flex items-start gap-1.5">
-          <div className="flex-1 min-w-0">
-            <div className="flex items-start gap-1">
-              <h3 className="text-sm leading-5 truncate flex-1 text-foreground font-medium" data-testid={`minute-title-${minute.id}`}>
-                {minute.title}
-              </h3>
-              
-              {/* Date badge */}
-              <Badge 
-                className="text-data px-1.5 py-0 h-4 rounded-full border no-default-hover-elevate no-default-active-elevate shrink-0"
-                style={{
-                  backgroundColor: 'hsl(var(--primary) / 0.08)',
-                  color: 'hsl(var(--primary))',
-                  borderColor: 'hsl(var(--primary) / 0.19)'
-                }}
-              >
-                <CalendarIcon className="h-2 w-2 mr-0.5" />
-                {format(new Date(minute.meetingDate), 'MMM d')}
-              </Badge>
-            </div>
-
-            {/* Metadata line below title */}
-            <div className="flex items-center gap-2 mt-0.5 text-data text-muted-foreground">
-              {minute.location && (
-                <span className="flex items-center gap-0.5 truncate">
-                  <MapPin className="h-2.5 w-2.5 flex-shrink-0" />
-                  {minute.location}
-                </span>
-              )}
-              {attendees.length > 0 && (
-                <span className="flex items-center gap-0.5">
-                  <UsersIcon className="h-2.5 w-2.5" />
-                  {attendees.length} {attendees.length === 1 ? 'attendee' : 'attendees'}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Pencil icon on hover */}
-          {isHovered && (
-            <Pencil className="h-3 w-3 text-primary shrink-0" />
-          )}
-        </div>
-
-        {/* Bottom row: Project Badge + Actions */}
-        <div className="flex items-center justify-between">
-          {/* Project badge */}
-          {!contextProjectId && (
-            <Badge 
-              variant="outline" 
-              className="text-data px-1.5 py-0 h-4 rounded-full bg-background border-border/50 no-default-hover-elevate no-default-active-elevate truncate max-w-[180px]"
-            >
-              <Building2 className="h-2 w-2 mr-0.5" />
-              <span className="truncate">{getProjectName(minute.projectId)}</span>
-            </Badge>
-          )}
-          {contextProjectId && <div />}
-
-          {/* Actions dropdown */}
-          <div onClick={(e) => e.stopPropagation()}>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="h-5 w-5 rounded-md hover-elevate active-elevate-2 flex items-center justify-center" data-testid={`button-actions-${minute.id}`}>
-                  <MoreVertical className="h-3 w-3" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => handleEdit(minute)} data-testid={`menu-edit-${minute.id}`}>
-                  <Edit3 className="h-4 w-4 mr-2" />
-                  Edit
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleDelete(minute.id)} data-testid={`menu-delete-${minute.id}`} className="text-destructive">
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
   );
 }

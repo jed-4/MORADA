@@ -750,6 +750,10 @@ export function SidebarNav() {
   };
 
   const handleMouseEnterRail = () => {
+    // Phone: no hover. The sheet rises over the rail under the finger, which
+    // the browser reports as the pointer leaving the rail — and this closed
+    // the sheet 300ms after the tap that opened it.
+    if (isMobile || narrow) return;
     if (hoverTimeoutRef.current) {
       clearTimeout(hoverTimeoutRef.current);
     }
@@ -766,6 +770,7 @@ export function SidebarNav() {
   };
 
   const handleMouseLeaveRail = () => {
+    if (isMobile || narrow) return;
     if (hoverOpenTimeoutRef.current) {
       clearTimeout(hoverOpenTimeoutRef.current);
     }

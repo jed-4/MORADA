@@ -58,6 +58,14 @@ export default function DashboardThemeSettings({
   
   const { data: theme } = useQuery<DashboardTheme | null>({
     queryKey,
+    // The default fetcher joins the key into a path, which turns the
+    // { projectId } segment into "[object Object]". Ask with a query string.
+    queryFn: async () => {
+      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+      const res = await fetch(`/api/dashboard-themes/${dashboardType}${qs}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load the theme");
+      return res.json();
+    },
     enabled: open,
   });
 

@@ -5613,6 +5613,8 @@ export const minutes = pgTable("minutes", {
   aiSummary: text("ai_summary"), // AI-generated summary
   actionItems: json("action_items").default([]), // Array of action items [{description, assignee, dueDate, completed}]
   recordingUrl: text("recording_url"), // External recording link (Zoom, Teams, etc.)
+  /** Files attached to the meeting (0166) — see shared/minuteDisplay.ts MinuteAttachment. */
+  attachments: jsonb("attachments").notNull().default([]),
   recordingFileName: text("recording_file_name"), // Uploaded file name
   recordingFileUrl: text("recording_file_url"), // Path to uploaded recording
   transcription: text("transcription"), // AI transcription of recording
@@ -5633,6 +5635,9 @@ export const insertMinuteSchema = createInsertSchema(minutes).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+  // Written only by POST/DELETE /api/minutes/:id/attachments, which check the
+  // upload grant. Accepting it here would let a PATCH staple any path on.
+  attachments: true,
 }).extend({
   meetingDate: z.coerce.date(),
   contentHtml: z.string().optional(),

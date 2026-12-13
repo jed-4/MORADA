@@ -277,6 +277,18 @@ export default function CustomizableProjectOverview() {
   const [searchQuery, setSearchQuery] = useState("");
   const [currentLocation, navigate] = useLocation();
 
+  // The project named in the URL, if any, and whether it is known to be out
+  // of reach (not in the list this user can see) — then stop waiting for it.
+  const urlProjectId = useMemo(() => {
+    const m = currentLocation.match(/^\/projects\/([^/?#]+)/);
+    return m && m[1] !== "new" ? m[1] : null;
+  }, [currentLocation]);
+  const { data: visibleProjects, isFetched: projectsFetched } = useQuery<Array<{ id: string }>>({
+    queryKey: ["/api/projects"],
+    enabled: !!urlProjectId,
+  });
+  const urlProjectMissing = !!urlProjectId && projectsFetched && !(visibleProjects ?? []).some((p) => p.id === urlProjectId);
+
   // Determine active tab from URL path
   const activeTab = useMemo(() => {
     if (!currentProject) return "overview";
@@ -355,7 +367,11 @@ export default function CustomizableProjectOverview() {
 
   // Fetch project dashboard theme
   const { data: theme } = useQuery<DashboardTheme | null>({
-    queryKey: ["/api/dashboard-themes/project", currentProject?.id],
+    // The route is /api/dashboard-themes/:type?projectId= — joining the key
+    // into a path asked for /project/<id>, which 404'd on every project load.
+    // Same key as DashboardThemeSettings so saving a theme refreshes this.
+    queryKey: ["/api/dashboard-themes/project", { projectId: currentProject?.id }],
+    queryFn: () => apiRequest(`/api/dashboard-themes/project?projectId=${encodeURIComponent(currentProject!.id)}`, "GET"),
     enabled: !!currentProject?.id && !isClient,
   });
 
@@ -859,8 +875,25 @@ export default function CustomizableProjectOverview() {
     );
   };
 
-  // Show loading state while fetching views
-  if (isLoadingViews && !isClient) {
+  // Opened straight on /projects/:id/... — the sidebar picks the project up
+  // from the URL a moment later. Until it does, show the page's outline
+  // rather than flashing "No project selected".
+  if (urlProjectId && currentProject?.id !== urlProjectId && !urlProjectMissing) {
+    return (
+      <div className="flex flex-col flex-1 min-h-0" data-testid="customizable-project-overview">
+        <div className="h-[34px] flex-shrink-0 border-b border-[hsl(var(--sheet-border))]" />
+        <div className="p-4 space-y-3" data-testid="project-skeleton">
+          <div className="h-8 w-64 rounded bg-muted/60 animate-pulse" />
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-7 rounded bg-muted/40 animate-pulse" style={{ width: `${96 - i * 6}%` }} />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Show loading state while fetching views — only the Overview tab uses them.
+  if (isLoadingViews && !isClient && activeTab === "overview") {
     return (
       <div className="flex flex-col flex-1 min-h-0" data-testid="customizable-project-overview">
         <div className="flex-1 flex items-center justify-center text-muted-foreground">
@@ -875,7 +908,7 @@ export default function CustomizableProjectOverview() {
 
   // Show error state if views failed to load (builder overview only — clients
   // don't load views at all, so this must never gate their project page)
-  if (isViewsError && !isClient) {
+  if (isViewsError && !isClient && activeTab === "overview") {
     return (
       <div className="flex flex-col flex-1 min-h-0" data-testid="customizable-project-overview">
         <div className="flex-1 flex items-center justify-center text-muted-foreground">
@@ -1309,7 +1342,7 @@ export default function CustomizableProjectOverview() {
           controls. The project name is in the breadcrumb above the sheet. */}
       {toolbarVisible ? (
       <div className="h-[34px] flex-shrink-0 flex items-stretch gap-3 px-2 border-b border-[hsl(var(--sheet-border))]">
-        <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto" role="tablist">
+        <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto hide-scrollbar" role="tablist">
         {visibleProjectTabs.map((tab) => {
           const Icon = tab.icon;
           const tabPath = tab.path ? `/projects/${currentProject.id}${tab.path}` : `/projects/${currentProject.id}`;
@@ -1371,11 +1404,13 @@ export default function CustomizableProjectOverview() {
         </div>
         {dashboardControls}
       </div>
-      ) : (
+      ) : isOverviewTab ? (
+        // Tabs hidden: only the Overview has controls to keep. Other tabs
+        // bring their own 34px toolbar, so an empty row here just doubled it.
         <div className="h-[34px] flex-shrink-0 px-2 flex items-center justify-end gap-2 border-b border-[hsl(var(--sheet-border))]">
           {dashboardControls}
         </div>
-      )}
+      ) : null}
 
       {/* Contract pricing strip is rendered by the Budget page itself
           (client/src/pages/Budget.tsx) — not by the project shell. */}
