@@ -54,8 +54,10 @@ const GUTTER = 44;
 const MENU = 32;
 const DEFAULT_FLEX_MIN = 240;
 const MIN_COL = 60;
-const HEADER_H = 33;
-const ROW_H = 36;
+const HEADER_H = 28;
+const ROW_H = 34;
+/** Money / number columns keep 32px clear before the next column. */
+const NUM_PAD = 24;
 const GROUP_H = 34;
 const PAGER_H = 32;
 const OVERSCAN_PX = 600;
@@ -109,7 +111,7 @@ export interface MoradaDataTableProps<T> {
   /** Rows shown per group before "Show all". Leave out to show every row. */
   pageSize?: number;
   /** 36px rows (default), or "auto" for rows that wrap (thumbnails, notes). */
-  rowHeight?: 36 | "auto";
+  rowHeight?: 34 | 36 | "auto";
   /** The page's own filter chips, shown above the table. */
   filterBar?: React.ReactNode;
   /**
@@ -224,11 +226,11 @@ function compareValues(a: unknown, b: unknown): number {
 
 export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, rowStyle, ownProperties, totalRow, hoverActions, rowMenu,
-  bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 36,
+  bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 34,
   filterBar, subRows, virtualizeAt = 150, testId = "mdt",
 }: MoradaDataTableProps<T>) {
   const isMobile = useIsMobile();
-  const fixedRows = rowHeight === 36;
+  const fixedRows = rowHeight !== "auto";
 
   // ── columns ─────────────────────────────────────────────────────────────
   const byId = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
@@ -245,23 +247,26 @@ export function MoradaDataTable<T>({
     if (live?.id === c.id) return live.px;
     return state.widths[c.id] ?? (c.width === "flex" ? c.minWidth ?? DEFAULT_FLEX_MIN : c.width);
   }, [live, state.widths]);
+  // Right-aligned (number) columns get NUM_PAD more room, drawn as right padding.
+  const padsRight = useCallback((c: MoradaColumn<T>) => c.align === "right" && widthOf(c) > 80, [widthOf]);
+  const trackOf = useCallback((c: MoradaColumn<T>) => widthOf(c) + (padsRight(c) ? NUM_PAD : 0), [widthOf, padsRight]);
   const hasFlex = visible.some((c) => c.width === "flex");
-  const tracks = visible.map((c) => (c.width === "flex" ? `minmax(${widthOf(c)}px, 1fr)` : `${widthOf(c)}px`));
+  const tracks = visible.map((c) => (c.width === "flex" ? `minmax(${trackOf(c)}px, 1fr)` : `${trackOf(c)}px`));
   const firstRight = visible.findIndex((c) => c.pinRight);
   const fillerAt = firstRight >= 0 ? firstRight : visible.length;
   if (!hasFlex) tracks.splice(fillerAt, 0, "minmax(0, 1fr)");
   const template = [`${GUTTER}px`, ...tracks, `${MENU}px`].join(" ");
-  const minWidth = GUTTER + MENU + visible.reduce((n, c) => n + widthOf(c), 0);
+  const minWidth = GUTTER + MENU + visible.reduce((n, c) => n + trackOf(c), 0);
   // Right offsets for pinned-right columns (they stack leftwards from the ⋮).
   const rightOffset = useMemo(() => {
     const out = new Map<string, number>();
     let acc = MENU;
     for (let i = visible.length - 1; i >= 0 && visible[i].pinRight; i--) {
       out.set(visible[i].id, acc);
-      acc += widthOf(visible[i]);
+      acc += trackOf(visible[i]);
     }
     return out;
-  }, [visible, widthOf]);
+  }, [visible, trackOf]);
   const firstColId = visible[0]?.id;
 
   const startResize = (c: MoradaColumn<T>, e: React.PointerEvent) => {
@@ -621,7 +626,7 @@ export function MoradaDataTable<T>({
 
   const headerCells = (
     <div
-      className="sticky top-0 z-10 grid items-center border-b border-border bg-card text-xs text-muted-foreground"
+      className="sticky top-0 z-10 grid items-center border-b border-border bg-card text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground"
       style={{ gridTemplateColumns: template, height: HEADER_H }}
       role="row"
     >
@@ -648,6 +653,7 @@ export function MoradaDataTable<T>({
                 className={cn(
                   "flex-1 h-full flex items-center gap-1 min-w-0 text-left",
                   thin ? "px-1" : "px-2",
+                  padsRight(c) && "pr-8",
                   c.align === "right" && "justify-end",
                   c.align === "center" && "justify-center",
                   c.sortValue ? "hover:text-foreground cursor-pointer" : "cursor-default",
@@ -748,7 +754,7 @@ export function MoradaDataTable<T>({
         }}
         className={cn(
           "group/row grid border-b border-border text-[13px] transition-colors",
-          fixedRows ? "h-9 items-center" : "min-h-[44px] items-start py-1.5",
+          fixedRows ? "h-[34px] items-center" : "min-h-[44px] items-start py-1.5",
           onRowClick && !total && "cursor-pointer",
           total ? "sticky bottom-0 z-[3] border-t border-b-0 font-semibold bg-[hsl(var(--mdt-hover))] shadow-[0_-1px_0_hsl(var(--border))]" : isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
           muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
@@ -793,6 +799,7 @@ export function MoradaDataTable<T>({
                   "min-w-0 overflow-hidden",
                   fixedRows ? "whitespace-nowrap" : "whitespace-normal break-words",
                   narrow(c) ? "px-1" : "px-2",
+                  padsRight(c) && "pr-8",
                   c.align === "right" && "text-right tabular-nums",
                   c.align === "center" && "text-center",
                   c.primary && "flex items-center gap-2",
@@ -886,7 +893,7 @@ export function MoradaDataTable<T>({
           key="add"
           type="button"
           onClick={() => onAdd?.(null)}
-          className="w-full flex items-center h-9 text-[13px] text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
+          className="w-full flex items-center h-[34px] text-[13px] text-[hsl(var(--mdt-faint))] hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]"
           data-testid={`${testId}-add`}
         >
           <span className="sticky left-0 flex items-center gap-1.5" style={{ paddingLeft: GUTTER + 8 }}>
@@ -956,11 +963,11 @@ export function MoradaDataTable<T>({
       {/* One continuous table in a bordered box that scrolls both ways, so the header and pinned columns stay put. */}
       <div
         ref={boxRef}
-        className="mdt dt-autohide-scrollbar min-h-0 max-h-full overflow-auto rounded-lg border border-border bg-card"
+        className="mdt dt-autohide-scrollbar flex-1 min-h-0 max-h-full overflow-auto bg-card"
         data-testid={testId}
         data-virtual={virtual || undefined}
       >
-        <div style={{ minWidth }} className="[&>*:last-child]:border-b-0">
+        <div style={{ minWidth }}>
           {headerCells}
           {body}
           {totalRow !== undefined && renderRow(totalRow, 0, 0, true)}

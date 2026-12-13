@@ -12,6 +12,7 @@ import {
   type MoradaGroupOption,
   type MoradaSortOption,
 } from "@/components/morada-data-table";
+import { MoradaPageHeader } from "@/components/morada-data-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -344,26 +345,7 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="template-list-page">
-      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
-        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
-          <Link href="/templates" className="hover:text-foreground">Templates</Link>
-          <span className="text-muted-foreground/50">/</span>
-          <span>{config.pageTitle}</span>
-        </nav>
-        <div className="mt-2 flex items-center gap-2.5">
-          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
-            {config.pageTitle}
-          </h1>
-          <span
-            className="inline-flex items-center h-5 px-1.5 rounded bg-muted text-xs tabular-nums text-muted-foreground"
-            data-testid="text-template-count"
-            title={`${templates.length} ${templates.length === 1 ? entityLabel : `${entityLabel}s`}`}
-          >
-            {templates.length}
-          </span>
-        </div>
-        {config.subtitle && <p className="mt-1.5 hidden md:block text-[13px] text-muted-foreground">{config.subtitle}</p>}
-      </header>
+      <MoradaPageHeader crumbs={[{ label: "Templates", href: "/templates" }]} title={config.pageTitle} />
 
       <MoradaTableToolbar
         state={state}
@@ -375,7 +357,6 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
         searchPlaceholder={`Search ${entityLabel}s`}
         filters={config.filterBar}
         testIdPrefix="templates"
-        className={isMobile ? undefined : "px-8"}
         actions={
           <>
             {config.headerActions}
@@ -386,7 +367,7 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
         }
       />
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
           <div className="text-center py-8 text-muted-foreground text-sm">
             Loading templates...

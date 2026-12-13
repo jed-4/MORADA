@@ -1985,7 +1985,7 @@ export default function BudgetPage() {
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-hidden p-2">
         {activeTab === "costs" && costSummary?.access === "summary" && (
-          <Card className="flex flex-col h-full" data-testid="card-budget-summary">
+          <Card className="flex flex-col h-full rounded-none border-0 shadow-none bg-transparent" data-testid="card-budget-summary">
             <CardHeader className="py-1.5 px-3">
               <CardTitle className="text-sm">Budget Summary</CardTitle>
               <p className="text-xs text-muted-foreground">
@@ -2049,7 +2049,7 @@ export default function BudgetPage() {
         {activeTab === "costs" && canViewActuals && !summaryOnly && (
           <>
             {/* Cost Code Breakdown Table */}
-            <Card className="flex flex-col h-full">
+            <Card className="flex flex-col h-full rounded-none border-0 shadow-none bg-transparent">
               <CardHeader className="py-1.5 px-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <CardTitle className="text-sm">Cost Code Breakdown</CardTitle>
@@ -2127,7 +2127,7 @@ export default function BudgetPage() {
         )}
 
         {activeTab === "forecast" && canViewActuals && !summaryOnly && (
-          <Card className="flex flex-col h-full" data-testid="card-forecast">
+          <Card className="flex flex-col h-full rounded-none border-0 shadow-none bg-transparent" data-testid="card-forecast">
             <CardHeader className="py-1.5 px-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
@@ -2271,7 +2271,7 @@ export default function BudgetPage() {
         {activeTab === "hours" && canViewLabour && (
           <>
             {/* Labour Hours Breakdown Table */}
-            <Card className="flex flex-col h-full">
+            <Card className="flex flex-col h-full rounded-none border-0 shadow-none bg-transparent">
               <CardHeader className="py-1.5 px-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="min-w-0">

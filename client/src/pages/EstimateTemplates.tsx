@@ -4,6 +4,8 @@ import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste
 import { Link, useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
+import { PageToolbar } from "@/components/layout/PageToolbar";
+import { MoradaPageHeader } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
   MoradaTableToolbar,
@@ -1679,18 +1681,7 @@ export default function EstimateTemplates() {
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-estimate-templates">
-      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
-        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
-          <Link href="/templates" className="hover:text-foreground">Templates</Link>
-          <span className="text-muted-foreground/50">/</span>
-          <span>Estimate templates</span>
-        </nav>
-        <div className="mt-2 flex items-center gap-2.5">
-          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
-            Estimate templates
-          </h1>
-        </div>
-      </header>
+      <MoradaPageHeader crumbs={[{ label: "Templates", href: "/templates" }]} title={"Estimate templates"} />
 
       {(() => {
         const tabs = (
@@ -1706,9 +1697,9 @@ export default function EstimateTemplates() {
         );
         const editing = (activeTab === "labour" && openLabourSet) || (activeTab === "enotes" && openDetailsSet);
         if (editing) {
-          return <div className={isMobile ? "px-4 border-b border-border flex-shrink-0" : "px-8 border-b border-border flex-shrink-0"}>{tabs}</div>;
+          return <PageToolbar tabs={tabs} testId="toolbar-templates" />;
         }
-        const bar = { className: isMobile ? undefined : "px-8", left: tabs, testIdPrefix: "templates" };
+        const bar = { left: tabs, testIdPrefix: "templates" };
         if (activeTab === "labour") {
           return (
             <MoradaTableToolbar
@@ -1765,7 +1756,7 @@ export default function EstimateTemplates() {
 
       {/* Labour Hours Tab — the library. Open one to edit it. */}
       {activeTab === 'labour' && !openLabourSet && (
-        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col"}>
           {labourTemplateRows.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-6">
               <Clock className="h-8 w-8 text-muted-foreground" />
@@ -2184,7 +2175,7 @@ export default function EstimateTemplates() {
 
       {/* Details Tab — the library. Open one to edit it. */}
       {activeTab === 'enotes' && !openDetailsSet && (
-        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24 flex flex-col" : "flex-1 min-h-0 flex flex-col"}>
           {detailsTemplateRows.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-6">
               <StickyNote className="h-8 w-8 text-muted-foreground" />
@@ -2548,7 +2539,7 @@ export default function EstimateTemplates() {
             </div>
           </div>
         ) : (
-          <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+          <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
             <MoradaDataTable
               rows={filteredTemplates}
               rowKey={(t) => t.id}

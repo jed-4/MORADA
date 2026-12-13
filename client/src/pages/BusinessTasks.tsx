@@ -858,7 +858,7 @@ export default function BusinessTasks() {
   return (
     <div className="flex h-full flex-col" data-testid="business-tasks">
       {/* Header Panel - 2 rows connected to content */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         {/* Row 1 - Title & Add Task */}
         <div className="h-8 flex items-center justify-between px-3 border-b border-border/50">
           <h2 className="text-sm font-semibold" data-testid="text-page-title">
@@ -1243,7 +1243,7 @@ export default function BusinessTasks() {
       </div>
 
       {/* Content Area - Full Height */}
-      <div className="flex-1 overflow-hidden border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-hidden">
         {activeTab === "board" && (
           <div className="h-full p-4" data-testid="content-board">
             <TaskBoard
@@ -1275,7 +1275,7 @@ export default function BusinessTasks() {
               testIdPrefix="business-tasks"
               className={isMobile ? "pt-3" : "px-4 pt-1"}
             />
-            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-4 pt-3 pb-4"}>
+            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col px-4 pt-3 pb-4"}>
               <MoradaDataTable
                 rows={filteredTasks}
                 rowKey={(t) => t.id}

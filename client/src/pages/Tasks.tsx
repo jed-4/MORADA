@@ -1046,17 +1046,8 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
 
   return (
     <div className="flex h-full flex-col">
-      {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {effectiveProjectId && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Tasks</span>
-        </div>
-      )}
       {/* Header Panel - Single h-9 row */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         {(() => {
           const activeFilterCount =
             (filters.status?.length || 0) +
@@ -1071,7 +1062,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
           const showDisplayButton = activeView === "kanban";
 
           return (
-            <div className="h-9 flex items-center justify-between px-3 gap-2">
+            <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
               {/* LEFT */}
               <div className="flex items-center gap-1 min-w-0">
                 {/* View segmented control - icon only */}
@@ -1686,7 +1677,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
       </div>
 
       {/* Content Area - render based on activeView mode, with saved view filters applied */}
-      <div className="flex-1 overflow-auto border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 overflow-auto">
         {activeView === "kanban" && (
           <div className="h-full p-2">
             <TaskBoard 
@@ -1714,7 +1705,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
               testIdPrefix="tasks"
               className={isMobile ? "pt-3" : "px-3 pt-1"}
             />
-            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-3 pt-3 pb-3"}>
+            <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col px-3 pt-3 pb-3"}>
               <MoradaDataTable
                 rows={effectivelyFilteredTasks}
                 rowKey={(t) => t.id}

@@ -1786,7 +1786,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
         scrollToTodayRef,
       }}
     >
-      <div className="flex flex-col h-full bg-background rounded-lg border overflow-hidden">
+      <div className="flex flex-col h-full bg-background overflow-hidden">
         {templateHeader}
         {/* Schedule Category Tabs - only shown when preconstruction schedule exists */}
         {hasPreconstruction && (
@@ -1834,7 +1834,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
             }
           };
           return (
-            <div className="h-9 bg-background flex items-center justify-between px-2 gap-2 border-b border-border/50 flex-shrink-0">
+            <div className="h-[34px] flex items-center justify-between px-2.5 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
               {/* Left side */}
               <div className="flex items-center gap-1.5 min-w-0">
                 {/* Online/Offline chip — a template has no clients to show */}

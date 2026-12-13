@@ -1305,46 +1305,11 @@ export default function CustomizableProjectOverview() {
 
   return (
     <div className="flex flex-col h-full" data-testid="customizable-project-overview">
-      {/* Header Panel - Rounded like Workspace */}
+      {/* One 34px row: the project's tabs, then its status, stage and view
+          controls. The project name is in the breadcrumb above the sheet. */}
       {toolbarVisible ? (
-      <div className="flex-shrink-0">
-        {/* Row 1 - Title & Actions */}
-        <div className="h-9 flex items-stretch justify-between px-4 gap-4">
-          {/* Left: Project Name + Active chip */}
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold flex items-center gap-1.5" data-testid="text-page-title">
-              <span className="truncate max-w-[180px]">{currentProject.name}</span>
-            </h2>
-            <Badge
-              variant="secondary"
-              className={`text-xs ${
-                currentProject.status === 'active'
-                  ? 'bg-status-success-bg text-status-success'
-                  : 'bg-muted text-secondary '
-              }`}
-            >
-              {currentProject.status === 'active' ? 'Active' : 'Inactive'}
-            </Badge>
-            <Badge
-              className="text-xs capitalize"
-              style={{
-                backgroundColor: `${phaseColor}20`,
-                color: phaseColor,
-                borderColor: `${phaseColor}40`
-              }}
-              data-testid="badge-project-phase"
-            >
-              {phaseDisplayName}
-            </Badge>
-            {!isClient && <ProjectJobStageControls project={currentProject} />}
-          </div>
-
-          {/* Right: View | + | Settings (Scope-style) */}
-          {dashboardControls}
-        </div>
-
-        {/* Row 2 - Floating Tabs */}
-        <div className="flex items-center gap-1 px-4 border-b border-border overflow-x-auto">
+      <div className="h-[34px] flex-shrink-0 flex items-stretch gap-3 px-2 border-b border-[hsl(var(--sheet-border))]">
+        <div className="flex-1 min-w-0 flex items-stretch gap-0.5 overflow-x-auto" role="tablist">
         {visibleProjectTabs.map((tab) => {
           const Icon = tab.icon;
           const tabPath = tab.path ? `/projects/${currentProject.id}${tab.path}` : `/projects/${currentProject.id}`;
@@ -1357,34 +1322,57 @@ export default function CustomizableProjectOverview() {
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={(e) => {
                 e.preventDefault();
                 navigate(tabPath);
               }}
-              className={`relative flex items-center gap-1.5 px-3 py-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
+              className={`relative flex items-center gap-1.5 px-2 text-xs transition-colors flex-shrink-0 cursor-pointer bg-transparent border-0 ${
                 isActive
-                  ? 'text-primary font-semibold'
-                  : 'text-muted-foreground hover:text-foreground font-medium'
+                  ? 'text-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
               data-testid={`tab-${tab.id}`}
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{tab.label}</span>
               {isActive && (
-                <span className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary" />
+                <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-primary" />
               )}
             </button>
           );
         })}
         </div>
+        <div className="hidden md:flex items-center gap-1.5 flex-shrink-0">
+          <Badge
+            variant="secondary"
+            className={`h-5 text-xs ${
+              currentProject.status === 'active'
+                ? 'bg-status-success-bg text-status-success'
+                : 'bg-muted text-secondary '
+            }`}
+            data-testid="badge-project-status"
+          >
+            {currentProject.status === 'active' ? 'Active' : 'Inactive'}
+          </Badge>
+          <Badge
+            className="h-5 text-xs capitalize"
+            style={{
+              backgroundColor: `${phaseColor}20`,
+              color: phaseColor,
+              borderColor: `${phaseColor}40`
+            }}
+            data-testid="badge-project-phase"
+          >
+            {phaseDisplayName}
+          </Badge>
+          {!isClient && <ProjectJobStageControls project={currentProject} />}
+        </div>
+        {dashboardControls}
       </div>
       ) : (
-        <div className="flex-shrink-0 px-4 py-1 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
-            <span className="font-semibold text-foreground truncate" data-testid="text-page-title">{currentProject.name}</span>
-            <span>·</span>
-            <span className="font-medium text-foreground/70 truncate">{PROJECT_TABS.find(t => t.id === activeTab)?.label ?? activeTab}</span>
-          </div>
+        <div className="h-[34px] flex-shrink-0 px-2 flex items-center justify-end gap-2 border-b border-[hsl(var(--sheet-border))]">
           {dashboardControls}
         </div>
       )}

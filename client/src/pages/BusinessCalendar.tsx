@@ -703,8 +703,8 @@ export default function BusinessCalendar() {
   }
 
   return (
-    <div className="flex flex-col h-full p-3 sm:p-4" data-testid="business-calendar">
-     <div className="flex flex-col flex-1 min-h-0 border border-border rounded-lg bg-card overflow-hidden">
+    <div className="flex flex-col h-full" data-testid="business-calendar">
+     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
       {/* Row 1 - Saved Views & Settings (36px) */}
       <div className="h-9 bg-card flex items-center justify-between px-2 border-b border-border flex-shrink-0">
         <div className="flex items-center gap-1">

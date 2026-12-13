@@ -106,7 +106,7 @@ export default function AIPriceReviewPage() {
         </span>
       </div>
 
-      <div className="flex-shrink-0 rounded-t-lg border border-border bg-card">
+      <div className="flex-shrink-0 border-b border-[hsl(var(--sheet-border))]">
         <div className="flex h-9 items-center justify-between gap-2 px-3">
           <div className="flex min-w-0 items-center gap-2">
             <div className="relative w-40 flex-shrink-0">
@@ -240,7 +240,7 @@ export default function AIPriceReviewPage() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto rounded-b-lg border-x border-b border-border bg-card">
+      <div className="flex-1 overflow-auto">
         {!bills && (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
             <Receipt className="h-8 w-8 text-muted-foreground/40" />

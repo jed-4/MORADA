@@ -862,7 +862,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
   return (
     <div className="flex flex-col h-full" data-testid="user-calendar">
       {/* Header Panel - bordered like Tasks/Time */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
       {/* Row 1 - Saved Views & Settings (36px) */}
       <div className="h-9 flex items-center justify-between px-2 border-b border-border/50">
         <div className="flex items-center gap-1">

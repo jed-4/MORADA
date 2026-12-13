@@ -39,6 +39,10 @@
 
   --card: 0 0% 100%;              /* #FFFFFF — pure white cards */
 
+  /* PageFrame: the one rounded sheet every page sits in */
+  --sheet: 0 0% 100%;             /* #FFFFFF */
+  --sheet-border: 40 15% 88%;     /* #E5E2DC */
+
   --card-foreground: 26 9% 16%;
 
   --card-border: 60 5% 91%;
@@ -264,6 +268,9 @@
 
   --card: 43 6% 22%;              /* #3B3934 — warm dark surface */
 
+  --sheet: 36 7% 15%;             /* #282623 — PageFrame sheet */
+  --sheet-border: 34 7% 20%;      /* #36332F */
+
   --card-foreground: 40 21% 89%;
 
   --card-border: 36 6% 17%;
@@ -457,6 +464,8 @@
   --card: 0 0% 100%;
   --card-foreground: 265 14% 12%;
   --card-border: 35 8% 85%;
+  --sheet: 0 0% 100%;
+  --sheet-border: 35 8% 85%;
   --sidebar: 38 12% 96%;
   --sidebar-foreground: 265 14% 12%;
   --sidebar-border: 35 8% 82%;
@@ -1786,7 +1795,7 @@ input[type="number"] {
    Light values are the Figma "Morada UI Review" spec: hover #FAF9F7,
    selected #F5F2F8, muted text #898680, on #3B8160, danger #AE3737,
    bulk bar #2C2825. */
-.mdt, [data-testid="mdt-bulk-bar"], [data-testid="mdt-properties"], [data-testid="mdt-group-sort"], .mdt-scope {
+.mdt, [data-testid="mdt-bulk-bar"], [data-testid="mdt-properties"], [data-testid="mdt-group-sort"], .mdt-scope, .page-sheet {
   --mdt-hover: 40 23% 98%;
   --mdt-selected: 270 30% 96%;
   --mdt-faint: 40 4% 52%;
@@ -1796,7 +1805,7 @@ input[type="number"] {
   --mdt-danger-on-dark: 0 75% 72%;
   --mdt-bar: 26 9% 16%;
 }
-.dark .mdt, .dark [data-testid="mdt-bulk-bar"], .dark [data-testid="mdt-properties"], .dark [data-testid="mdt-group-sort"], .dark .mdt-scope {
+.dark .mdt, .dark [data-testid="mdt-bulk-bar"], .dark [data-testid="mdt-properties"], .dark [data-testid="mdt-group-sort"], .dark .mdt-scope, .dark .page-sheet {
   --mdt-hover: 30 6% 15%;
   --mdt-selected: 270 18% 20%;
   --mdt-faint: 35 5% 58%;
@@ -1804,6 +1813,24 @@ input[type="number"] {
   --mdt-off: 30 5% 32%;
   --mdt-danger: 0 60% 62%;
   --mdt-bar: 30 6% 22%;
+}
+
+/* Inside a PageFrame sheet, tables and their toolbars ARE the sheet: their
+   "card" surface takes the sheet's colour so nothing reads as a second box.
+   Dark hover sits one step above the (darker) sheet so it still shows. */
+.page-sheet .mdt, .page-sheet .mdt-scope, .page-sheet.mdt-scope {
+  --card: var(--sheet);
+}
+/* A page's "page background" surfaces (toolbars, panels drawn bg-background)
+   are the sheet itself once they're inside it. */
+.page-sheet {
+  --background: var(--sheet);
+}
+.page-sheet .mdt {
+  --border: var(--sheet-border);
+}
+.dark .page-sheet .mdt, .dark .page-sheet .mdt-scope, .dark .page-sheet {
+  --mdt-hover: 34 6% 18%;
 }
 
 /* MoradaDataTable pinned cells paint the row's background so nothing shows

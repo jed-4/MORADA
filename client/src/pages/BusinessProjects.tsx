@@ -412,7 +412,6 @@ export default function BusinessProjects() {
           groups={groups}
           sorts={sorts}
           testIdPrefix="projects"
-          className={isMobile ? "pt-3" : "px-8 pt-2"}
           left={viewTabs}
           actions={newProjectButton}
         />
@@ -493,7 +492,7 @@ export default function BusinessProjects() {
             />
           </div>
         ) : (
-          <div className={isMobile ? "h-full overflow-y-auto px-4 pt-3 pb-24" : "h-full flex flex-col px-8 pt-4 pb-6"}>
+          <div className={isMobile ? "h-full overflow-y-auto pb-24" : "h-full flex flex-col"}>
             {isLoading ? (
               <div className="text-center py-8 text-muted-foreground text-sm">Loading projects...</div>
             ) : (

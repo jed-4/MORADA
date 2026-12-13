@@ -723,7 +723,7 @@ export default function Selections() {
   };
 
   return (
-    <div className="flex h-full bg-background rounded-lg border overflow-hidden">
+    <div className="flex h-full bg-background overflow-hidden">
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
       {/* Summary strip (hideable) */}
       {showSummaryCards && (

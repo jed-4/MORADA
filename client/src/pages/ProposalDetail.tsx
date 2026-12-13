@@ -1,3 +1,4 @@
+import { usePageTitle } from "@/components/layout/PageFrame";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState, useEffect, useMemo } from "react";
@@ -426,6 +427,8 @@ export default function ProposalDetail() {
       }
     : null;
 
+  usePageTitle(isNewProposal ? "New proposal" : proposal ? `${proposal.name}${proposal.proposalNumber ? ` #${proposal.proposalNumber}` : ""}` : null);
+
   if (proposalLoading || sectionsLoading) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -447,26 +450,9 @@ export default function ProposalDetail() {
       {/* Breadcrumb strip — names the page, so there is no 24px title below.
           The name used to appear twice: as an <h1> and again in an editable
           input directly beneath it. */}
-      <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-        <button
-          onClick={() => setLocation(isProjectContext ? `/projects/${params.projectId}/proposals` : "/proposals")}
-          className="text-xs text-muted-foreground hover:text-foreground hover-elevate active-elevate-2 px-1 rounded"
-          data-testid="button-back"
-        >
-          {isProjectContext ? (project?.name ?? "Proposals") : "Proposals"}
-        </button>
-        <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-        <div className="w-[3px] h-3.5 rounded-full flex-shrink-0" style={{ background: "hsl(var(--primary))" }} aria-hidden="true" />
-        <span className="text-xs font-medium text-foreground truncate" data-testid="text-page-title">
-          {isNewProposal ? "New Proposal" : proposal?.name}
-        </span>
-        {!isNewProposal && proposal?.proposalNumber && (
-          <span className="text-xs text-muted-foreground/70 font-mono ml-1">#{proposal.proposalNumber}</span>
-        )}
-      </div>
 
       {/* Header panel — one condensed row */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
         <div className="h-8 flex items-center gap-2 px-3">
           {/* Status, revision and view count are facts about the proposal, not
               things you can press. Every bordered control in this row is a
@@ -529,7 +515,7 @@ export default function ProposalDetail() {
       </div>
 
       {/* Body closes the card */}
-      <div className="flex-1 min-h-0 overflow-hidden border-x border-b border-border rounded-b-lg bg-card p-3">
+      <div className="flex-1 min-h-0 overflow-hidden p-3">
         {isNewProposal ? (
           /* The fields this step needs, on this step.
              They used to live in a header panel above, and the design pass that

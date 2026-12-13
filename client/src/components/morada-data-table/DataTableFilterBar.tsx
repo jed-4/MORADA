@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Filter, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ToolbarIconButton } from "@/components/layout/PageToolbar";
 import {
   Popover,
   PopoverContent,
@@ -74,26 +75,7 @@ export function DataTableFilterBar({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "relative h-6 w-6 flex items-center justify-center text-xs border rounded-md hover-elevate active-elevate-2",
-            activeFilterCount > 0 ? "bg-primary/10 text-[#8b7ab8] border-primary/40" : "text-muted-foreground",
-          )}
-          data-testid="button-filters"
-          aria-label="Filters"
-          title="Filters"
-        >
-          <Filter className="w-3 h-3" />
-          {activeFilterCount > 0 && (
-            <span
-              className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-white text-[9px] leading-[14px] font-semibold text-center"
-              data-testid="badge-filters-count"
-            >
-              {activeFilterCount}
-            </span>
-          )}
-        </button>
+        <ToolbarIconButton icon={Filter} label="Filter" count={activeFilterCount} data-testid="button-filters" />
       </PopoverTrigger>
       <PopoverContent className="w-72 p-3" align={align}>
         <div className="space-y-3">

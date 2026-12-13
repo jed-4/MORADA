@@ -348,7 +348,6 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         onSearch={setSearchQuery}
         searchPlaceholder="Search RFIs"
         testIdPrefix="rfis"
-        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
         left={<MoradaViewTabs tabs={viewTabs} active={statusFilter} onChange={setStatusFilter} />}
         actions={
           <ToolbarPrimaryButton icon={Plus} onClick={create} data-testid="button-create-rfi">
@@ -356,7 +355,7 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
           </ToolbarPrimaryButton>
         }
       />
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         <MoradaDataTable
           rows={filteredRFIs}
           rowKey={(r) => r.id}

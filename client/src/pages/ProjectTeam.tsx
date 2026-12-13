@@ -235,7 +235,6 @@ export default function ProjectTeam() {
         onSearch={setSearchQuery}
         searchPlaceholder="Search people"
         testIdPrefix="team"
-        className={isMobile ? undefined : "px-8"}
         actions={
           <ToolbarPrimaryButton icon={UserPlus} onClick={() => setIsAssignDialogOpen(true)} data-testid="button-assign-user">
             Assign user
@@ -243,7 +242,7 @@ export default function ProjectTeam() {
         }
       />
 
-      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
           <div className="text-center py-8 text-muted-foreground text-sm">Loading team...</div>
         ) : (

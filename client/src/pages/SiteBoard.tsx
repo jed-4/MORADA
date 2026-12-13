@@ -157,8 +157,8 @@ export default function SiteBoard({ projectId: projectIdProp }: { projectId?: st
 
   return (
     <div className="flex h-full flex-col" data-testid="site-board">
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-9 flex items-center justify-between px-3 gap-2">
+      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
+        <div className="h-[33px] flex items-center justify-between px-2.5 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-medium">Site board</span>
             <span className="text-xs text-muted-foreground truncate" data-testid="text-on-site-count">
@@ -194,7 +194,7 @@ export default function SiteBoard({ projectId: projectIdProp }: { projectId?: st
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 flex border-x border-b border-border rounded-b-lg bg-card">
+      <div className="flex-1 min-h-0 flex">
         {/* folders */}
         <div className="w-48 flex-shrink-0 border-r border-border p-2 flex flex-col gap-0.5 overflow-auto">
           {folders.map((name) => {
