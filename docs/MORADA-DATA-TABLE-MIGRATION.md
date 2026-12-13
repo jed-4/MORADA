@@ -152,6 +152,21 @@ row (its picker doesn't open the allowance).
 **PR 7: Proposals and quotes (3).** Builds feature E (expandable rows).
 Proposals, RFQs, Estimates list.
 
+Done (13 Dec, feat/mdt-pr7-proposals). Feature E is child rows, not a panel:
+`subRows(row)` on the table gives a row a chevron in its title cell, and its
+children open under it, indented and shaded, following the parent through
+grouping and sorting. Children can't be selected; what's open is remembered
+per page. Proposals: earlier revisions under the current one; Archive and
+Delete only on the current revision (they act on the whole family). RFQs:
+each supplier under its RFQ; clicking one opens the RFQ, as before. Both get
+the page header, view tabs, Group & sort (default None) and the filter
+button. Estimates list: the board/list toggle keeps the page's own toolbar
+(same as Tasks); the list view gets the table with its own Group & sort row,
+sorted contract-first by default as before. Estimate revisions are NOT shown
+as child rows — the old list didn't either; switching revision stays inside
+the estimate. Dev has no revised proposals, so revisions-as-children was only
+checked through RFQs (same code path).
+
 **PR 8: Money tables (4).** Builds features F and I.
 Budget (6 tables), Business Overheads, cash-flow Projects tab and Expenses tab,
 HBCF Tracker (moved from PR 4: timeline columns + totals row).

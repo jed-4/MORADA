@@ -43,11 +43,12 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarButton, ToolbarPrimaryButton,
+  fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { type Rfq, type Project, type RfqQuote, type RfqRecipient } from "@shared/schema";
 import { RFQ_STATUS_LABEL, RECIPIENT_STATUS_LABEL, summariseRecipients } from "@shared/rfqStatus";
 import { formatCents } from "@shared/money";
@@ -162,16 +163,8 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
-  const [colPopoverOpen, setColPopoverOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (isSearchOpen) {
-      searchInputRef.current?.focus();
-    }
-  }, [isSearchOpen]);
+  const isMobile = useIsMobile();
 
   // Attachment preview modal
   const [attachmentModal, setAttachmentModal] = useState<{
@@ -640,60 +633,56 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
         },
         size: 100,
         meta: { defaultWidth: 100, headerLabel: "Created", defaultHidden: true },
-      },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => {
-          const r = row.original;
-          if (!isParentRow(r)) return null;
-          return (
-            <div className="flex items-center justify-center" data-testid={`cell-actions-${r.id}`}>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="p-1 rounded hover-elevate text-muted-foreground"
-                    data-testid={`button-rfq-actions-${r.id}`}
-                  >
-                    <MoreHorizontal className="w-3.5 h-3.5" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onClick={(e) => { e.stopPropagation(); handleNavigate(r.id); }}
-                  >
-                    <FileText className="mr-2 h-4 w-4" />
-                    View Details
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          );
-        },
-        size: 48,
-        meta: { defaultWidth: 48, align: "center", pinned: true, headerLabel: "Actions" },
-      },
+      }
     );
 
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showProject, projects]);
 
-  const pickerColumns = useMemo(() => {
-    return rfqColumns
-      .filter((c) => c.id !== "actions")
-      .map((c) => {
-        const meta = (c.meta as DataTableColumnMeta | undefined) ?? {};
-        return {
-          id: c.id as string,
-          label: meta.headerLabel ?? (c.id as string),
-          pinned: !!meta.pinned,
-        };
-      });
-  }, [rfqColumns]);
+  const tableColumns = useMemo(() => fromColumnDefs(rfqColumns, { primary: "title" }).map((c) =>
+    c.id === "status" || c.id === "project" || c.id === "owner" ? { ...c, groupedBy: c.id } : c,
+  ), [rfqColumns]);
 
+  // Groups and sorts act on the enquiries; each one's suppliers travel with it.
+  const parentOf = (r: RfqListRow) => r as RfqParentRow;
+  const tableGroups = useMemo<MoradaGroupOption<RfqListRow>[]>(() => [
+    {
+      id: "status", label: "Status", key: (r) => parentOf(r).status || "",
+      groupLabel: (k) => RFQ_STATUS_LABEL[k] ?? (k || "No status"),
+      allKeys: () => STATUS_OPTIONS.filter((o) => o.key !== "all").map((o) => o.key),
+    },
+    ...(showProject ? [{
+      id: "project", label: "Project", key: (r: RfqListRow) => parentOf(r).projectId || "",
+      groupLabel: (k: string) => (k ? projects.find((p) => p.id === k)?.name || "Unknown project" : "General enquiry"),
+      tone: (k: string) => projects.find((p) => p.id === k)?.color || undefined,
+    }] : []),
+    { id: "owner", label: "Owner", key: (r) => parentOf(r).ownerName || "", groupLabel: (k) => k || "No owner" },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [showProject, projects]);
+
+  const tableSorts = useMemo<MoradaSortOption<RfqListRow>[]>(() => {
+    const time = (d: unknown) => (d ? new Date(d as string).getTime() || 0 : 0);
+    const P = (r: RfqListRow) => r as RfqParentRow;
+    return [
+      { id: "newest", label: "Newest first", columnId: "createdAt", descending: true, compare: (a, b) => time(P(b).createdAt) - time(P(a).createdAt) },
+      {
+        id: "due", label: "Due (soonest first)", columnId: "dueDate",
+        compare: (a, b) => { const x = time(P(a).dueDate); const y = time(P(b).dueDate); return !x || !y ? (x ? -1 : y ? 1 : 0) : x - y; },
+      },
+      { id: "waiting", label: "Waiting longest", columnId: "outstanding", descending: true, compare: (a, b) => (daysOutstanding(P(b)) ?? -1) - (daysOutstanding(P(a)) ?? -1) },
+      { id: "number", label: "RFQ number", columnId: "rfqNumber", compare: (a, b) => P(a).rfqNumber.localeCompare(P(b).rfqNumber, undefined, { numeric: true }) },
+    ];
+  }, []);
+
+  const tableState = useMoradaTableState({
+    storageKey: "rfqs",
+    viewKey: selectedStatus,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
+    legacyScope: "rfqs-v3",
+  });
 
   const handleSelectAttachment = (file: Attachment) => {
     setActiveAttachment(file);
@@ -701,131 +690,43 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
   };
 
   return (
-    <div className="flex flex-col h-full" data-testid="page-rfqs">
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card" data-testid="page-rfqs">
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {projectIdFromUrl && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">RFQs</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[projectIdFromUrl && currentProject ? { label: currentProject.name, href: `/projects/${projectIdFromUrl}` } : { label: "All projects" }]}
+          title="RFQs"
+          count={rfqs.length}
+          subtitle="Quote requests and the suppliers each one went to."
+        />
       )}
 
-      {/* Toolbar — flush h-9 row with bottom divider */}
-      <div className="h-9 flex items-center px-3 gap-2 border-b border-border flex-shrink-0">
-          {/* Left: optional context prefix (only when global bar hidden) + status tabs + search */}
-          <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
-            {STATUS_OPTIONS.map((status) => {
-              const isActive = selectedStatus === status.key;
-              const count = statusCounts[status.key] ?? 0;
-              return (
-                <button
-                  key={status.key}
-                  onClick={() => setSelectedStatus(status.key)}
-                  className={cn(
-                    "relative flex items-center gap-1.5 h-9 px-3 text-xs font-medium whitespace-nowrap transition-colors border-b-2 flex-shrink-0",
-                    isActive
-                      ? "text-foreground border-primary"
-                      : "text-muted-foreground hover:text-foreground border-transparent"
-                  )}
-                  data-testid={`tab-status-${status.key}`}
-                >
-                  {status.label}
-                  {status.key !== "all" && count > 0 && (
-                    <span className={cn(
-                      "inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-sm text-data font-semibold",
-                      isActive
-                        ? "bg-primary/20 text-[#8b6bb1]"
-                        : "bg-muted text-muted-foreground"
-                    )}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Right side: Create RFQ, Search, Columns, Options */}
-          <div className="ml-auto flex items-center gap-1 flex-shrink-0">
-            <button
-              type="button"
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-              onClick={() => setQuickCreateOpen(true)}
-              data-testid="button-create-rfq"
-            >
-              <Plus className="h-3 w-3" />
-              <span>Create RFQ</span>
-            </button>
-
-            {/* Search — icon-expand (input expands leftward) */}
-            <div className="flex items-center flex-shrink-0">
-              <Input
-                ref={searchInputRef}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setSearchQuery("");
-                    setIsSearchOpen(false);
-                  }
-                }}
-                onBlur={() => {
-                  if (!searchQuery) setIsSearchOpen(false);
-                }}
-                placeholder="Search RFQs…"
-                aria-hidden={!isSearchOpen}
-                tabIndex={isSearchOpen ? 0 : -1}
-                className={cn(
-                  "h-6 text-xs transition-all duration-200 ease-in-out",
-                  isSearchOpen
-                    ? "w-48 mr-1 px-2 opacity-100 border"
-                    : "w-0 mr-0 px-0 opacity-0 border-0 pointer-events-none"
-                )}
-                data-testid="input-search-rfqs"
-              />
-              <button
-                type="button"
-                onClick={() => setIsSearchOpen((o) => !o)}
-                className={cn(
-                  "h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2",
-                  isSearchOpen && "bg-primary/10 text-primary border-primary/20"
-                )}
-                data-testid="button-search-toggle"
-                aria-label="Search"
-              >
-                <Search className="h-3 w-3" />
-              </button>
-            </div>
-
-            <Popover open={colPopoverOpen} onOpenChange={setColPopoverOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                  data-testid="button-columns"
-                  aria-label="Columns"
-                >
-                  <Columns3 className="h-3 w-3" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0" align="end">
-                <DataTableColumnPicker storageKey="rfqs-v3" columns={pickerColumns} />
-              </PopoverContent>
-            </Popover>
-
+      <MoradaTableToolbar
+        state={tableState}
+        columns={tableColumns}
+        groups={tableGroups}
+        sorts={tableSorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search RFQs or suppliers"
+        testIdPrefix="rfqs"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={
+          <MoradaViewTabs
+            tabs={STATUS_OPTIONS.map((st) => ({
+              id: `status-${st.key}`,
+              label: st.label,
+              count: st.key !== "all" && (statusCounts[st.key] ?? 0) > 0 ? statusCounts[st.key] : undefined,
+            }))}
+            active={`status-${selectedStatus}`}
+            onChange={(id) => setSelectedStatus(id.replace(/^status-/, ""))}
+          />
+        }
+        actions={
+          <>
+            <ToolbarPrimaryButton icon={Plus} onClick={() => setQuickCreateOpen(true)} data-testid="button-create-rfq">Create RFQ</ToolbarPrimaryButton>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                  data-testid="button-rfqs-options"
-                  aria-label="More options"
-                >
-                  <MoreVertical className="h-3 w-3" />
-                </button>
+                <ToolbarButton icon={MoreVertical} bordered aria-label="More options" data-testid="button-rfqs-options" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuItem onClick={() => setLocation(getNavigationPath("/rfqs/new"))}>
@@ -838,18 +739,19 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Content */}
-      <div className="flex-1 overflow-hidden mx-3 mt-2 mb-3">
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
           <Card className="p-8 text-center text-muted-foreground text-xs">
             Loading RFQs...
           </Card>
         ) : filteredRFQs.length === 0 ? (
           searchQuery || selectedStatus !== "all" ? (
-            <EmptyState variant="card" title="No RFQs match your search" />
+            <EmptyState variant="inline" className="py-8" title="No RFQs match your search" />
           ) : (
             <div className="flex flex-col items-center justify-center py-16 px-4">
               <div className="w-20 h-20 rounded-full bg-primary/10 flex items-center justify-center mb-6">
@@ -884,31 +786,36 @@ export default function RFQs({ embedded }: { embedded?: boolean } = {}) {
             </div>
           )
         ) : (
-          <div className="rounded-lg border border-border bg-card overflow-hidden h-full">
-            <DataTable
-              data={tableRows}
-              columns={rfqColumns}
-              // Bumped from "rfqs": the column set changed shape, so saved
-              // layouts from the old table would pin widths for columns that no
-              // longer mean the same thing and suppress the new defaults.
-              storageKey="rfqs-v3"
-              rowKey={(r) => r.id}
-              // The sticky expander and actions columns paint their own
-              // background so they stay opaque during horizontal scroll, and
-              // default to --background (page grey). This table sits on a card,
-              // so without this they read as grey blocks bracketing white rows.
-              rowStyle={(r) => {
-                const bg = isParentRow(r) ? "hsl(var(--card))" : "hsl(var(--muted) / 0.45)";
-                return { background: bg, ["--dt-row-bg" as any]: bg };
-              }}
-              rowClassName={(r) =>
-                isParentRow(r) ? "border-t border-border" : "border-t-0"
-              }
-              onRowClick={(r) => handleNavigate(isParentRow(r) ? r.id : r.rfqId)}
-              getSubRows={(r) => (isParentRow(r) ? r.__children : undefined)}
-              headerVariant="plain"
-            />
-          </div>
+          <MoradaDataTable
+            rows={tableRows}
+            rowKey={(r) => r.id}
+            columns={tableColumns}
+            state={tableState}
+            groups={tableGroups}
+            sorts={tableSorts}
+            testId="rfqs-table"
+            onRowClick={(r) => handleNavigate(isParentRow(r) ? r.id : r.rfqId)}
+            // Each supplier it went to opens under the RFQ.
+            subRows={(r) => (isParentRow(r) ? r.__children : undefined)}
+            rowMenu={(r) => (
+              <DropdownMenuItem onSelect={() => handleNavigate(isParentRow(r) ? r.id : r.rfqId)} data-testid={`menu-item-open-${r.id}`}>
+                <FileText className="mr-2 h-4 w-4" />
+                View Details
+              </DropdownMenuItem>
+            )}
+            mobileCard={{
+              icon: (r) => {
+                const p = isParentRow(r) && r.projectId ? projects.find((x) => x.id === r.projectId) : undefined;
+                return p ? <ProjectIcon icon={p.icon} color={p.color} className="w-4 h-4" /> : <ClipboardList className="w-4 h-4 text-muted-foreground" />;
+              },
+              title: (r) => <span className="truncate">{isParentRow(r) ? r.title : r.recipient.supplierName}</span>,
+              meta: (r) => isParentRow(r) ? (
+                <span className="truncate">
+                  {[r.rfqNumber, RFQ_STATUS_LABEL[r.status] ?? r.status, `${r.__children.length} supplier${r.__children.length === 1 ? "" : "s"}`].join(" · ")}
+                </span>
+              ) : null,
+            }}
+          />
         )}
       </div>
 

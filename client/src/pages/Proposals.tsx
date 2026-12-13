@@ -51,11 +51,13 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { DataTableFilterBar } from "@/components/data-table/DataTableFilterBar";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarPrimaryButton,
+  fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { type Proposal, type Project, type FieldCategoryWithOptions } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { format } from "date-fns";
@@ -72,8 +74,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   const [selectedProject, setSelectedProject] = useState("All");
   const [selectedStatus, setSelectedStatus] = useState("All");
   const [activeTab, setActiveTab] = useState<"active" | "completed" | "archived">("active");
-  const [sortBy, setSortBy] = useState<"status" | "alphabetical">("status");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
+  const isMobile = useIsMobile();
   const { toast } = useToast();
 
   useEffect(() => {
@@ -198,7 +199,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   const filteredFamilies = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
 
-    let matched = families.filter(({ current, members }) => {
+    const matched = families.filter(({ current, members }) => {
       /* The tab decides, on a project page too.
          It used to be bypassed in project context, so archiving a proposal
          there moved it to a tab that was not rendered and left it sitting in
@@ -218,26 +219,8 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       return matchesTab && matchesSearch && matchesProject && matchesStatus;
     });
 
-    if (isProjectContext) {
-      if (sortBy === "alphabetical") {
-        matched = [...matched].sort((a, b) => (a.current.name || "").localeCompare(b.current.name || ""));
-      } else {
-        const statusOrder = { draft: 0, sent: 1, accepted: 2, rejected: 3 };
-        matched = [...matched].sort((a, b) => {
-          const sa = statusOrder[a.current.status as keyof typeof statusOrder] ?? 999;
-          const sb = statusOrder[b.current.status as keyof typeof statusOrder] ?? 999;
-          return sa - sb;
-        });
-      }
-    }
-
     return matched;
-  }, [families, searchTerm, selectedProject, selectedStatus, activeTab, isProjectContext, sortBy]);
-
-  // Only filters that are actually narrowing anything count towards the badge.
-  const activeFilterCount =
-    (!isProjectContext && selectedProject !== "All" ? 1 : 0) +
-    (selectedStatus !== "All" ? 1 : 0);
+  }, [families, searchTerm, selectedProject, selectedStatus, activeTab]);
 
   /** Rows handed to the table: one per family, history hanging off it. */
   const filteredProposals = useMemo(
@@ -555,321 +538,213 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         },
         size: 120,
         meta: { defaultWidth: 120, align: "right", headerLabel: "Total" } satisfies DataTableColumnMeta,
-      },
-      {
-        // Row actions, pinned right — the shared table auto-detects id "actions"
-        // and keeps it flush against the columns on horizontal overflow.
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => {
-          const proposal = row.original;
-          return (
-            <div className="flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    className="h-6 w-6 text-xs border border-border/50 text-muted-foreground rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                    aria-label="Proposal actions"
-                    data-testid={`button-row-actions-${proposal.id}`}
-                  >
-                    <MoreHorizontal className="w-3 h-3" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuItem
-                    onClick={() => handleRowClick(proposal.id)}
-                    className="gap-2"
-                    data-testid={`menu-item-open-${proposal.id}`}
-                  >
-                    <FileText className="w-4 h-4" />
-                    Open
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onClick={() => toggleArchiveMutation.mutate({
-                      proposalId: proposal.id,
-                      isArchived: !proposal.isArchived,
-                    })}
-                    className="gap-2"
-                    data-testid={`menu-item-archive-${proposal.id}`}
-                  >
-                    {proposal.isArchived ? (
-                      <><ArchiveRestore className="w-4 h-4" />Restore</>
-                    ) : (
-                      <><Archive className="w-4 h-4" />Archive</>
-                    )}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      const family = historyByProposalId.get(proposal.id);
-                      setPendingDelete({
-                        id: proposal.id,
-                        name: proposal.name || "this proposal",
-                        revisions: (family?.length ?? 0) + 1,
-                        acceptedAt: proposal.status === "accepted" ? (proposal.updatedAt ?? null) : null,
-                      });
-                    }}
-                    className="gap-2 text-destructive focus:text-destructive"
-                    data-testid={`menu-item-delete-${proposal.id}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    Delete
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          );
-        },
-        size: 56,
-        meta: { defaultWidth: 56, align: "right", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-      },
+      }
     );
 
     return cols;
   }, [projects, proposalStatuses, isProjectContext, toggleArchiveMutation, filteredProposals, historyByProposalId]);
 
-  const pickerColumns = useMemo(() => {
-    return proposalColumns.map((c) => {
-      const meta = (c.meta as DataTableColumnMeta | undefined) ?? {};
-      return {
-        id: c.id as string,
-        label: meta.headerLabel ?? (c.id as string),
-        pinned: !!meta.pinned,
-      };
-    });
-  }, [proposalColumns]);
+  const tableColumns = useMemo(() => fromColumnDefs(proposalColumns, { primary: "name" }).map((c) =>
+    c.id === "status" || c.id === "project" ? { ...c, groupedBy: c.id } : c,
+  ), [proposalColumns]);
 
-  if (proposalsLoading) {
+  const statusName = (k: string) =>
+    proposalStatuses.find((s) => s.key === k)?.name || (k === "ready" ? "Ready" : k ? k[0].toUpperCase() + k.slice(1) : "No status");
+
+  const tableGroups = useMemo<MoradaGroupOption<Proposal>[]>(() => [
+    {
+      id: "status", label: "Status", key: (p) => p.status || "",
+      groupLabel: statusName,
+      tone: (k) => proposalStatuses.find((s) => s.key === k)?.color || undefined,
+      allKeys: () => proposalStatuses.map((s) => s.key),
+    },
+    ...(isProjectContext ? [] : [{
+      id: "project", label: "Project", key: (p: Proposal) => p.projectId || "",
+      groupLabel: (k: string) => projects.find((pr) => pr.id === k)?.name || "No project",
+      tone: (k: string) => projects.find((pr) => pr.id === k)?.color || undefined,
+    }]),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [proposalStatuses, projects, isProjectContext]);
+
+  const tableSorts = useMemo<MoradaSortOption<Proposal>[]>(() => {
+    const time = (d: unknown) => (d ? new Date(d as string).getTime() || 0 : 0);
+    // Where each status sits in the company's own status list.
+    const rank = (k: string) => { const i = proposalStatuses.findIndex((s) => s.key === k); return i < 0 ? 999 : i; };
+    return [
+      { id: "newest", label: "Newest first", compare: (a, b) => time(b.createdAt) - time(a.createdAt) },
+      { id: "status", label: "Status", compare: (a, b) => rank(a.status) - rank(b.status) || time(b.createdAt) - time(a.createdAt) },
+      { id: "name", label: "Name (A–Z)", columnId: "name", compare: (a, b) => (a.name || "").localeCompare(b.name || "") },
+      { id: "total", label: "Total (largest first)", columnId: "totalAmount", descending: true, compare: (a, b) => Number(b.totalAmount ?? 0) - Number(a.totalAmount ?? 0) },
+      {
+        id: "expiry", label: "Valid until (soonest first)", columnId: "expiryDate",
+        compare: (a, b) => { const x = time(a.expiryDate); const y = time(b.expiryDate); return !x || !y ? (x ? -1 : y ? 1 : 0) : x - y; },
+      },
+    ];
+  }, [proposalStatuses]);
+
+  const tableState = useMoradaTableState({
+    storageKey: "proposals",
+    viewKey: activeTab,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
+    // Saved widths / order / hidden columns from the old table carry across.
+    legacyScope: "proposals-v2",
+  });
+
+  // A revision underneath is history: open it, nothing else. Archive and Delete
+  // act on the whole family, so they live on the current revision only.
+  const proposalMenu = (proposal: Proposal) => {
+    const isCurrent = historyByProposalId.has(proposal.id);
     return (
-      <div className="flex items-center justify-center h-full">
-        <div className="text-muted-foreground">Loading proposals...</div>
-      </div>
+      <>
+        <DropdownMenuItem onSelect={() => handleRowClick(proposal.id)} className="gap-2" data-testid={`menu-item-open-${proposal.id}`}>
+          <FileText className="w-4 h-4" />
+          Open
+        </DropdownMenuItem>
+        {isCurrent && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => toggleArchiveMutation.mutate({ proposalId: proposal.id, isArchived: !proposal.isArchived })}
+              className="gap-2"
+              data-testid={`menu-item-archive-${proposal.id}`}
+            >
+              {proposal.isArchived ? (<><ArchiveRestore className="w-4 h-4" />Restore</>) : (<><Archive className="w-4 h-4" />Archive</>)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                const family = historyByProposalId.get(proposal.id);
+                setPendingDelete({
+                  id: proposal.id,
+                  name: proposal.name || "this proposal",
+                  revisions: (family?.length ?? 0) + 1,
+                  acceptedAt: proposal.status === "accepted" ? (proposal.updatedAt ?? null) : null,
+                });
+              }}
+              className="gap-2 text-destructive focus:text-destructive"
+              data-testid={`menu-item-delete-${proposal.id}`}
+            >
+              <Trash2 className="w-4 h-4" />
+              Delete
+            </DropdownMenuItem>
+          </>
+        )}
+      </>
     );
-  }
+  };
+
+  const proposalSelects = [
+    {
+      key: "project",
+      label: "Project",
+      hidden: isProjectContext,
+      value: selectedProject,
+      defaultValue: "All",
+      onChange: setSelectedProject,
+      options: [{ value: "All", label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: p.name }))],
+    },
+    {
+      key: "status",
+      label: "Status",
+      value: selectedStatus,
+      defaultValue: "All",
+      onChange: setSelectedStatus,
+      options: [{ value: "All", label: "All statuses" }, ...proposalStatuses.map((st) => ({ value: st.key, label: st.name }))],
+    },
+  ];
+
+  const familiesOnTab = (tab: typeof activeTab) => families.filter((f) => onTab(f.current, tab)).length;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="mdt-scope flex flex-col h-full min-h-0 bg-card">
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {params.projectId ? (projects.find(p => p.id === params.projectId)?.name ?? "All Projects") : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <div className="w-[3px] h-3.5 rounded-full flex-shrink-0" style={{ background: "hsl(var(--primary))" }} aria-hidden="true" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">Proposals</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[
+            params.projectId
+              ? { label: projects.find((p) => p.id === params.projectId)?.name ?? "Project", href: `/projects/${params.projectId}` }
+              : { label: "All projects" },
+          ]}
+          title="Proposals"
+          count={filteredProposals.length}
+          subtitle="What you've priced for clients. Earlier revisions sit under the current one."
+        />
       )}
-      {/* Header panel — one condensed row, matching Tasks/Timesheets. The
-          breadcrumb above already names the page, so there is no 24px title
-          and no subtitle; the three stacked rows this replaces (title, tabs,
-          filter row) cost ~120px before any data appeared. */}
-      <div className="border border-border rounded-t-lg bg-card flex-shrink-0">
-        <div className="h-8 flex items-center gap-2 px-3">
-          {/* Search — always visible, Timesheets width */}
-          <div className="relative w-40">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-            <Input
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-7 pr-2 py-0 h-6 text-xs border"
-              data-testid="input-search-proposals"
-            />
-          </div>
 
-          {/* Project + status roll up behind one icon. As always-visible
-              Selects they sat there reading "All Projects" / "All Statuses",
-              taking prime space to say that nothing was filtered. */}
-          <Popover>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <button
-                    className={`relative h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center ${
-                      activeFilterCount > 0 ? "bg-primary/10 text-primary border-primary/40" : "border-border/50 text-muted-foreground"
-                    }`}
-                    data-testid="button-filters"
-                    aria-label="Filters"
-                  >
-                    <Filter className="w-3 h-3" />
-                    {activeFilterCount > 0 && (
-                      <span
-                        className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-white text-[9px] leading-[14px] font-semibold text-center"
-                        data-testid="badge-filters-count"
-                      >
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </button>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-              </TooltipContent>
-            </Tooltip>
-            <PopoverContent className="w-72 p-3" align="start">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Filters</span>
-                  {activeFilterCount > 0 && (
-                    <button
-                      onClick={() => { setSelectedProject(params.projectId ?? "All"); setSelectedStatus("All"); }}
-                      className="text-xs text-muted-foreground hover:text-foreground hover-elevate active-elevate-2 px-1 rounded"
-                      data-testid="button-filters-clear"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {!isProjectContext && (
-                  <div className="space-y-1.5">
-                    <span className="text-xs text-muted-foreground">Project</span>
-                    <Select value={selectedProject} onValueChange={setSelectedProject}>
-                      <SelectTrigger className="h-7 text-xs" data-testid="select-project-filter">
-                        <SelectValue placeholder="All Projects" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="All">All Projects</SelectItem>
-                        {projects.map((project) => (
-                          <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <span className="text-xs text-muted-foreground">Status</span>
-                  <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                    <SelectTrigger className="h-7 text-xs" data-testid="select-status-filter">
-                      <SelectValue placeholder="All Statuses" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="All">All Statuses</SelectItem>
-                      {proposalStatuses.map((status) => (
-                        <SelectItem key={status.key} value={status.key}>{status.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {isProjectContext && (
-                  <div className="space-y-1.5">
-                    <span className="text-xs text-muted-foreground">Sort</span>
-                    <Select value={sortBy} onValueChange={(v) => setSortBy(v as "status" | "alphabetical")}>
-                      <SelectTrigger className="h-7 text-xs" data-testid="select-sort-proposals">
-                        <SelectValue placeholder="Sort by" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="status">Sort by Status</SelectItem>
-                        <SelectItem value="alphabetical">Sort Alphabetically</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          {/* Active / Completed / Archived as segmented chips, in the bar */}
-          <div className="flex items-center gap-0.5" data-testid="tabs-proposals">
-              {([
-                { key: "active", label: "Active" },
-                { key: "completed", label: "Completed" },
-                { key: "archived", label: "Archived" },
-              ] as const).map((t) => (
-                <button
-                  key={t.key}
-                  onClick={() => setActiveTab(t.key)}
-                  className={`h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 ${
-                    activeTab === t.key
-                      ? "bg-primary/10 text-primary border-primary/20"
-                      : "border-border/50 text-muted-foreground"
-                  }`}
-                  data-testid={`tab-${t.key}-proposals`}
-                >
-                  {t.label}
-                </button>
-              ))}
-          </div>
-
-          <div className="flex-1" />
-
-          {/* Columns lives in the overflow, as on Timesheets */}
-          <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <button
-                    className="h-6 w-6 text-xs border border-border/50 text-muted-foreground rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                    data-testid="button-column-picker"
-                    aria-label="Columns"
-                  >
-                    <Columns3 className="w-3 h-3" />
-                  </button>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Columns</TooltipContent>
-            </Tooltip>
-            <PopoverContent align="end" className="p-0">
-              <DataTableColumnPicker storageKey="proposals-v2" columns={pickerColumns} />
-            </PopoverContent>
-          </Popover>
-
-          {/* Primary CTA is a raw button with the token classes — a shadcn
-              <Button> here is visibly chunkier than everything around it. */}
-          <button
-            onClick={handleNewProposal}
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            data-testid="button-new-proposal"
-          >
-            <Plus className="w-3 h-3" />
-            New Proposal
-          </button>
-        </div>
-      </div>
-
-      {/* Body closes the card */}
-      <div className="flex-1 overflow-hidden border-x border-b border-border rounded-b-lg bg-card">
-        {filteredProposals.length === 0 ? (
-          <EmptyState
-            variant="card"
-            icon={FileText}
-            title="No proposals found"
-            description={searchTerm || selectedProject !== "All" || selectedStatus !== "All"
-              ? "Try adjusting your filters"
-              : "Create your first proposal to get started"}
-            action={!searchTerm && selectedProject === "All" && selectedStatus === "All" ? {
-              label: "Create Proposal",
-              onClick: handleNewProposal,
-              icon: Plus,
-            } : undefined}
-            className="m-2"
+      <MoradaTableToolbar
+        state={tableState}
+        columns={tableColumns}
+        groups={tableGroups}
+        sorts={tableSorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search proposals"
+        testIdPrefix="proposals"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={
+          <MoradaViewTabs
+            tabs={([
+              { id: "active", label: "Active" },
+              { id: "completed", label: "Completed" },
+              { id: "archived", label: "Archived" },
+            ] as const).map((t) => ({ ...t, count: t.id === "active" ? familiesOnTab("active") || undefined : undefined }))}
+            active={activeTab}
+            onChange={(id) => setActiveTab(id as typeof activeTab)}
           />
+        }
+        filters={<DataTableFilterBar selects={proposalSelects} />}
+        actions={
+          <ToolbarPrimaryButton icon={Plus} onClick={handleNewProposal} data-testid="button-new-proposal">New proposal</ToolbarPrimaryButton>
+        }
+      />
+
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        {proposalsLoading ? (
+          <div className="flex items-center justify-center h-64 text-sm text-muted-foreground">Loading proposals...</div>
         ) : (
-          <DataTable
-            data={filteredProposals}
-            columns={proposalColumns}
-            // Bumped from "proposals" with the 2026-09 restyle. Saved widths,
-            // order and visibility are per user in localStorage and survive a
-            // redesign, so without a new key every existing user would keep the
-            // old layout and never see these defaults. Costs them their column
-            // customisations once, deliberately.
-            //
-            // legacyConfigKey is deliberately NOT carried over: it only fires
-            // when the new keys are empty, which is exactly the state this bump
-            // creates, so it would re-import the pre-DataTable layout and undo
-            // the reset for anyone still holding that key.
-            storageKey="proposals-v2"
+          <MoradaDataTable
+            rows={filteredProposals}
             rowKey={(p) => p.id}
+            columns={tableColumns}
+            state={tableState}
+            groups={tableGroups}
+            sorts={tableSorts}
+            testId="proposals-table"
             onRowClick={(p) => handleRowClick(p.id)}
-            // Earlier revisions collapse under their current one. The table
-            // hides the chevron by itself on families with no history.
-            getSubRows={(p) => historyByProposalId.get(p.id) ?? undefined}
-            rowClassName={(p) =>
-              historyByProposalId.has(p.id) ? "" : "text-muted-foreground"
+            // Earlier revisions open under their current one.
+            subRows={(p) => historyByProposalId.get(p.id)}
+            rowMuted={(p) => !historyByProposalId.has(p.id)}
+            rowMenu={proposalMenu}
+            mobileCard={{
+              icon: (p) => {
+                const project = projects.find((pr) => pr.id === p.projectId);
+                return project ? <ProjectIcon icon={project.icon} color={project.color} className="w-4 h-4" /> : <FileText className="w-4 h-4 text-muted-foreground" />;
+              },
+              title: (p) => <span className="truncate">{p.name}</span>,
+              meta: (p) => (
+                <span className="truncate">
+                  {[statusName(p.status), revisionLabel(p.version ?? 1), isProjectContext ? null : projects.find((pr) => pr.id === p.projectId)?.name].filter(Boolean).join(" · ")}
+                </span>
+              ),
+              trailing: (p) => Number(p.totalAmount ?? 0)
+                ? <span className="text-[13px] font-medium tabular-nums">{formatCurrency(Number(p.totalAmount))}</span>
+                : null,
+            }}
+            emptyState={
+              <EmptyState
+                variant="inline"
+                icon={FileText}
+                title="No proposals found"
+                description={searchTerm || selectedProject !== "All" || selectedStatus !== "All"
+                  ? "Try adjusting your filters"
+                  : "Create your first proposal to get started"}
+                action={!searchTerm && selectedProject === "All" && selectedStatus === "All" ? {
+                  label: "Create Proposal",
+                  onClick: handleNewProposal,
+                  icon: Plus,
+                } : undefined}
+                className="py-8"
+              />
             }
           />
         )}
