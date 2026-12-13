@@ -13,9 +13,8 @@
 --
 -- 2. ONE prod row has no separator to split on: "StuGibsonGreg&Virginia" on
 --    "On-Site Consultation" (4 Beirnfels). It is corrected by id, and only if
---    the value is still exactly that. The split below is a reading of the
---    run-together text — CHECK IT BEFORE RUNNING; drop the statement if it is
---    wrong and fix the minute in the attendee picker instead.
+--    the value is still exactly that. The split — "Stu Gibson" and
+--    "Greg & Virginia" — was confirmed by Jed on 14 Dec 2026.
 --
 -- 3. Locations: two prod minutes with an empty location are on-site
 --    walk-throughs of their own job, per the calendar events they came from:
@@ -54,7 +53,7 @@ FROM (
 ) s
 WHERE m.id = s.id;
 
--- 2 ── the one run-together row (check the split first) ─────────────────────
+-- 2 ── the one run-together row (split confirmed 14 Dec 2026) ───────────────
 UPDATE minutes
 SET attendees = '["Stu Gibson", "Greg & Virginia"]'::json
 WHERE id = 'c64de4f4-8f30-4f51-aea4-c9b1fd95033d'
