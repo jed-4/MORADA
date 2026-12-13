@@ -21,7 +21,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
-import { HelpCircle, MessageSquare, Settings2 } from "lucide-react";
+import { HelpCircle, MessageSquare, Settings2, FolderTree } from "lucide-react";
 import { format } from "date-fns";
 import {
   TemplateListPage,
@@ -208,6 +208,15 @@ export default function RfiTemplates() {
         legacyConfigKey: "rfi-templates-column-config-v1",
         columns,
         pickerColumns,
+        groups: [
+          {
+            id: "category",
+            label: "Category",
+            icon: FolderTree,
+            key: (t) => t.categoryId || "__none__",
+            groupLabel: (k) => (k === "__none__" ? "No category" : getCategoryBreadcrumb(k) || "Unknown category"),
+          },
+        ],
       },
       searchFields: (t) => [
         t.name,

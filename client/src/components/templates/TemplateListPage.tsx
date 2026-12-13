@@ -1,16 +1,19 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type LucideIcon } from "lucide-react";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaTableToolbar,
+  ToolbarPrimaryButton,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -21,17 +24,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -42,16 +35,14 @@ import {
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { useToast } from "@/hooks/use-toast";
-import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Plus,
-  Search,
-  MoreVertical,
+  ExternalLink,
   Edit3,
   Trash2,
   Copy,
   Loader2,
-  Columns3,
 } from "lucide-react";
 import {
   useTemplateCrud,
@@ -94,6 +85,8 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
   /** Singular noun used in the count badge. Default "template". */
   entityLabel?: string;
   pageTitle: string;
+  /** One-line description under the title (desktop). */
+  subtitle?: string;
   /** Icon for the empty state. */
   emptyIcon: LucideIcon;
   /** Empty-state copy when there are no templates at all. */
@@ -117,20 +110,26 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
     legacyConfigKey?: string;
     /** Data columns, WITHOUT the actions column (appended automatically). */
     columns: ColumnDef<T, unknown>[];
-    /** Column-picker entries — ids/labels copied verbatim from the legacy page. */
-    pickerColumns: TemplateListPickerColumn[];
+    /** Column-picker entries from the old table. Kept for reference; Properties lists the columns now. */
+    pickerColumns?: TemplateListPickerColumn[];
+    /**
+     * Group-by choices (Group: None is always offered and is the default).
+     * A column whose id matches a group id hides while grouped by it.
+     */
+    groups?: MoradaGroupOption<T>[];
+    defaultGroupBy?: string;
     /** Append the standard pinned actions column. Default true. */
     includeActionsColumn?: boolean;
     /** Extra DropdownMenuItems rendered between Duplicate and Delete. */
     extraRowActions?: (row: T) => ReactNode;
-    /** Extra classes merged onto the table wrapper ("flex-1 overflow-hidden"). */
+    /** No longer used (the table sizes itself). */
     contentClassName?: string;
     /**
      * Row-menu edit behaviour. Default "dialog" opens the shared edit dialog.
      * Pass { navigate } to route to a detail page instead (labelled "View / Edit").
      */
     editAction?: "dialog" | { navigate: (t: T) => string; label?: string };
-    /** data-testid on the column-picker trigger. Default "button-column-picker". */
+    /** No longer used (Properties replaces the column picker). */
     columnPickerTestId?: string;
   };
   /** Fields matched (case-insensitively) against the search term. */
@@ -184,10 +183,11 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
 }
 
 /**
- * Config-driven template list page: two-row header, shared DataTable with the
- * standard pinned actions column, create/edit dialog, delete confirmation.
- * Storage keys, column ids, and data-testids are supplied verbatim via config
- * so users' saved layouts survive migration.
+ * Config-driven template list page on MoradaDataTable: page header, the
+ * standard toolbar (Group & sort, Properties, Search, New template), a ⋮ menu
+ * per row (Edit, Duplicate, page extras, Delete), create/edit dialog and
+ * delete confirmation. Storage keys are supplied verbatim via config so
+ * people's saved column layouts carry over from the old table.
  */
 export function TemplateListPage<T extends TemplateEntity, TForm extends object>({
   config,
@@ -199,7 +199,6 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
   const [isAddingTemplate, setIsAddingTemplate] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<T | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [formData, setFormData] = useState<TForm>(config.form.initialValues);
 
   const entityLabel = config.entityLabel ?? "template";
@@ -278,147 +277,116 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
       config.searchFields(template).some((field) => field?.toLowerCase().includes(q)),
     );
     if (config.extraFilter) list = list.filter(config.extraFilter);
-    if (config.sort) list = [...list].sort(config.sort);
     return list;
   }, [templates, searchTerm, config]);
 
-  const columns = useMemo<ColumnDef<T, unknown>[]>(() => {
-    if (config.table.includeActionsColumn === false) return config.table.columns;
-    const actionsColumn: ColumnDef<T, unknown> = {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end" data-testid={`cell-actions-${row.original.id}`}>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                data-testid={`button-menu-${row.original.id}`}
-              >
-                <MoreVertical className="h-3 w-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const editAction = config.table.editAction;
-                  if (editAction && editAction !== "dialog") {
-                    navigate(editAction.navigate(row.original));
-                  } else {
-                    handleOpenEdit(row.original);
-                  }
-                }}
-                data-testid={`button-edit-${row.original.id}`}
-              >
-                <Edit3 className="h-4 w-4 mr-2" />
-                {config.table.editAction && config.table.editAction !== "dialog"
-                  ? config.table.editAction.label ?? "View / Edit"
-                  : "Edit"}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  duplicateMutation.mutate(row.original);
-                }}
-                data-testid={`button-duplicate-${row.original.id}`}
-              >
-                <Copy className="h-4 w-4 mr-2" />
-                Duplicate
-              </DropdownMenuItem>
-              {config.table.extraRowActions?.(row.original)}
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDelete({ id: row.original.id, name: row.original.name });
-                }}
-                className="text-destructive"
-                data-testid={`button-delete-${row.original.id}`}
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
-      size: 56,
-      meta: { defaultWidth: 56, align: "right", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    };
-    return [...config.table.columns, actionsColumn];
+  // ---- table -------------------------------------------------------------
+  const isMobile = useIsMobile();
+  const groups = config.table.groups ?? [];
+  const columns = useMemo(() => {
+    const cols = fromColumnDefs(config.table.columns);
+    for (const c of cols) if (groups.some((g) => g.id === c.id)) c.groupedBy = c.id;
+    return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.table.columns, config.table.includeActionsColumn, config.table.extraRowActions, config.table.editAction, duplicateMutation]);
+  }, [config.table.columns, config.table.groups]);
+  const sorts = useMemo<MoradaSortOption<T>[]>(() => {
+    const byName = config.sort ?? ((a: T, b: T) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const updated = (t: T) => {
+      const v = (t as { updatedAt?: string | Date | null }).updatedAt;
+      return v ? new Date(v).getTime() : 0;
+    };
+    return [
+      { id: "name", label: "Name A–Z", compare: byName, columnId: columns.some((c) => c.id === "name") ? "name" : undefined },
+      { id: "updated", label: "Recently updated", compare: (a, b) => updated(b) - updated(a), descending: true },
+    ];
+  }, [config.sort, columns]);
+  const state = useMoradaTableState({
+    storageKey: config.table.storageKey,
+    viewKey: "all",
+    columns,
+    defaultGroupBy: config.table.defaultGroupBy ?? "none",
+    defaultSortBy: "name",
+    legacyScope: config.table.storageKey,
+    legacyConfigKey: config.table.legacyConfigKey,
+  });
+
+  const openEdit = (t: T) => {
+    const editAction = config.table.editAction;
+    if (editAction && editAction !== "dialog") navigate(editAction.navigate(t));
+    else handleOpenEdit(t);
+  };
+  const editLabel = config.table.editAction && config.table.editAction !== "dialog"
+    ? config.table.editAction.label ?? "View / Edit"
+    : "Edit";
+  const rowMenu = config.table.includeActionsColumn === false ? undefined : (t: T) => (
+    <>
+      <DropdownMenuItem onClick={() => openEdit(t)} data-testid={`button-edit-${t.id}`}>
+        <Edit3 className="h-4 w-4 mr-2" />{editLabel}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => duplicateMutation.mutate(t)} data-testid={`button-duplicate-${t.id}`}>
+        <Copy className="h-4 w-4 mr-2" />Duplicate
+      </DropdownMenuItem>
+      {config.table.extraRowActions?.(t)}
+      <DropdownMenuItem
+        onClick={() => setConfirmDelete({ id: t.id, name: t.name })}
+        className="text-destructive"
+        data-testid={`button-delete-${t.id}`}
+      >
+        <Trash2 className="h-4 w-4 mr-2" />Delete
+      </DropdownMenuItem>
+    </>
+  );
+  const pill = "inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-card text-xs text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]";
+  const second = columns.find((c) => !c.primary && !c.pinRight && !c.hiddenByDefault);
 
   const filtersActive = searchTerm !== "" || config.filtersActive === true;
   const mode: TemplateFormMode = editingTemplate ? "edit" : "create";
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Row 1 - Title & Actions */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="template-list-page">
+      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
+        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
+          <Link href="/templates" className="hover:text-foreground">Templates</Link>
+          <span className="text-muted-foreground/50">/</span>
+          <span>{config.pageTitle}</span>
+        </nav>
+        <div className="mt-2 flex items-center gap-2.5">
+          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
             {config.pageTitle}
-          </h2>
-          <Badge variant="secondary" className="text-xs" data-testid="text-template-count">
-            {templates.length} {templates.length === 1 ? entityLabel : `${entityLabel}s`}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {config.headerActions}
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={handleOpenAdd}
-            data-testid="button-add-template"
+          </h1>
+          <span
+            className="inline-flex items-center h-5 px-1.5 rounded bg-muted text-xs tabular-nums text-muted-foreground"
+            data-testid="text-template-count"
+            title={`${templates.length} ${templates.length === 1 ? entityLabel : `${entityLabel}s`}`}
           >
-            <Plus className="w-3 h-3" />
-            <span>New Template</span>
-          </button>
+            {templates.length}
+          </span>
         </div>
-      </div>
+        {config.subtitle && <p className="mt-1.5 hidden md:block text-[13px] text-muted-foreground">{config.subtitle}</p>}
+      </header>
 
-      {/* Row 2 - Search & Filters */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-1.5 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-1.5 flex-1">
-          <div className="relative w-48">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-            <Input
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-7 pr-2 py-0 h-6 text-xs border"
-              data-testid="input-search-templates"
-            />
-          </div>
-          {config.filterBar}
-        </div>
-        <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              data-testid={config.table.columnPickerTestId ?? "button-column-picker"}
-            >
-              <Columns3 className="w-3 h-3 mr-1" />
-              Columns
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="p-0 w-auto">
-            <DataTableColumnPicker
-              storageKey={config.table.storageKey}
-              columns={config.table.pickerColumns}
-            />
-          </PopoverContent>
-        </Popover>
-      </div>
+      <MoradaTableToolbar
+        state={state}
+        columns={columns}
+        groups={groups}
+        sorts={sorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder={`Search ${entityLabel}s`}
+        filters={config.filterBar}
+        testIdPrefix="templates"
+        className={isMobile ? undefined : "px-8"}
+        actions={
+          <>
+            {config.headerActions}
+            <ToolbarPrimaryButton icon={Plus} onClick={handleOpenAdd} data-testid="button-add-template">
+              New template
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
 
-      {/* Templates Table */}
-      <div className={cn("flex-1 overflow-hidden", config.table.contentClassName)}>
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
           <div className="text-center py-8 text-muted-foreground text-sm">
             Loading templates...
@@ -448,17 +416,27 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
             {!filtersActive && config.emptyStateActions}
           </div>
         ) : (
-          <DataTable
-            data={filteredTemplates}
-            columns={columns}
-            storageKey={config.table.storageKey}
-            legacyConfigKey={config.table.legacyConfigKey}
+          <MoradaDataTable
+            rows={filteredTemplates}
             rowKey={(row) => row.id}
-            onRowClick={
-              config.detailRoute
-                ? (row) => navigate(config.detailRoute!(row.id))
-                : undefined
-            }
+            columns={columns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="templates-table"
+            onRowClick={config.detailRoute ? (row) => navigate(config.detailRoute!(row.id)) : (row) => handleOpenEdit(row)}
+            rowMenu={rowMenu}
+            hoverActions={config.detailRoute ? (t) => (
+              <button type="button" className={pill} onClick={() => navigate(config.detailRoute!(t.id))} data-testid={`button-open-${t.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            ) : undefined}
+            onAdd={(groupKey) => { void groupKey; handleOpenAdd(); }}
+            addLabel="New template"
+            mobileCard={{
+              title: (t) => t.name,
+              meta: second ? (t) => <span className="truncate">{second.cell(t)}</span> : undefined,
+            }}
           />
         )}
       </div>

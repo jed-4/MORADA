@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react";
-import { useLocation } from "wouter";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Link, useLocation } from "wouter";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -11,37 +9,33 @@ import {
   type UserRole,
 } from "@shared/schema";
 import { compareNames } from "@shared/utils";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   CheckSquare,
   Plus,
-  Search,
-  MoreVertical,
   Trash2,
   Copy,
   Upload,
   Download,
   Edit3,
   Lock,
-  Columns3,
+  Tag,
+  ExternalLink,
 } from "lucide-react";
 import { format } from "date-fns";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaTableToolbar,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { ChecklistTemplateFormDialog } from "@/components/checklist/ChecklistTemplateFormDialog";
 import { ImportChecklistDialog } from "@/components/checklist/ImportChecklistDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -53,7 +47,6 @@ export default function ChecklistTemplates() {
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string } | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [isImportOpen, setIsImportOpen] = useState(false);
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const { toast } = useToast();
 
   const handleTemplateCreated = (templateId: string) => {
@@ -190,7 +183,7 @@ export default function ChecklistTemplates() {
         </span>
       ),
       size: 220,
-      meta: { defaultWidth: 220, headerLabel: "Name" } satisfies DataTableColumnMeta,
+      meta: { defaultWidth: 220, headerLabel: "Name", flex: true } satisfies DataTableColumnMeta,
     },
     {
       id: "description",
@@ -257,166 +250,85 @@ export default function ChecklistTemplates() {
       size: 120,
       meta: { defaultWidth: 120, headerLabel: "Created" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end" data-testid={`cell-actions-${row.original.id}`}>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                onClick={(e) => e.stopPropagation()}
-                data-testid={`button-menu-${row.original.id}`}
-              >
-                <MoreVertical className="h-3 w-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLocation(`/checklist-templates/${row.original.id}`);
-                }}
-                data-testid={`button-open-${row.original.id}`}
-              >
-                <Edit3 className="h-4 w-4 mr-2" />
-                Open
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setEditingTemplate(row.original);
-                }}
-                data-testid={`button-edit-${row.original.id}`}
-              >
-                <Lock className="h-4 w-4 mr-2" />
-                Edit / Set Roles
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  duplicateMutation.mutate(row.original.id);
-                }}
-                data-testid={`button-duplicate-${row.original.id}`}
-              >
-                <Copy className="h-4 w-4 mr-2" />
-                Duplicate
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDelete({ id: row.original.id, name: row.original.name });
-                }}
-                className="text-destructive"
-                data-testid={`button-delete-${row.original.id}`}
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
-      size: 60,
-      meta: { defaultWidth: 60, align: "right", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    },
-  ], [allRoles, duplicateMutation, setLocation]);
+  ], [allRoles]);
 
-  const pickerColumns = useMemo(
-    () => [
-      { id: "name", label: "Name" },
-      { id: "description", label: "Description" },
-      { id: "type", label: "Type" },
-      { id: "roles", label: "Roles" },
-      { id: "createdAt", label: "Created" },
-      { id: "actions", label: "Actions", pinned: true },
-    ],
-    [],
-  );
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(() => {
+    const cols = fromColumnDefs(columns);
+    const type = cols.find((c) => c.id === "type");
+    if (type) type.groupedBy = "type";
+    return cols;
+  }, [columns]);
+  const groups = useMemo<MoradaGroupOption<ChecklistTemplate>[]>(() => [
+    { id: "type", label: "Type", icon: Tag, key: (t) => t.type || "Other", groupLabel: (k) => k },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<ChecklistTemplate>[]>(() => [
+    { id: "name", label: "Name A–Z", compare: (a, b) => compareNames(a.name, b.name), columnId: "name" },
+    {
+      id: "created",
+      label: "Newest first",
+      compare: (a, b) => (b.createdAt ? new Date(b.createdAt).getTime() : 0) - (a.createdAt ? new Date(a.createdAt).getTime() : 0),
+      descending: true,
+    },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "checklist-templates",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "checklist-templates",
+    legacyConfigKey: "checklist-templates-column-config-v1",
+  });
+  const pill = "inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-card text-xs text-muted-foreground hover:text-foreground hover:bg-[hsl(var(--mdt-hover))]";
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Row 1 - Title & Actions (36px) */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0">
-        {/* Left: Title + Count */}
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold" data-testid="text-page-title">
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-checklist-templates">
+      <header className="flex-shrink-0 px-4 md:px-8 pt-5 md:pt-7 pb-3">
+        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
+          <Link href="/templates" className="hover:text-foreground">Templates</Link>
+          <span className="text-muted-foreground/50">/</span>
+          <span>Checklists</span>
+        </nav>
+        <div className="mt-2 flex items-center gap-2.5">
+          <h1 className="text-2xl md:text-[28px] font-semibold tracking-tight text-foreground" data-testid="text-page-title">
             Checklists
-          </h2>
-          <Badge variant="secondary" className="text-xs" data-testid="text-template-count">
-            {templates.length} {templates.length === 1 ? 'group' : 'groups'}
-          </Badge>
-        </div>
-
-        {/* Right: Action Buttons */}
-        <div className="flex items-center gap-1.5">
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-0.5"
-            onClick={handleExport}
-            data-testid="button-export-csv"
+          </h1>
+          <span
+            className="inline-flex items-center h-5 px-1.5 rounded bg-muted text-xs tabular-nums text-muted-foreground"
+            data-testid="text-template-count"
+            title={`${templates.length} ${templates.length === 1 ? "group" : "groups"}`}
           >
-            <Download className="w-3 h-3" />
-            <span>Export</span>
-          </button>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setIsImportOpen(true)}
-            data-testid="button-import-csv"
-          >
-            <Upload className="w-3 h-3" />
-            <span>Import</span>
-          </button>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setIsAddingTemplate(true)}
-            data-testid="button-add-template"
-          >
-            <Plus className="w-3 h-3" />
-            <span>New Checklist Group</span>
-          </button>
+            {templates.length}
+          </span>
         </div>
-      </div>
+        <p className="mt-1.5 hidden md:block text-[13px] text-muted-foreground">
+          Checklist groups you can attach to tasks, jobs, estimates and leads.
+        </p>
+      </header>
 
-      {/* Row 2 - Search & Filters (36px) */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-1.5 border-b border-border flex-shrink-0">
-        {/* Left: Search */}
-        <div className="flex items-center gap-1.5 flex-1">
-          <div className="relative w-48">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-            <Input
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-7 pr-2 py-0 h-6 text-xs border"
-              data-testid="input-search-templates"
-            />
-          </div>
-        </div>
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search checklists"
+        testIdPrefix="templates"
+        className={isMobile ? undefined : "px-8"}
+        actions={
+          <>
+            <ToolbarButton icon={Download} label="Export" onClick={handleExport} data-testid="button-export-csv" />
+            <ToolbarButton icon={Upload} label="Import" onClick={() => setIsImportOpen(true)} data-testid="button-import-csv" />
+            <ToolbarPrimaryButton icon={Plus} onClick={() => setIsAddingTemplate(true)} data-testid="button-add-template">
+              New checklist group
+            </ToolbarPrimaryButton>
+          </>
+        }
+      />
 
-        {/* Right: Column picker */}
-        <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-          <PopoverTrigger asChild>
-            <button
-              className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-              data-testid="button-column-picker"
-              title="Columns"
-              aria-label="Columns"
-            >
-              <Columns3 className="w-3 h-3" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="p-0 w-auto">
-            <DataTableColumnPicker storageKey="checklist-templates" columns={pickerColumns} />
-          </PopoverContent>
-        </Popover>
-      </div>
-
-      {/* Templates List */}
-      <div className="flex-1 overflow-auto">
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
           <div className="text-center py-8 text-muted-foreground text-sm">
             Loading checklist groups...
@@ -444,13 +356,46 @@ export default function ChecklistTemplates() {
             )}
           </div>
         ) : (
-          <DataTable
-            data={filteredTemplates}
-            columns={columns}
-            storageKey="checklist-templates"
-            legacyConfigKey="checklist-templates-column-config-v1"
+          <MoradaDataTable
+            rows={filteredTemplates}
             rowKey={(row) => row.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="templates-table"
             onRowClick={(row) => setLocation(`/checklist-templates/${row.id}`)}
+            hoverActions={(t) => (
+              <button type="button" className={pill} onClick={() => setLocation(`/checklist-templates/${t.id}`)} data-testid={`button-open-${t.id}`}>
+                <ExternalLink className="h-3 w-3" />Open
+              </button>
+            )}
+            rowMenu={(t) => (
+              <>
+                <DropdownMenuItem onClick={() => setLocation(`/checklist-templates/${t.id}`)} data-testid={`button-open-menu-${t.id}`}>
+                  <Edit3 className="h-4 w-4 mr-2" />Open
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setEditingTemplate(t)} data-testid={`button-edit-${t.id}`}>
+                  <Lock className="h-4 w-4 mr-2" />Edit / Set Roles
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => duplicateMutation.mutate(t.id)} data-testid={`button-duplicate-${t.id}`}>
+                  <Copy className="h-4 w-4 mr-2" />Duplicate
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setConfirmDelete({ id: t.id, name: t.name })}
+                  className="text-destructive"
+                  data-testid={`button-delete-${t.id}`}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
+              </>
+            )}
+            onAdd={() => setIsAddingTemplate(true)}
+            addLabel="New checklist group"
+            mobileCard={{
+              title: (t) => t.name,
+              meta: (t) => <span className="truncate">{t.type}{t.description ? ` · ${t.description}` : ""}</span>,
+            }}
           />
         )}
       </div>

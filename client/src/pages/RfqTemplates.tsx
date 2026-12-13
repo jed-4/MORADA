@@ -21,7 +21,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { FileText, Plus, GripVertical, X } from "lucide-react";
+import { FileText, Plus, GripVertical, X, FolderTree } from "lucide-react";
 import { format } from "date-fns";
 import {
   TemplateListPage,
@@ -184,6 +184,15 @@ export default function RfqTemplates() {
         legacyConfigKey: "rfq-templates-column-config-v1",
         columns,
         pickerColumns,
+        groups: [
+          {
+            id: "category",
+            label: "Category",
+            icon: FolderTree,
+            key: (t) => t.categoryId || "__none__",
+            groupLabel: (k) => (k === "__none__" ? "No category" : getCategoryBreadcrumb(k) || "Unknown category"),
+          },
+        ],
       },
       searchFields: (t) => [
         t.name,

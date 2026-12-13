@@ -79,11 +79,21 @@ export function parseColumnSort(sortBy: string): { columnId: string; descending:
 }
 
 /** Copy the old DataTable's saved layout for this page across, once. */
-function importLegacy(storageKey: string, scope: string) {
+function importLegacy(storageKey: string, scope: string, legacyConfigKey?: string) {
   try {
     const old = (kind: string) => localStorage.getItem(`buildpro_table_${kind}_${scope}`);
     const has = (part: string) => localStorage.getItem(lsKey(storageKey, part)) !== null;
     if (has("imported")) return;
+    // Even older: a page-specific [{id, visible, order}] list, only if the
+    // old table never got round to converting it.
+    if (legacyConfigKey && !old("order") && !old("hidden")) {
+      const raw = localStorage.getItem(legacyConfigKey);
+      const list = raw ? (JSON.parse(raw) as { id: string; visible?: boolean; order: number }[]) : null;
+      if (Array.isArray(list)) {
+        if (!has("order")) save(lsKey(storageKey, "order"), [...list].sort((a, b) => a.order - b.order).map((c) => c.id));
+        if (!has("hidden")) save(lsKey(storageKey, "hidden"), list.filter((c) => c.visible === false).map((c) => c.id));
+      }
+    }
     const order = old("order");
     if (order && !has("order")) localStorage.setItem(lsKey(storageKey, "order"), order);
     const hidden = old("hidden");
@@ -110,6 +120,7 @@ export function useMoradaTableState<T>({
   defaultGroupBy,
   defaultSortBy,
   legacyScope,
+  legacyConfigKey,
 }: {
   storageKey: string;
   /** Collapsed groups are remembered per view tab. */
@@ -121,10 +132,12 @@ export function useMoradaTableState<T>({
   defaultSortBy: string;
   /** The page's old DataTable storageKey, to carry people's layouts over. */
   legacyScope?: string;
+  /** The even older per-page layout key some pages still carry. */
+  legacyConfigKey?: string;
 }): MoradaTableState {
   const canonical = useMemo(() => columns.map((c) => c.id), [columns]);
   // Runs before the first load below reads localStorage.
-  useState(() => { if (legacyScope) importLegacy(storageKey, legacyScope); return null; });
+  useState(() => { if (legacyScope) importLegacy(storageKey, legacyScope, legacyConfigKey); return null; });
 
   const [savedOrder, setSavedOrder] = useState<string[] | null>(() => load(lsKey(storageKey, "order"), null));
   const [savedHidden, setSavedHidden] = useState<string[] | null>(() => load(lsKey(storageKey, "hidden"), null));

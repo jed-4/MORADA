@@ -65,6 +65,14 @@ No other page moves yet.
 **PR 1: Templates (9 pages, all simple).**
 Template list page shell (covers PO, Proposal, RFI, RFQ, Schedule, Scope,
 Take-off templates), Checklist Templates, Estimate Templates (list only).
+*Done (13 Dec, feat/mdt-pr1-templates).* Also built for it: a shared
+`MoradaTableToolbar` (Group, Sort, Properties, Search, actions; phone layout)
+and `ToolbarPrimaryButton`; layout import now also reads the even older
+`*-column-config-v1` keys; a row whose `rowMenu` returns null gets no ⋮.
+Group by Category offered on RFI, RFQ and Estimate templates, by Type on
+Checklists; all default to Group: None. Estimate Templates moved all three
+lists (Estimate items, Labour hours, Details), so the page doesn't mix tables;
+Labour/Details delete moved from a one-click trash icon into the ⋮ menu.
 
 **PR 2: Settings and reference lists (6).**
 Cost Codes, Trades, Suppliers, Contacts, Project Team, Email Log.
