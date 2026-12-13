@@ -1,4 +1,4 @@
--- 0167 — Files attached to a note.
+-- 0168 — Files attached to a note.
 --
 -- Notes → 📎 (or dropping a file on a note) uploads to object storage with the
 -- presigned flow note images already use; this row ties the file to its note.

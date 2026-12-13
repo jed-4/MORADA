@@ -1,4 +1,4 @@
--- 0166 — Note visibility levels: private / office / team / client.
+-- 0167 — Note visibility levels: private / office / team / client.
 --
 -- Every note used to be "team_only", which the server read as "every staff
 -- login in the company": a site worker could open BUDGET notes on their phone.
