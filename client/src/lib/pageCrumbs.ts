@@ -4,7 +4,7 @@
  * last crumb (a bill number, a template name) set it themselves.
  */
 import { useQuery } from "@tanstack/react-query";
-import type { PageCrumb, PageCrumbMeta } from "@/components/layout/PageFrame";
+import { usePageCrumbMeta, type PageCrumb, type PageCrumbMeta } from "@/components/layout/PageFrame";
 
 /** Section names by URL segment. */
 const LABELS: Record<string, string> = {
@@ -165,30 +165,29 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 /**
- * On every project page the strip also says whether the job is active, what
- * stage it's in, and whose job it is: `22 Boanyo › Notes  •Active  Construction
- * ……… Client Tim & Josh Lavery`. Same cached /api/projects read as the crumbs.
+ * A project page's strip facts, in the PageFrame meta shape the Minutes pages
+ * use: `22 Boanyo › Notes  ●Active  Construction ……… Client Tim & Josh Lavery`.
+ * Same cached /api/projects read as the crumbs. Call from the page.
  */
-export function useDefaultCrumbMeta(path: string): PageCrumbMeta | null {
-  const segs = path.split("?")[0].split("/").filter(Boolean);
-  const projectId = segs[0] === "projects" ? segs[1] : undefined;
+export function useProjectCrumbMeta(projectId: string | null | undefined) {
   const { data: projects } = useQuery<{
     id: string; isArchived?: boolean | null; currentSystemPhase?: string | null; clientName?: string | null;
   }[]>({
     queryKey: ["/api/projects"],
     enabled: !!projectId,
   });
-  if (!projectId) return null;
-  const p = projects?.find((x) => x.id === projectId);
-  if (!p) return null;
-  const phase = p.currentSystemPhase ? PHASE_LABELS[p.currentSystemPhase] ?? null : null;
-  return {
-    pills: [
-      p.isArchived
-        ? { label: "Archived", tone: "neutral" as const, testId: "crumb-pill-status" }
-        : { label: "Active", tone: "positive" as const, testId: "crumb-pill-status" },
-      ...(phase && !p.isArchived ? [{ label: phase, tone: "neutral" as const, testId: "crumb-pill-stage" }] : []),
-    ],
-    right: p.clientName ? { label: "Client", value: p.clientName } : null,
-  };
+  const p = projectId ? projects?.find((x) => x.id === projectId) : undefined;
+  const phase = p?.currentSystemPhase ? PHASE_LABELS[p.currentSystemPhase] ?? null : null;
+  const meta: PageCrumbMeta | null = p
+    ? {
+        pills: [
+          p.isArchived
+            ? { label: "Archived" }
+            : { label: "Active", color: "hsl(151 48% 35%)", dot: true },
+          ...(phase && !p.isArchived ? [{ label: phase }] : []),
+        ],
+        aside: p.clientName ? { label: "Client", value: p.clientName } : undefined,
+      }
+    : null;
+  usePageCrumbMeta(meta);
 }

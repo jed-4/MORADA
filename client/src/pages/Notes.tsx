@@ -98,6 +98,7 @@ import {
   type NoteVisibility,
 } from "@shared/noteVisibility";
 import { htmlToPlainText, noteBodyHtml, notePreviewText } from "@shared/notePreview";
+import { useProjectCrumbMeta } from "@/lib/pageCrumbs";
 
 interface NotesParams {
   projectId?: string;
@@ -158,6 +159,7 @@ const formatBytes = (n: number | null | undefined) => {
 export default function Notes({ projectId: propProjectId }: NotesProps = {}) {
   const params = useParams<NotesParams>();
   const effectiveProjectId = propProjectId !== undefined ? propProjectId : params.projectId;
+  useProjectCrumbMeta(effectiveProjectId);
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const { uploadFile } = useUpload();

@@ -350,8 +350,10 @@ import {
 // existing routes already referenced `schema.` without this import and threw
 // a ReferenceError at runtime (every selections-portal request 500ed).
 import * as schema from "@shared/schema";
-import { MINUTE_ACTION_REFERENCE, carriedForward, sortActionItems, actionItemPlacement } from "@shared/minuteActionItems";
+import { MINUTE_ACTION_REFERENCE, carriedForward, sortActionItems, actionItemPlacement, isDone } from "@shared/minuteActionItems";
 import { attendeeNames } from "@shared/minuteAttendees";
+import { minuteAttachments, formatAuDate, type MinuteAttachment, type MinuteActionCounts } from "@shared/minuteDisplay";
+import { grantedProjectIds, projectVisible } from "./projectGrants";
 import { isClaimIssued } from "@shared/claimSchedule";
 import Anthropic from "@anthropic-ai/sdk";
 import { AI_TOOLS } from "./ai/tools";
@@ -5679,10 +5681,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // A bare GET /api/minutes used to return every tenant's meeting minutes.
       // If a projectId is supplied it must also be the caller's.
       const { projectId } = req.query;
-      if (projectId && !(await enforceProjectCompany(req, res, projectId as string, "Project not found"))) return;
-      const minutes = await storage.getMinutes(companyId, projectId as string | undefined);
-      res.json(minutes);
+      // The project must be the caller's company's AND one they are granted:
+      // a carpenter who cannot see a job in their project list must not read
+      // its minutes by asking for them.
+      if (projectId && !(await enforceMinuteProject(req, res, projectId as string, "Project not found"))) return;
+      let minutes = await storage.getMinutes(companyId, projectId as string | undefined);
+
+      // The company-wide list: drop minutes on projects this user isn't granted.
+      // Business-level minutes (no project) stay — they belong to the company.
+      if (!projectId) {
+        const granted = await grantedProjectIds(storage, req.user as any);
+        if (granted !== null) {
+          const projIds = Array.from(new Set(minutes.map((m) => m.projectId).filter(Boolean) as string[]));
+          const owners = projIds.length
+            ? await db.select({ id: schema.projects.id, ownerId: schema.projects.ownerId })
+                .from(schema.projects).where(inArray(schema.projects.id, projIds))
+            : [];
+          const visible = new Set(owners.filter((p) => projectVisible(granted, req.user as any, p)).map((p) => p.id));
+          minutes = minutes.filter((m) => !m.projectId || visible.has(m.projectId));
+        }
+      }
+
+      // Action items, counted for the list's "3 open / 7" — one query for every
+      // row, plus the legacy items still held on the minute itself.
+      const ids = minutes.map((m) => m.id);
+      const tasks = ids.length
+        ? await db.select({
+            referenceId: schema.notes.referenceId,
+            status: schema.notes.status,
+            completedAt: schema.notes.completedAt,
+          }).from(schema.notes).where(and(
+            eq(schema.notes.companyId, companyId),
+            eq(schema.notes.referenceType, MINUTE_ACTION_REFERENCE),
+            inArray(schema.notes.referenceId, ids),
+            isNull(schema.notes.archivedAt),
+          ))
+        : [];
+      const counts = new Map<string, MinuteActionCounts>();
+      for (const t of tasks) {
+        if (!t.referenceId) continue;
+        const c = counts.get(t.referenceId) ?? { open: 0, total: 0 };
+        c.total += 1;
+        if (!isDone(t as any)) c.open += 1;
+        counts.set(t.referenceId, c);
+      }
+      res.json(minutes.map((m) => {
+        const c = counts.get(m.id) ?? { open: 0, total: 0 };
+        const legacy = Array.isArray((m as any).actionItems) ? (m as any).actionItems : [];
+        return {
+          ...m,
+          actionCounts: {
+            open: c.open + legacy.filter((i: any) => i?.completed !== true).length,
+            total: c.total + legacy.length,
+          },
+        };
+      }));
     } catch (error) {
+      console.error("[minutes] list:", error);
       res.status(500).json({ error: "Failed to fetch minutes" });
     }
   });
@@ -5726,7 +5781,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(403).json({ error: "No company context" });
 
       const data = { ...validationResult.data } as any;
-      if (data.projectId && !(await enforceProjectCompany(req, res, data.projectId, "Project not found"))) return;
+      if (data.projectId && !(await enforceMinuteProject(req, res, data.projectId, "Project not found"))) return;
 
       // The owner is whoever is signed in. It is half the tenancy anchor, so it
       // is not something a request gets to choose.
@@ -5759,7 +5814,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // another company's project is not. Same check the create does, because
       // otherwise the create guard is just a detour.
       if (data.projectId && data.projectId !== (owned as any).projectId) {
-        if (!(await enforceProjectCompany(req, res, data.projectId, "Project not found"))) return;
+        if (!(await enforceMinuteProject(req, res, data.projectId, "Project not found"))) return;
       }
       // Re-owning a minute would move the tenancy anchor out from under it.
       delete data.ownerId;
@@ -5809,6 +5864,120 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete minute" });
+    }
+  });
+
+  /**
+   * Attach a file to a minute: site photos, markups, PDFs.
+   *
+   * The file is uploaded first through /api/uploads/file, which returns a
+   * signed grant for that exact path. The company segment of objectPath proves
+   * nothing on its own (the bucket is flat), so the grant is what binds it to
+   * this company. Stored on the minute (0166), not in project files: a
+   * business-level minute has no project.
+   */
+  app.post("/api/minutes/:id/attachments", requireAuth, requireTeamMember, requirePermission("projects.minutes", "edit"), async (req: any, res) => {
+    try {
+      const minute = await getOwnedMinute(req, res, req.params.id);
+      if (!minute) return;
+      const companyId = req.user!.companyId!;
+      const { objectPath, uploadGrant, name, mimeType, size } = req.body ?? {};
+      if (typeof objectPath !== "string" || !objectPath.startsWith("/objects/") || typeof name !== "string" || !name.trim()) {
+        return res.status(400).json({ error: "objectPath and name are required" });
+      }
+      if (!verifyUploadGrant(uploadGrant, objectPath, companyId)) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      const existing = minuteAttachments((minute as any).attachments);
+      if (existing.length >= 100) return res.status(400).json({ error: "A minute can hold 100 attachments" });
+      if (existing.some((a) => a.objectPath === objectPath)) return res.json(minute);
+      const attachment: MinuteAttachment = {
+        name: name.trim().slice(0, 255),
+        objectPath,
+        mimeType: typeof mimeType === "string" ? mimeType.slice(0, 120) : null,
+        size: Number.isInteger(size) && size > 0 ? size : null,
+        uploadedAt: new Date().toISOString(),
+        uploadedById: String(req.user!.id),
+      };
+      const [updated] = await db.update(schema.minutes)
+        .set({ attachments: [...existing, attachment], updatedAt: new Date() })
+        .where(eq(schema.minutes.id, minute.id))
+        .returning();
+      res.status(201).json(updated);
+    } catch (error) {
+      console.error("[minutes/attachments] add:", error);
+      res.status(500).json({ error: "Failed to attach the file" });
+    }
+  });
+
+  // Takes the file off the minute. The stored object is left alone — the same
+  // upload may be referenced elsewhere.
+  app.delete("/api/minutes/:id/attachments", requireAuth, requireTeamMember, requirePermission("projects.minutes", "edit"), async (req: any, res) => {
+    try {
+      const minute = await getOwnedMinute(req, res, req.params.id);
+      if (!minute) return;
+      const objectPath = typeof req.query.objectPath === "string" ? req.query.objectPath : "";
+      const existing = minuteAttachments((minute as any).attachments);
+      const next = existing.filter((a) => a.objectPath !== objectPath);
+      if (next.length === existing.length) return res.status(404).json({ error: "Attachment not found" });
+      const [updated] = await db.update(schema.minutes)
+        .set({ attachments: next, updatedAt: new Date() })
+        .where(eq(schema.minutes.id, minute.id))
+        .returning();
+      res.json(updated);
+    } catch (error) {
+      console.error("[minutes/attachments] remove:", error);
+      res.status(500).json({ error: "Failed to remove the file" });
+    }
+  });
+
+  /**
+   * Send the minutes (PDF attached) to the people on the job.
+   *
+   * The PDF is drawn in the browser by the same @react-pdf pipeline as POs and
+   * invoices, and posted here as base64. Recipients are exactly what the user
+   * reviewed in the send dialog. Default Morada sender; replies go to the
+   * person who sent it.
+   */
+  app.post("/api/minutes/:id/send", requireAuth, requireTeamMember, requirePermission("projects.minutes", "view"), async (req: any, res) => {
+    try {
+      const minute = await getOwnedMinute(req, res, req.params.id);
+      if (!minute) return;
+      const { to, subject, body, pdfBase64, pdfFilename } = req.body ?? {};
+      const list: string[] = (Array.isArray(to) ? to : String(to ?? "").split(/[,;\s]+/))
+        .map((e: unknown) => String(e ?? "").trim())
+        .filter(Boolean);
+      const looksValid = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+      const bad = list.find((e) => !looksValid(e));
+      if (list.length === 0) return res.status(400).json({ error: "Add at least one recipient" });
+      if (bad) return res.status(400).json({ error: `Not a valid address: ${bad}` });
+      if (list.length > 30) return res.status(400).json({ error: "Send to 30 people or fewer at a time" });
+      if (pdfBase64 !== undefined && (typeof pdfBase64 !== "string" || pdfBase64.length > 20 * 1024 * 1024)) {
+        return res.status(400).json({ error: "The PDF is too large to send" });
+      }
+
+      const companyId = req.user!.companyId!;
+      const title = String((minute as any).title || "Meeting minutes");
+      const html = body
+        ? escapeHtml(String(body)).replace(/\n/g, "<br>")
+        : `<p>Please find attached the minutes of ${escapeHtml(title)}.</p>`;
+      await sendGenericEmail({
+        to: list,
+        subject: String(subject || `Minutes — ${title}`).slice(0, 250),
+        html,
+        replyTo: req.user.email,
+        userId: req.user.id,
+        context: { type: "minute", id: minute.id, companyId },
+        attachments: pdfBase64 ? [{
+          filename: String(pdfFilename || `Minutes ${formatAuDate((minute as any).meetingDate)}.pdf`).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120),
+          content: pdfBase64,
+          mimeType: "application/pdf",
+        }] : undefined,
+      } as any);
+      res.json({ sent: list.length });
+    } catch (error: any) {
+      console.error("[minutes/send]:", error);
+      res.status(500).json({ error: error?.message ? `Could not send: ${error.message}` : "Failed to send the minutes" });
     }
   });
 
@@ -8817,6 +8986,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.status(404).json({ error: notFound }); return null;
   };
 
+  /**
+   * A project a minute may be read or written against: in the caller's company
+   * (as enforceProjectCompany) AND one they are granted, by the same rule as
+   * GET /api/projects. 404 either way, so a job's existence isn't confirmed.
+   */
+  const enforceMinuteProject = async (
+    req: any, res: any, projectId: string, notFound = "Not found",
+  ): Promise<boolean> => {
+    const companyId = req.user?.companyId;
+    const project = projectId ? await storage.getProject(projectId) : undefined;
+    if (!companyId || !project || project.companyId !== companyId) {
+      res.status(404).json({ error: notFound });
+      return false;
+    }
+    const granted = await grantedProjectIds(storage, req.user);
+    if (!projectVisible(granted, req.user, project as any)) {
+      res.status(404).json({ error: notFound });
+      return false;
+    }
+    return true;
+  };
+
   const getOwnedMinute = async (
     req: any, res: any, minuteId: string, notFound = "Minute not found",
   ): Promise<any | null> => {
@@ -8827,7 +9018,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!companyId) { res.status(404).json({ error: notFound }); return null; }
     // Minutes may be project-scoped (projectId) or business-level (ownerId only).
     if ((minute as any).projectId) {
-      if (!(await enforceProjectCompany(req, res, (minute as any).projectId, notFound))) return null;
+      if (!(await enforceMinuteProject(req, res, (minute as any).projectId, notFound))) return null;
       return minute;
     }
     const owner = (minute as any).ownerId ? await storage.getUser((minute as any).ownerId) : null;

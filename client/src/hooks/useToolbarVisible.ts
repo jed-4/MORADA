@@ -5,13 +5,15 @@ const STORAGE_KEY = "toolbar-visible";
 export function useToolbarVisible() {
   const [toolbarVisible, setToolbarVisible] = useState<boolean>(() => {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return stored === null ? true : stored === "true";
+    // Off unless the user turned it on: the sidebar already lists the
+    // project's pages, so a second row of tabs is opt-in.
+    return stored === "true";
   });
 
   useEffect(() => {
     const handler = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY) {
-        setToolbarVisible(e.newValue === null ? true : e.newValue === "true");
+        setToolbarVisible(e.newValue === "true");
       }
     };
     window.addEventListener("storage", handler);

@@ -47,6 +47,17 @@ export const minuteAttendeeSchema = z.union([
     name: z.string(),
     userId: z.string().optional(),
     contactId: z.string().optional(),
+    /**
+     * Which group they were picked from, so the pill reads the same every
+     * time: team (staff), client, trade (a person at a trade or supplier
+     * company), guest (anyone else). Optional — older attendees have none and
+     * are worked out from their ids.
+     */
+    kind: z.enum(["team", "client", "trade", "guest"]).optional(),
+    /** The trade or supplier company, or a guest's organisation. */
+    company: z.string().max(200).optional(),
+    /** A guest's role ("Certifier"). */
+    role: z.string().max(200).optional(),
   }),
 ]);
 
@@ -111,4 +122,53 @@ export function sameAttendee(a: unknown, b: unknown): boolean {
   const na = attendeeName(a).trim().toLowerCase();
   const nb = attendeeName(b).trim().toLowerCase();
   return !!na && na === nb;
+}
+
+export type AttendeeKind = "team" | "client" | "trade" | "guest";
+
+/** The group an attendee belongs to, from what was stored. */
+/**
+ * Older minutes typed attendees as plain text with the side in brackets:
+ * "Steve Irwin (Client)", "Lenny Builder (Builder)". Read that suffix.
+ */
+const LEGACY_SUFFIX = /^(.*\S)\s*\(([^()]+)\)\s*$/;
+const CLIENT_WORDS = /^(client|clients|owner|owners|homeowner)$/i;
+const TEAM_WORDS = /^(builder|team|staff|site|pm|project manager|supervisor)$/i;
+
+function legacyParts(text: string): { name: string; tag: string | null } {
+  const m = text.match(LEGACY_SUFFIX);
+  return m ? { name: m[1], tag: m[2].trim() } : { name: text, tag: null };
+}
+
+export function attendeeKind(attendee: unknown): AttendeeKind {
+  if (typeof attendee === "string") {
+    const { tag } = legacyParts(attendee.trim());
+    if (tag && CLIENT_WORDS.test(tag)) return "client";
+    if (tag && TEAM_WORDS.test(tag)) return "team";
+    return "guest";
+  }
+  if (attendee && typeof attendee === "object") {
+    const kind = (attendee as { kind?: unknown }).kind;
+    if (kind === "team" || kind === "client" || kind === "trade" || kind === "guest") return kind;
+    if (attendeeUserId(attendee)) return "team";
+    if ((attendee as { company?: unknown }).company) return "trade";
+    // Older rows: { name: "Steve Irwin (Client)" } with nothing else set.
+    return attendeeKind(attendeeName(attendee));
+  }
+  return "guest";
+}
+
+/** "Dave · Coastline Electrical", "Mark Evans · Certifier", or just the name. */
+export function attendeeLabel(attendee: unknown): string {
+  const name = attendeeName(attendee);
+  if (typeof attendee === "string") {
+    const { name: bare, tag } = legacyParts(name);
+    if (!tag) return name;
+    // The pill's colour already says client/team; any other tag is a role.
+    return CLIENT_WORDS.test(tag) || TEAM_WORDS.test(tag) ? bare : `${bare} · ${tag}`;
+  }
+  if (!attendee || typeof attendee !== "object") return name;
+  const a = attendee as { company?: unknown; role?: unknown };
+  const extra = (typeof a.role === "string" && a.role) || (typeof a.company === "string" && a.company) || "";
+  return extra ? `${name} · ${extra}` : attendeeLabel(name);
 }

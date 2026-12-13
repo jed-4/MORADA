@@ -1,6 +1,6 @@
 import { Switch, Route } from "wouter";
 import { PageFrame } from "@/components/layout/PageFrame";
-import { useDefaultCrumbMeta, useDefaultCrumbs } from "@/lib/pageCrumbs";
+import { useDefaultCrumbs } from "@/lib/pageCrumbs";
 import { queryClient, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { DashboardTheme } from "@shared/schema";
@@ -667,7 +667,7 @@ function AuthWrapper() {
               <SidebarNav />
               <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
                 {/* One frame for every page: breadcrumb strip + one rounded sheet. */}
-                <PageFrame useDefaultCrumbs={useDefaultCrumbs} useCrumbMeta={useDefaultCrumbMeta}>
+                <PageFrame useDefaultCrumbs={useDefaultCrumbs}>
                   <ErrorBoundary context={`route:${location}`} resetKeys={[location]}>
                     <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>}>
                       <ClientRouteGuard>
