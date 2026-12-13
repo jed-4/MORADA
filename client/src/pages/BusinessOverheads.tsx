@@ -1,7 +1,8 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, PropertiesPanel, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { useIsDark, monthlyActualsPalette, MonthlyActualsLegend } from "@/components/data-table/financialTableChrome";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -741,41 +742,26 @@ function RegisterTab({ data, xeroConnected }: { data: OverheadsData; xeroConnect
       size: 110,
       meta: { defaultWidth: 110, align: "right", headerLabel: "Annual Budget" } satisfies DataTableColumnMeta,
     },
-    {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => {
-        const item = row.original;
-        return (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button size="icon" variant="ghost"><MoreVertical className="w-3 h-3" /></Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => setEditItem(item)}><Pencil className="w-3.5 h-3.5 mr-2" />Edit in dialog</DropdownMenuItem>
-              <DropdownMenuItem className="text-destructive" onClick={() => setConfirmAction({ title: `Delete "${item.name}"?`, description: "This cannot be undone.", confirmLabel: "Delete", destructive: true, run: () => deleteItemMut.mutate(item.id) })}><Trash2 className="w-3.5 h-3.5 mr-2" />Delete</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        );
-      },
-      size: 40,
-      meta: { defaultWidth: 40, align: "center", pinned: true, headerLabel: "Actions" } satisfies DataTableColumnMeta,
-    },
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [activeCell, deleteItemMut]);
 
-  const pickerColumns = useMemo(() => [
-    { id: "name", label: "Item" },
-    { id: "frequency", label: "Freq." },
-    { id: "budget", label: "Budget" },
-    { id: "xeroCode", label: "Xero Code" },
-    { id: "xeroGroup", label: "Xero Group" },
-    { id: "buildproGroup", label: "Morada Group" },
-    { id: "monthly", label: "Monthly Equiv." },
-    { id: "annual", label: "Annual Budget" },
-    { id: "actions", label: "Actions", pinned: true },
-  ], []);
+  // One column layout for every category's table, as before.
+  const tableColumns = useMemo(() => fromColumnDefs(columns, { primary: "name" }), [columns]);
+  const tableState = useMoradaTableState({
+    storageKey: "business-overheads",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "page",
+    legacyScope: "business-overheads",
+    legacyConfigKey: "business-overheads-column-config-v1",
+  });
+  const itemMenu = (item: ItemRow) => (
+    <>
+      <DropdownMenuItem onClick={() => setEditItem(item)}><Pencil className="w-3.5 h-3.5 mr-2" />Edit in dialog</DropdownMenuItem>
+      <DropdownMenuItem className="text-destructive" onClick={() => setConfirmAction({ title: `Delete "${item.name}"?`, description: "This cannot be undone.", confirmLabel: "Delete", destructive: true, run: () => deleteItemMut.mutate(item.id) })}><Trash2 className="w-3.5 h-3.5 mr-2" />Delete</DropdownMenuItem>
+    </>
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -795,8 +781,8 @@ function RegisterTab({ data, xeroConnected }: { data: OverheadsData; xeroConnect
             <PopoverTrigger asChild>
               <Button size="icon" variant="outline" className="h-7 w-7" title="Columns" aria-label="Columns"><Columns3 className="w-3.5 h-3.5" /></Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-56 p-0">
-              <DataTableColumnPicker storageKey="business-overheads" columns={pickerColumns} />
+            <PopoverContent align="end" className="w-auto p-0">
+              <div className="w-72 p-3"><PropertiesPanel columns={tableColumns} state={tableState} /></div>
             </PopoverContent>
           </Popover>
           {xeroConnected && (
@@ -831,9 +817,6 @@ function RegisterTab({ data, xeroConnected }: { data: OverheadsData; xeroConnect
             const isCollapsed = collapsed.has(cat.id);
             const catMonthly = catItems.reduce((s, i) => s + toMonthlyCents(i), 0);
             const catAnnual = catItems.reduce((s, i) => s + toAnnualCents(i), 0);
-            const tableHeight = catItems.length === 0
-              ? 80
-              : Math.min(catItems.length, 12) * 36 + 32;
 
             return (
               <Card key={cat.id} data-testid={`card-overhead-category-${cat.id}`}>
@@ -934,15 +917,19 @@ function RegisterTab({ data, xeroConnected }: { data: OverheadsData; xeroConnect
                 </CardHeader>
                 {!isCollapsed && (
                   <CardContent className="p-0 pt-0 pb-2">
-                    <div className="px-2" style={{ height: tableHeight }}>
-                      <DataTable
-                        data={catItems}
-                        columns={columns}
-                        storageKey="business-overheads"
-                        legacyConfigKey="business-overheads-column-config-v1"
+                    <div className="px-2">
+                      <MoradaDataTable
+                        rows={catItems}
                         rowKey={(r) => r.id}
+                        columns={tableColumns}
+                        state={tableState}
+                        groups={[]}
+                        sorts={[]}
+                        ownProperties
+                        testId={`overheads-table-${cat.id}`}
+                        rowMenu={itemMenu}
                         emptyState={
-                          <span>
+                          <span className="block py-4 text-center text-xs text-muted-foreground">
                             No items —{" "}
                             <button
                               className="text-primary underline underline-offset-2"

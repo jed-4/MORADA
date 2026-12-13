@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
 import { Loader2 } from "lucide-react";
-import { DataTable, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { MoradaDataTable, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -359,6 +360,16 @@ export function ProjectsTab() {
     [canEdit],
   );
 
+  const tableColumns = useMemo(() => fromColumnDefs(columns, { primary: "name" }), [columns]);
+  const tableState = useMoradaTableState({
+    storageKey: "cashflow-projects",
+    viewKey: filter,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "page",
+    legacyScope: "cashflow-projects",
+  });
+
   if (isLoading) {
     return <div className="flex items-center justify-center py-16"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
   }
@@ -390,13 +401,16 @@ export function ProjectsTab() {
           ))}
         </div>
       </div>
-      <DataTable
-        data={rows}
-        columns={columns}
-        storageKey="cashflow-projects"
+      <MoradaDataTable
+        rows={rows}
         rowKey={(r) => r.projectId}
-        rowHeight={44}
-        rowClassName={(r) => cn("cursor-pointer", !r.included && "opacity-60")}
+        columns={tableColumns}
+        state={tableState}
+        groups={[]}
+        sorts={[]}
+        ownProperties
+        testId="cashflow-projects-table"
+        rowMuted={(r) => !r.included}
         onRowClick={(r) => setDrawerId(r.projectId)}
         emptyState={<p className="py-10 text-center text-sm text-muted-foreground">No Pre-construction, Construction or lead jobs.</p>}
       />

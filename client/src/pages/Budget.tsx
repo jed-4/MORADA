@@ -5,8 +5,9 @@ import { ForecastPurchaseOrdersDialog } from "@/components/budget/ForecastPurcha
 import { useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { DataTable, DataTableColumnPicker, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { MoradaDataTable, PropertiesPanel, fromColumnDefs, useMoradaTableState } from "@/components/morada-data-table";
 import { useIsDark, financialRowTints, financialRowBgStyle, FinancialTotalsBar, FinancialTableLegend } from "@/components/data-table/financialTableChrome";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1413,6 +1414,27 @@ export default function BudgetPage() {
 
   const isRecalculating = recalculateLabourHoursMutation.isPending;
 
+  // ── Tables ──────────────────────────────────────────────────────────────
+  // The page builds its own category rows (with their subtotals) and orders
+  // them, so the tables don't sort or group — header clicks would scatter the
+  // items away from their category. Properties (show/hide, widths) still work.
+  const noSort = <T,>(cols: ReturnType<typeof fromColumnDefs<T>>) => cols.map((c) => ({ ...c, sortValue: undefined }));
+  const costTableColumns = useMemo(() => noSort(fromColumnDefs(costColumns, { primary: "category" })), [costColumns]);
+  const forecastTableColumns = useMemo(() => noSort(fromColumnDefs(forecastColumns, { primary: "category" })), [forecastColumns]);
+  const hoursTableColumns = useMemo(() => noSort(fromColumnDefs(labourHoursColumns)), [labourHoursColumns]);
+  const costTableState = useMoradaTableState({ storageKey: "budget-costs", viewKey: "all", defaultGroupBy: "none", defaultSortBy: "page", columns: costTableColumns, legacyScope: "budget-costs-v3" });
+  const forecastTableState = useMoradaTableState({ storageKey: "budget-forecast", viewKey: "all", defaultGroupBy: "none", defaultSortBy: "page", columns: forecastTableColumns, legacyScope: "budget-forecast-v1" });
+  const hoursTableState = useMoradaTableState({ storageKey: "budget-hours", viewKey: "all", defaultGroupBy: "none", defaultSortBy: "page", columns: hoursTableColumns, legacyScope: "budget-hours-v2" });
+  const toggleCostCategory = (row: CostRow) => {
+    if (row.kind !== "category") return;
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(row.groupKey)) next.delete(row.groupKey);
+      else next.add(row.groupKey);
+      return next;
+    });
+  };
+
   if (canViewActuals && costLoading) {
     return (
       <div className="flex flex-col h-full">
@@ -1458,11 +1480,10 @@ export default function BudgetPage() {
     if (row.kind === "category") return financialRowBgStyle(rowTints.category);
     if (row.item.completionStatus === "changed_after_complete") {
       const tint = isDark ? "hsl(var(--amber) / 0.2)" : "hsl(var(--amber) / 0.2)";
-      // --dt-row-bg also paints the sticky first column, which would cover a
-      // row box-shadow — so the amber left edge is drawn into it instead.
+      // The table draws --mdt-row-edge on the row's sticky left edge.
       return {
         backgroundColor: tint,
-        ["--dt-row-bg"]: `linear-gradient(to right, hsl(var(--amber)) 0 3px, transparent 3px), linear-gradient(${tint}, ${tint}), hsl(var(--card))`,
+        ["--mdt-row-edge"]: "inset 3px 0 0 hsl(var(--amber))",
       } as CSSProperties;
     }
     return financialRowBgStyle(row.zebra ? rowTints.zebra : null);
@@ -1593,54 +1614,16 @@ export default function BudgetPage() {
               <PopoverContent align="end" className="w-auto p-0">
                 {activeTab === "costs" && summaryOnly ? (
                   <div className="p-3 text-xs text-muted-foreground">No columns in the budget summary.</div>
-                ) : activeTab === "costs" ? (
-                  <DataTableColumnPicker
-                    storageKey="budget-costs-v3"
-                    columns={[
-                      { id: "category", label: "Cost Code", pinned: true },
-                      { id: "original", label: "Original" },
-                      { id: "variations", label: "Variations" },
-                      { id: "revised", label: "Revised" },
-                      { id: "bills", label: "Bills" },
-                      { id: "labour", label: "Labour" },
-                      { id: "spent", label: "Spent" },
-                      { id: "remaining", label: "Remaining" },
-                      { id: "status", label: "Status" },
-                      { id: "complete", label: "Complete" },
-                    ]}
-                  />
-                ) : activeTab === "forecast" ? (
-                  <DataTableColumnPicker
-                    storageKey="budget-forecast-v1"
-                    columns={[
-                      { id: "category", label: "Cost Code", pinned: true },
-                      { id: "f-revised", label: "Budget" },
-                      { id: "f-spent", label: "Spent" },
-                      { id: "f-committed", label: "Committed (POs)" },
-                      ...(hasLabour ? [
-                        { id: "f-role", label: "Role" },
-                        { id: "f-hours", label: "Hours" },
-                        { id: "f-pct", label: "% done" },
-                        { id: "f-togo", label: "Hrs to go" },
-                      ] : []),
-                      { id: "f-forecast", label: "Forecast cost" },
-                      { id: "f-variance", label: "Over / under" },
-                      { id: "complete", label: "Complete" },
-                    ]}
-                  />
                 ) : (
-                  <DataTableColumnPicker
-                    storageKey="budget-hours"
-                    columns={[
-                      { id: "costCode", label: "Cost Code", pinned: true },
-                      { id: "budgeted", label: "Budgeted" },
-                      { id: "pending", label: "Pending" },
-                      { id: "approved", label: "Approved" },
-                      { id: "total", label: "Total" },
-                      { id: "variance", label: "Variance" },
-                      { id: "percentUsed", label: "% Used" },
-                    ]}
-                  />
+                  <div className="w-72 p-3" data-testid="panel-budget-properties">
+                    {activeTab === "costs" ? (
+                      <PropertiesPanel columns={costTableColumns} state={costTableState} />
+                    ) : activeTab === "forecast" ? (
+                      <PropertiesPanel columns={forecastTableColumns} state={forecastTableState} />
+                    ) : (
+                      <PropertiesPanel columns={hoursTableColumns} state={hoursTableState} />
+                    )}
+                  </div>
                 )}
               </PopoverContent>
             </Popover>
@@ -2105,23 +2088,17 @@ export default function BudgetPage() {
                   />
                 ) : (
                   <>
-                    <div className="flex-1 min-h-0">
-                      <DataTable
-                        data={costRows}
-                        columns={costColumns}
-                        headerVariant="plain"
-                        storageKey="budget-costs-v3"
+                    <div className="flex-1 min-h-0 flex flex-col">
+                      <MoradaDataTable
+                        rows={costRows}
                         rowKey={(row) => row.id}
-                        onRowClick={(row) => {
-                          if (row.kind === "category") {
-                            setCollapsedCategories((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(row.groupKey)) next.delete(row.groupKey);
-                              else next.add(row.groupKey);
-                              return next;
-                            });
-                          }
-                        }}
+                        columns={costTableColumns}
+                        state={costTableState}
+                        groups={[]}
+                        sorts={[]}
+                        ownProperties
+                        testId="budget-costs-table"
+                        onRowClick={toggleCostCategory}
                         rowStyle={costRowStyle}
                       />
                     </div>
@@ -2254,23 +2231,17 @@ export default function BudgetPage() {
                 />
               ) : (
                 <>
-                  <div className="flex-1 min-h-0">
-                    <DataTable
-                      data={costRows}
-                      columns={forecastColumns}
-                      headerVariant="plain"
-                      storageKey="budget-forecast-v1"
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    <MoradaDataTable
+                      rows={costRows}
                       rowKey={(row) => row.id}
-                      onRowClick={(row) => {
-                        if (row.kind === "category") {
-                          setCollapsedCategories((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(row.groupKey)) next.delete(row.groupKey);
-                            else next.add(row.groupKey);
-                            return next;
-                          });
-                        }
-                      }}
+                      columns={forecastTableColumns}
+                      state={forecastTableState}
+                      groups={[]}
+                      sorts={[]}
+                      ownProperties
+                      testId="budget-forecast-table"
+                      onRowClick={toggleCostCategory}
                       rowStyle={costRowStyle}
                     />
                   </div>
@@ -2370,13 +2341,16 @@ export default function BudgetPage() {
                   </div>
                 ) : (
                   <>
-                    <div className="flex-1 min-h-0">
-                      <DataTable
-                        data={hoursRows}
-                        columns={labourHoursColumns}
-                        headerVariant="plain"
-                        storageKey="budget-hours-v2"
+                    <div className="flex-1 min-h-0 flex flex-col">
+                      <MoradaDataTable
+                        rows={hoursRows}
                         rowKey={(row) => row.id}
+                        columns={hoursTableColumns}
+                        state={hoursTableState}
+                        groups={[]}
+                        sorts={[]}
+                        ownProperties
+                        testId="budget-hours-table"
                         onRowClick={(row) => {
                           if (row.kind === "category") {
                             setCollapsedHourCategories((prev) => {
