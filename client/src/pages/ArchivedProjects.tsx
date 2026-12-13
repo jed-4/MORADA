@@ -1,14 +1,23 @@
 import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Archive, RotateCcw, Trash2, Columns3 } from "lucide-react";
+import { Archive, RotateCcw, Trash2, Tag, ArrowDownAZ, Hash } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Project } from "@shared/schema";
@@ -20,11 +29,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ProjectIcon } from "@/components/ProjectIcon";
@@ -34,7 +38,8 @@ export default function ArchivedProjects() {
   const [projectToRestore, setProjectToRestore] = useState<Project | null>(null);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [confirmText, setConfirmText] = useState("");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const isMobile = useIsMobile();
 
   const { data: projects = [], isLoading } = useQuery<Project[]>({
     queryKey: ['/api/projects'],
@@ -101,11 +106,11 @@ export default function ArchivedProjects() {
         header: "Project",
         accessorFn: (p) => p.name || "",
         cell: ({ row }) => (
-          <div className="flex items-center gap-2" data-testid={`cell-project-${row.original.id}`}>
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-project-${row.original.id}`}>
             <ProjectIcon
               icon={row.original.icon}
               color={row.original.color}
-              className="w-6 h-6 flex-shrink-0"
+              className="w-5 h-5 flex-shrink-0"
             />
             <span className="font-medium truncate">{row.original.name}</span>
           </div>
@@ -123,7 +128,7 @@ export default function ArchivedProjects() {
               {row.original.projectType}
             </Badge>
           ) : (
-            <span className="text-muted-foreground text-xs">—</span>
+            <Dash />
           )
         ),
         size: 120,
@@ -134,8 +139,8 @@ export default function ArchivedProjects() {
         header: "Job Number",
         accessorFn: (p) => p.jobNumber || "",
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground" data-testid={`cell-job-${row.original.id}`}>
-            {row.original.jobNumber || '-'}
+          <span className="text-muted-foreground tabular-nums" data-testid={`cell-job-${row.original.id}`}>
+            {row.original.jobNumber || <Dash />}
           </span>
         ),
         size: 120,
@@ -146,111 +151,105 @@ export default function ArchivedProjects() {
         header: "Description",
         accessorFn: (p) => p.description || "",
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground line-clamp-1" data-testid={`cell-desc-${row.original.id}`}>
-            {row.original.description || '-'}
+          <span className="text-muted-foreground truncate" data-testid={`cell-desc-${row.original.id}`}>
+            {row.original.description || <Dash />}
           </span>
         ),
         size: 320,
-        meta: { defaultWidth: 320, headerLabel: "Description" },
-      },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={() => setProjectToRestore(row.original)}
-              data-testid={`button-restore-${row.original.id}`}
-            >
-              <RotateCcw className="h-3 w-3 mr-1" />
-              Restore
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-              onClick={() => setProjectToDelete(row.original)}
-              data-testid={`button-delete-${row.original.id}`}
-            >
-              <Trash2 className="h-3 w-3 mr-1" />
-              Delete
-            </Button>
-          </div>
-        ),
-        size: 160,
-        meta: { defaultWidth: 160, align: "right", pinned: true, headerLabel: "Actions" },
+        meta: { defaultWidth: 320, flex: true, headerLabel: "Description" },
       },
     ];
     return cols;
   }, []);
 
-  const pickerColumns = useMemo(
-    () => [
-      { id: "project", label: "Project" },
-      { id: "type", label: "Type" },
-      { id: "jobNumber", label: "Job Number" },
-      { id: "description", label: "Description" },
-      { id: "actions", label: "Actions", pinned: true },
-    ],
-    [],
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columns).map((c) => (c.id === "type" ? { ...c, groupedBy: "type" } : c)),
+    [columns],
+  );
+  const groups = useMemo<MoradaGroupOption<Project>[]>(() => [
+    { id: "type", label: "Type", icon: Tag, key: (p) => p.projectType || "__none__", groupLabel: (k) => (k === "__none__" ? "No type" : k) },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<Project>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => (a.name || "").localeCompare(b.name || ""), columnId: "project" },
+    { id: "job", label: "Job number", icon: Hash, columnId: "jobNumber", compare: (a, b) => (a.jobNumber || "").localeCompare(b.jobNumber || "", undefined, { numeric: true }) },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "archived-projects",
+    viewKey: "all",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "archived-projects",
+    legacyConfigKey: "archived-projects-column-config-v1",
+  });
+
+  const q = search.trim().toLowerCase();
+  const rows = useMemo(
+    () => (q ? archivedProjects.filter((p) => [p.name, p.jobNumber, p.description, p.projectType].some((v) => v?.toLowerCase().includes(q))) : archivedProjects),
+    [archivedProjects, q],
   );
 
   return (
-    <div className="flex h-full flex-col" data-testid="archived-projects">
-      {/* Header Row */}
-      <div className="h-9 bg-background flex items-center justify-between gap-2 px-3 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-2">
-          <Archive className="h-4 w-4 text-muted-foreground" />
-          <span className="text-sm font-medium">Archived Projects</span>
-          {archivedProjects.length > 0 && (
-            <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-              {archivedProjects.length}
-            </Badge>
-          )}
-        </div>
-        <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              data-testid="button-column-picker"
-            >
-              <Columns3 className="h-3 w-3 mr-1" />
-              Columns
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="p-0 w-auto">
-            <DataTableColumnPicker storageKey="archived-projects" columns={pickerColumns} />
-          </PopoverContent>
-        </Popover>
-      </div>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="archived-projects">
+      <MoradaPageHeader
+        crumbs={[{ label: "Projects", href: "/business/projects" }]}
+        title="Archived projects"
+        count={archivedProjects.length}
+        subtitle="Finished or shelved jobs. Restore one to bring it back to your projects."
+      />
 
-      {/* Content */}
-      <div className="flex-1 overflow-auto">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={search}
+        onSearch={setSearch}
+        searchPlaceholder="Search archived projects"
+        testIdPrefix="archived-projects"
+        className={isMobile ? undefined : "px-8"}
+      />
+
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
         {isLoading ? (
-          <div className="flex items-center justify-center h-32 text-muted-foreground text-sm">
-            Loading archived projects...
-          </div>
-        ) : archivedProjects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-48 text-center">
-            <Archive className="h-10 w-10 mb-3 text-muted-foreground/40" />
-            <p className="text-sm text-muted-foreground">No archived projects</p>
-            <p className="text-xs text-muted-foreground/70 mt-1">
-              Projects you archive will appear here
-            </p>
-          </div>
+          <div className="text-center py-8 text-muted-foreground text-sm">Loading archived projects...</div>
         ) : (
-          <DataTable
-            data={archivedProjects}
-            columns={columns}
-            storageKey="archived-projects"
-            legacyConfigKey="archived-projects-column-config-v1"
+          <MoradaDataTable
+            rows={rows}
             rowKey={(p) => p.id}
+            columns={tableColumns}
+            state={state}
+            groups={groups}
+            sorts={sorts}
+            testId="archived-projects-table"
+            hoverActions={(p) => (
+              <button type="button" className={HOVER_PILL} onClick={() => setProjectToRestore(p)} data-testid={`button-restore-${p.id}`}>
+                <RotateCcw className="h-3 w-3" />Restore
+              </button>
+            )}
+            rowMenu={(p) => (
+              <>
+                <DropdownMenuItem onClick={() => setProjectToRestore(p)} data-testid={`menu-restore-${p.id}`}>
+                  <RotateCcw className="h-4 w-4 mr-2" />Restore
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setProjectToDelete(p)} className="text-destructive" data-testid={`button-delete-${p.id}`}>
+                  <Trash2 className="h-4 w-4 mr-2" />Delete permanently
+                </DropdownMenuItem>
+              </>
+            )}
+            mobileCard={{
+              icon: (p) => <ProjectIcon icon={p.icon} color={p.color} className="w-5 h-5" />,
+              title: (p) => p.name,
+              meta: (p) => <span className="truncate">{[p.jobNumber, p.projectType].filter(Boolean).join(" · ") || "Archived"}</span>,
+            }}
+            emptyState={
+              <div className="flex flex-col items-center">
+                <Archive className="h-10 w-10 mb-3 text-muted-foreground/40" />
+                <p>{q ? "No archived projects match your search" : "No archived projects"}</p>
+                {!q && <p className="text-xs mt-1">Projects you archive will appear here</p>}
+              </div>
+            }
           />
         )}
       </div>

@@ -2,10 +2,22 @@ import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef } from "@tanstack/react-table";
-import { Check, Filter, Loader2, Plus, Search, Truck } from "lucide-react";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { DataTable, type DataTableColumnMeta } from "@/components/data-table/DataTable";
+import { AlarmClock, Archive, ArrowDownAZ, CircleDot, ExternalLink, Loader2, Plus, Truck, User } from "lucide-react";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
+import {
+  MoradaDataTable,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { AssetDetail } from "@/components/assets/AssetDetail";
 import { AssetDialog } from "@/components/assets/AssetDialogs";
 import {
@@ -16,13 +28,9 @@ import {
   relativeDays,
   shortDate,
   type AssignableUser,
-  ICON_BUTTON,
-  PRIMARY_BUTTON,
 } from "@/components/assets/assetsShared";
 import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
 import { usePermission } from "@/hooks/use-permission";
-import { cn } from "@/lib/utils";
 import type { AssetListRow } from "@shared/schema";
 import {
   ASSET_GROUPS,
@@ -61,7 +69,7 @@ export default function BusinessAssets() {
 
 function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
   const canAdd = usePermission("business.assets", "add");
-  const canEdit = usePermission("business.assets", "edit");
+  const isMobile = useIsMobile();
   const { data: assets = [], isLoading, error } = useQuery<AssetListRow[]>({ queryKey: ASSETS_KEY });
   const { data: people = [] } = useQuery<AssignableUser[]>({ queryKey: ASSIGNABLE_USERS_KEY });
   const [adding, setAdding] = useState(false);
@@ -90,12 +98,7 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
     return withDue
       .filter((a) => showInactive || !INACTIVE.includes(a.status))
       .filter((a) => typeFilter === "all" || groupOf(a.assetType) === typeFilter)
-      .filter((a) => !q || [a.name, a.rego, a.make, a.model, a.vin, nameOf(a.assignedUserId)].some((v) => v?.toLowerCase().includes(q)))
-      // Overdue first, then due soon, then A–Z.
-      .sort((a, b) => {
-        const rank = { overdue: 0, due_soon: 1, ok: 2 } as const;
-        return rank[a.due.state] - rank[b.due.state] || a.name.localeCompare(b.name);
-      });
+      .filter((a) => !q || [a.name, a.rego, a.make, a.model, a.vin, nameOf(a.assignedUserId)].some((v) => v?.toLowerCase().includes(q)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [withDue, showInactive, typeFilter, search, people]);
 
@@ -116,9 +119,9 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
           const a = row.original;
           const sub = [a.year, a.make, a.model].filter(Boolean).join(" ");
           return (
-            <div className="flex flex-col justify-center h-full min-w-0 py-1">
-              <span className="text-xs font-medium truncate">{a.name}</span>
-              {sub && sub !== a.name && <span className="text-data text-muted-foreground truncate">{sub}</span>}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium truncate">{a.name}</span>
+              {sub && sub !== a.name && <span className="text-muted-foreground truncate">{sub}</span>}
             </div>
           );
         },
@@ -130,19 +133,26 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
         header: "Rego",
         accessorFn: (r) => r.rego ?? "",
         cell: ({ row }) => (
-          <span className="text-xs font-mono">
-            {row.original.rego ?? "—"}
+          <span className="font-mono">
+            {row.original.rego ?? <Dash />}
           </span>
         ),
         size: 110,
         meta: { defaultWidth: 110, headerLabel: "Rego" } satisfies DataTableColumnMeta,
       },
       {
+        id: "group",
+        header: "Group",
+        accessorFn: (r) => GROUP_BY.label(groupOf(r.assetType)),
+        cell: ({ row }) => <span className="truncate">{GROUP_BY.label(groupOf(row.original.assetType))}</span>,
+        meta: { defaultWidth: 130, headerLabel: "Group" } satisfies DataTableColumnMeta,
+      },
+      {
         id: "type",
         header: "Type",
         accessorFn: (r) => r.assetType,
         cell: ({ row }) => (
-          <span className="text-xs">
+          <span className="truncate">
             {ASSET_TYPE_LABELS[row.original.assetType as AssetType] ?? row.original.assetType}
             {isHeavyVehicle(row.original.gvmKg) && <span className="text-muted-foreground"> · heavy</span>}
           </span>
@@ -154,7 +164,7 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
         id: "assigned",
         header: "Assigned to",
         accessorFn: (r) => nameOf(r.assignedUserId) ?? "",
-        cell: ({ row }) => <span className="text-xs truncate">{nameOf(row.original.assignedUserId) ?? <span className="text-muted-foreground">Pool</span>}</span>,
+        cell: ({ row }) => <span className="truncate">{nameOf(row.original.assignedUserId) ?? <span className="text-muted-foreground">Pool</span>}</span>,
         size: 150,
         meta: { defaultWidth: 150, headerLabel: "Assigned to" } satisfies DataTableColumnMeta,
       },
@@ -162,7 +172,7 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
         id: "meter",
         header: "Meter",
         accessorFn: (r) => r.currentMeter ?? -1,
-        cell: ({ row }) => <span className="text-xs tabular-nums">{meter(row.original.currentMeter, row.original.meterType)}</span>,
+        cell: ({ row }) => <span className="tabular-nums">{meter(row.original.currentMeter, row.original.meterType)}</span>,
         size: 110,
         meta: { defaultWidth: 110, align: "right", headerLabel: "Meter" } satisfies DataTableColumnMeta,
       },
@@ -172,11 +182,11 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
         enableSorting: false,
         cell: ({ row }) => {
           const n = row.original.due.next;
-          if (!n) return <span className="text-xs text-muted-foreground">Nothing set</span>;
+          if (!n) return <span className="text-muted-foreground">Nothing set</span>;
           return (
             <div className="flex items-center gap-2 h-full min-w-0">
               <DueChip state={n.state}>{n.state === "ok" ? "OK" : n.state === "overdue" ? "Overdue" : "Due soon"}</DueChip>
-              <span className="text-xs truncate">
+              <span className="truncate">
                 {n.label}
                 <span className="text-muted-foreground">
                   {" "}
@@ -212,107 +222,123 @@ function AssetRegister({ onOpen }: { onOpen: (id: string) => void }) {
     [people],
   );
 
+  const tableColumns = useMemo(
+    () => fromColumnDefs(columns).map((c) => (c.id === "group" ? { ...c, groupedBy: "group" } : c.id === "status" ? { ...c, groupedBy: "status" } : c)),
+    [columns],
+  );
+  const groups = useMemo<MoradaGroupOption<Row>[]>(() => [
+    // One list, with Vehicles (and trailers), Plant, Equipment sections — as it always was.
+    { id: "group", label: "Group", icon: Truck, key: GROUP_BY.key, groupLabel: GROUP_BY.label, allKeys: () => GROUP_BY.order },
+    {
+      id: "status", label: "Status", icon: CircleDot, key: (r) => r.status,
+      groupLabel: (k) => ASSET_STATUS_LABELS[k as AssetStatus] ?? k,
+    },
+    {
+      id: "assigned", label: "Assigned to", icon: User, key: (r) => r.assignedUserId ?? "__pool__",
+      groupLabel: (k) => (k === "__pool__" ? "Pool" : nameOf(k) ?? "Former team member"),
+    },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [people]);
+  const sorts = useMemo<MoradaSortOption<Row>[]>(() => {
+    const rank = { overdue: 0, due_soon: 1, ok: 2 } as const;
+    return [
+      // Overdue first, then due soon, then A–Z.
+      { id: "due", label: "Due first", icon: AlarmClock, compare: (a, b) => rank[a.due.state] - rank[b.due.state] || a.name.localeCompare(b.name) },
+      { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => a.name.localeCompare(b.name), columnId: "name" },
+    ];
+  }, []);
+  const state = useMoradaTableState({
+    storageKey: "business-assets",
+    viewKey: typeFilter,
+    columns: tableColumns,
+    defaultGroupBy: "group",
+    defaultSortBy: "due",
+    legacyScope: "business-assets",
+  });
+
   if (isLoading) {
     return <div className="flex items-center justify-center py-16"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
   }
   if (error) return <p className="py-16 text-center text-sm text-muted-foreground">Couldn't load the asset register.</p>;
 
-  const filterButtons: { id: TypeFilter; label: string }[] = [
-    { id: "all", label: "All" },
-    ...ASSET_GROUPS.filter((g) => groupCounts[g.id] || typeFilter === g.id).map((g) => ({ id: g.id as TypeFilter, label: g.label })),
+  const typeTabs = [
+    { id: "all", label: "All", count: ASSET_GROUPS.reduce((n, g) => n + (groupCounts[g.id] ?? 0), 0) },
+    ...ASSET_GROUPS.filter((g) => groupCounts[g.id] || typeFilter === g.id).map((g) => ({ id: g.id as string, label: g.label, count: groupCounts[g.id] ?? 0 })),
   ];
 
-  const activeFilters = (typeFilter !== "all" ? 1 : 0) + (showInactive ? 1 : 0);
-
   return (
-    <div className="flex flex-col gap-4 p-4" data-testid="page-business-assets">
-      <Card className="overflow-hidden min-w-0" data-testid="card-asset-register">
-        <div className="h-9 flex items-center justify-end gap-1.5 px-3 border-b border-border">
-          {assets.length > 0 && (
-            <>
-              <div className="relative">
-                <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search"
-                  aria-label="Search name, rego or driver"
-                  className="h-6 w-40 pl-6 pr-2 text-xs rounded-md border border-border/50 bg-transparent placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
-                  data-testid="input-asset-search"
-                />
-              </div>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button type="button" className={cn(ICON_BUTTON, "relative", activeFilters > 0 && "bg-primary/10 text-primary border-primary/20")} aria-label="Filter" data-testid="button-asset-filter">
-                    <Filter className="w-3.5 h-3.5" />
-                    {activeFilters > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-white text-[9px] leading-[14px] font-semibold">
-                        {activeFilters}
-                      </span>
-                    )}
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-52 p-2">
-                  <div className="text-[11px] font-medium text-muted-foreground px-1 pb-1">Type</div>
-                  {filterButtons.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setTypeFilter(b.id)}
-                      className={cn(
-                        "w-full flex items-center justify-between rounded-md px-2 py-1 text-xs hover-elevate",
-                        typeFilter === b.id && "bg-primary/10 text-primary font-medium",
-                      )}
-                      data-testid={`filter-asset-type-${b.id}`}
-                    >
-                      {b.label}
-                      {typeFilter === b.id && <Check className="w-3.5 h-3.5" />}
-                    </button>
-                  ))}
-                  <div className="my-2 border-t border-border" />
-                  <label className="flex items-center gap-2 px-2 py-1 text-xs cursor-pointer">
-                    <Checkbox checked={showInactive} onCheckedChange={(v) => setShowInactive(v === true)} data-testid="switch-asset-inactive" />
-                    Show archived &amp; sold
-                  </label>
-                </PopoverContent>
-              </Popover>
-            </>
-          )}
-          {canAdd && (
-            <button type="button" onClick={() => setAdding(true)} className={PRIMARY_BUTTON} data-testid="button-add-asset">
-              <Plus className="w-3.5 h-3.5" />Add asset
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-business-assets">
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={assets.length > 0 ? search : undefined}
+        onSearch={assets.length > 0 ? setSearch : undefined}
+        searchPlaceholder="Search name, rego or driver"
+        testIdPrefix="assets"
+        className={isMobile ? "pt-3" : "px-8 pt-2"}
+        left={<MoradaViewTabs tabs={typeTabs} active={typeFilter} onChange={(id) => setTypeFilter(id as TypeFilter)} />}
+        filters={
+          <ToolbarButton
+            icon={Archive}
+            label={isMobile ? undefined : "Archived & sold"}
+            bordered={isMobile}
+            active={showInactive}
+            aria-pressed={showInactive}
+            aria-label="Show archived and sold"
+            onClick={() => setShowInactive(!showInactive)}
+            data-testid="switch-asset-inactive"
+          />
+        }
+        actions={canAdd ? (
+          <ToolbarPrimaryButton icon={Plus} onClick={() => setAdding(true)} data-testid="button-add-asset">
+            New asset
+          </ToolbarPrimaryButton>
+        ) : undefined}
+      />
+
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"} data-testid="card-asset-register">
+        <MoradaDataTable
+          rows={rows}
+          rowKey={(r) => r.id}
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="assets-table"
+          rowMuted={(r) => INACTIVE.includes(r.status)}
+          onRowClick={(r) => onOpen(r.id)}
+          hoverActions={(r) => (
+            <button type="button" className={HOVER_PILL} onClick={() => onOpen(r.id)} data-testid={`button-open-${r.id}`}>
+              <ExternalLink className="h-3 w-3" />Open
             </button>
           )}
-        </div>
-
-        {assets.length === 0 ? (
-          <div className="py-12 flex flex-col items-center gap-2 text-center">
-            <Truck className="w-8 h-8 text-muted-foreground/40" />
-            <p className="text-sm text-muted-foreground">No assets yet.</p>
-            <p className="text-xs text-muted-foreground max-w-sm">
-              Add your utes, trucks and trailers, then their rego and service intervals. Morada flags what's coming due.
-            </p>
-          </div>
-        ) : (
-          <>
-            {rows.length === 0 ? (
-              <p className="py-10 text-center text-xs text-muted-foreground">Nothing matches.</p>
-            ) : (
-              <DataTable
-                data={rows}
-                columns={columns}
-                storageKey="business-assets"
-                rowKey={(r) => r.id}
-                rowHeight={44}
-                rowClassName={(r) => cn("cursor-pointer", INACTIVE.includes(r.status) && "opacity-50")}
-                onRowClick={(r) => onOpen(r.id)}
-                // One list, with Vehicles (and trailers), Plant, Equipment sub-headers.
-                groupBy={GROUP_BY}
-              />
-            )}
-          </>
-        )}
-      </Card>
+          onAdd={canAdd ? () => setAdding(true) : undefined}
+          addLabel="New asset"
+          mobileCard={{
+            title: (r) => <span>{r.name}{r.rego ? <span className="ml-1.5 font-mono text-muted-foreground">{r.rego}</span> : null}</span>,
+            meta: (r) => {
+              const n = r.due.next;
+              return (
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {n && n.state !== "ok" && <DueChip state={n.state}>{n.state === "overdue" ? "Overdue" : "Due soon"}</DueChip>}
+                  <span className="truncate">{[nameOf(r.assignedUserId) ?? "Pool", n?.label].filter(Boolean).join(" · ")}</span>
+                </span>
+              );
+            },
+          }}
+          emptyState={assets.length === 0 ? (
+            <div className="flex flex-col items-center gap-2">
+              <Truck className="w-8 h-8 text-muted-foreground/40" />
+              <p>No assets yet.</p>
+              <p className="text-xs max-w-sm">
+                Add your utes, trucks and trailers, then their rego and service intervals. Morada flags what's coming due.
+              </p>
+            </div>
+          ) : "Nothing matches."}
+        />
+      </div>
 
       <AssetDialog open={adding} asset={null} onClose={() => setAdding(false)} onCreated={(a) => onOpen(a.id)} />
     </div>

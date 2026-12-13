@@ -1,8 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
-import { Button } from "@/components/ui/button";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { Plus, LayoutGrid, List, Eye, Layers, Edit3, Columns3, EyeOff, BookOpen, User, FolderOpen } from "lucide-react";
+import { Plus, Eye, Layers, Edit3, Columns3, EyeOff, BookOpen, User, FolderOpen, CircleDot, ArrowDownAZ, CalendarDays, Clock, ExternalLink } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { type Project, type FieldOption } from "@shared/schema";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -11,11 +10,21 @@ import { ProjectIcon } from "@/components/ProjectIcon";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useLocation } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
+import type { DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
+  MoradaDataTable,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarButton,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import CreateProjectDialog from "@/components/CreateProjectDialog";
 import {
   DropdownMenu,
@@ -23,11 +32,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+
+const humanize = (s: string) => s.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
 const DEFAULT_PREFERENCES: ViewPreferences = {
   groupBy: "phase",
@@ -67,13 +73,7 @@ function StageGuideButton() {
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
-        <button
-          className="h-6 px-2 text-xs border rounded-md bg-background hover:bg-muted active-elevate-2 flex items-center gap-1 text-foreground"
-          data-testid="button-stage-guide"
-        >
-          <BookOpen className="w-3 h-3" />
-          <span>Stage Guide</span>
-        </button>
+        <ToolbarButton icon={BookOpen} label="Stage guide" data-testid="button-stage-guide" />
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-lg overflow-y-auto">
         <SheetHeader>
@@ -131,7 +131,7 @@ export default function BusinessProjects() {
   const [cardFieldsDialogOpen, setCardFieldsDialogOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
+  const isMobile = useIsMobile();
 
   // Manage preferences state at parent level
   const [preferences, setPreferences] = useState<ViewPreferences>(DEFAULT_PREFERENCES);
@@ -242,25 +242,30 @@ export default function BusinessProjects() {
       cell: ({ row }) => {
         const project = row.original;
         return (
-          <div className="flex items-center gap-3" data-testid={`cell-project-${project.id}`}>
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-project-${project.id}`}>
             <ProjectIcon
               icon={project.icon}
               color={project.color}
-              className="w-6 h-6 flex-shrink-0"
+              className="w-5 h-5 flex-shrink-0"
             />
-            <div className="flex-1 min-w-0">
-              <p className="font-medium truncate">{project.name}</p>
-              {project.description && (
-                <p className="text-xs text-muted-foreground truncate">
-                  {project.description}
-                </p>
-              )}
-            </div>
+            <span className="font-medium truncate">{project.name}</span>
           </div>
         );
       },
       size: 300,
-      meta: { defaultWidth: 300, headerLabel: "Project" } satisfies DataTableColumnMeta,
+      meta: { defaultWidth: 300, flex: true, headerLabel: "Project" } satisfies DataTableColumnMeta,
+    },
+    {
+      id: "description",
+      header: "Description",
+      accessorFn: (p) => p.description || "",
+      cell: ({ row }) => (
+        <span className="truncate text-muted-foreground" data-testid={`cell-description-${row.original.id}`}>
+          {row.original.description || <Dash />}
+        </span>
+      ),
+      // It used to sit under the name; now it's its own column, off until someone turns it on.
+      meta: { defaultWidth: 260, headerLabel: "Description", defaultHidden: true } satisfies DataTableColumnMeta,
     },
     {
       id: "client",
@@ -274,7 +279,7 @@ export default function BusinessProjects() {
             <span className="truncate">{clientName}</span>
           </span>
         ) : (
-          <span className="text-muted-foreground" data-testid={`cell-client-${row.original.id}`}>—</span>
+          <span data-testid={`cell-client-${row.original.id}`}><Dash /></span>
         );
       },
       size: 180,
@@ -285,8 +290,8 @@ export default function BusinessProjects() {
       header: "Location",
       accessorFn: (p) => p.location || "",
       cell: ({ row }) => (
-        <span className="text-muted-foreground" data-testid={`cell-location-${row.original.id}`}>
-          {row.original.location || "—"}
+        <span className="truncate text-muted-foreground" data-testid={`cell-location-${row.original.id}`}>
+          {row.original.location || <Dash />}
         </span>
       ),
       size: 180,
@@ -308,10 +313,10 @@ export default function BusinessProjects() {
     {
       id: "startDate",
       header: "Start Date",
-      accessorFn: (p) => (p.startDate ? new Date(p.startDate).getTime() : 0),
+      accessorFn: (p) => (p.startDate ? new Date(p.startDate).getTime() : null),
       cell: ({ row }) => (
-        <span className="text-muted-foreground" data-testid={`cell-start-${row.original.id}`}>
-          {formatDate(row.original.startDate)}
+        <span className="text-muted-foreground tabular-nums" data-testid={`cell-start-${row.original.id}`}>
+          {row.original.startDate ? formatDate(row.original.startDate) : <Dash />}
         </span>
       ),
       size: 120,
@@ -320,10 +325,10 @@ export default function BusinessProjects() {
     {
       id: "endDate",
       header: "End Date",
-      accessorFn: (p) => (p.endDate ? new Date(p.endDate).getTime() : 0),
+      accessorFn: (p) => (p.endDate ? new Date(p.endDate).getTime() : null),
       cell: ({ row }) => (
-        <span className="text-muted-foreground" data-testid={`cell-end-${row.original.id}`}>
-          {formatDate(row.original.endDate)}
+        <span className="text-muted-foreground tabular-nums" data-testid={`cell-end-${row.original.id}`}>
+          {row.original.endDate ? formatDate(row.original.endDate) : <Dash />}
         </span>
       ),
       size: 120,
@@ -343,172 +348,121 @@ export default function BusinessProjects() {
     },
   ], []);
 
-  const pickerColumns = useMemo(
-    () => projectColumns.map((c) => {
-      const meta = (c.meta as DataTableColumnMeta | undefined) ?? {};
-      return {
-        id: c.id as string,
-        label: meta.headerLabel ?? (c.id as string),
-        pinned: !!meta.pinned,
-      };
-    }),
+  const tableColumns = useMemo(
+    () => fromColumnDefs(projectColumns).map((c) => (c.id === "status" ? { ...c, groupedBy: "status" } : c)),
     [projectColumns],
+  );
+  const groups = useMemo<MoradaGroupOption<Project>[]>(() => [
+    {
+      id: "status",
+      label: "Status",
+      icon: CircleDot,
+      key: (p) => p.status || "active",
+      groupLabel: humanize,
+    },
+    {
+      id: "client",
+      label: "Client",
+      icon: User,
+      key: (p) => (p as Project & { clientName?: string | null }).clientName || "__none__",
+      groupLabel: (k) => (k === "__none__" ? "No client" : k),
+    },
+  ], []);
+  const sorts = useMemo<MoradaSortOption<Project>[]>(() => [
+    { id: "name", label: "Name A–Z", icon: ArrowDownAZ, compare: (a, b) => (a.name || "").localeCompare(b.name || ""), columnId: "project" },
+    {
+      id: "start", label: "Start date", icon: CalendarDays, columnId: "startDate",
+      // Undated projects last.
+      compare: (a, b) => (a.startDate ? new Date(a.startDate).getTime() : Infinity) - (b.startDate ? new Date(b.startDate).getTime() : Infinity),
+    },
+    { id: "newest", label: "Newest first", icon: Clock, descending: true, compare: (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime() },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "business-projects",
+    viewKey: "list",
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "name",
+    legacyScope: "business-projects",
+    legacyConfigKey: "business-projects-column-config-v1",
+  });
+
+  const viewTabs = (
+    <MoradaViewTabs
+      tabs={[
+        { id: "board", label: "Board" },
+        { id: "list", label: "List", count: activeProjects.length },
+      ]}
+      active={activeTab}
+      onChange={setActiveTab}
+    />
+  );
+  const newProjectButton = (
+    <ToolbarPrimaryButton icon={Plus} onClick={() => setIsCreateProjectOpen(true)} data-testid="button-create-project">
+      New project
+    </ToolbarPrimaryButton>
   );
 
   return (
-    <div className="h-full flex flex-col" data-testid="business-projects">
-      {/* Row 2 - Views & Controls (36px) */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 border-b border-border flex-shrink-0">
-        {/* Left: View Tabs */}
-        <div className="flex items-center gap-0.5" data-testid="tabs-project-views">
-          <button
-            onClick={() => setActiveTab("board")}
-            className={`h-6 w-auto px-2 text-xs border rounded-md ${
-              activeTab === "board" 
-                ? 'bg-primary text-white border-primary/20 hover:bg-primary/90' 
-                : 'hover-elevate'
-            } active-elevate-2 flex items-center gap-1`}
-            data-testid="tab-board"
-          >
-            <LayoutGrid className="w-3 h-3" />
-            Board
-          </button>
-          <button
-            onClick={() => setActiveTab("list")}
-            className={`h-6 w-auto px-2 text-xs border rounded-md ${
-              activeTab === "list" 
-                ? 'bg-primary text-white border-primary/20 hover:bg-primary/90' 
-                : 'hover-elevate'
-            } active-elevate-2 flex items-center gap-1`}
-            data-testid="tab-list"
-          >
-            <List className="w-3 h-3" />
-            List
-          </button>
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="business-projects">
+      {activeTab === "list" ? (
+        <MoradaTableToolbar
+          state={state}
+          columns={tableColumns}
+          groups={groups}
+          sorts={sorts}
+          testIdPrefix="projects"
+          className={isMobile ? "pt-3" : "px-8 pt-2"}
+          left={viewTabs}
+          actions={newProjectButton}
+        />
+      ) : (
+        // The board has its own controls; the table's Group / Sort / Properties don't apply to it.
+        <div className={isMobile ? "px-4 pt-3 flex-shrink-0" : "px-8 pt-2 flex items-end gap-2 border-b border-border flex-shrink-0"}>
+          {!isMobile && viewTabs}
+          <div className="flex-1" />
+          <div className={isMobile ? "flex flex-wrap items-center gap-1" : "flex items-center gap-0.5 pb-1.5"}>
+            <ToolbarButton icon={Eye} label="Card fields" active={cardFieldsDialogOpen} onClick={() => setCardFieldsDialogOpen(!cardFieldsDialogOpen)} data-testid="button-card-display" />
+            <ToolbarButton
+              icon={Layers}
+              label={preferences.groupBy === "phase" ? "By phase" : "By status"}
+              onClick={() => updatePreference("groupBy", preferences.groupBy === "phase" ? "status" : "phase")}
+              data-testid="button-group-by"
+            />
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <ToolbarButton icon={Columns3} label="Width" data-testid="button-column-width" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => updatePreference("columnWidth", "small")} data-testid="menu-item-column-small">Small</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => updatePreference("columnWidth", "medium")} data-testid="menu-item-column-medium">Medium</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => updatePreference("columnWidth", "wide")} data-testid="menu-item-column-wide">Wide</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <ToolbarButton
+              icon={EyeOff}
+              label="Hide empty"
+              active={preferences.hideEmptyColumns}
+              onClick={() => updatePreference("hideEmptyColumns", !preferences.hideEmptyColumns)}
+              title={preferences.hideEmptyColumns ? "Showing only columns with projects" : "Showing all columns"}
+              data-testid="button-hide-empty"
+            />
+            <ToolbarButton
+              icon={Edit3}
+              label="Edit mode"
+              active={editMode}
+              onClick={() => setEditMode(!editMode)}
+              title={editMode ? "Edit Mode: ON - Drag projects to move" : "Edit Mode: OFF"}
+              data-testid="button-edit-mode"
+            />
+            <StageGuideButton />
+            <span className="ml-2">{newProjectButton}</span>
+          </div>
+          {isMobile && <div className="mt-3 border-b border-border">{viewTabs}</div>}
         </div>
+      )}
 
-        {/* Right: Controls */}
-        <div className="flex items-center gap-1.5">
-          {activeTab === "board" && (
-            <>
-              {/* Card Display - Opens Edit Card Fields Popover */}
-              <Button
-                size="icon"
-                variant="ghost"
-                onClick={() => setCardFieldsDialogOpen(!cardFieldsDialogOpen)}
-                className="h-6 w-6"
-                data-testid="button-card-display"
-              >
-                <Eye className="h-3 w-3" />
-              </Button>
-
-              {/* Group By - Toggle Button */}
-              <Button
-                size="icon"
-                variant="ghost"
-                onClick={() => updatePreference('groupBy', preferences.groupBy === 'phase' ? 'status' : 'phase')}
-                className={`h-6 w-6 ${preferences.groupBy === 'status' ? 'bg-primary/10 text-primary' : ''}`}
-                data-testid="button-group-by"
-                title={preferences.groupBy === 'phase' ? 'Grouped by Phase' : 'Grouped by Status'}
-              >
-                <Layers className="h-3 w-3" />
-              </Button>
-
-              {/* Column Width - Dropdown */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-6 w-6"
-                    data-testid="button-column-width"
-                  >
-                    <Columns3 className="h-3 w-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem 
-                    onClick={() => updatePreference('columnWidth', 'small')}
-                    data-testid="menu-item-column-small"
-                  >
-                    Small
-                  </DropdownMenuItem>
-                  <DropdownMenuItem 
-                    onClick={() => updatePreference('columnWidth', 'medium')}
-                    data-testid="menu-item-column-medium"
-                  >
-                    Medium
-                  </DropdownMenuItem>
-                  <DropdownMenuItem 
-                    onClick={() => updatePreference('columnWidth', 'wide')}
-                    data-testid="menu-item-column-wide"
-                  >
-                    Wide
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              {/* Hide Empty Columns Toggle */}
-              <Button
-                size="icon"
-                variant="ghost"
-                onClick={() => updatePreference('hideEmptyColumns', !preferences.hideEmptyColumns)}
-                className={`h-6 w-6 ${preferences.hideEmptyColumns ? 'bg-primary/10 text-primary' : ''}`}
-                data-testid="button-hide-empty"
-                title={preferences.hideEmptyColumns ? 'Showing only columns with projects' : 'Showing all columns'}
-              >
-                <EyeOff className="h-3 w-3" />
-              </Button>
-
-              {/* Edit Mode Toggle - Highlights when active */}
-              <Button
-                size="icon"
-                variant="ghost"
-                onClick={() => setEditMode(!editMode)}
-                className={`h-6 w-6 ${editMode ? 'bg-primary/10 text-primary' : ''}`}
-                data-testid="button-edit-mode"
-                title={editMode ? 'Edit Mode: ON - Drag projects to move' : 'Edit Mode: OFF'}
-              >
-                <Edit3 className="h-3 w-3" />
-              </Button>
-            </>
-          )}
-
-          {activeTab === "list" && (
-            <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-6 w-6"
-                  data-testid="button-columns"
-                >
-                  <Columns3 className="h-3 w-3" />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="p-0">
-                <DataTableColumnPicker storageKey="business-projects" columns={pickerColumns} />
-              </PopoverContent>
-            </Popover>
-          )}
-
-          {/* Stage Guide — full list of all stages with descriptions */}
-          {activeTab === "board" && <StageGuideButton />}
-
-          {/* New Project Button */}
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setIsCreateProjectOpen(true)}
-            data-testid="button-create-project"
-          >
-            <Plus className="w-3 h-3" />
-            <span>New Project</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Content - Full Height */}
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 min-h-0 overflow-hidden">
         {!isLoading && activeProjects.length === 0 ? (
           <div className="h-full p-6">
             <EmptyState
@@ -526,12 +480,10 @@ export default function BusinessProjects() {
               data-testid="empty-state-projects"
             />
           </div>
-        ) : (
-          <>
-        {activeTab === "board" && (
-          <div className="h-full p-6">
+        ) : activeTab === "board" ? (
+          <div className={isMobile ? "h-full p-4" : "h-full px-8 py-4"}>
             <ProjectBoard
-              projects={activeProjects} 
+              projects={activeProjects}
               isLoading={isLoading}
               cardFieldsDialogOpen={cardFieldsDialogOpen}
               onCardFieldsDialogChange={setCardFieldsDialogOpen}
@@ -540,29 +492,41 @@ export default function BusinessProjects() {
               onPreferencesChange={handlePreferencesChange}
             />
           </div>
-        )}
-        {activeTab === "list" && (
-          <div className="h-full p-6">
+        ) : (
+          <div className={isMobile ? "h-full overflow-y-auto px-4 pt-3 pb-24" : "h-full flex flex-col px-8 pt-4 pb-6"}>
             {isLoading ? (
-              <div className="flex items-center justify-center h-full">
-                <p className="text-muted-foreground">Loading projects...</p>
-              </div>
+              <div className="text-center py-8 text-muted-foreground text-sm">Loading projects...</div>
             ) : (
-              <div className="h-full border rounded-lg overflow-hidden">
-                <DataTable
-                  data={activeProjects}
-                  columns={projectColumns}
-                  storageKey="business-projects"
-                  legacyConfigKey="business-projects-column-config-v1"
-                  rowKey={(p) => p.id}
-                  onRowClick={(p) => navigate(`/projects/${p.id}`)}
-                  emptyState="No projects found"
-                />
-              </div>
+              <MoradaDataTable
+                rows={activeProjects}
+                rowKey={(p) => p.id}
+                columns={tableColumns}
+                state={state}
+                groups={groups}
+                sorts={sorts}
+                testId="projects-table"
+                onRowClick={(p) => navigate(`/projects/${p.id}`)}
+                hoverActions={(p) => (
+                  <button type="button" className={HOVER_PILL} onClick={() => navigate(`/projects/${p.id}`)} data-testid={`button-open-${p.id}`}>
+                    <ExternalLink className="h-3 w-3" />Open
+                  </button>
+                )}
+                onAdd={() => setIsCreateProjectOpen(true)}
+                addLabel="New project"
+                mobileCard={{
+                  icon: (p) => <ProjectIcon icon={p.icon} color={p.color} className="w-5 h-5" />,
+                  title: (p) => p.name,
+                  meta: (p) => (
+                    <span className="truncate">
+                      {[humanize(p.status || "active"), (p as Project & { clientName?: string | null }).clientName, p.location]
+                        .filter(Boolean).join(" · ")}
+                    </span>
+                  ),
+                }}
+                emptyState="No projects found"
+              />
             )}
           </div>
-        )}
-          </>
         )}
       </div>
 
