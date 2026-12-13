@@ -1,89 +1,50 @@
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
+import { type DataTableColumnMeta } from "@/components/data-table/DataTable";
 import {
-  DataTable,
-  DataTableColumnPicker,
-  type DataTableColumnMeta,
-} from "@/components/data-table/DataTable";
-import { Button } from "@/components/ui/button";
+  MoradaDataTable,
+  MoradaPageHeader,
+  MoradaTableToolbar,
+  MoradaViewTabs,
+  ToolbarPrimaryButton,
+  Dash,
+  HOVER_PILL,
+  fromColumnDefs,
+  useMoradaTableState,
+  type MoradaGroupOption,
+  type MoradaSortOption,
+} from "@/components/morada-data-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/EmptyState";
-import { Input } from "@/components/ui/input";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Plus,
   HelpCircle,
-  MoreHorizontal,
-  MoreVertical,
-  Search,
-  Send,
   AlertCircle,
   Users,
-  Columns3,
-  ChevronRight,
+  CircleDot,
+  Flag,
+  FolderOpen,
+  Hash,
+  CalendarClock,
+  Clock,
+  ExternalLink,
 } from "lucide-react";
 import { type Rfi, type Project } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { format, isPast } from "date-fns";
 import { useRfiStatusOptions } from "@/hooks/useRfiStatusOptions";
-import { useToast } from "@/hooks/use-toast";
-import { queryClient } from "@/lib/queryClient";
-import { cn } from "@/lib/utils";
 
 export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
   const [, setLocation] = useLocation();
   const params = useParams<{ projectId?: string }>();
   const projectIdFromUrl = params.projectId || "";
-  const { toast } = useToast();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [optionsOpen, setOptionsOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchContainerRef = useRef<HTMLDivElement>(null);
-
   const { statusOptions, getStatusInfo } = useRfiStatusOptions();
-
-  // Focus the search input when expanded
-  useEffect(() => {
-    if (searchOpen) {
-      requestAnimationFrame(() => searchInputRef.current?.focus());
-    }
-  }, [searchOpen]);
-
-  // Close the search on outside click (only when there is no query text)
-  useEffect(() => {
-    if (!searchOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (
-        searchContainerRef.current &&
-        !searchContainerRef.current.contains(e.target as Node) &&
-        !searchQuery
-      ) {
-        setSearchOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [searchOpen, searchQuery]);
 
   const queryParams: Record<string, string> = {};
   if (projectIdFromUrl) {
@@ -180,9 +141,9 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         header: "RFI Number",
         accessorFn: (r) => r.rfiNumber || "",
         cell: ({ row }) => (
-          <div className="flex items-center gap-2 font-medium" data-testid={`cell-number-${row.original.id}`}>
-            <HelpCircle className="h-4 w-4 text-muted-foreground" />
-            {row.original.rfiNumber}
+          <div className="flex items-center gap-2 font-medium min-w-0" data-testid={`cell-number-${row.original.id}`}>
+            <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">{row.original.rfiNumber}</span>
           </div>
         ),
         size: 140,
@@ -193,17 +154,15 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         header: "Subject",
         accessorFn: (r) => r.subject || "",
         cell: ({ row }) => (
-          <div data-testid={`cell-subject-${row.original.id}`}>
-            <div className="font-medium truncate">{row.original.subject}</div>
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-subject-${row.original.id}`}>
+            <span className="font-medium truncate shrink-0 max-w-full">{row.original.subject}</span>
             {row.original.question && (
-              <div className="text-xs text-muted-foreground line-clamp-1">
-                {row.original.question}
-              </div>
+              <span className="text-muted-foreground truncate">{row.original.question}</span>
             )}
           </div>
         ),
         size: 260,
-        meta: { defaultWidth: 260, headerLabel: "Subject" },
+        meta: { defaultWidth: 320, flex: true, headerLabel: "Subject" },
       },
     ];
 
@@ -214,10 +173,10 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         accessorFn: (r) => getProject(r.projectId)?.name || "",
         cell: ({ row }) => {
           const project = getProject(row.original.projectId);
-          if (!project) return <span className="text-muted-foreground">-</span>;
+          if (!project) return <Dash />;
           return (
             <div className="flex items-center gap-2" data-testid={`cell-project-${row.original.id}`}>
-              <ProjectIcon color={project.color} size="sm" className="shrink-0" />
+              <ProjectIcon icon={project.icon} color={project.color} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{project.name}</span>
             </div>
           );
@@ -235,7 +194,7 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         cell: ({ row }) => (
           <div className="flex items-center gap-2" data-testid={`cell-directed-${row.original.id}`}>
             <Users className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="truncate">{row.original.directedToName || "-"}</span>
+            <span className="truncate">{row.original.directedToName || <Dash />}</span>
           </div>
         ),
         size: 160,
@@ -253,11 +212,11 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
             rfi.status !== "closed" &&
             rfi.status !== "answered";
           if (!rfi.dueDate) {
-            return <span className="text-xs text-muted-foreground">-</span>;
+            return <Dash />;
           }
           return (
             <div
-              className={`flex items-center gap-1 text-xs ${isOverdue ? "text-destructive" : ""}`}
+              className={`flex items-center gap-1 ${isOverdue ? "text-destructive" : ""}`}
               data-testid={`cell-due-${rfi.id}`}
             >
               {isOverdue && <AlertCircle className="h-3.5 w-3.5" />}
@@ -303,50 +262,12 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
         header: "Created",
         accessorFn: (r) => (r.createdAt ? new Date(r.createdAt).getTime() : 0),
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground" data-testid={`cell-created-${row.original.id}`}>
+          <span className="text-muted-foreground" data-testid={`cell-created-${row.original.id}`}>
             {format(new Date(row.original.createdAt), "MMM d, yyyy")}
           </span>
         ),
         size: 120,
         meta: { defaultWidth: 120, headerLabel: "Created" },
-      },
-      {
-        id: "actions",
-        header: "",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                data-testid={`button-rfi-actions-${row.original.id}`}
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleRowClick(row.original.id);
-                }}
-              >
-                <HelpCircle className="mr-2 h-4 w-4" />
-                View Details
-              </DropdownMenuItem>
-              {row.original.status === "draft" && (
-                <DropdownMenuItem onClick={(e) => e.stopPropagation()}>
-                  <Send className="mr-2 h-4 w-4" />
-                  Send RFI
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ),
-        size: 60,
-        meta: { defaultWidth: 60, align: "center", pinned: true, headerLabel: "Actions" },
       },
     );
 
@@ -354,190 +275,126 @@ export default function RFIs({ embedded }: { embedded?: boolean } = {}) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectIdFromUrl, projects, getStatusInfo]);
 
-  const pickerColumns = useMemo(() => {
-    const list: { id: string; label: string; pinned?: boolean }[] = [
-      { id: "rfiNumber", label: "RFI Number" },
-      { id: "subject", label: "Subject" },
+  const isMobile = useIsMobile();
+  const tableColumns = useMemo(
+    () => fromColumnDefs(rfiColumns).map((c) =>
+      c.id === "status" ? { ...c, groupedBy: "status" } : c.id === "project" ? { ...c, groupedBy: "project" } : c),
+    [rfiColumns],
+  );
+  const groups = useMemo<MoradaGroupOption<Rfi>[]>(() => {
+    const g: MoradaGroupOption<Rfi>[] = [
+      {
+        id: "status", label: "Status", icon: CircleDot, key: (r) => r.status || "draft",
+        groupLabel: (k) => getStatusInfo(k).name, allKeys: () => statusOptions.map((o) => o.key),
+      },
+      {
+        id: "priority", label: "Priority", icon: Flag, key: (r) => r.priority || "normal",
+        groupLabel: (k) => k.charAt(0).toUpperCase() + k.slice(1), allKeys: () => ["urgent", "high", "normal", "low"],
+      },
+      { id: "directedTo", label: "Directed to", icon: Users, key: (r) => r.directedToName || "", groupLabel: (k) => k || "Not directed" },
     ];
-    if (!projectIdFromUrl) list.push({ id: "project", label: "Project" });
-    list.push(
-      { id: "directedTo", label: "Directed To" },
-      { id: "dueDate", label: "Due Date" },
-      { id: "priority", label: "Priority" },
-      { id: "status", label: "Status" },
-      { id: "createdAt", label: "Created" },
-      { id: "actions", label: "Actions", pinned: true },
-    );
-    return list;
-  }, [projectIdFromUrl]);
+    if (!projectIdFromUrl) {
+      g.splice(1, 0, { id: "project", label: "Project", icon: FolderOpen, key: (r) => r.projectId, groupLabel: (k) => getProject(k)?.name ?? "Unknown project" });
+    }
+    return g;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectIdFromUrl, projects, statusOptions, getStatusInfo]);
+  const sorts = useMemo<MoradaSortOption<Rfi>[]>(() => [
+    {
+      id: "number", label: "RFI number", icon: Hash, columnId: "rfiNumber",
+      compare: (a, b) => (a.rfiNumber || "").localeCompare(b.rfiNumber || "", undefined, { numeric: true }),
+    },
+    {
+      id: "due", label: "Due soonest", icon: CalendarClock, columnId: "dueDate",
+      // Undated RFIs last.
+      compare: (a, b) => (a.dueDate ? new Date(a.dueDate).getTime() : Infinity) - (b.dueDate ? new Date(b.dueDate).getTime() : Infinity),
+    },
+    {
+      id: "newest", label: "Newest first", icon: Clock, descending: true, columnId: "createdAt",
+      compare: (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    },
+  ], []);
+  const state = useMoradaTableState({
+    storageKey: "rfis",
+    viewKey: statusFilter,
+    columns: tableColumns,
+    defaultGroupBy: "none",
+    defaultSortBy: "newest",
+    legacyScope: "rfis",
+    legacyConfigKey: "rfis-column-config-v1",
+  });
+
+  const viewTabs = statusTabs.map((t) => ({ id: t.key, label: t.label, count: statusCounts[t.key] ?? 0 }));
+  const create = () => setLocation(getNavigationPath("/rfis/new"));
 
   return (
-    <div className="flex flex-col h-full" data-testid="page-rfis">
+    <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-rfis">
       {!embedded && (
-        <div className="flex items-center gap-1 px-4 pt-3 pb-1 flex-shrink-0">
-          <span className="text-xs text-muted-foreground">
-            {projectIdFromUrl && currentProject ? currentProject.name : "All Projects"}
-          </span>
-          <ChevronRight className="h-3 w-3 text-muted-foreground/50 flex-shrink-0" />
-          <span className="text-xs font-medium text-foreground" data-testid="text-page-title">RFIs</span>
-        </div>
+        <MoradaPageHeader
+          crumbs={[projectIdFromUrl && currentProject
+            ? { label: currentProject.name, href: `/projects/${projectIdFromUrl}` }
+            : { label: "All projects" }]}
+          title="RFIs"
+          count={rfis.length}
+          subtitle="Questions to architects, engineers and clients, and their answers."
+        />
       )}
-      {/* Toolbar — flush h-9 row with bottom divider */}
-      <div className="h-9 flex items-center px-3 gap-2 border-b border-border flex-shrink-0">
-          {/* Status tabs — left, scrollable when narrow */}
-          <div className="flex items-center min-w-0 flex-1 overflow-x-auto">
-            {statusTabs.map((status) => {
-              const isActive = statusFilter === status.key;
-              const count = statusCounts[status.key] ?? 0;
-              return (
-                <button
-                  key={status.key}
-                  type="button"
-                  onClick={() => setStatusFilter(status.key)}
-                  className={cn(
-                    "relative flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors border-b-2",
-                    isActive
-                      ? "text-foreground border-primary"
-                      : "text-muted-foreground hover:text-foreground border-transparent"
-                  )}
-                  data-testid={`tab-status-${status.key}`}
-                >
-                  {status.label}
-                  {status.key !== "all" && count > 0 && (
-                    <span
-                      className={cn(
-                        "inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-sm text-data font-semibold",
-                        isActive
-                          ? "bg-primary/20 text-[#8b6bb1]"
-                          : "bg-muted text-muted-foreground"
-                      )}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Right side: Create RFI, Search, Columns, Options */}
-          <div className="flex items-center gap-1 flex-shrink-0">
-            <button
-              type="button"
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-              onClick={() => setLocation(getNavigationPath("/rfis/new"))}
-              data-testid="button-create-rfi"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Create RFI</span>
+      <MoradaTableToolbar
+        state={state}
+        columns={tableColumns}
+        groups={groups}
+        sorts={sorts}
+        search={searchQuery}
+        onSearch={setSearchQuery}
+        searchPlaceholder="Search RFIs"
+        testIdPrefix="rfis"
+        className={isMobile ? (embedded ? "pt-3" : undefined) : embedded ? "px-8 pt-2" : "px-8"}
+        left={<MoradaViewTabs tabs={viewTabs} active={statusFilter} onChange={setStatusFilter} />}
+        actions={
+          <ToolbarPrimaryButton icon={Plus} onClick={create} data-testid="button-create-rfi">
+            New RFI
+          </ToolbarPrimaryButton>
+        }
+      />
+      <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24" : "flex-1 min-h-0 flex flex-col px-8 pt-4 pb-6"}>
+        <MoradaDataTable
+          rows={filteredRFIs}
+          rowKey={(r) => r.id}
+          columns={tableColumns}
+          state={state}
+          groups={groups}
+          sorts={sorts}
+          testId="rfis-table"
+          onRowClick={(r) => handleRowClick(r.id)}
+          hoverActions={(r) => (
+            <button type="button" className={HOVER_PILL} onClick={() => handleRowClick(r.id)} data-testid={`button-open-rfi-${r.id}`}>
+              <ExternalLink className="h-3 w-3" />Open
             </button>
-
-            {/* Icon-expand search (input expands leftward) */}
-            <div ref={searchContainerRef} className="flex items-center flex-shrink-0">
-              <Input
-                ref={searchInputRef}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setSearchQuery("");
-                    setSearchOpen(false);
-                  }
-                }}
-                placeholder="Search RFIs..."
-                aria-hidden={!searchOpen}
-                tabIndex={searchOpen ? 0 : -1}
-                className={cn(
-                  "h-6 text-xs transition-all duration-200 ease-in-out",
-                  searchOpen
-                    ? "w-48 mr-1 px-2 opacity-100 border"
-                    : "w-0 mr-0 px-0 opacity-0 border-0 pointer-events-none"
-                )}
-                data-testid="input-search-rfis"
-              />
-              <button
-                type="button"
-                onClick={() => setSearchOpen((o) => !o)}
-                className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                data-testid="button-search-toggle"
-                aria-label="Search RFIs"
-              >
-                <Search className="h-3 w-3" />
-              </button>
-            </div>
-
-            <Popover open={columnPickerOpen} onOpenChange={setColumnPickerOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                  data-testid="button-column-picker"
-                  aria-label="Columns"
-                >
-                  <Columns3 className="h-3 w-3" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="p-0 w-auto">
-                <DataTableColumnPicker storageKey="rfis" columns={pickerColumns} />
-              </PopoverContent>
-            </Popover>
-
-            <DropdownMenu open={optionsOpen} onOpenChange={setOptionsOpen}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                  data-testid="button-rfis-options"
-                  aria-label="Options"
-                >
-                  <MoreVertical className="h-3 w-3" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem disabled className="text-xs text-muted-foreground">
-                  No options
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 overflow-auto">
-        {isLoading ? (
-          <Card className="m-2 p-8 text-center text-muted-foreground">
-            Loading RFIs...
-          </Card>
-        ) : filteredRFIs.length === 0 ? (
-          searchQuery || statusFilter !== "all" ? (
-            <EmptyState variant="card" title="No RFIs match your search" className="m-2" />
-          ) : (
+          )}
+          onAdd={create}
+          addLabel="New RFI"
+          mobileCard={{
+            icon: () => <HelpCircle className="h-4 w-4 text-muted-foreground" />,
+            title: (r) => <span>{r.rfiNumber} · {r.subject}</span>,
+            meta: (r) => (
+              <span className="truncate">
+                {[getStatusInfo(r.status).name, r.directedToName, r.dueDate ? `Due ${format(new Date(r.dueDate), "d MMM")}` : null]
+                  .filter(Boolean).join(" · ")}
+              </span>
+            ),
+          }}
+          emptyState={isLoading ? "Loading RFIs…" : searchQuery || statusFilter !== "all" ? "No RFIs match." : (
             <EmptyState
               variant="inline"
               icon={HelpCircle}
               title="No Requests for Information yet"
               description="Create RFIs to request clarification from architects, engineers, clients, or other stakeholders on your projects."
-              action={{
-                label: "Create New RFI",
-                onClick: () => setLocation(getNavigationPath("/rfis/new")),
-                icon: Plus,
-                "data-testid": "button-create-rfi-empty",
-              }}
-              className="py-16"
+              action={{ label: "Create New RFI", onClick: create, icon: Plus, "data-testid": "button-create-rfi-empty" }}
+              className="py-10"
             />
-          )
-        ) : (
-          <DataTable
-            data={filteredRFIs}
-            columns={rfiColumns}
-            storageKey="rfis"
-            legacyConfigKey="rfis-column-config-v1"
-            rowKey={(r) => r.id}
-            onRowClick={(r) => handleRowClick(r.id)}
-          />
-        )}
+          )}
+        />
       </div>
-
     </div>
   );
 }
