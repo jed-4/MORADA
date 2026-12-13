@@ -126,6 +126,8 @@ function SkeletonCard() {
 }
 
 // Droppable Column wrapper
+const BOARD_PAGE = 50;
+
 function DroppableColumn({ 
   column, 
   tasks, 
@@ -155,6 +157,12 @@ function DroppableColumn({
     },
   });
 
+  // A column renders BOARD_PAGE cards at a time. Thousands of draggable cards
+  // at once (a business with years of repeating tasks) freezes the tab.
+  const [shown, setShown] = useState(BOARD_PAGE);
+  const visibleTasks = tasks.length > shown ? tasks.slice(0, shown) : tasks;
+  const hidden = tasks.length - visibleTasks.length;
+
   // Get background color from column
   const bgColor = column.color;
   const bgStyle = bgColor ? { backgroundColor: `${bgColor}08` } : undefined;
@@ -171,16 +179,29 @@ function DroppableColumn({
       <div className={`px-3 py-2.5 border-b border-border/30 transition-colors ${isHighlighted ? 'bg-primary/5' : ''}`}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-foreground">{column.title}</h3>
+          <span className="text-xs tabular-nums text-muted-foreground" data-testid={`board-count-${column.id}`}>{tasks.length}</span>
         </div>
       </div>
 
       {/* Cards Container - fills column height, scrolls internally when overflowing */}
       <div className="flex-1 min-h-0 p-2 space-y-1.5 overflow-y-auto">
-        <SortableContext items={tasks.map(task => task.id)} strategy={verticalListSortingStrategy}>
-          {tasks.map((task) => (
+        <SortableContext items={visibleTasks.map(task => task.id)} strategy={verticalListSortingStrategy}>
+          {visibleTasks.map((task) => (
             <DraggableTaskCard key={task.id} task={task} onTaskClick={onTaskClick} displaySettings={displaySettings} onDelete={onDelete} showActions={showActions} />
           ))}
         </SortableContext>
+
+        {hidden > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full h-7 text-xs text-muted-foreground"
+            onClick={() => setShown((n) => n + BOARD_PAGE)}
+            data-testid={`board-more-${column.id}`}
+          >
+            Show {Math.min(BOARD_PAGE, hidden)} more · {hidden} left
+          </Button>
+        )}
 
         {/* Add Task Button - compact */}
         <Button 

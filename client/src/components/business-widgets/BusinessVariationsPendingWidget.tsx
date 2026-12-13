@@ -131,7 +131,11 @@ function StatusChip({ v }: { v: PendingVariation }) {
 function Value({ v, basis }: { v: PendingVariation; basis: "ex" | "inc" }) {
   const a = amountOf(v, basis);
   if (a == null) return null;
-  return <span className="tabular-nums text-bp-card-foreground">{dollars(a)}</span>;
+  return (
+    <span className="tabular-nums text-bp-card-foreground" title={basis === "ex" ? "Ex GST" : "Inc GST"}>
+      {dollars(a)}
+    </span>
+  );
 }
 
 const openHref = (v: PendingVariation) => `/projects/${v.projectId}/variations/${v.id}`;
@@ -399,6 +403,7 @@ export default function BusinessVariationsPendingWidget({ widget, isConfiguring,
         <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-[13px] tabular-nums text-muted-foreground" data-testid="vp-summary">
             {sum.count} open{sum.total != null && ` · ${dollarsK(sum.total)}`}
+            {sum.total != null && <span className="text-[11px] text-bp-muted"> {basis} GST</span>}
           </span>
           {mode !== "compact" || isMobile ? pills : null}
           {!data.canMoney && (

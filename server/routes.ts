@@ -18171,7 +18171,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             ? or(inArray(b.projectId, projectIds), and(isNull(b.projectId), eq(b.companyId, companyId)))
             : and(isNull(b.projectId), eq(b.companyId, companyId));
           const rows = await db
-            .select({ id: b.id, billNumber: b.billNumber, status: b.status, total: b.total, dueDate: b.dueDate, billDate: b.billDate, createdAt: b.createdAt, projectId: b.projectId, supplierId: b.supplierId })
+            .select({ id: b.id, billNumber: b.billNumber, status: b.status, total: b.total, tax: b.tax, dueDate: b.dueDate, billDate: b.billDate, createdAt: b.createdAt, projectId: b.projectId, supplierId: b.supplierId })
             .from(b)
             .where(and(inArray(b.status, ["needs_review", "awaiting_approval"]), owned));
           const supplierIds = Array.from(new Set(rows.map((r) => r.supplierId).filter(Boolean))) as string[];
@@ -18191,7 +18191,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               // Urgent once it's past its due date or has sat a week.
               due: null, verb: "waiting", waitingDays: waited,
               urgent: (!!dueKey && dueKey <= today) || waited >= 7,
-              amountCents: r.total, href: `/bills/${r.id}`,
+              amountCents: r.total, amountExCents: r.total - r.tax, href: `/bills/${r.id}`,
             });
           }
         })());
@@ -18219,6 +18219,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               key: `variation:${x.id}`, category: "variations", source: "variation",
               title: `${x.ref} · ${x.title}`, context: `${x.projectName} · not signed`, due: null, verb: "waiting",
               waitingDays: x.days, urgent: true, amountCents: Math.round((x.amountInc ?? 0) * 100),
+              amountExCents: Math.round((x.amountEx ?? 0) * 100),
               href: `/projects/${x.projectId}/variations/${x.id}`,
             });
           }

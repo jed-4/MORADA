@@ -371,8 +371,10 @@ const SIBLING: Partial<Record<KPIKey, KPIKey>> = {
   outstanding_xero: "outstanding_buildpro",
 };
 
-/** "Revenue · Morada" only when the Xero version is in the list too. */
+/** "Revenue · Morada" only when the Xero version is in the list too. A KPI
+ *  with a sourceTag always shows it instead (beside the label, quieter). */
 function listLabel(def: KPIDefinition, keys: KPIKey[]): string {
+  if (def.sourceTag) return def.label;
   const sib = SIBLING[def.key];
   return def.labelDetail && sib && keys.includes(sib) ? `${def.label} · ${def.labelDetail}` : def.label;
 }
@@ -501,8 +503,11 @@ function Row({
     >
       <div className="flex min-w-0 items-center gap-2">
         <Dot def={def} />
-        <span className="truncate text-[14px] text-bp-card-foreground" title={label}>
+        <span className="truncate text-[14px] text-bp-card-foreground" title={def.sourceTag ? `${label} · ${def.sourceTag}` : label}>
           {label}
+          {def.sourceTag && (
+            <span className="text-[11.5px] text-bp-muted" data-testid={`kpi-source-tag-${def.key}`}> · {def.sourceTag}</span>
+          )}
         </span>
       </div>
 

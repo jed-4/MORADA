@@ -20,6 +20,12 @@ export interface KPIDefinition {
   key: KPIKey;
   label: string;
   labelDetail?: string;
+  /**
+   * A quiet tag beside the label in the KPI list, always shown, for figures
+   * that another widget shows from a different source (Revenue here is
+   * Morada's invoices; the Financial Summary's is Xero's P&L).
+   */
+  sourceTag?: string;
   description: string;
   /**
    * Where the figure comes from and how it's worked out, in plain words.
@@ -94,6 +100,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     key: "revenue_buildpro",
     label: "Revenue",
     labelDetail: "Morada",
+    sourceTag: "Morada invoiced",
     description: "Invoices issued to clients in the period (by invoice date)",
     source:
       "Adds up client invoices issued in Morada (approved, sent, part-paid, overdue or paid), by invoice date. Drafts and cancelled invoices are left out. Ex GST is each invoice's total less its GST.",
@@ -107,6 +114,7 @@ export const KPI_DEFINITIONS: Record<KPIKey, KPIDefinition> = {
     key: "revenue_xero",
     label: "Revenue",
     labelDetail: "Xero",
+    sourceTag: "Xero P&L",
     description: "Total revenue from Xero P&L for the selected period",
     source:
       "Xero's Profit & Loss report for the period: the total of every line on a Revenue, Sales or Other Income account. Xero reports it ex GST; the inc GST figure is that × 1.1. Refreshed at most every 15 minutes.",

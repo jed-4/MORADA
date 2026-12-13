@@ -69,6 +69,7 @@ import TaskEditModal from "@/components/TaskEditModal";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { EnhancedCalendar, CalendarEvent } from "@/components/EnhancedCalendar";
 import { type TaskView, type Task, type FieldCategoryWithOptions, type Project } from "@shared/schema";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { apiRequest } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions } from "@/utils/taskFilters";
 import { useToast } from "@/hooks/use-toast";
@@ -753,7 +754,7 @@ export default function BusinessTasks() {
       accessorFn: (t) => t.status || "",
       cell: ({ row }) => (
         <span className="text-xs capitalize" data-testid={`cell-status-${row.original.id}`}>
-          {row.original.status || "—"}
+          {row.original.status ? taskStatusLabel(row.original.status, statusOptions) : "—"}
         </span>
       ),
       size: 110,
@@ -815,8 +816,9 @@ export default function BusinessTasks() {
       size: 160,
       meta: { defaultWidth: 160, headerLabel: "Project", defaultHidden: true } satisfies DataTableColumnMeta,
     },
+  // statusCategory, not statusOptions: the `|| []` fallback is a new array every render.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [projects]);
+  ], [projects, statusCategory]);
 
   // ── MoradaDataTable (list tab) ───────────────────────────────────────────
   const isMobile = useIsMobile();

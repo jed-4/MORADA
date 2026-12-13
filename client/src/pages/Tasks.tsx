@@ -79,6 +79,7 @@ import { format } from "date-fns";
 import FilterPanel, { type FilterState } from "@/components/FilterPanel";
 import { EnhancedCalendar, CalendarEvent, type EnhancedCalendarView } from "@/components/EnhancedCalendar";
 import { type TaskView, type Task, type FieldCategoryWithOptions, type Project } from "@shared/schema";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { apiRequest } from "@/lib/queryClient";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
 import { useProject } from "@/contexts/ProjectContext";
@@ -942,7 +943,7 @@ export default function Tasks({ embedded }: { embedded?: boolean } = {}) {
                   style={{ backgroundColor: color }}
                 />
               )}
-              {row.original.status || "—"}
+              {row.original.status ? taskStatusLabel(row.original.status, statusOptions) : "—"}
             </Badge>
           );
         },
