@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UNLOCK_REASON_MIN } from "@shared/estimateStatus";
+import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 
 /**
  * The padlock next to the status pill (revamp §1.2). Anyone who can edit can
@@ -24,12 +25,15 @@ export function EstimateLockToggle({
   locked,
   canUnlock,
   pending,
+  disabledReason,
   onLock,
   onUnlockRequest,
 }: {
   locked: boolean;
   canUnlock: boolean;
   pending?: boolean;
+  /** Archived: the lock can't change until it's restored. */
+  disabledReason?: string;
   onLock: () => void;
   onUnlockRequest: () => void;
 }) {
@@ -37,19 +41,14 @@ export function EstimateLockToggle({
     <button
       type="button"
       onClick={() => (locked ? canUnlock && onUnlockRequest() : onLock())}
-      disabled={pending || (locked && !canUnlock)}
+      disabled={pending || !!disabledReason || (locked && !canUnlock)}
       aria-pressed={locked}
-      className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-[5px] pl-1.5 pr-2 text-[11px] font-medium leading-none transition-colors",
-        "disabled:cursor-not-allowed",
-        locked
-          ? "bg-status-success-bg text-status-success"
-          : "border border-[hsl(var(--sheet-border))] text-muted-foreground hover:bg-muted/60",
-      )}
+      className={cn(HEADER_CHIP, "transition-colors hover:bg-[#E9E6E0] dark:hover:bg-[#3F3B37] disabled:cursor-not-allowed disabled:hover:bg-[#F1EFEA] dark:disabled:hover:bg-[#36332F]")}
       data-testid="toggle-estimate-lock"
       data-locked={locked ? "true" : "false"}
     >
-      {locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
+      <span aria-hidden className={cn(HEADER_CHIP_DOT, locked ? "bg-[#3B8160]" : "bg-[#898680]")} />
+      {locked ? <Lock className="h-3 w-3 text-[#6B6561] dark:text-muted-foreground" /> : <LockOpen className="h-3 w-3 text-[#6B6561] dark:text-muted-foreground" />}
       {locked ? "Locked" : "Unlocked"}
     </button>
   );
@@ -60,7 +59,9 @@ export function EstimateLockToggle({
         <span className="inline-flex shrink-0">{button}</span>
       </TooltipTrigger>
       <TooltipContent side="bottom">
-        {locked
+        {disabledReason
+          ? disabledReason
+          : locked
           ? canUnlock
             ? "Locked — click to unlock (you'll be asked why)"
             : "Locked — only an admin can unlock it"

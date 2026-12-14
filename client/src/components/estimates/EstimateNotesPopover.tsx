@@ -1,3 +1,4 @@
+import type React from "react";
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -16,11 +17,18 @@ import { formatDistanceToNow } from "date-fns";
 
 interface EstimateNotesPopoverProps {
   estimateId: string;
+  /** Controlled open — the header opens it from the ⋮ menu (round 2 §4). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Replaces the icon button as the popover's anchor. */
+  anchor?: React.ReactNode;
 }
 
-export function EstimateNotesPopover({ estimateId }: EstimateNotesPopoverProps) {
+export function EstimateNotesPopover({ estimateId, open, onOpenChange, anchor }: EstimateNotesPopoverProps) {
   const { user } = useAuth();
-  const [isOpen, setIsOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const isOpen = open ?? ownOpen;
+  const setIsOpen = onOpenChange ?? setOwnOpen;
   const [newNote, setNewNote] = useState("");
 
   const { data: notes = [], isLoading } = useQuery<EstimateNote[]>({
@@ -82,7 +90,7 @@ export function EstimateNotesPopover({ estimateId }: EstimateNotesPopoverProps) 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <button
+        {anchor ?? <button
           className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center relative"
           data-testid="button-estimate-notes"
         >
@@ -92,7 +100,7 @@ export function EstimateNotesPopover({ estimateId }: EstimateNotesPopoverProps) 
               {notes.length > 9 ? '9+' : notes.length}
             </span>
           )}
-        </button>
+        </button>}
       </PopoverTrigger>
       <PopoverContent className="w-80 p-0" align="end">
         <div className="p-3 border-b">

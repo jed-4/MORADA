@@ -1,118 +1,122 @@
 /**
- * The estimate's money, pinned to the bottom of the sheet (revamp frame 1):
- * margin health on the left, then Cost → Line markup → Builder margin →
- * Ex GST → GST → Total, each with an info tooltip.
+ * The estimate's money, pinned to the bottom of the sheet (revamp round 2 §8,
+ * design 2b): a charcoal bar. GP on the left, quieter; then
+ * Cost + Line markup + Builder margin = Subtotal ex GST + GST, and the Total
+ * inc GST on a lighter right panel. Each term has an info tooltip.
  *
- * Takes figures from shared/estimateMoney.ts, computed by the page from the
+ * Figures come from shared/estimateMoney.ts, computed by the page from the
  * SAME items cache the rows render from — so after an edit the bar moves with
- * the rows and never flashes the old server total.
+ * the rows and never flashes the old server total. Order and hide rules live
+ * in summaryBarModel.ts.
  */
 import { Fragment } from "react";
-import { ChevronRight, Info, TrendingUp } from "lucide-react";
+import { Info } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatCents } from "@shared/money";
 import { SUMMARY_STEP_HELP, type EstimateMoneyCents } from "@shared/estimateMoney";
+import { showZeroMarkupChip, summaryTerms, type SummaryTerm } from "./summaryBarModel";
 
 function fmt(cents: number) {
   return formatCents(cents, { alwaysShowDecimals: true });
 }
 
-function Step({ label, help, value, testId, signed }: { label: string; help: string; value: number; testId: string; signed?: boolean }) {
+function Help({ label, help }: { label: string; help: string }) {
   return (
-    <div className="flex flex-col min-w-0">
-      <span className="flex items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap">
-        {label}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button type="button" className="text-muted-foreground/70 hover:text-foreground" aria-label={`About ${label}`}>
-              <Info className="h-3 w-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent className="max-w-[240px] text-xs">{help}</TooltipContent>
-        </Tooltip>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" className="text-[#A39E98]/70 hover:text-white" aria-label={`About ${label}`}>
+          <Info className="h-3 w-3" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-[240px] text-xs">{help}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function Term({ term }: { term: SummaryTerm }) {
+  const primary = term.kind === "primary";
+  return (
+    <div className="flex flex-col min-w-0" data-term={term.key}>
+      <span className="flex items-center gap-1 text-[11px] text-[#A39E98] whitespace-nowrap">
+        {term.label}
+        <Help label={term.label} help={term.help} />
       </span>
-      <span className="text-[14px] font-medium tabular-nums text-foreground whitespace-nowrap" data-testid={testId}>
-        {signed && value > 0 ? "+" : ""}{fmt(value)}
+      <span
+        className={
+          primary
+            ? "text-[18px] font-semibold leading-tight tabular-nums text-white whitespace-nowrap"
+            : "text-[13px] leading-tight tabular-nums text-[#A39E98] whitespace-nowrap"
+        }
+        data-testid={`summary-${term.key}`}
+      >
+        {!primary && term.cents >= 0 ? "+" : ""}
+        {fmt(term.cents)}
       </span>
     </div>
   );
 }
 
 export function EstimateSummaryBar({ money, hiddenMargin }: { money: EstimateMoneyCents; hiddenMargin?: boolean }) {
-  const steps: Array<{ key: string; label: string; help: string; value: number; signed?: boolean }> = [
-    { key: "cost", label: "Cost", help: SUMMARY_STEP_HELP.cost, value: money.costCents },
-    { key: "line-markup", label: "Line markup", help: SUMMARY_STEP_HELP.lineMarkup, value: money.lineMarkupCents, signed: true },
-  ];
-  if (money.showBuilderMargin) {
-    steps.push({
-      key: "builder-margin",
-      label: `Builder margin ${money.builderMarginPercent}%`,
-      help: hiddenMargin ? `${SUMMARY_STEP_HELP.builderMargin} ${SUMMARY_STEP_HELP.hiddenMargin}.` : SUMMARY_STEP_HELP.builderMargin,
-      value: money.builderMarginCents,
-      signed: true,
-    });
-  }
-  steps.push(
-    { key: "ex-gst", label: "Ex GST", help: SUMMARY_STEP_HELP.exGst, value: money.exGstCents },
-    { key: "gst", label: "GST", help: SUMMARY_STEP_HELP.gst, value: money.gstCents },
-  );
+  const terms = summaryTerms(money, { hiddenMargin });
+  const total = terms[terms.length - 1];
+  const steps = terms.slice(0, -1);
   const gpPositive = money.gpCents >= 0;
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div
-        className="flex-shrink-0 border-t border-[hsl(var(--sheet-border))] bg-card px-4 py-2.5 flex items-center gap-6 overflow-x-auto"
-        data-testid="estimate-summary-bar"
-      >
-        <div className="flex flex-col pr-6 border-r border-[hsl(var(--sheet-border))]">
-          <span className="flex items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap">
-            <TrendingUp className="h-3 w-3" />
-            Margin health
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button type="button" className="text-muted-foreground/70 hover:text-foreground" aria-label="About margin health">
-                  <Info className="h-3 w-3" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-[240px] text-xs">{SUMMARY_STEP_HELP.gp}</TooltipContent>
-            </Tooltip>
+      <div className="flex-shrink-0 flex flex-wrap items-stretch bg-[#36332F] text-white" data-testid="estimate-summary-bar">
+        {/* GP — quieter, on the left */}
+        <div className="flex flex-col justify-center px-4 py-2" data-testid="text-gp">
+          <span className="flex items-center gap-1 text-[11px] text-[#A39E98] whitespace-nowrap">
+            Gross profit
+            <Help label="gross profit" help={SUMMARY_STEP_HELP.gp} />
           </span>
-          <span className="flex items-center gap-1.5 whitespace-nowrap" data-testid="text-gp">
-            <span className={`text-[14px] font-semibold tabular-nums ${gpPositive ? "text-[#3B8160]" : "text-destructive"}`}>
-              GP {fmt(money.gpCents)}
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className={`text-[13px] font-medium tabular-nums ${gpPositive ? "text-[#8FC9A9]" : "text-[#E59A9A]"}`}>
+              {fmt(money.gpCents)}
             </span>
-            <span
-              className={`text-[11px] font-medium tabular-nums rounded px-1 ${gpPositive ? "bg-[#3B8160]/10 text-[#3B8160]" : "bg-destructive/10 text-destructive"}`}
-              data-testid="text-gp-percent"
-            >
+            <span className="text-[11px] tabular-nums text-[#A39E98]" data-testid="text-gp-percent">
               {money.gpPercent.toFixed(1)}%
             </span>
           </span>
         </div>
 
+        {showZeroMarkupChip(money) && (
+          <div className="flex items-center px-2">
+            <span
+              className="inline-flex h-6 items-center rounded-[6px] bg-[#D5B772]/20 px-2 text-[11px] font-medium text-[#E8CF94] whitespace-nowrap"
+              title="No line markup and no builder margin on this estimate"
+              data-testid="chip-zero-markup"
+            >
+              Markup 0% · typical 10–15%
+            </span>
+          </div>
+        )}
+
         <div className="flex-1" />
 
-        {steps.map((s, i) => (
-          <Fragment key={s.key}>
-            {i > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60 flex-shrink-0" />}
-            <Step label={s.label} help={s.help} value={s.value} testId={`summary-${s.key}`} signed={s.signed} />
-          </Fragment>
-        ))}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+          {steps.map((t) => (
+            <Fragment key={t.key}>
+              {t.glyph && (
+                <span className="text-[14px] text-[#A39E98]/70 select-none" aria-hidden data-testid={`summary-glyph-${t.key}`}>
+                  {t.glyph}
+                </span>
+              )}
+              <Term term={t} />
+            </Fragment>
+          ))}
+          <span className="text-[14px] text-[#A39E98]/70 select-none" aria-hidden>=</span>
+        </div>
 
-        <div className="flex flex-col items-end pl-6 border-l border-[hsl(var(--sheet-border))]">
-          <span className="flex items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap">
-            Total inc GST
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button type="button" className="text-muted-foreground/70 hover:text-foreground" aria-label="About total">
-                  <Info className="h-3 w-3" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-[240px] text-xs">{SUMMARY_STEP_HELP.total}</TooltipContent>
-            </Tooltip>
+        {/* Total inc GST — the lighter right panel */}
+        <div className="flex flex-col items-end justify-center bg-[#4A4641] px-5 py-2">
+          <span className="flex items-center gap-1 text-[11px] text-[#CFCAC4] whitespace-nowrap">
+            {total.label}
+            <Help label="total" help={total.help} />
           </span>
-          <span className="text-[18px] font-semibold tabular-nums text-foreground whitespace-nowrap" data-testid="text-total-inc-tax">
-            {fmt(money.totalCents)}
+          <span className="text-[24px] font-semibold leading-tight tabular-nums text-white whitespace-nowrap" data-testid="text-total-inc-tax">
+            {fmt(total.cents)}
           </span>
         </div>
       </div>

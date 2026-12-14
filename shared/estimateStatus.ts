@@ -144,6 +144,15 @@ export function estimateStatusChangePolicy(
   const from = estimateLifecycle(current);
   const to = estimateLifecycle(target);
   if (canonicalEstimateStatus(current) === canonicalEstimateStatus(target)) return { ok: true };
+  // Archived is read-only: only Restore (POST /restore) brings it back.
+  if (from === "archived") {
+    return {
+      ok: false,
+      status: 409,
+      code: "ESTIMATE_ARCHIVED",
+      error: "This estimate is archived. Use Restore to bring it back.",
+    };
+  }
   if (to === "approved" || to === "contract") {
     if (from === to) return { ok: true };
     return {
@@ -170,6 +179,65 @@ export function estimateStatusChangePolicy(
       code: "USE_LIFECYCLE_ENDPOINT",
       error: "This estimate is approved. Use “Revert to Draft” to take it back.",
     };
+  }
+  return { ok: true };
+}
+
+// ── Archived = read-only (revamp round 2 §9) ──────────────────────────────
+// An archived estimate takes no writes — lines, groups, moves, undo, pricing,
+// status — until it is restored. Separate from the padlock: Restore puts the
+// status back, it doesn't touch the lock.
+
+export const ARCHIVED_READ_ONLY_CODE = "ESTIMATE_ARCHIVED";
+export const ARCHIVED_READ_ONLY_MESSAGE =
+  "This estimate is archived and read-only. Restore it to make changes.";
+
+export function isArchivedEstimate(status: string | null | undefined): boolean {
+  return estimateLifecycle(status) === "archived";
+}
+
+/** Thrown by storage for a write to an archived estimate; routes answer 409. */
+export class EstimateArchivedError extends Error {
+  readonly status = 409;
+  readonly code = ARCHIVED_READ_ONLY_CODE;
+  constructor() {
+    super(ARCHIVED_READ_ONLY_MESSAGE);
+    this.name = "EstimateArchivedError";
+  }
+}
+
+export function assertEstimateNotArchived(estimate: { status?: string | null } | null | undefined): void {
+  if (estimate && isArchivedEstimate(estimate.status)) throw new EstimateArchivedError();
+}
+
+/**
+ * True for the errors storage throws when an estimate refuses a write —
+ * locked or archived. Routes turn these into 409s instead of 500s.
+ */
+export function isEstimateWriteRefusal(message: string | null | undefined): boolean {
+  return !!message && (message.includes("locked estimate") || message === ARCHIVED_READ_ONLY_MESSAGE);
+}
+
+/**
+ * Where Restore takes an archived estimate: the status it had when it was
+ * archived (recorded on the "archived" activity), else Draft. Approved and
+ * Contract come back too — the lock and the contract price were never touched.
+ */
+export function restoreTargetStatus(previous: string | null | undefined): string {
+  if (!previous || isArchivedEstimate(previous)) return "draft";
+  return previous;
+}
+
+/** Restore is admin-only and only means something on an archived estimate. */
+export function estimateRestorePolicy(
+  estimate: { status?: string | null },
+  caller: { isAdmin: boolean },
+): PolicyResult {
+  if (!isArchivedEstimate(estimate.status)) {
+    return { ok: false, status: 409, code: "NOT_ARCHIVED", error: "This estimate isn't archived." };
+  }
+  if (!caller.isAdmin) {
+    return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can restore an archived estimate." };
   }
   return { ok: true };
 }

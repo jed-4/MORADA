@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, Lock, Plus } from "lucide-react";
@@ -56,10 +57,11 @@ export function RevPicker({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] bg-muted pl-2 pr-1.5 text-xs font-semibold text-foreground hover:bg-muted/80"
+          className={`${HEADER_CHIP} pr-1.5 hover:bg-[#E9E6E0] dark:hover:bg-[#3F3B37]`}
           title={superseded ? `Superseded — ${revLabel(latest)} is the latest` : "Switch revision"}
           data-testid="button-rev-picker"
         >
+          <span aria-hidden className={`${HEADER_CHIP_DOT} bg-primary`} />
           {revLabel(current.version)}
           {superseded && <span className="font-normal text-muted-foreground">· superseded</span>}
           <ChevronDown className="h-3 w-3 text-muted-foreground" />

@@ -1094,6 +1094,7 @@
     "server/routes.ts POST /api/estimates/:id/lock",
     "server/routes.ts POST /api/estimates/:id/move",
     "server/routes.ts POST /api/estimates/:id/notes",
+    "server/routes.ts POST /api/estimates/:id/restore",
     "server/routes.ts POST /api/estimates/:id/revert",
     "server/routes.ts POST /api/estimates/:id/save-as-enote-template",
     "server/routes.ts POST /api/estimates/:id/unlock",

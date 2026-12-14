@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   ESTIMATE_DEFAULT_COLUMNS,
+  LEGACY_ESTIMATE_COLUMNS,
   TEMPLATE_DEFAULT_COLUMNS,
   gridLayout,
   mergeSavedColumns,
@@ -16,9 +17,9 @@ const test = (name: string, fn: () => void) => {
   try { fn(); passed++; } catch (e) { failed++; console.error(`✗ ${name}\n`, e); }
 };
 
-test("a template's columns are the estimate's, in the same order, minus the estimate-only ones", () => {
+test("a template's columns are the pre-round-2 estimate list, minus the estimate-only ones (unchanged)", () => {
   const estimateOnly = new Set(["status", "notes", "redistributedMargin", "outline"]);
-  const expected = ESTIMATE_DEFAULT_COLUMNS.filter((c) => !estimateOnly.has(c.id));
+  const expected = LEGACY_ESTIMATE_COLUMNS.filter((c) => !estimateOnly.has(c.id));
   assert.deepEqual(TEMPLATE_DEFAULT_COLUMNS, expected);
 });
 

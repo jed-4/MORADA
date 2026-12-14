@@ -1865,3 +1865,21 @@ input[type="number"] {
 .note-canvas iframe { max-width: 100% !important; height: auto; }
 .note-canvas pre { max-width: 100%; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-canvas table { display: block; max-width: 100%; overflow-x: auto; }
+
+/* ── Estimate floating cards (revamp round 2 §1–§2) ─────────────────────────
+   Scoped to the estimate page's lines area: rows inside a card get one warm
+   horizontal hairline, and NO vertical dividers or shaded derived-column
+   bands (empty cells included). The template page shares the row renderer and
+   keeps its look — it isn't inside .estimate-floating. */
+.estimate-floating [role="row"] {
+  border-bottom-color: #EFECE7;
+}
+.dark .estimate-floating [role="row"] {
+  border-bottom-color: #36332F;
+}
+.estimate-floating [role="gridcell"].border-l {
+  border-left-width: 0;
+}
+.estimate-floating [role="gridcell"].bg-muted\/40 {
+  background-color: transparent;
+}

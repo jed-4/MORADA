@@ -31,9 +31,20 @@ interface Props {
    * handlers here. Optional: the estimate page reorders from its column menu.
    */
   columnHeaderProps?: (column: ColumnConfig) => React.HTMLAttributes<HTMLDivElement>;
+  /**
+   * "floating" (estimate page, round 2 §2): outside the cards, borderless, on
+   * the chrome, full width, one hairline under it. The template page keeps
+   * the default.
+   */
+  variant?: "default" | "floating";
 }
 
 const CENTRED = new Set(["status", "shownAs", "allowance", "type"]);
+/** Right-aligned over right-aligned figures (floating variant). */
+const NUMERIC = new Set([
+  "quantity", "unitCostExTax", "unitCostIncTax", "builderCost", "builderCostIncTax",
+  "markup", "markupDollarAmount", "clientPriceExTax", "clientTax", "clientPriceIncTax", "redistributedMargin", "wastage",
+]);
 
 export function EstimateGridHeader({
   visibleCols,
@@ -45,15 +56,22 @@ export function EstimateGridHeader({
   onResizeStart,
   resizingColumn,
   columnHeaderProps,
+  variant = "default",
 }: Props) {
+  const floating = variant === "floating";
   return (
     <div
-      className="bg-card border-b border-border sticky top-0 z-30 pl-px"
+      className={
+        floating
+          ? "bg-[#F9F6F1] dark:bg-[#1C1A19] border-b border-[#E5E2DC] dark:border-[#36332F] sticky top-0 z-30 px-px"
+          : "bg-card border-b border-border sticky top-0 z-30 pl-px"
+      }
       role="row"
+      data-testid="estimate-grid-header"
       style={{
         display: "grid",
         gridTemplateColumns: gridTemplate,
-        width: `${tableWidth}px`,
+        width: floating ? "100%" : `${tableWidth}px`,
         minWidth: `${tableWidth}px`,
       }}
     >
@@ -76,7 +94,7 @@ export function EstimateGridHeader({
             {...extra}
             className={`h-9 px-2 flex items-center relative group/header${
               CENTRED.has(column.id) ? " justify-center" : ""
-            }${extra.className ? ` ${extra.className}` : ""}`}
+            }${floating && NUMERIC.has(column.id) ? " justify-end text-right" : ""}${extra.className ? ` ${extra.className}` : ""}`}
             data-testid={`col-header-${column.id}`}
           >
             <span className="truncate text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
@@ -108,8 +126,8 @@ export function EstimateGridHeader({
         );
       })}
       {/* Actions column */}
-      <div className="h-9 px-2 flex items-center justify-center border-l border-border/50" role="columnheader">
-        <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Actions</span>
+      <div className={`h-9 px-2 flex items-center justify-center ${floating ? "" : "border-l border-border/50"}`} role="columnheader">
+        {!floating && <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Actions</span>}
       </div>
     </div>
   );
