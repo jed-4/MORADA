@@ -112,7 +112,11 @@ import {
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
-import { useEstimateHistory } from "@/components/estimates/useEstimateHistory";
+import { useEstimateHistory, historyUndo } from "@/components/estimates/useEstimateHistory";
+import { AddLineRow, type AddLineFields } from "@/components/estimates/AddLineRow";
+import { nextAllowance } from "@/components/estimates/AllowanceToggle";
+import { isLineBlock, matchUnit, parsePastedLines } from "@/components/estimates/pasteLines";
+import { HISTORY_BATCH_HEADER } from "@shared/estimateHistory";
 import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPopover";
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
@@ -2481,6 +2485,13 @@ export default function EstimateDetail() {
     markup: 'edit',
   };
 
+  /**
+   * Cells you type into, as opposed to the dropdown cells (cost code, unit,
+   * type) that store an id or a listed option. Paste and "insert & next cell"
+   * only open these for typing.
+   */
+  const TYPED_FIELDS = new Set(['name', 'description', 'quantity', 'unitCostExTax', 'unitCostIncTax', 'markup']);
+
   /** The field a column edits — only the item column differs from its id. */
   const fieldForColumn = (columnId: string) => (columnId === 'item' ? 'name' : columnId);
 
@@ -2578,6 +2589,12 @@ export default function EstimateDetail() {
     const columnId = columnForField(field);
     if (!item || !columnId) return;
 
+    // The allowance toggle has three options and no single button to click:
+    // Enter / Space cycles it, as the old chip did.
+    if (columnId === 'allowance') {
+      updateItemMutation.mutate({ itemId, data: { allowance: nextAllowance(item.allowance) } });
+      return;
+    }
     if (INTERACTIVE_COLUMNS[columnId] === 'toggle') {
       const control = document.querySelector<HTMLElement>(
         `[data-testid="button-toggle-${columnId}-${itemId}"], [data-testid="button-toggle-${field}-${itemId}"], [data-testid="button-proposal-${itemId}"]`,
@@ -2588,6 +2605,28 @@ export default function EstimateDetail() {
     handleCellEdit(item, field);
   };
   
+  /**
+   * A price-list suggestion taken from the keyboard (frame 1 hints): Enter is
+   * "insert & next cell" — the cell to the right opens for typing, so a qty
+   * follows the name without a keystroke. Tab accepts and moves the cursor.
+   */
+  const handlePickerAccept = (item: EstimateItem, via: 'enter' | 'tab', shiftKey: boolean) => {
+    const here = { itemId: item.id, field: 'name' };
+    const next = moveActiveCell(here, shiftKey ? 'left' : 'right') ?? here;
+    setActiveCell(next);
+    if (via === 'enter' && next !== here) {
+      if (TYPED_FIELDS.has(next.field)) {
+        // After the pick's own write has been queued, so the editor opens on it.
+        setTimeout(() => {
+          const fresh = queryClient
+            .getQueryData<EstimateItem[]>(["/api/estimates", effectiveEstimateId, "items"])
+            ?.find(i => i.id === next.itemId);
+          if (fresh) handleCellEdit(fresh, next.field);
+        }, 0);
+      }
+    }
+  };
+
   const handleCellKeyDown = (e: React.KeyboardEvent, item: EstimateItem, field: string) => {
     // Up/Down commit and move, so a column can be filled without leaving the
     // keyboard. Clicking a cell opens its editor, so without this the arrows
@@ -3576,6 +3615,163 @@ export default function EstimateDetail() {
   };
 
   // Inline add item handler - creates item with just a name
+  /**
+   * Create typed or pasted lines at the end of a group (revamp §3.2 / §3.3).
+   * Every POST carries one history batch id, so a pasted block shows in
+   * History as one change and undoes in one step. Not addItemMutation: that
+   * opens the new line's name for editing, which would pull focus out of the
+   * Add line row mid-entry.
+   */
+  const createLines = async (
+    groupId: string | null,
+    rows: Array<AddLineFields & { markupPercent?: number | null }>,
+  ): Promise<{ batchId: string; created: number; failed: number; unitMisses: number }> => {
+    const batchId = crypto.randomUUID();
+    if (!effectiveEstimateId || rows.length === 0) return { batchId, created: 0, failed: 0, unitMisses: 0 };
+    const key = ["/api/estimates", effectiveEstimateId, "items"];
+    const current = queryClient.getQueryData<EstimateItem[]>(key) ?? items;
+    const siblings = current.filter(i => (i.groupId ?? null) === groupId && !i.parentItemId);
+    const maxOrder = siblings.reduce((max, i) => Math.max(max, i.order || 0), -1);
+    const group = groupId ? groups.find(g => g.id === groupId) : undefined;
+    let unitMisses = 0;
+    const payloads: InsertEstimateItem[] = rows.map((r, idx) => {
+      // A unit the estimate doesn't list would be dropped by the unit picker,
+      // so it falls back to the default the blank line gets.
+      const unit = r.unit ? matchUnit(r.unit, estimateUnitNames) : '';
+      const known = unit && (estimateUnitNames.length === 0 || estimateUnitNames.includes(unit));
+      if (unit && !known) unitMisses++;
+      return {
+        estimateId: effectiveEstimateId,
+        name: r.name,
+        groupId: groupId as any,
+        type: 'Material',
+        quantity: r.quantity,
+        unitType: known ? unit : 'Unit',
+        status: defaultStatusKey(estimateItemStatusCategory?.options) ?? 'incomplete',
+        unitCostExTax: r.unitCostExTax,
+        taxAmount: 0,
+        priceIncTax: 0,
+        allowance: 'None',
+        allowanceStatus: 'pending',
+        wastagePercent: 0,
+        proposalVisible: false,
+        requestForQuote: false,
+        isSelection: false,
+        trackLabourHours: false,
+        order: maxOrder + 1 + idx,
+        ...(r.markupPercent != null ? { markupPercent: r.markupPercent } : {}),
+        ...(r.priceListItemId ? { priceListItemId: r.priceListItemId } : {}),
+        costCode: r.costCode || group?.defaultCostCode || undefined,
+        ...(group && (group as any).defaultCostCategoryId ? { costCategoryId: (group as any).defaultCostCategoryId } : {}),
+      } as InsertEstimateItem;
+    });
+    // Show them at once; the refetch below swaps in the saved rows.
+    await queryClient.cancelQueries({ queryKey: key });
+    const stamp = Date.now();
+    queryClient.setQueryData<EstimateItem[]>(key, (old) => [
+      ...(old ?? []),
+      ...payloads.map((p, i) => ({ ...p, id: `temp-${stamp}-${i}`, createdAt: new Date(), updatedAt: new Date() } as any)),
+    ]);
+    let created = 0;
+    let failed = 0;
+    // A few at a time: each is a round trip to Neon, and order is carried by
+    // the `order` field, not by which request lands first.
+    for (let i = 0; i < payloads.length; i += 4) {
+      const results = await Promise.allSettled(
+        payloads.slice(i, i + 4).map(p =>
+          apiRequest(`/api/estimates/${effectiveEstimateId}/items`, "POST", p, { [HISTORY_BATCH_HEADER]: batchId }),
+        ),
+      );
+      results.forEach(r => (r.status === 'fulfilled' ? created++ : failed++));
+    }
+    queryClient.invalidateQueries({ queryKey: key });
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "history"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
+    return { batchId, created, failed, unitMisses };
+  };
+
+  /** One line from the Add line row. Quiet on success: the row itself is the feedback. */
+  const handleAddLineRowCreate = async (groupId: string, fields: AddLineFields) => {
+    const r = await createLines(groupId, [fields]);
+    if (r.failed) {
+      toast({ title: "Couldn't add the line", description: "Nothing was saved. Try again.", variant: "destructive" });
+      throw new Error("add line failed");
+    }
+    if (r.unitMisses) {
+      toast({ title: "Unit not in your list", description: `"${fields.unit}" isn't one of this estimate's units, so the line uses "Unit". Add it in Field Settings to use it.` });
+    }
+  };
+
+  /**
+   * A block pasted from Excel / Sheets: one line per row, in the group the
+   * cursor is in (or the Add line row's group). Confirmed with an Undo toast,
+   * which reverts the whole paste through History.
+   */
+  const pasteLinesInto = (groupId: string | null, text: string): boolean => {
+    if (estimate?.isLocked || !effectiveEstimateId) return false;
+    const parsed = parsePastedLines(text);
+    if (parsed.lines.length === 0) return false;
+    const estimateId = effectiveEstimateId;
+    const where = groupId ? (groups.find(g => g.id === groupId)?.name ?? 'the group') : 'Ungrouped';
+    void (async () => {
+      const r = await createLines(groupId, parsed.lines.map(l => ({
+        name: l.name, quantity: l.quantity, unit: l.unit, unitCostExTax: l.rate, markupPercent: l.markupPercent,
+      })));
+      const notes = [
+        parsed.skippedHeader ? 'Skipped the titles row.' : '',
+        parsed.truncated ? `Only the first ${parsed.lines.length} rows were added.` : '',
+        r.unitMisses ? `${r.unitMisses} unit${r.unitMisses === 1 ? '' : 's'} not in your list became "Unit".` : '',
+        r.failed ? `${r.failed} row${r.failed === 1 ? '' : 's'} couldn't be saved.` : '',
+      ].filter(Boolean).join(' ');
+      toast({
+        title: `Pasted ${r.created} line${r.created === 1 ? '' : 's'} into ${where}`,
+        description: notes || 'Columns read as name · qty · unit · rate · markup.',
+        variant: r.created === 0 ? 'destructive' : undefined,
+        action: r.created > 0 ? (
+          <ToastAction
+            altText="Undo the paste"
+            onClick={async () => {
+              try {
+                await historyUndo(queryClient, estimateId, r.batchId);
+                toast({ title: 'Paste undone', description: `Removed ${r.created} line${r.created === 1 ? '' : 's'}.` });
+              } catch (e: any) {
+                toast({ title: "Couldn't undo the paste", description: e?.message?.includes('409') ? 'Something changed after it. Use History to undo step by step.' : (e?.message || 'Try History instead.'), variant: 'destructive' });
+              }
+            }}
+          >
+            Undo
+          </ToastAction>
+        ) : undefined,
+      });
+    })();
+    return true;
+  };
+
+  /** Paste while the cell cursor is on the grid (not inside an editor). */
+  const handleGridPaste = (e: React.ClipboardEvent) => {
+    if (editingCell || !activeCell || estimate?.isLocked) return;
+    const target = e.target as HTMLElement;
+    if (target !== e.currentTarget && typeof target.closest === 'function' && target.closest('input, textarea, [contenteditable="true"]')) return;
+    const text = e.clipboardData.getData('text/plain');
+    if (!text) return;
+    const item = items.find(i => i.id === activeCell.itemId);
+    if (!item) return;
+    if (isLineBlock(text)) {
+      if (pasteLinesInto(item.groupId ?? null, text)) e.preventDefault();
+      return;
+    }
+    // One value: it goes into the cell under the cursor, opened for editing.
+    // Typed cells only: a dropdown (cost code, unit) stores an id or a listed
+    // option, and pasted text would be neither.
+    if (TYPED_FIELDS.has(activeCell.field) && !(isAssemblyLine(item) && activeCell.field !== 'name' && activeCell.field !== 'quantity')) {
+      e.preventDefault();
+      handleCellEdit(item, activeCell.field);
+      setEditingValue(text.replace(/\r?\n$/, '').trim());
+      editorEntryRef.current = "append";
+    }
+  };
+
   const handleInlineAddItem = async (groupId: string, name: string) => {
     if (!effectiveEstimateId) return;
     
@@ -4022,8 +4218,33 @@ export default function EstimateDetail() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Esc always leaves edit mode (§3.1). The text editors handle it themselves;
+  // the dropdown cells (cost code, type, category) open as a closed trigger
+  // with focus still on <body>, so the grid's own handler never heard the key
+  // and the cell stayed stuck open. This catches it on the window instead.
+  const escapeKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  escapeKeyRef.current = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || !editingCell || e.defaultPrevented) return;
+    const t = e.target as HTMLElement | null;
+    // A confirm dialog open over the grid owns its own Escape.
+    if (typeof t?.closest === 'function' && t.closest('[role="alertdialog"]')) return;
+    const here = editingCell;
+    handleCellCancel();
+    setActiveCell(here);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => escapeKeyRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const handleGridKeyDown = (e: React.KeyboardEvent) => {
     if (!activeCell) return;
+    // Typing in the Add line row (or any field that isn't a cell editor) is
+    // that field's business, not the cell cursor's.
+    const keyTarget = e.target as HTMLElement;
+    if (!editingCell && keyTarget !== e.currentTarget && typeof keyTarget.closest === 'function'
+      && keyTarget.closest('input, textarea, select, [contenteditable="true"]')) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (editingCell) {
@@ -4098,7 +4319,7 @@ export default function EstimateDetail() {
   // close over when they lived in this file.
   const gridCtx: EstimateGridCtx = {
     editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell,
-    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, handleAssemblySelect,
+    handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, handleAssemblySelect, handlePickerAccept,
     estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     calculatePricingValues, formatCurrency, getSubItems, getItem,
@@ -5008,6 +5229,7 @@ export default function EstimateDetail() {
           className="flex-1 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
+          onPaste={handleGridPaste}
           data-testid="estimate-grid-scroll"
         >
           <GridScrollRootContext.Provider value={gridScrollWatcher}>
@@ -5133,6 +5355,19 @@ export default function EstimateDetail() {
                                   onMakeTopLevel={(id) => treeMove.moveToParent({ id, type: 'group' }, null)}
                                   onAddItemToGroup={handleAddItemToGroup}
                                   onInlineAddItem={handleInlineAddItem}
+                                  renderAddLineRow={(groupId, rowTemplate, rowCols) => (
+                                    <AddLineRow
+                                      key={`add-${groupId}`}
+                                      groupId={groupId}
+                                      gridTemplate={rowTemplate}
+                                      tableWidth={tableWidth}
+                                      visibleCols={rowCols}
+                                      units={estimateUnitNames}
+                                      onCreate={handleAddLineRowCreate}
+                                      onPasteLines={pasteLinesInto}
+                                      onFocusRow={() => setActiveCell(null)}
+                                    />
+                                  )}
                                   isLocked={estimate?.isLocked || false}
                                   selectedItems={selectedItems}
                                   selectedGroups={selectedGroups}

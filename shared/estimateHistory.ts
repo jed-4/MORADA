@@ -267,7 +267,17 @@ export function describeBatch(entries: Array<{ label: string; payload?: HistoryP
       if (dests.size === 1) return `Moved ${entries.length} items to ${Array.from(dests)[0]}`;
       return `Moved ${entries.length} items`;
     }
-    if (payloads.every((p) => p.kind === "add")) return `Added ${entries.length} items`;
+    if (payloads.every((p) => p.kind === "add")) {
+      // A paste: every entry one line, all into the same group.
+      const adds = payloads as Array<Extract<HistoryPayload, { kind: "add" }>>;
+      const lineOnly = adds.every((p) => p.groups.length === 0 && p.lines.filter((l: any) => !l.parentItemId).length === 1);
+      const where = new Set(adds.map((p) => p.groupName ?? ""));
+      if (lineOnly && where.size === 1) {
+        const [name] = Array.from(where);
+        return `Added ${entries.length} lines${name ? ` to ${name}` : ""}`;
+      }
+      return `Added ${entries.length} items`;
+    }
     if (payloads.every((p) => p.kind === "delete")) return `Deleted ${entries.length} items`;
     if (payloads.every((p) => p.kind === "line_edit")) return `Edited ${entries.length} lines`;
   }

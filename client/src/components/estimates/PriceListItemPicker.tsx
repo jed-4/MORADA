@@ -116,6 +116,15 @@ interface PriceListItemPickerProps {
   onCancel?: () => void;
   /** Grid navigation etc. Only reached when the dropdown isn't handling the key. */
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  /**
+   * A suggestion was taken from the keyboard, after onSelect / onSelectAssembly.
+   * Enter = "insert & next cell", Tab = "accept" (Shift+Tab moves back). The
+   * grid moves its cursor on from here; without it the key used to stop dead
+   * at the list and the cell stayed put.
+   */
+  onAccept?: (via: "enter" | "tab", shiftKey: boolean) => void;
+  /** Show the key hints under the list (frame 1). For grid cells, not dialogs. */
+  hints?: boolean;
   className?: string;
   placeholder?: string;
   autoFocus?: boolean;
@@ -151,6 +160,8 @@ export function PriceListItemPicker({
   onCommit,
   onCancel,
   onKeyDown,
+  onAccept,
+  hints = false,
   className,
   placeholder,
   autoFocus,
@@ -276,10 +287,11 @@ export function PriceListItemPicker({
         setHighlight(h => (h < 0 ? options.length - 1 : (h - 1 + options.length) % options.length));
         return;
       }
-      if (e.key === "Enter" && highlight >= 0) {
+      if ((e.key === "Enter" || e.key === "Tab") && highlight >= 0) {
         e.preventDefault();
         e.stopPropagation();
         choose(options[highlight]);
+        onAccept?.(e.key === "Enter" ? "enter" : "tab", e.shiftKey);
         return;
       }
       if (e.key === "Enter") {
@@ -335,14 +347,11 @@ export function PriceListItemPicker({
         data-testid={testId}
       />
       {visible && anchorRect && createPortal(
-        <ul
-          id="price-list-picker-list"
-          role="listbox"
-          className="fixed z-[60] overflow-y-auto rounded-md border border-border bg-card py-1 shadow-md"
+        <div
+          className="fixed z-[60] flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-[0_8px_24px_rgba(43,41,36,0.12)]"
           style={{
-            left: Math.min(anchorRect.left, window.innerWidth - 360),
-            width: Math.max(anchorRect.width, 352),
-            maxHeight: MAX_LIST_HEIGHT,
+            left: Math.min(anchorRect.left, window.innerWidth - 384),
+            width: Math.max(anchorRect.width, 380),
             // A modal Radix dialog sets pointer-events:none on everything outside its
             // content, and this list is portalled to <body> — so without this the
             // options render perfectly and simply cannot be clicked.
@@ -357,6 +366,17 @@ export function PriceListItemPicker({
           onPointerDown={e => e.stopPropagation()}
           data-testid="list-price-list-suggestions"
         >
+        <ul
+          id="price-list-picker-list"
+          role="listbox"
+          className="overflow-y-auto px-1.5 pt-1.5 pb-1"
+          style={{ maxHeight: MAX_LIST_HEIGHT }}
+        >
+          {assemblyResults.length === 0 && results.length > 0 && (
+            <li role="presentation" className="px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
+              {priceListHeading(results.length)}
+            </li>
+          )}
           {assemblyResults.length > 0 && (
             <li role="presentation" className="px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
               Assemblies
@@ -377,11 +397,21 @@ export function PriceListItemPicker({
                 key={option.item.id}
                 item={option.item}
                 first={i === assemblyResults.length && assemblyResults.length > 0}
+                count={results.length}
                 {...common}
               />
             );
           })}
-        </ul>,
+        </ul>
+        {hints && (
+          <div className="flex gap-3 border-t border-border px-3 py-2 text-[11px] text-muted-foreground/80" data-testid="price-list-hints">
+            <span>↑↓ choose</span>
+            <span>↵ insert &amp; next cell</span>
+            <span>Tab accept</span>
+            <span>Esc cancel</span>
+          </div>
+        )}
+        </div>,
         document.body,
       )}
     </div>
@@ -461,12 +491,17 @@ function OptionTooltip({ title, detail, children }: { title: string; detail?: st
   );
 }
 
-function PriceListOptionWithDivider({ first, ...props }: Parameters<typeof PriceListOption>[0] & { first: boolean }) {
+/** "PRICE LIST · 3 MATCHES" (frame 1). */
+function priceListHeading(n: number): string {
+  return `Price list · ${n} ${n === 1 ? "match" : "matches"}`;
+}
+
+function PriceListOptionWithDivider({ first, count, ...props }: Parameters<typeof PriceListOption>[0] & { first: boolean; count: number }) {
   if (!first) return <PriceListOption {...props} />;
   return (
     <>
       <li role="presentation" className="mt-1 border-t border-border px-2 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-        Price list
+        {priceListHeading(count)}
       </li>
       <PriceListOption {...props} />
     </>

@@ -94,6 +94,11 @@ interface EstimateGroupCardProps {
   onMakeTopLevel?: (groupId: string) => void;
   onAddItemToGroup: (groupId: string) => void;
   onInlineAddItem?: (groupId: string, name: string) => Promise<void>;
+  /**
+   * The typed "Add line…" row (revamp §3.2). When given it replaces the old
+   * one-click "Add Line" button, which made a blank line to fill in after.
+   */
+  renderAddLineRow?: (groupId: string, gridTemplate: string, visibleCols: ColumnConfig[]) => React.ReactNode;
   isLocked: boolean;
   selectedItems: Set<string>;
   selectedGroups: Set<string>;
@@ -135,6 +140,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   outlineMap,
   onAddItemToGroup,
   onInlineAddItem,
+  renderAddLineRow,
   isLocked,
   selectedItems,
   selectedGroups,
@@ -692,7 +698,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             </div>
           )}
 
-          {renderBody && !isLocked && !hideAddLines && (
+          {renderBody && !isLocked && !hideAddLines && renderAddLineRow && renderAddLineRow(group.id, gridTemplate, visibleCols)}
+
+          {renderBody && !isLocked && !hideAddLines && !renderAddLineRow && (
             <div 
               role="row"
               style={{ 
@@ -744,6 +752,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 outlineMap={outlineMap}
                 onAddItemToGroup={onAddItemToGroup}
                 onInlineAddItem={onInlineAddItem}
+                renderAddLineRow={renderAddLineRow}
                 isLocked={isLocked}
                 selectedItems={selectedItems}
                 selectedGroups={selectedGroups}
