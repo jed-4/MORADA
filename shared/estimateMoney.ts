@@ -215,6 +215,16 @@ export interface EstimateMoneyCents {
   taxRate: number;
 }
 
+/**
+ * The amber "Markup 0% · typical 10–15%" hint: every priced line in the group
+ * has 0% markup AND the estimate has no builder margin either — i.e. nothing
+ * is being earned on it. (Jed 12-14: a job priced through the builder margin
+ * alone must not light up every group.)
+ */
+export function showZeroMarkupHint(group: GroupMoneyCents | undefined, builderMarginPercent: number | null | undefined): boolean {
+  return !!group?.allPricedLinesZeroMarkup && !Number(builderMarginPercent ?? 0);
+}
+
 /** The header / summary-bar figures. Delegates to computeEstimateSummary. */
 export function estimateMoneyCents(
   items: EstimateItemSummaryInput[],

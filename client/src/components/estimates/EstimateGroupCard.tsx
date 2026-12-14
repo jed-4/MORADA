@@ -61,7 +61,7 @@ type GroupTotals = {
   clientAmountExTax: number;
   clientTax: number;
   clientAmountIncTax: number;
-  /** Every priced line under the group has 0% markup — shows the amber hint. */
+  /** 0% markup on every priced line and no builder margin — shows the amber hint. */
   allPricedLinesZeroMarkup?: boolean;
   /** Hidden margin: net moved onto (+) / off (−) this group, inc GST. Null when off. */
   redistributedIncTax?: number | null;
@@ -382,7 +382,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                   {effectiveGroupTotals?.allPricedLinesZeroMarkup && (
                     <span
                       className="flex-shrink-0 text-[11px] font-medium rounded px-1.5 py-0.5 bg-[hsl(var(--amber-light))] text-[#8A6A1F]"
-                      title="Every priced line in this group has 0% markup"
+                      title="Every priced line in this group has 0% markup and there is no builder margin"
                       data-testid={`group-zero-markup-${group.id}`}
                     >
                       Markup 0% · typical 10–15%

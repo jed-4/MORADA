@@ -13,6 +13,7 @@ import {
   estimateMoneyCents,
   groupRollupCents,
   lineMoneyCents,
+  showZeroMarkupHint,
   type MoneyLine,
 } from "../../shared/estimateMoney";
 import { computeEstimateSummary } from "../../shared/pricing";
@@ -149,6 +150,14 @@ test("summary adds in cents: many 0.1-dollar lines total exactly", () => {
   const s = computeEstimateSummary(items, { projectMarkupPercent: 0, taxRate: 10 });
   assert.equal(s.builderCostTotal, 100);
   assert.equal(s.total, 110);
+});
+
+test("amber hint only when the builder margin is 0 too", () => {
+  const groups = [{ id: "a", parentGroupId: null }];
+  const g = groupRollupCents([line("x", "a", 10, 1, 0)], groups, 10).get("a");
+  assert.equal(showZeroMarkupHint(g, 0), true);
+  assert.equal(showZeroMarkupHint(g, null), true);
+  assert.equal(showZeroMarkupHint(g, 25), false);
 });
 
 if (failed) {

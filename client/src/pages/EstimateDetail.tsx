@@ -93,7 +93,7 @@ import {
 } from "lucide-react";
 import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
-import { estimateMoneyCents, groupRollupCents, lineMoneyCents } from "@shared/estimateMoney";
+import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -4045,12 +4045,12 @@ export default function EstimateDetail() {
         clientAmountExTax: (t?.amountCents ?? 0) / 100,
         clientTax: ((t?.amountIncGstCents ?? 0) - (t?.amountCents ?? 0)) / 100,
         clientAmountIncTax: (t?.amountIncGstCents ?? 0) / 100,
-        allPricedLinesZeroMarkup: t?.allPricedLinesZeroMarkup ?? false,
+        allPricedLinesZeroMarkup: showZeroMarkupHint(t, estimate?.projectMarkupPercent),
         redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
       };
     });
     return totalsMap;
-  }, [items, groups, hiddenMarginLines, estimate?.taxRate]);
+  }, [items, groups, hiddenMarginLines, estimate?.taxRate, estimate?.projectMarkupPercent]);
 
   // The summary bar's figures, from the SAME items cache the rows render, so
   // an edit moves rows and totals together — no flash of the old server total.
