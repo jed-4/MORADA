@@ -78,6 +78,16 @@ test("a batch of moves reads as one", () => {
   assert.equal(describeBatch(entries), "Moved 3 items to 5.2 Fit-off");
 });
 
+test("a pasted block reads as lines added to its group", () => {
+  const add = (name: string, group = "Flooring"): HistoryPayload => ({
+    kind: "add", groups: [], lines: [{ id: name, name }], groupName: group,
+  });
+  const entries = ["A", "B", "C"].map((n) => ({ label: describeHistory(add(n)), kind: "add", payload: add(n) }));
+  assert.equal(describeBatch(entries), "Added 3 lines to Flooring");
+  const mixed = [add("A"), add("B", "Kitchen")].map((p) => ({ label: describeHistory(p), kind: "add", payload: p }));
+  assert.equal(describeBatch(mixed), "Added 2 items");
+});
+
 test("builder margin", () => {
   assert.equal(describeHistory({ kind: "estimate_edit", before: { projectMarkupPercent: 20 }, after: { projectMarkupPercent: 25 } }),
     "Builder margin 20% → 25%");

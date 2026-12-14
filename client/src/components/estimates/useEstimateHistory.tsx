@@ -10,6 +10,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import type { HistoryListEntry } from "@shared/estimateHistory";
+import { historyKeyAction } from "./historyKeys";
 
 export const historyKey = (estimateId: string | undefined) => ["/api/estimates", estimateId, "history"];
 
@@ -129,14 +130,9 @@ export function useEstimateHistory(
   useEffect(() => {
     if (!estimateId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      const k = e.key.toLowerCase();
-      const isUndo = k === "z" && !e.shiftKey;
-      const isRedo = (k === "z" && e.shiftKey) || (k === "y" && e.ctrlKey && !e.metaKey);
-      if (!isUndo && !isRedo) return;
-      const t = e.target as HTMLElement | null;
-      if (t && typeof t.closest === "function"
-        && t.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+      const action = historyKeyAction(e);
+      if (!action) return;
+      const isUndo = action === "undo";
       // A dialog open over the grid owns the keyboard.
       // (Popovers — the History one included — are dialogs too, but don't.)
       const modal = Array.from(document.querySelectorAll("[role='dialog'][data-state='open'], [role='alertdialog'][data-state='open']"))

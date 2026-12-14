@@ -45,6 +45,7 @@ import {
   FolderInput, ArrowUpToLine,
 } from "lucide-react";
 import { PriceListItemPicker } from "@/components/estimates/PriceListItemPicker";
+import { AllowanceToggle } from "@/components/estimates/AllowanceToggle";
 import QuantityFormulaEditor from "@/components/estimates/QuantityFormulaEditor";
 import { extractNameRefs, formulaToDisplay, normaliseTakeoffName } from "@shared/quantityFormula";
 import { isFixedPriceLine, isLumpSumLine, orderQuantity } from "@shared/pricing";
@@ -204,6 +205,11 @@ export interface EstimateGridCtx {
   handlePriceListSelect: (item: EstimateItem, picked: any) => void;
   /** A Library assembly was picked in a line's name cell: the line becomes it. */
   handleAssemblySelect?: (item: EstimateItem, assembly: any) => void;
+  /**
+   * A price-list suggestion was taken from the keyboard in a line's name cell:
+   * move the cursor on (Enter: into the next cell, editing; Tab: next cell).
+   */
+  handlePickerAccept?: (item: EstimateItem, via: "enter" | "tab", shiftKey: boolean) => void;
 
   // data
   estimate: any;
@@ -566,6 +572,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 onCommit={() => handleCellSave(item, 'name')}
                 onCancel={handleCellCancel}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'name')}
+                onAccept={ctx.handlePickerAccept ? (via, shift) => ctx.handlePickerAccept!(item, via, shift) : undefined}
+                hints
                 linked={!!item.priceListItemId}
                 className="h-full w-full bg-transparent border-0 border-none rounded-none shadow-none outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 px-0 text-xs md:text-xs font-medium"
                 autoFocus
@@ -863,55 +871,27 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
         );
       }
 
-      case 'allowance':
+      case 'allowance': {
         const allowanceType = item.allowance || 'None';
-        
-        // Chip styling for allowance
-        // Blue, as it was — and distinct from the plum "Price" chip that sits
-        // next to it in the same row.
-        const allowanceTone =
-          allowanceType === 'Prime Cost' ? 'info' as const :
-          allowanceType === 'Provisional Sum' ? 'warning' as const :
-          'neutral' as const;
-
-        const allowanceLabel = 
-          allowanceType === 'Prime Cost' ? 'PC' : 
-          allowanceType === 'Provisional Sum' ? 'PS' : 
-          '-';
-        // Most lines carry no allowance, and a column of grey dashes saying
-        // "nothing" is noise. It fades in on row hover so the cell is still
-        // obviously clickable when you want to set one.
+        // Most lines carry no allowance, and a column of empty toggles saying
+        // "nothing" is noise. It fades in on row hover (or keyboard focus) so it
+        // is still obviously there when you want to set one.
         const allowanceFade = allowanceType === 'None'
           ? 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity'
           : '';
-        
         return (
           <div className={cellBase} role="gridcell" key={`${item.id}-allowance`} data-testid={`cell-allowance-${item.id}`}>
-            <CellChip
+            <AllowanceToggle
+              value={allowanceType}
               lockedReason={isLocked ? LOCKED_ALLOWANCE_MSG : undefined}
               onBlocked={notifyLocked}
-              className={allowanceFade}
-              title={`Allowance: ${allowanceType}. Click to change.`}
+              className={isCursor ? '' : allowanceFade}
               testId={`button-toggle-allowance-${item.id}`}
-              onClick={() => {
-                // Cycle through: None -> Prime Cost -> Provisional Sum -> None
-                const nextAllowance = 
-                  item.allowance === 'None' ? 'Prime Cost' :
-                  item.allowance === 'Prime Cost' ? 'Provisional Sum' : 'None';
-                updateItemMutation.mutate({
-                  itemId: item.id,
-                  data: { allowance: nextAllowance }
-                });
-              }}
-            >
-              <StatusBadge
-                status={allowanceType}
-                tone={allowanceTone}
-                label={allowanceLabel}
-              />
-            </CellChip>
+              onChange={(next) => updateItemMutation.mutate({ itemId: item.id, data: { allowance: next } })}
+            />
           </div>
         );
+      }
       
       case 'quantity':
         if (isEditing) {
