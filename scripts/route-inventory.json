@@ -1150,6 +1150,7 @@
     "server/routes.ts POST /api/notes",
     "server/routes.ts POST /api/notes/:id/archive",
     "server/routes.ts POST /api/notes/:id/attachments",
+    "server/routes.ts POST /api/notes/:id/discard-empty",
     "server/routes.ts POST /api/notes/:id/unarchive",
     "server/routes.ts POST /api/notifications/:id/dismiss",
     "server/routes.ts POST /api/notifications/mark-all-read",

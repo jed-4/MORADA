@@ -220,3 +220,22 @@ export function stripMarkdown(line: string): string {
     .replace(/`([^`]*)`/g, "$1")
     .trim();
 }
+
+/**
+ * A note with nothing in it: no real title, no text, no picture or table in
+ * the body. A brand-new note left like this is thrown away when you leave it
+ * (POST /api/notes/:id/discard-empty), so blank "Untitled" notes don't pile up.
+ */
+export function isBlankNote(note: {
+  title?: string | null;
+  contentHtml?: string | null;
+  contentText?: string | null;
+  content?: string | null;
+}): boolean {
+  if (hasRealTitle(note.title)) return false;
+  if (notePreviewText(note).trim()) return false;
+  return !/<(img|table|hr|iframe|video)\b/i.test(note.contentHtml || "");
+}
+
+/** A note id made by the browser, so a new note opens before the server answers. */
+export const CLIENT_NOTE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

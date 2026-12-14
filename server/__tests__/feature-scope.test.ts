@@ -10,7 +10,7 @@ import {
   scopeNewItemProjectId, scopeQuery, scopeShowsProject,
 } from "../../shared/featureScope";
 import { attendeeNames, attendeeSummary, normaliseAttendees, sameAttendee, splitAttendeeText } from "../../shared/minuteAttendees";
-import { hasRealTitle, minuteRowPreview, noteDisplayTitle, noteRowPreview, stripMarkdown } from "../../shared/notePreview";
+import { CLIENT_NOTE_ID_RE, hasRealTitle, isBlankNote, minuteRowPreview, noteDisplayTitle, noteRowPreview, stripMarkdown } from "../../shared/notePreview";
 import { minuteActionCounts } from "../../shared/minuteActionItems";
 import { isProjectSite, resolveLocation } from "../../client/src/components/minutes/minuteLocation";
 
@@ -159,6 +159,17 @@ test("stripMarkdown: marks off, plain text untouched", () => {
   assert.equal(stripMarkdown("see `code` and *this*"), "see code and this");
   assert.equal(stripMarkdown("snake_case_name stays"), "snake_case_name stays");
   assert.equal(stripMarkdown("2 * 3 * 4"), "2 * 3 * 4");
+});
+
+test("isBlankNote: nothing written — a new note left like this is thrown away", () => {
+  assert.equal(isBlankNote({ title: "Untitled", contentHtml: "", contentText: "" }), true);
+  assert.equal(isBlankNote({ title: "  ", contentHtml: "<p></p><p><br></p>" }), true);
+  assert.equal(isBlankNote({ title: "Kitchen", contentHtml: "" }), false);
+  assert.equal(isBlankNote({ title: "Untitled", contentHtml: "<p>hi</p>" }), false);
+  assert.equal(isBlankNote({ title: "", contentText: "typed on the phone" }), false);
+  assert.equal(isBlankNote({ title: "", contentHtml: '<p><img src="/objects/x.png"></p>' }), false);
+  assert.ok(CLIENT_NOTE_ID_RE.test("a2b05da9-30b1-41e7-94e6-1378d1492a9c"));
+  assert.ok(!CLIENT_NOTE_ID_RE.test("not-a-uuid"));
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
