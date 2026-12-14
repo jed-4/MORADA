@@ -430,11 +430,13 @@ export function computeEstimateSummary(
   const projectMarkupPercent = Number(options.projectMarkupPercent ?? 0);
   const taxRate = Number(options.taxRate ?? 10);
 
-  let builderCostTotal = 0;
-  let lineItemMarkupTotal = 0;
+  // Accumulated in integer CENTS: each line's 2dp figure converts once, then
+  // only integers are added, so float drift can never move a total by a cent.
+  let builderCostCents = 0;
+  let lineItemMarkupCents = 0;
   // Independent running sum of every line's OWN inc-tax total (the number shown
   // per row on screen). Used purely for the total-integrity invariant below.
-  let sumLineIncTax = 0;
+  let sumLineIncTaxCents = 0;
   // Split by basis for the grand total — see below. Ex-GST lines (and flat
   // allowances) sum their ex amounts as always; typed inc-GST lines sum the
   // inc-GST amount that was typed.
@@ -464,9 +466,9 @@ export function computeEstimateSummary(
       // matching positive lines. A zero-quantity priced line contributes $0
       // (builderCost = qty × unitCost = 0), which is the whole point of the
       // fix — its stale cached price is NOT preserved.
-      builderCostTotal += computed.builderCost;
-      lineItemMarkupTotal += computed.lineMarkupAmount;
-      sumLineIncTax += computed.lineIncTax;
+      builderCostCents += Math.round(computed.builderCost * 100);
+      lineItemMarkupCents += Math.round(computed.lineMarkupAmount * 100);
+      sumLineIncTaxCents += Math.round(computed.lineIncTax * 100);
       if (typedInc) {
         anyTypedInc = true;
         incBasisIncTax += computed.lineIncTax;
@@ -479,15 +481,16 @@ export function computeEstimateSummary(
       // No line-item markup is added; markup on a flat allowance makes no sense.
       const cachedIncTax = Number(item.priceIncTax ?? 0);
       const cachedExTax = cachedIncTax - Number(item.taxAmount ?? 0);
-      builderCostTotal += cachedExTax;
-      sumLineIncTax += cachedIncTax;
+      builderCostCents += Math.round(cachedIncTax * 100) - Math.round(Number(item.taxAmount ?? 0) * 100);
+      sumLineIncTaxCents += Math.round(cachedIncTax * 100);
       exBasisExTax += cachedExTax;
     }
   }
 
-  builderCostTotal = round2(builderCostTotal);
-  const lineItemMarkupAmount = round2(lineItemMarkupTotal);
-  const subtotalExTax = round2(builderCostTotal + lineItemMarkupAmount);
+  const builderCostTotal = builderCostCents / 100;
+  const lineItemMarkupAmount = lineItemMarkupCents / 100;
+  const subtotalExTax = (builderCostCents + lineItemMarkupCents) / 100;
+  const sumLineIncTax = sumLineIncTaxCents / 100;
   const globalMarkupAmount = round2(subtotalExTax * (projectMarkupPercent / 100));
   const totalExTax = round2(subtotalExTax + globalMarkupAmount);
 
