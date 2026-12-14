@@ -112,11 +112,12 @@ import {
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
-import { useUndoStack } from "@/hooks/useUndoStack";
+import { useEstimateHistory } from "@/components/estimates/useEstimateHistory";
+import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPopover";
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
 import type { ContractPreflight } from "@shared/contractPreflight";
-import { Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
+import { History, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { formatCents } from "@shared/money";
 import { EmptyState } from "@/components/EmptyState";
@@ -920,86 +921,8 @@ export default function EstimateDetail() {
   // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   
-  // Undo stack
-  const undoStack = useUndoStack(20);
-  
-  // Register undo handler
-  useEffect(() => {
-    undoStack.setOnUndo(async (action) => {
-      
-      switch (action.type) {
-        case 'Drag Item':
-          // Restore previous item ordering
-          if (action.data?.previousState) {
-            try {
-              await apiRequest("/api/estimate-items/reorder", "PATCH", { 
-                items: action.data.previousState 
-              });
-              queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
-              queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
-              toast({
-                title: "Drag Undone",
-                description: "Items restored to previous position",
-              });
-            } catch (error) {
-              toast({
-                title: "Undo Failed",
-                description: "Could not restore previous state",
-                variant: "destructive",
-              });
-            }
-          }
-          break;
-        case 'Drag Group':
-          // Restore previous group ordering
-          if (action.data?.previousState) {
-            try {
-              await apiRequest("/api/estimate-groups/reorder", "PATCH", { 
-                groups: action.data.previousState 
-              });
-              queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
-              toast({
-                title: "Drag Undone",
-                description: "Groups restored to previous position",
-              });
-            } catch (error) {
-              toast({
-                title: "Undo Failed",
-                description: "Could not restore previous state",
-                variant: "destructive",
-              });
-            }
-          }
-          break;
-        case 'Duplicate Item':
-          // Delete the duplicated item (stored in action.data.newItemId)
-          if (action.data?.newItemId) {
-            try {
-              await apiRequest(`/api/estimate-items/${action.data.newItemId}`, 'DELETE');
-              queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
-              queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
-              toast({
-                title: "Duplicate Undone",
-                description: "Removed duplicated item",
-              });
-            } catch (error) {
-              toast({
-                title: "Undo Failed",
-                description: "Could not remove duplicated item",
-                variant: "destructive",
-              });
-            }
-          }
-          break;
-        default:
-          toast({
-            title: "Undo Not Supported",
-            description: `Cannot undo: ${action.type}`,
-            variant: "destructive",
-          });
-      }
-    });
-  }, [undoStack.setOnUndo, effectiveEstimateId]);
+  // Undo / redo / History popover: server-side history (revamp PR 4).
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   // Item action handlers
   const handleDuplicateItem = async (itemId: string) => {
@@ -1010,13 +933,6 @@ export default function EstimateDetail() {
       
       await queryClient.refetchQueries({ queryKey: ['/api/estimates', effectiveEstimateId, 'items'] });
       await queryClient.refetchQueries({ queryKey: ['/api/estimates', effectiveEstimateId, 'summary'] });
-      
-      // Track for undo
-      undoStack.pushAction('Duplicate Item', { 
-        originalItemId: itemId,
-        newItemId: result?.id,
-        timestamp: Date.now() 
-      });
       
       toast({
         title: "Item duplicated",
@@ -1187,6 +1103,7 @@ export default function EstimateDetail() {
   // Handle drag end for reordering items, groups, and cross-group moves
   // One way to move anything in the tree: drag, Move to…, keyboard.
   const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: !!estimate?.isLocked });
+  const estimateHistory = useEstimateHistory(effectiveEstimateId, { locked: !!estimate?.isLocked, listOpen: isHistoryOpen });
   const outlineMap = useMemo(() => treeOutlineNumbers(groups as any), [groups]);
   const [moveToSubject, setMoveToSubject] = useState<{ id: string; type: 'group' | 'line'; name: string } | null>(null);
   const openMoveGroupTo = (groupId: string) => {
@@ -4443,6 +4360,27 @@ export default function EstimateDetail() {
         {/* Right: Notes + Collapse summary + Options popover */}
         <div className="flex items-center gap-1 flex-shrink-0">
           {effectiveEstimateId && (
+            <EstimateHistoryPopover
+              open={isHistoryOpen}
+              onOpenChange={setIsHistoryOpen}
+              entries={estimateHistory.list.data}
+              loading={estimateHistory.list.isLoading}
+              locked={!!estimate?.isLocked}
+              onUndoTo={(batchId) => void estimateHistory.undoTo(batchId)}
+              anchor={
+                <button
+                  className="h-6 px-1.5 gap-1 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
+                  onClick={() => setIsHistoryOpen((o) => !o)}
+                  title="History — Ctrl/⌘+Z undoes, Ctrl/⌘+Shift+Z redoes"
+                  data-testid="button-estimate-history"
+                >
+                  <History className="w-3 h-3" />
+                  <span>History</span>
+                </button>
+              }
+            />
+          )}
+          {effectiveEstimateId && (
             <EstimateNotesPopover estimateId={effectiveEstimateId} />
           )}
           <Popover>
@@ -7160,35 +7098,6 @@ export default function EstimateDetail() {
           </DropdownMenu>
         )}
       </EstimateSelectionBar>
-
-      {/* Undo Toast */}
-      {undoStack.showUndoToast && undoStack.lastAction && (
-        <div className="undo-toast">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <Undo2 className="h-4 w-4" />
-              <span className="text-sm">{undoStack.lastAction.type}</span>
-            </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                const action = undoStack.popAction();
-                if (action) {
-                  toast({
-                    title: "Action Undone",
-                    description: `Reversed: ${action.type}`,
-                  });
-                }
-              }}
-              data-testid="button-undo"
-            >
-              <Undo2 className="h-3 w-3 mr-1" />
-              Undo (Ctrl+Z)
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Generic confirmation dialog (replaces native confirm() calls). */}
       <ConfirmDialog

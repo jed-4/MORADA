@@ -81,13 +81,14 @@ export async function apiRequest(
   url: string,
   method: string,
   data?: unknown | undefined,
+  extraHeaders?: Record<string, string>,
 ): Promise<any> {
   const baseUrl = getApiBaseUrl();
   const fullUrl = `${baseUrl}${url}`;
   
   const res = await fetch(fullUrl, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers: { ...(data ? { "Content-Type": "application/json" } : {}), ...(extraHeaders ?? {}) },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });

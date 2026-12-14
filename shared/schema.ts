@@ -1442,6 +1442,33 @@ export const insertEstimateNoteSchema = createInsertSchema(estimateNotes).omit({
 export type InsertEstimateNote = z.infer<typeof insertEstimateNoteSchema>;
 export type EstimateNote = typeof estimateNotes.$inferSelect;
 
+// Estimate history (0172, revamp PR 4): the last 50 changes to an estimate,
+// each with what it takes to invert it, so Ctrl/⌘+Z and "Undo to here"
+// survive a reload. See shared/estimateHistory.ts (payload shapes, labels)
+// and server/services/estimateHistory.ts (record / undo / redo).
+//
+// `seq` orders entries (created_at can tie). Entries sharing a `batch_id`
+// are one change to the person — "Moved 3 items to Fit-off" — and undo
+// together. `undone_at` set = undone and waiting to be redone; undone
+// entries are always the newest, and any new change discards them.
+export const estimateHistory = pgTable("estimate_history", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  seq: serial("seq").notNull(),
+  estimateId: varchar("estimate_id").notNull().references(() => estimates.id, { onDelete: "cascade" }),
+  batchId: varchar("batch_id").notNull(),
+  actorId: varchar("actor_id"),
+  actorName: text("actor_name"),
+  kind: text("kind").notNull(),
+  label: text("label").notNull(),
+  payload: jsonb("payload").notNull(),
+  undoneAt: timestamp("undone_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => ({
+  estimateSeqIdx: index("estimate_history_estimate_seq_idx").on(t.estimateId, t.seq),
+}));
+
+export type EstimateHistoryRow = typeof estimateHistory.$inferSelect;
+
 // Company Settings
 export const companySettings = pgTable("company_settings", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

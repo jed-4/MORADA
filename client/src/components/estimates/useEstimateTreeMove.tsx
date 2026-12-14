@@ -5,13 +5,19 @@
  *   2. applies it to the items/groups cache at once (optimistic),
  *   3. POSTs /api/estimates/:id/move, which writes one row,
  *   4. on failure rolls the cache back and says why,
- *   5. on success shows "Moved … · Undo"; Undo moves it back to where it was.
+ *   5. on success shows "Moved … · Undo". The moves of one action share a
+ *      history batch id (sent as a header), so the server records them as
+ *      one change: the toast's Undo, Ctrl/⌘+Z and the History popover all
+ *      undo the lot. The toast puts the rows back on screen at once, then
+ *      asks the server to undo that batch.
  */
 import { useCallback, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
+import { HISTORY_BATCH_HEADER } from "@shared/estimateHistory";
+import { historyUndo } from "./useEstimateHistory";
 import {
   applyMove,
   indentMove,
@@ -59,8 +65,8 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
   };
 
   const mutation = useMutation({
-    mutationFn: async (m: MoveRequest & { newPosition: string }) => {
-      return (await apiRequest(`/api/estimates/${estimateId}/move`, "POST", m)) as {
+    mutationFn: async ({ batchId, ...m }: MoveRequest & { newPosition: string; batchId: string }) => {
+      return (await apiRequest(`/api/estimates/${estimateId}/move`, "POST", m, { [HISTORY_BATCH_HEADER]: batchId })) as {
         position: string;
         before: { parentId: string | null; position: string | null };
       };
@@ -102,40 +108,48 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
       }
       write(next);
       inFlight.current++;
+      const batchId = crypto.randomUUID();
       (async () => {
         try {
           for (const m of moves) {
-            const res = await mutation.mutateAsync(m);
+            const res = await mutation.mutateAsync({ ...m, batchId });
             // Server may have nudged the key (stale cache / unkeyed siblings).
             if (res.position !== m.newPosition) write(applyMove(read(), { ...m, newPosition: res.position }));
           }
-          if (label.undo) return;
           const first = befores[0];
           const what = moves.length > 1 ? `${moves.length} items` : first.name || (first.m.itemType === "group" ? "Group" : "Line");
           const where = nameOf("group", first.m.newParentId);
-          const canUndo = befores.every((b) => b.position);
+          const undoNow = async () => {
+            // Back on screen at once; the server undoes the batch behind it.
+            const now = read();
+            let back = now;
+            for (const b of [...befores].reverse()) {
+              back = applyMove(back, {
+                itemId: b.m.itemId, itemType: b.m.itemType, newParentId: b.parentId,
+                newPosition: b.position ?? (b.m.newPosition as string),
+              }) as typeof back;
+            }
+            write(back);
+            try {
+              await historyUndo(queryClient, estimateId, batchId);
+            } catch (err: any) {
+              write(now);
+              toast({
+                title: "Couldn't undo that move",
+                description: err?.message?.replace(/^\d+:\s*/, "").replace(/^\{"error":"(.*?)".*$/, "$1") || "Please try again.",
+                variant: "destructive",
+              });
+            }
+          };
           toast({
             // Long enough to reach Undo (Radix's default is 5s).
             duration: 10_000,
             title: label.title ?? (first.m.newParentId ? `Moved ${what} to ${where}` : `Moved ${what}${first.m.itemType === "group" ? " to top level" : " to Ungrouped"}`),
-            action: canUndo ? (
-              <ToastAction
-                altText="Undo move"
-                onClick={() =>
-                  commitBatch(
-                    [...befores].reverse().map((b) => ({
-                      itemId: b.m.itemId,
-                      itemType: b.m.itemType,
-                      newParentId: b.parentId,
-                      newPosition: b.position!,
-                    })),
-                    { undo: true },
-                  )
-                }
-              >
+            action: (
+              <ToastAction altText="Undo move" onClick={() => void undoNow()}>
                 Undo
               </ToastAction>
-            ) : undefined,
+            ),
           });
         } catch (err: any) {
           write(prev);
