@@ -16,9 +16,17 @@ const test = (name: string, fn: () => void) => {
   try { fn(); passed++; } catch (e) { failed++; console.error(`✗ ${name}\n`, e); }
 };
 
-test("a template's columns are the estimate's, in the same order, minus Status and Notes", () => {
-  const expected = ESTIMATE_DEFAULT_COLUMNS.filter((c) => c.id !== "status" && c.id !== "notes");
+test("a template's columns are the estimate's, in the same order, minus the estimate-only ones", () => {
+  const estimateOnly = new Set(["status", "notes", "redistributedMargin", "outline"]);
+  const expected = ESTIMATE_DEFAULT_COLUMNS.filter((c) => !estimateOnly.has(c.id));
   assert.deepEqual(TEMPLATE_DEFAULT_COLUMNS, expected);
+});
+
+test("a save that predates the outline column gets it first, hidden", () => {
+  const out = mergeSavedColumns([{ id: "item", visible: true, widthPx: 300 }], ESTIMATE_DEFAULT_COLUMNS);
+  assert.equal(out[0].id, "outline");
+  assert.equal(out[0].visible, false);
+  assert.equal(out[1].id, "item");
 });
 
 test("nothing saved → defaults (copies, not the shared objects)", () => {

@@ -9,6 +9,9 @@ export const ESTIMATE_DEFAULT_COLUMNS: ColumnConfig[] = [
   // Item leads. The leftmost column is the most valuable space on the row and
   // it was holding a cost code that is often blank; the thing that identifies
   // the line belongs there.
+  // Outline number (1 / 1.2 / 1.2.1) for groups — off by default, ticked
+  // under Columns and saved per user (revamp PR 2).
+  { id: "outline", label: "#", visible: false, widthPx: 52 },
   { id: "item", label: "Item", visible: true, widthPx: 200 },
   { id: "costCode", label: "Cost Code", visible: true, widthPx: 90 },
   { id: "type", label: "Type", visible: true, widthPx: 80 },
@@ -40,7 +43,7 @@ export const ESTIMATE_DEFAULT_COLUMNS: ColumnConfig[] = [
  * A template has no per-line workflow (Status) and no per-line notes thread
  * (Notes); every other column is the estimate's, in the estimate's order.
  */
-const ESTIMATE_ONLY_COLUMNS = new Set(["status", "notes", "redistributedMargin"]);
+const ESTIMATE_ONLY_COLUMNS = new Set(["status", "notes", "redistributedMargin", "outline"]);
 export const TEMPLATE_DEFAULT_COLUMNS: ColumnConfig[] = ESTIMATE_DEFAULT_COLUMNS.filter(
   (c) => !ESTIMATE_ONLY_COLUMNS.has(c.id),
 );
@@ -54,6 +57,8 @@ export const TEMPLATE_DEFAULT_COLUMNS: ColumnConfig[] = ESTIMATE_DEFAULT_COLUMNS
  * doesn't know are appended with their defaults; columns that no longer exist
  * are dropped.
  */
+const LEADING_COLUMNS = new Set(["outline"]);
+
 export function mergeSavedColumns(saved: unknown, defaults: ColumnConfig[]): ColumnConfig[] {
   if (!Array.isArray(saved)) return defaults.map((c) => ({ ...c }));
   const byId = new Map(defaults.map((c) => [c.id, c]));
@@ -69,7 +74,12 @@ export function mergeSavedColumns(saved: unknown, defaults: ColumnConfig[]): Col
       widthPx: typeof s.widthPx === "number" && s.widthPx > 0 ? s.widthPx : def.widthPx,
     });
   }
-  for (const def of defaults) if (!seen.has(def.id)) out.push({ ...def });
+  for (const def of defaults) {
+    if (seen.has(def.id)) continue;
+    // The outline number belongs at the front even for a save that predates it.
+    if (LEADING_COLUMNS.has(def.id)) out.unshift({ ...def });
+    else out.push({ ...def });
+  }
   return out;
 }
 

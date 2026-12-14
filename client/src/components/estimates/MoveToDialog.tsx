@@ -5,6 +5,7 @@
  */
 import { useMemo, useState } from "react";
 import { CornerDownRight, Folder, FolderTree } from "lucide-react";
+import { DialogTitle } from "@/components/ui/dialog";
 import {
   CommandDialog,
   CommandEmpty,
@@ -72,6 +73,7 @@ export function MoveToDialog({ open, onOpenChange, subject, groups, lines, onPic
 
   return (
     <CommandDialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setQuery(""); }}>
+      <DialogTitle className="sr-only">Move {subject?.name ?? "item"} to</DialogTitle>
       <CommandInput
         placeholder={`Move “${subject.name}” to…`}
         value={query}

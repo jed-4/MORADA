@@ -97,7 +97,7 @@ import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHin
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import { useEstimateTreeMove } from "@/components/estimates/useEstimateTreeMove";
 import { MoveToDialog } from "@/components/estimates/MoveToDialog";
-import { validateMove as validateTreeMove, groupDepth as treeGroupDepth } from "@shared/estimateTree";
+import { validateMove as validateTreeMove, groupDepth as treeGroupDepth, outlineNumbers as treeOutlineNumbers, descendantGroupIds as treeDescendantGroupIds } from "@shared/estimateTree";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -1674,6 +1674,7 @@ export default function EstimateDetail() {
   // Handle drag end for reordering items, groups, and cross-group moves
   // One way to move anything in the tree: drag, Move to…, keyboard.
   const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: !!estimate?.isLocked });
+  const outlineMap = useMemo(() => treeOutlineNumbers(groups as any), [groups]);
   const [moveToSubject, setMoveToSubject] = useState<{ id: string; type: 'group' | 'line'; name: string } | null>(null);
   const openMoveGroupTo = (groupId: string) => {
     const g = groups.find((x) => x.id === groupId);
@@ -3867,7 +3868,7 @@ export default function EstimateDetail() {
     const rollup = groupRollupCents(items as any, groups as any, estimate?.taxRate ?? 10);
     const totalsMap: Record<string, {
       builderCostExTax: number; builderCostIncTax: number; clientAmountExTax: number;
-      clientTax: number; clientAmountIncTax: number; allPricedLinesZeroMarkup: boolean;
+      clientTax: number; clientAmountIncTax: number; allPricedLinesZeroMarkup: boolean; lineCount: number;
       redistributedIncTax?: number | null;
     }> = {};
     // Net redistributed margin under a group, sub-groups included (cents).
@@ -3888,6 +3889,7 @@ export default function EstimateDetail() {
         clientTax: ((t?.amountIncGstCents ?? 0) - (t?.amountCents ?? 0)) / 100,
         clientAmountIncTax: (t?.amountIncGstCents ?? 0) / 100,
         allPricedLinesZeroMarkup: showZeroMarkupHint(t, estimate?.projectMarkupPercent),
+        lineCount: t?.lineCount ?? 0,
         redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
       };
     });
@@ -4551,36 +4553,53 @@ export default function EstimateDetail() {
    * Keys handled while a cell is selected but NOT being edited. Once an editor
    * is open it owns the keyboard and handleCellKeyDown takes over.
    */
-  const handleGridKeyDown = (e: React.KeyboardEvent) => {
-    // Tree moves from the keyboard (revamp PR 2). Never while a cell is being
-    // edited. Alt+↑/↓ moves the active cell's row, or the one selected row;
-    // Tab / Shift+Tab indent / outdent only when a whole row is selected and
-    // no cell is active — with a cell active, Tab still moves between cells.
-    if (!editingCell && !estimate?.isLocked) {
-      const selectedRow = (): { id: string; type: 'group' | 'line' } | null => {
-        if (selectedGroups.size + selectedItems.size !== 1) return null;
+  // ── Tree moves from the keyboard (revamp PR 2) ─────────────────────────────
+  // On the window, not the grid: after ticking a row's checkbox, focus is on
+  // the checkbox, which the grid's own key handler never sees. Never while
+  // typing (inputs, editors) or with a dialog open. Alt+↑/↓ moves the active
+  // cell's line or the one selected row; Tab / Shift+Tab indent / outdent the
+  // selected row only when no cell is active, so Tab still walks cells.
+  const treeKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  treeKeyRef.current = (e: KeyboardEvent) => {
+    if (editingCell || estimate?.isLocked || e.defaultPrevented) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'))) return;
+    if (e.metaKey || e.ctrlKey) return;
+    const selectedRow = (): { id: string; type: 'group' | 'line' } | null => {
+      // Ticking a group ticks its lines too: one group means that group.
+      if (selectedGroups.size === 1) {
         const [gid] = Array.from(selectedGroups);
-        if (gid) return { id: gid, type: 'group' };
+        const inside = new Set([gid, ...treeDescendantGroupIds(groups as any, gid)]);
+        const stray = Array.from(selectedItems).some(id => !inside.has(items.find(i => i.id === id)?.groupId ?? ''));
+        return stray ? null : { id: gid, type: 'group' };
+      }
+      if (selectedGroups.size === 0 && selectedItems.size === 1) {
         const [iid] = Array.from(selectedItems);
-        return iid ? { id: iid, type: 'line' } : null;
-      };
-      if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-        const subject = activeCell ? { id: activeCell.itemId, type: 'line' as const } : selectedRow();
-        if (subject) {
-          e.preventDefault();
-          treeMove.keyMove(subject, e.key === 'ArrowUp' ? 'up' : 'down');
-          return;
-        }
+        return { id: iid, type: 'line' };
       }
-      if (e.key === 'Tab' && !activeCell && !e.altKey && !e.metaKey && !e.ctrlKey) {
-        const subject = selectedRow();
-        if (subject) {
-          e.preventDefault();
-          treeMove.keyMove(subject, e.shiftKey ? 'outdent' : 'indent');
-          return;
-        }
-      }
+      return null;
+    };
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const subject = activeCell ? { id: activeCell.itemId, type: 'line' as const } : selectedRow();
+      if (!subject) return;
+      e.preventDefault();
+      treeMove.keyMove(subject, e.key === 'ArrowUp' ? 'up' : 'down');
+      return;
     }
+    if (e.key === 'Tab' && !e.altKey && !activeCell) {
+      const subject = selectedRow();
+      if (!subject) return;
+      e.preventDefault();
+      treeMove.keyMove(subject, e.shiftKey ? 'outdent' : 'indent');
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => treeKeyRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const handleGridKeyDown = (e: React.KeyboardEvent) => {
     if (!activeCell) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -5709,6 +5728,7 @@ export default function EstimateDetail() {
                                   onCopyGroup={handleCopyGroup}
                                   onAddSubgroup={handleAddSubgroup}
                                   onMoveTo={openMoveGroupTo}
+                                  outlineMap={outlineMap}
                                   onMakeTopLevel={(id) => treeMove.moveToParent({ id, type: 'group' }, null)}
                                   onAddItemToGroup={handleAddItemToGroup}
                                   onInlineAddItem={handleInlineAddItem}

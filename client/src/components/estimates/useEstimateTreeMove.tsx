@@ -96,6 +96,8 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
           const what = moved?.name || (m.itemType === "group" ? "Group" : "Line");
           const where = nameOf("group", m.newParentId);
           toast({
+            // Long enough to reach Undo (Radix's default is 5s).
+            duration: 10_000,
             title: m.newParentId ? `Moved ${what} to ${where}` : `Moved ${what}${m.itemType === "group" ? " to top level" : ""}`,
             action: before.position ? (
               <ToastAction
