@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { Minute } from "@shared/schema";
 import { attendeeNames, attendeeSummary } from "@shared/minuteAttendees";
+import { minuteRowPreview } from "@shared/notePreview";
 import {
   formatAuDate, minuteSource, type MinuteActionCounts,
 } from "@shared/minuteDisplay";
@@ -159,6 +160,8 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minutes, search, view, sourceFilter, placeFilter, projectFilter, projects]);
 
+  const previews = useMemo(() => new Map(minutes.map((m) => [m.id, minuteRowPreview(m)])), [minutes]);
+
   const columns = useMemo<MoradaColumn<MinuteRow>[]>(() => {
     const cols: MoradaColumn<MinuteRow>[] = [
       {
@@ -169,11 +172,19 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         primary: true,
         sortValue: (m) => (m.title || "").toLowerCase(),
         cell: (m) => (
-          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-title-${m.id}`}>
-            <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-            <span className={m.title ? "truncate font-medium" : "truncate text-muted-foreground"}>
-              {m.title || "Untitled meeting"}
-            </span>
+          <div className="flex items-start gap-2 min-w-0" data-testid={`cell-title-${m.id}`}>
+            <FileText className="h-3.5 w-3.5 mt-[3px] text-muted-foreground flex-shrink-0" />
+            <div className="min-w-0 flex-1">
+              <span className={m.title ? "block truncate font-medium" : "block truncate text-muted-foreground"}>
+                {m.title || "Untitled meeting"}
+              </span>
+              {/* The first line of the notes; dropped on phone cards, where it crowds the card. */}
+              {!isMobile && previews.get(m.id) && (
+                <span className="block truncate text-[12px] leading-4 text-muted-foreground" data-testid={`cell-preview-${m.id}`}>
+                  {previews.get(m.id)}
+                </span>
+              )}
+            </div>
           </div>
         ),
       },
@@ -276,7 +287,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
     );
     return cols;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showProject, projects]);
+  }, [showProject, projects, previews, isMobile]);
 
   const groups = useMemo<MoradaGroupOption<MinuteRow>[]>(() => {
     const g: MoradaGroupOption<MinuteRow>[] = [
@@ -341,7 +352,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         }
         left={
           <MoradaViewTabs
-            tabs={[{ id: "all", label: "All", count: minutes.length }, { id: "open", label: "With open actions", count: openCount }]}
+            tabs={[{ id: "all", label: "All", count: isLoading ? undefined : minutes.length }, { id: "open", label: "With open actions", count: isLoading ? undefined : openCount }]}
             active={view}
             onChange={(id) => setView(id as "all" | "open")}
           />
@@ -355,6 +366,8 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
       <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         <MoradaDataTable
           rows={filtered}
+          // Taller rows when a meeting carries a notes preview under its name.
+          rowHeight={!isMobile && filtered.some((m) => previews.get(m.id)) ? "auto" : 34}
           rowKey={(m) => m.id}
           columns={columns}
           state={state}

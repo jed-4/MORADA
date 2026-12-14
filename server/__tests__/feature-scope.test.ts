@@ -9,8 +9,8 @@ import {
   ALL_SCOPE, BUSINESS_SCOPE, inScope, parseScope, projectScope, scopeFromPath, scopeKey,
   scopeNewItemProjectId, scopeQuery, scopeShowsProject,
 } from "../../shared/featureScope";
-import { attendeeNames, attendeeSummary, normaliseAttendees, splitAttendeeText } from "../../shared/minuteAttendees";
-import { hasRealTitle, noteDisplayTitle, noteRowPreview } from "../../shared/notePreview";
+import { attendeeNames, attendeeSummary, normaliseAttendees, sameAttendee, splitAttendeeText } from "../../shared/minuteAttendees";
+import { hasRealTitle, minuteRowPreview, noteDisplayTitle, noteRowPreview } from "../../shared/notePreview";
 import { minuteActionCounts } from "../../shared/minuteActionItems";
 import { isProjectSite, resolveLocation } from "../../client/src/components/minutes/minuteLocation";
 
@@ -130,6 +130,19 @@ test("notes with no title show their first line, never 'Untitled'", () => {
   assert.equal(noteDisplayTitle({ title: null, contentHtml: "<p>" + "a".repeat(100) + "</p>" }).length, 81); // 80 + …
   assert.equal(noteDisplayTitle({ title: "Untitled", contentHtml: "" }), "New note");
   assert.equal(noteRowPreview({ title: "Real", contentHtml: "<p>Body</p>" }), "Body");
+});
+
+test("attendee match ignores a typed role: 'Steve Irwin (Client)' is the Steve Irwin contact", () => {
+  assert.ok(sameAttendee("Steve Irwin (Client)", { name: "Steve Irwin", contactId: "c1", kind: "client" }));
+  assert.ok(!sameAttendee("Steve Irwin (Client)", { name: "Terri Irwin", contactId: "c2", kind: "client" }));
+});
+
+test("minute list preview: first real line, past headings, 'Notes' labels, links and the title", () => {
+  assert.equal(minuteRowPreview({ title: "Progress", contentHtml: "<h2>1. Progress Update</h2><p>Frame signed off.</p>" }), "Frame signed off.");
+  assert.equal(minuteRowPreview({ title: "X", contentHtml: "<p>Notes</p><p>https://notes.granola.ai/d/abc</p><p>Stone benchtops.</p>" }), "Stone benchtops.");
+  assert.equal(minuteRowPreview({ title: "Site", contentText: "Site\nPour booked Tuesday" }), "Pour booked Tuesday");
+  assert.equal(minuteRowPreview({ title: "Empty", contentHtml: "" }), "");
+  assert.equal(minuteRowPreview({ title: "L", contentText: "x".repeat(200) }, 10), "xxxxxxxxxx…");
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

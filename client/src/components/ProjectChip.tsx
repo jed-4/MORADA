@@ -29,7 +29,7 @@ export function ProjectChip({
   return (
     <span
       className={cn(
-        "inline-flex items-center min-w-0 max-w-[160px] h-[18px] px-1.5 rounded text-[10.5px] leading-[18px] font-medium align-middle",
+        "inline-flex items-center min-w-0 max-w-[19ch] h-[18px] px-1.5 rounded text-[10.5px] leading-[18px] font-medium align-middle",
         business
           ? "bg-muted text-muted-foreground"
           : "bg-[color-mix(in_srgb,var(--chip)_14%,transparent)] text-[color-mix(in_srgb,var(--chip)_62%,black)] dark:bg-[color-mix(in_srgb,var(--chip)_24%,transparent)] dark:text-[color-mix(in_srgb,var(--chip)_55%,white)]",

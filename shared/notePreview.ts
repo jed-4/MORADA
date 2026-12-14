@@ -177,3 +177,28 @@ export function noteRowPreview(
   const rest = noteLines(note).slice(1).join(" ");
   return rest.length > max ? rest.slice(0, max).trimEnd() : rest;
 }
+
+/** Lines that only label the text below them ("Notes", "Summary") or are a bare link. */
+const FILLER_LINE = /^(?:(?:meeting\s+)?notes|minutes|summary|agenda|attendees|action items)\s*:?$|^https?:\/\/\S+$/i;
+
+/**
+ * One line to show under a minute's name in a list: the first line of its
+ * notes that says something — not the title again, not a "Notes" heading or
+ * a bare link — cut at `max`. Empty when there is nothing to show.
+ */
+export function minuteRowPreview(
+  minute: { title?: string | null; contentHtml?: string | null; contentText?: string | null },
+  max = 120,
+): string {
+  const title = String(minute.title ?? "").trim().toLowerCase();
+  // Headings only name a section ("1. Progress Update") — read past them.
+  const html = String(minute.contentHtml ?? "");
+  const body = /<h[1-6][\s>]/i.test(html)
+    ? { contentHtml: html.replace(/<h([1-6])[^>]*>[\s\S]*?<\/h\1>/gi, " ") }
+    : minute;
+  const line = noteLines(body).find((l) => {
+    const t = l.trim();
+    return t && t.toLowerCase() !== title && !FILLER_LINE.test(t);
+  }) ?? "";
+  return line.length > max ? `${line.slice(0, max).trimEnd()}…` : line;
+}
