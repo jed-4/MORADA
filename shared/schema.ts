@@ -1326,6 +1326,8 @@ export const estimateItems = pgTable("estimate_items", {
   shownAs: text("shown_as"), // Proposal display mode: 'empty' | 'price' | 'included' | 'excluded' (null = price) — NOT a display name
   trackLabourHours: boolean("track_labour_hours").notNull().default(false), // Include in labour hours budget tracking
   order: integer("order").notNull().default(0), // For sorting within groups
+  // Fractional-indexing key among siblings (0171) — see estimate_groups.position.
+  position: text("position"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => ({
@@ -1376,6 +1378,9 @@ export const estimateGroups = pgTable("estimate_groups", {
   defaultCostCode: varchar("default_cost_code").references(() => costCodes.id, { onDelete: "set null" }),
   defaultCostCategoryId: varchar("default_cost_category_id").references(() => costCategories.id, { onDelete: "set null" }),
   order: integer("order").notNull().default(0),
+  // Fractional-indexing key among siblings (0171). The source of truth for
+  // ordering; `order` is derived from it on read. See shared/estimateTree.ts.
+  position: text("position"),
   isCollapsed: boolean("is_collapsed").notNull().default(false),
   // Hide this whole section from the client's proposal — the group-level
   // counterpart of estimate_items.proposal_visible. Hiding a group hides its

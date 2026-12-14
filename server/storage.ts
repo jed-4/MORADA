@@ -131,6 +131,7 @@ import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
 import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
+import { withDerivedOrder, groupContainer, lineContainer } from "@shared/estimateTree";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
@@ -4712,7 +4713,8 @@ export class MemStorage implements IStorage {
       const items = await db.select().from(schema.estimateItems)
         .where(eq(schema.estimateItems.estimateId, estimateId))
         .orderBy(schema.estimateItems.order);
-      return items;
+      // position is the order of record (0171); `order` is derived from it.
+      return withDerivedOrder(items, lineContainer);
     } catch (error) {
       console.error("Database error in getEstimateItems:", error);
       // Fallback to memory
@@ -5008,11 +5010,7 @@ export class MemStorage implements IStorage {
   async getEstimateGroups(estimateId: string): Promise<EstimateGroup[]> {
     const groups = Array.from(this.estimateGroups.values())
       .filter(group => group.estimateId === estimateId);
-    return groups.sort((a, b) => {
-      const orderDiff = (a.order || 0) - (b.order || 0);
-      if (orderDiff !== 0) return orderDiff;
-      return a.id.localeCompare(b.id);
-    });
+    return withDerivedOrder(groups, groupContainer);
   }
 
   async getEstimateGroup(id: string): Promise<EstimateGroup | undefined> {
@@ -11699,7 +11697,8 @@ export class DbStorage implements IStorage {
       const items = await db.select().from(schema.estimateItems)
         .where(eq(schema.estimateItems.estimateId, estimateId))
         .orderBy(schema.estimateItems.order);
-      return items;
+      // position is the order of record (0171); `order` is derived from it.
+      return withDerivedOrder(items, lineContainer);
     } catch (error) {
       console.error("Database error in getEstimateItems:", error);
       return [];
@@ -12049,7 +12048,8 @@ export class DbStorage implements IStorage {
       const groups = await db.select().from(schema.estimateGroups)
         .where(eq(schema.estimateGroups.estimateId, estimateId))
         .orderBy(asc(schema.estimateGroups.order), asc(schema.estimateGroups.id));
-      return groups;
+      // position is the order of record (0171); `order` is derived from it.
+      return withDerivedOrder(groups, groupContainer);
     } catch (error) {
       console.error("Database error in getEstimateGroups:", error);
       return [];
