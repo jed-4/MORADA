@@ -344,6 +344,63 @@ async function main() {
       const r = await api("GET", `/api/notes?projectId=does-not-exist-${unique}`, { cookie: owen });
       assert.ok(r.status === 404 || (r.status === 200 && r.body.length === 0), `got ${r.status}`);
     });
+
+    // ── New note: what the Notes page's New button sends ──────────────────
+    const { randomUUID } = await import("node:crypto");
+    const blankNote = (id: string, projectId?: string) => ({
+      id, title: "Untitled", content: "", contentHtml: "", contentText: "", visibility: "office",
+      category: "General", customFields: {}, ...(projectId ? { projectId } : {}),
+    });
+    const listIds = async (cookie: string, qs: string) =>
+      ((await api("GET", `/api/notes?${qs}`, { cookie })).body as any[]).map((n) => n.id);
+
+    await test("New note: a blank 'Untitled' note is in its creator's list in every scope", async () => {
+      const jobId = randomUUID();
+      const r = await api("POST", "/api/notes", { cookie: pm, body: blankNote(jobId, p1.id) });
+      assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+      assert.strictEqual(r.body.id, jobId, "server kept the page's id");
+      assert.strictEqual(r.body.type, "note");
+      for (const qs of [`projectId=${p1.id}`, `within=project&projectId=${p1.id}`, "within=all"]) {
+        assert.ok((await listIds(pm, qs)).includes(jobId), `missing from ${qs}`);
+      }
+      const bizId = randomUUID();
+      const b = await api("POST", "/api/notes", { cookie: admin, body: blankNote(bizId) });
+      assert.strictEqual(b.status, 201, JSON.stringify(b.body));
+      for (const qs of ["within=business", "projectId=null", "within=all"]) {
+        assert.ok((await listIds(admin, qs)).includes(bizId), `business note missing from ${qs}`);
+      }
+    });
+
+    await test("New note: a retried create returns the same note; someone else can't take the id", async () => {
+      const id = randomUUID();
+      assert.strictEqual((await api("POST", "/api/notes", { cookie: pm, body: blankNote(id, p1.id) })).status, 201);
+      const again = await api("POST", "/api/notes", { cookie: pm, body: blankNote(id, p1.id) });
+      assert.strictEqual(again.status, 201);
+      assert.strictEqual(again.body.id, id);
+      assert.strictEqual((await api("POST", "/api/notes", { cookie: admin, body: blankNote(id, p1.id) })).status, 409);
+      const bad = await api("POST", "/api/notes", { cookie: pm, body: blankNote("not-a-uuid", p1.id) });
+      assert.strictEqual(bad.status, 201);
+      assert.notStrictEqual(bad.body.id, "not-a-uuid", "a malformed id is ignored, not stored");
+    });
+
+    await test("discard-empty: only the owner, only while blank", async () => {
+      const id = randomUUID();
+      await api("POST", "/api/notes", { cookie: pm, body: blankNote(id, p1.id) });
+      // Someone else (even an admin) can't throw it away.
+      assert.deepStrictEqual((await api("POST", `/api/notes/${id}/discard-empty`, { cookie: admin })).body, { discarded: false });
+      // Once it has words, it stays.
+      await api("PATCH", `/api/notes/${id}`, { cookie: pm, body: { contentHtml: "<p>keep me</p>", contentText: "keep me", content: "keep me" } });
+      assert.deepStrictEqual((await api("POST", `/api/notes/${id}/discard-empty`, { cookie: pm })).body, { discarded: false });
+      assert.ok((await listIds(pm, `projectId=${p1.id}`)).includes(id));
+      // Emptied again: the owner leaving it throws it away.
+      await api("PATCH", `/api/notes/${id}`, { cookie: pm, body: { contentHtml: "<p></p>", contentText: "", content: "" } });
+      assert.deepStrictEqual((await api("POST", `/api/notes/${id}/discard-empty`, { cookie: pm })).body, { discarded: true });
+      assert.ok(!(await listIds(pm, `projectId=${p1.id}`)).includes(id), "discarded note still listed");
+      // A titled note is never discarded.
+      const titled = randomUUID();
+      await api("POST", "/api/notes", { cookie: pm, body: { ...blankNote(titled, p1.id), title: "Kitchen" } });
+      assert.deepStrictEqual((await api("POST", `/api/notes/${titled}/discard-empty`, { cookie: pm })).body, { discarded: false });
+    });
   } finally {
     await cleanup();
   }

@@ -497,7 +497,7 @@ import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
 import { canViewNote, changesPrivacy, isNoteOwner, letsOthersIn, namesViewer } from "./noteAccess";
 import { noteViewerFor, userCanWriteNotes } from "./noteViewer";
 import { DEFAULT_NOTE_VISIBILITY, normaliseNoteVisibility } from "@shared/noteVisibility";
-import { htmlToPlainText } from "@shared/notePreview";
+import { CLIENT_NOTE_ID_RE, htmlToPlainText, isBlankNote } from "@shared/notePreview";
 import { stripAllocationPay, stripSplitPay, stripTimesheetPay, stripTimesheetRateOnly } from "./timesheetPay";
 import { resolveTimesheetCostCodeId } from "@shared/labourHoursEntries";
 import { saveChecklistChange } from "./services/taskChecklist";
@@ -3380,7 +3380,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           : user?.email || 'Unknown User', // Legacy field
       };
 
-      const note = await storage.createNote(noteData);
+      // The web page picks a new note's id itself so it can open the note
+      // (and save typing to it) before this answers. A clash is either a
+      // retry of this same create — hand back the note — or a refusal.
+      const clientId = typeof req.body?.id === "string" && CLIENT_NOTE_ID_RE.test(req.body.id) ? req.body.id.toLowerCase() : null;
+      let note;
+      try {
+        note = await storage.createNote(clientId ? ({ ...noteData, id: clientId } as any) : noteData);
+      } catch (err) {
+        if (clientId && isIdClash(err, "notes")) {
+          const existing = await storage.getNote(clientId, companyId);
+          if (existing && existing.ownerId === user?.id) return res.status(201).json(existing);
+          return res.status(409).json({ error: "That note id is taken" });
+        }
+        throw err;
+      }
 
       const actorName = user?.firstName && user?.lastName
         ? `${user.firstName} ${user.lastName}`
@@ -3394,7 +3408,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(note);
     } catch (error) {
+      console.error("[notes] create failed:", error);
       res.status(500).json({ error: "Failed to create note" });
+    }
+  });
+
+  // A new note you opened and left without writing anything is thrown away.
+  // Only your own note, only while it is still completely blank (no title,
+  // text or files) — so this needs the "add" right, not "delete".
+  app.post("/api/notes/:id/discard-empty", async (req, res) => {
+    try {
+      const user = req.user as any;
+      const companyId = user?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized - no company context" });
+      const note = await storage.getNote(req.params.id, companyId);
+      if (!note || note.type !== "note" || !user?.id || String(note.ownerId) !== String(user.id)) return res.json({ discarded: false });
+      if (note.pinned || !isBlankNote(note)) return res.json({ discarded: false });
+      const fileCount = await db.select({ n: sql<number>`count(*)::int` }).from(schema.noteAttachments)
+        .where(and(eq(schema.noteAttachments.noteId, note.id), eq(schema.noteAttachments.companyId, companyId)))
+        .then(([r]) => r?.n ?? 0)
+        // A database without migration 0168 has no attachments table: no files.
+        .catch((err: any) => { if (err?.code === "42P01") return 0; throw err; });
+      if (fileCount > 0) return res.json({ discarded: false });
+      await storage.deleteNote(note.id);
+      res.json({ discarded: true });
+    } catch (error) {
+      console.error("[notes] discard-empty failed:", error);
+      res.status(500).json({ error: "Failed to discard note" });
     }
   });
 

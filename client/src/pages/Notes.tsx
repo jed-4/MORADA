@@ -53,7 +53,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useToast } from "@/hooks/use-toast";
 import { useUpload } from "@/hooks/use-upload";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { queryClient, apiRequest } from "@/lib/queryClient";
+import { queryClient, apiRequest, getApiBaseUrl } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { SafeNotionEditor } from "@/components/SafeNotionEditor";
 import { ToolbarIconButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
@@ -96,7 +96,7 @@ import {
   normaliseNoteVisibility,
   type NoteVisibility,
 } from "@shared/noteVisibility";
-import { hasRealTitle, htmlToPlainText, noteBodyHtml, noteDisplayTitle, notePreviewText, noteRowPreview } from "@shared/notePreview";
+import { hasRealTitle, htmlToPlainText, isBlankNote, noteBodyHtml, noteDisplayTitle, notePreviewText, noteRowPreview } from "@shared/notePreview";
 import { cleanPersonName, formatAuDate } from "@shared/minuteDisplay";
 import { ProjectChip } from "@/components/ProjectChip";
 import {
@@ -122,13 +122,14 @@ interface NoteTemplate {
 // the default in every scope.
 type SortKey = "newest" | "oldest" | "created" | "alpha";
 
-/**
- * An "Untitled" note with no text: a draft someone opened and left. Hidden
- * from the list (behind a filter) — never deleted.
- */
-function isEmptyDraft(n: Note): boolean {
-  const title = (n.title || "").trim();
-  return !hasRealTitle(title) && !notePreviewText(n).trim() && !n.pinned;
+/** A fresh id for a note made here, so it opens before the server answers. */
+function newNoteId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = Array.from({ length: 16 }, () => Math.floor(Math.random() * 256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = b.map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 type SaveState = "saved" | "saving" | "error";
 
@@ -194,13 +195,24 @@ export default function Notes(_props: NotesProps = {}) {
   const [editorContent, setEditorContent] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const syncedNoteIdRef = useRef<string | null>(null);
-  const isCreatingRef = useRef(false);
+  // ── new notes ─────────────────────────────────────────────────────────────
+  // A new note opens at once, before the server answers: it is shown from
+  // `pendingNotes` until the POST lands, and saves to it wait for that POST.
+  const [pendingNotes, setPendingNotes] = useState<Note[]>([]);
+  const pendingCreatesRef = useRef(new Map<string, Promise<boolean>>());
+  // Notes made on this page that are thrown away if left blank.
+  const freshNoteIdsRef = useRef(new Set<string>());
+  const discardedIdsRef = useRef(new Set<string>());
+  const focusTitleForRef = useRef<string | null>(null);
+  // What the open note holds right now (for "is it still blank?").
+  const liveTitleRef = useRef("");
+  const liveBodyRef = useRef<{ html: string; text: string }>({ html: "", text: "" });
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   // ── list state ────────────────────────────────────────────────────────────
   const [searchTerm, setSearchTerm] = useState("");
   const [sortBy, setSortBy] = useState<SortKey>("newest");
   const [projectFilter, setProjectFilter] = useState<string>("any");
-  const [showDrafts, setShowDrafts] = useState(false);
   const noteTitleRef = useRef<HTMLTextAreaElement>(null);
   // The title grows to fit its text.
   useLayoutEffect(() => {
@@ -232,10 +244,18 @@ export default function Notes(_props: NotesProps = {}) {
 
   const { data: currentUser } = useQuery<UserType>({ queryKey: ["/api/auth/user"] });
 
-  const { data: notes = [], isLoading } = useQuery<Note[]>({
-    queryKey: ["/api/notes", scopeKey(scope)],
+  const notesKey = ["/api/notes", scopeKey(scope)];
+  const { data: serverNotes, isLoading } = useQuery<Note[]>({
+    queryKey: notesKey,
     queryFn: () => apiRequest(notesUrl, "GET"),
   });
+  // The server's list plus any new note still on its way there.
+  const notes = useMemo(() => {
+    const list = serverNotes ?? [];
+    const extra = pendingNotes.filter((p) => inScope(scope, p.projectId) && !list.some((n) => n.id === p.id));
+    return extra.length ? [...extra, ...list] : list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverNotes, pendingNotes, scopeKey(scope)]);
 
   const { data: noteGroups = [] } = useQuery<NoteGroup[]>({
     queryKey: ["/api/note-groups", scopeKey(scope)],
@@ -252,7 +272,8 @@ export default function Notes(_props: NotesProps = {}) {
   const { data: attachments = [] } = useQuery<NoteAttachment[]>({
     queryKey: ["/api/notes", selectedNoteId, "attachments"],
     queryFn: () => apiRequest(`/api/notes/${selectedNoteId}/attachments`, "GET"),
-    enabled: !!selectedNoteId,
+    // A new note has none — and doesn't exist on the server until its POST lands.
+    enabled: !!selectedNoteId && !pendingNotes.some((p) => p.id === selectedNoteId),
   });
 
   const currentUserName = currentUser
@@ -266,26 +287,20 @@ export default function Notes(_props: NotesProps = {}) {
   }, [effectiveProjectId]);
   const invalidateGroups = () => queryClient.invalidateQueries({ queryKey: ["/api/note-groups"] });
 
-  const createNoteMutation = useMutation({
-    mutationFn: (data: NotePatch) => apiRequest("/api/notes", "POST", data),
-    onSuccess: (newNote: Note) => {
-      invalidateNotes();
-      openNote(newNote);
-      isCreatingRef.current = false;
-    },
-    onError: (err) => {
-      isCreatingRef.current = false;
-      toast({ title: "Couldn't create note", description: serverMessage(err, "Try again."), variant: "destructive" });
-    },
-  });
-
   const saveMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: NotePatch }) => apiRequest(`/api/notes/${id}`, "PATCH", data),
+    mutationFn: async ({ id, data }: { id: string; data: NotePatch }) => {
+      // A brand-new note: wait for it to exist on the server first.
+      const created = pendingCreatesRef.current.get(id);
+      if (created && !(await created)) return null;
+      if (discardedIdsRef.current.has(id)) return null;
+      return apiRequest(`/api/notes/${id}`, "PATCH", data);
+    },
     onSuccess: () => {
       invalidateNotes();
       setSaveState((s) => (pendingSaveRef.current ? s : "saved"));
     },
-    onError: (err) => {
+    onError: (err, { id }) => {
+      if (discardedIdsRef.current.has(id)) return;
       setSaveState("error");
       toast({ title: "Couldn't save", description: serverMessage(err, "Your last change wasn't saved."), variant: "destructive" });
     },
@@ -366,9 +381,6 @@ export default function Notes(_props: NotesProps = {}) {
       if (!inScope(scope, n.projectId)) return false; // a just-moved note, before the refetch
       if (visFilter !== "all" && normaliseNoteVisibility(n.visibility) !== visFilter) return false;
       if (projectFilter !== "any" && (n.projectId || "business") !== projectFilter) return false;
-      // Empty drafts stay out of the list unless asked for — but never the
-      // one that's open (a brand-new note is an empty draft until you type).
-      if (!showDrafts && !showArchived && n.id !== selectedNoteId && isEmptyDraft(n)) return false;
       if (!term) return true;
       return `${n.title} ${notePreviewText(n, 100000)} ${n.ownerName || ""}`.toLowerCase().includes(term);
     });
@@ -380,9 +392,8 @@ export default function Notes(_props: NotesProps = {}) {
       alpha: (a, b) => noteDisplayTitle(a).localeCompare(noteDisplayTitle(b)),
     };
     return [...filtered].sort(sorters[sortBy]);
-  }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy, scope, projectFilter, showDrafts, selectedNoteId]);
+  }, [activeNotes, archivedNotes, showArchived, searchTerm, visFilter, sortBy, scope, projectFilter]);
 
-  const draftCount = useMemo(() => activeNotes.filter(isEmptyDraft).length, [activeNotes]);
   // Projects that have notes here, for the All Items project filter.
   const projectOptions = useMemo(() => {
     if (!showProject) return [];
@@ -419,23 +430,62 @@ export default function Notes(_props: NotesProps = {}) {
   // ── open / close ──────────────────────────────────────────────────────────
   // Opening a note only loads it into the editor. Nothing here saves.
   function openNote(note: Note) {
+    if (syncedNoteIdRef.current && syncedNoteIdRef.current !== note.id) discardIfBlank(syncedNoteIdRef.current);
     flushPendingSave();
     setSelectedNoteId(note.id);
     syncedNoteIdRef.current = note.id;
-    setEditTitle(note.title === "Untitled" ? "" : note.title || "");
-    setEditorContent(noteBodyHtml(note));
+    const title = note.title === "Untitled" ? "" : note.title || "";
+    const body = noteBodyHtml(note);
+    setEditTitle(title);
+    setEditorContent(body);
+    liveTitleRef.current = title;
+    liveBodyRef.current = { html: body, text: notePreviewText(note, 100000) };
     setSaveState("saved");
   }
   function closeNote() {
+    discardIfBlank(syncedNoteIdRef.current);
     flushPendingSave();
     setSelectedNoteId(null);
     syncedNoteIdRef.current = null;
   }
 
+  /**
+   * Leaving a note made here without writing anything throws it away, so
+   * blank "Untitled" notes don't pile up. The server checks again (owner,
+   * still blank, no files) before deleting.
+   */
+  function discardIfBlank(id: string | null, onUnload = false) {
+    if (!id || !freshNoteIdsRef.current.has(id) || id !== syncedNoteIdRef.current) return;
+    const { html, text } = liveBodyRef.current;
+    if (!isBlankNote({ title: liveTitleRef.current, contentHtml: html, contentText: text })) return;
+    if (queryClient.getQueryData<NoteAttachment[]>(["/api/notes", id, "attachments"])?.length) return;
+    freshNoteIdsRef.current.delete(id);
+    discardedIdsRef.current.add(id);
+    if (pendingSaveRef.current?.noteId === id) {
+      clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+    }
+    const url = `/api/notes/${id}/discard-empty`;
+    if (onUnload) {
+      // The page is going away: no time to wait for anything.
+      if (!pendingCreatesRef.current.has(id)) {
+        fetch(`${getApiBaseUrl()}${url}`, { method: "POST", credentials: "include", keepalive: true }).catch(() => {});
+      }
+      return;
+    }
+    setPendingNotes((list) => list.filter((n) => n.id !== id));
+    queryClient.setQueryData<Note[]>(notesKey, (old) => old?.filter((n) => n.id !== id));
+    const created = pendingCreatesRef.current.get(id) ?? Promise.resolve(true);
+    created
+      .then((ok) => (ok ? apiRequest(url, "POST") : null))
+      .then(() => invalidateNotes())
+      .catch(() => {});
+  }
+
   // Land on the top note (pinned first) instead of a blank "select a note"
   // screen. Phones start on the list.
   useEffect(() => {
-    if (isLoading || isMobile || isCreatingRef.current) return;
+    if (isLoading || isMobile) return;
     if (selectedNote && (showArchived ? selectedNote.archivedAt : !selectedNote.archivedAt)) return;
     const first = orderedVisible[0] ?? listNotes[0];
     if (first) openNote(first);
@@ -445,7 +495,7 @@ export default function Notes(_props: NotesProps = {}) {
 
   // A note picked before the list finished loading still gets its fields once it arrives.
   useEffect(() => {
-    if (selectedNote && syncedNoteIdRef.current !== selectedNote.id && !isCreatingRef.current) openNote(selectedNote);
+    if (selectedNote && syncedNoteIdRef.current !== selectedNote.id) openNote(selectedNote);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNote]);
 
@@ -478,6 +528,7 @@ export default function Notes(_props: NotesProps = {}) {
 
   const handleTitleChange = (value: string) => {
     setEditTitle(value);
+    liveTitleRef.current = value;
     const stored = selectedNote?.title === "Untitled" ? "" : selectedNote?.title || "";
     if (value === stored && !pendingSaveRef.current) return;
     scheduleAutoSave({ title: value.trim() ? value : "Untitled" });
@@ -488,12 +539,36 @@ export default function Notes(_props: NotesProps = {}) {
       // NotionEditor reports only real edits; text comes from the editor, so no
       // tags or entities ever reach contentText (the server recomputes it too).
       const plain = text?.trim() ? text.replace(/\s+/g, " ").trim() : htmlToPlainText(html);
+      liveBodyRef.current = { html, text: plain };
       scheduleAutoSave({ contentHtml: html, contentText: plain, content: plain });
     },
     [scheduleAutoSave],
   );
 
-  useEffect(() => () => flushPendingSave(), [flushPendingSave]);
+  // Leaving the page (or closing the tab) counts as leaving the open note.
+  useEffect(() => {
+    const onHide = () => discardIfBlank(syncedNoteIdRef.current, true);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      discardIfBlank(syncedNoteIdRef.current);
+      flushPendingSave();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flushPendingSave]);
+
+  // A new note opens with the cursor in its title.
+  useEffect(() => {
+    if (!selectedNoteId || focusTitleForRef.current !== selectedNoteId) return;
+    focusTitleForRef.current = null;
+    const el = noteTitleRef.current;
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  }, [selectedNoteId, isMobile]);
+
+  const focusBody = () => {
+    const body = canvasRef.current?.querySelector<HTMLElement>(".ProseMirror, [contenteditable='true']");
+    body?.focus();
+  };
 
   // ── actions ───────────────────────────────────────────────────────────────
   const newNotePayload = (overrides: NotePatch = {}): NotePatch => ({
@@ -510,24 +585,71 @@ export default function Notes(_props: NotesProps = {}) {
     ...overrides,
   });
 
-  const handleNewNote = () => {
-    if (isCreatingRef.current) return;
-    isCreatingRef.current = true;
-    if (showArchived) setShowArchived(false);
-    createNoteMutation.mutate(newNotePayload());
+  // Opens the new note straight away (no waiting on the server), at the top of
+  // the list, cursor in the title. The POST runs behind it; if it fails the
+  // note goes away again and a toast says so.
+  const createNote = (overrides: NotePatch = {}) => {
+    const id = newNoteId();
+    const payload = { ...newNotePayload(overrides), id };
+    const now = new Date().toISOString();
+    const draft = {
+      ...payload,
+      type: "note",
+      status: "todo",
+      projectId: effectiveProjectId ?? null,
+      ownerId: currentUser?.id ?? null,
+      companyId: (currentUser as any)?.companyId ?? null,
+      pinned: false,
+      archivedAt: null,
+      groupId: null,
+      createdAt: now,
+      updatedAt: now,
+    } as unknown as Note;
+    // Nothing may hide it: drop search/filters, open its section.
+    setShowArchived(false);
+    setSearchTerm("");
+    setVisFilter("all");
+    setProjectFilter("any");
+    setCollapsed((prev) => (prev.has("all") ? new Set(Array.from(prev).filter((k) => k !== "all")) : prev));
+
+    setPendingNotes((list) => [draft, ...list]);
+    freshNoteIdsRef.current.add(id);
+    focusTitleForRef.current = id;
+    openNote(draft);
+
+    const created = apiRequest("/api/notes", "POST", payload).then(
+      (saved: Note) => {
+        queryClient.setQueryData<Note[]>(notesKey, (old) => (old ? [saved, ...old.filter((n) => n.id !== id)] : old));
+        setPendingNotes((list) => list.filter((n) => n.id !== id));
+        invalidateNotes();
+        return true;
+      },
+      (err) => {
+        setPendingNotes((list) => list.filter((n) => n.id !== id));
+        freshNoteIdsRef.current.delete(id);
+        discardedIdsRef.current.add(id);
+        if (syncedNoteIdRef.current === id) {
+          if (pendingSaveRef.current?.noteId === id) { clearTimeout(saveTimerRef.current); pendingSaveRef.current = null; }
+          setSelectedNoteId(null);
+          syncedNoteIdRef.current = null;
+        }
+        toast({ title: "Couldn't create note", description: serverMessage(err, "Try again."), variant: "destructive" });
+        return false;
+      },
+    );
+    pendingCreatesRef.current.set(id, created);
+    created.finally(() => pendingCreatesRef.current.delete(id));
   };
 
+  const handleNewNote = () => createNote();
+
   const handleCreateFromTemplate = (template: NoteTemplate) => {
-    if (isCreatingRef.current) return;
-    isCreatingRef.current = true;
     setTemplateDialogOpen(false);
     setTemplateSearch("");
     const html =
       template.contentHtml ||
       (template.contentText || "").split("\n").map((line) => `<p>${line || "<br>"}</p>`).join("");
-    createNoteMutation.mutate(
-      newNotePayload({ title: template.defaultTitle || "Untitled", contentHtml: html, contentText: template.contentText || "", content: template.contentText || "" }),
-    );
+    createNote({ title: template.defaultTitle || "Untitled", contentHtml: html, contentText: template.contentText || "", content: template.contentText || "" });
   };
 
   const handleTogglePin = (note: Note) => {
@@ -607,7 +729,7 @@ export default function Notes(_props: NotesProps = {}) {
 
   const showList = !isMobile || !selectedNote;
   const showCanvas = !isMobile || !!selectedNote;
-  const filtersOn = visFilter !== "all" || showArchived || showDrafts || projectFilter !== "any";
+  const filtersOn = visFilter !== "all" || showArchived || projectFilter !== "any";
 
   // ── render ────────────────────────────────────────────────────────────────
   return (
@@ -664,12 +786,6 @@ export default function Notes(_props: NotesProps = {}) {
                   </>
                 )}
                 <DropdownMenuSeparator />
-                {draftCount > 0 && (
-                  <DropdownMenuItem onClick={() => setShowDrafts((s) => !s)} data-testid="toggle-empty-drafts">
-                    {showDrafts ? <Check className="h-3.5 w-3.5 mr-2" /> : <FileText className="h-3.5 w-3.5 mr-2" />}
-                    Show empty drafts ({draftCount})
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuItem onClick={() => setShowArchived((s) => !s)} data-testid="toggle-archived-notes">
                   {showArchived ? <Check className="h-3.5 w-3.5 mr-2" /> : <Archive className="h-3.5 w-3.5 mr-2" />}
                   Show archived{archivedNotes.length ? ` (${archivedNotes.length})` : ""}
@@ -680,7 +796,6 @@ export default function Notes(_props: NotesProps = {}) {
               onNew={handleNewNote}
               onTemplate={() => setTemplateDialogOpen(true)}
               onGroup={useGroups ? () => setIsCreateGroupOpen(true) : undefined}
-              disabled={createNoteMutation.isPending}
             />
           </div>
 
@@ -823,6 +938,7 @@ export default function Notes(_props: NotesProps = {}) {
                 if (files.length) { e.preventDefault(); attachFiles(files); }
               }}
               data-testid="note-canvas"
+              ref={canvasRef}
             >
               <div className={cn("max-w-[880px] px-6 md:px-14 pt-8 pb-16", isMobile && "px-4 pt-5")}>
                 {/* Wraps instead of running off a phone screen; still one line of
@@ -832,7 +948,10 @@ export default function Notes(_props: NotesProps = {}) {
                   rows={1}
                   value={editTitle}
                   onChange={(e) => handleTitleChange(e.target.value.replace(/\r?\n/g, " "))}
-                  onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+                  onKeyDown={(e) => {
+                    // Enter goes on to the body, like starting a new line.
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); focusBody(); }
+                  }}
                   placeholder={noteDisplayTitle(selectedNote) === "New note" ? "Untitled" : noteDisplayTitle(selectedNote)}
                   className="block w-full resize-none overflow-hidden text-2xl font-bold leading-tight bg-transparent border-none outline-none p-0 text-foreground placeholder:text-muted-foreground/40"
                   data-testid="input-note-title"
@@ -900,7 +1019,7 @@ export default function Notes(_props: NotesProps = {}) {
                 {notes.length === 0 ? "No notes yet" : "No notes match"}
               </p>
               {notes.length === 0 && (
-                <Button size="sm" onClick={handleNewNote} disabled={createNoteMutation.isPending} data-testid="button-first-note">
+                <Button size="sm" onClick={handleNewNote} data-testid="button-first-note">
                   <Plus className="h-4 w-4 mr-1" />New note
                 </Button>
               )}
