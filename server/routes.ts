@@ -29,7 +29,7 @@ import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, g
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
 import * as estimateHistorySvc from "./services/estimateHistory";
 import { diffRow as historyDiffRow } from "@shared/estimateHistory";
-import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, estimateDeletePolicy, estimateLifecycle, estimateRestorePolicy, estimateStatusChangePolicy, estimateUnlockPolicy, isArchivedEstimate, isEstimateWriteRefusal, restoreTargetStatus } from "@shared/estimateStatus";
+import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, estimateApprovePolicy, estimateDeletePolicy, estimateLifecycle, estimateRestorePolicy, estimateStatusChangePolicy, estimateUnlockPolicy, isArchivedEstimate, isEstimateWriteRefusal, restoreTargetStatus } from "@shared/estimateStatus";
 import {
   sumRows as sumMoneyRows,
   sumByMonth as sumMoneyByMonth,
@@ -8789,6 +8789,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           id: schema.estimates.id,
           projectMarkupPercent: schema.estimates.projectMarkupPercent,
           taxRate: schema.estimates.taxRate,
+          status: schema.estimates.status,
+          legacyGst: schema.estimates.legacyGst,
         })
           .from(schema.estimates)
           .innerJoin(projectsTable, eq(schema.estimates.projectId, projectsTable.id))
@@ -11683,7 +11685,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   async function logEstimateLifecycleActivity(
     req: any,
     estimate: { id: string; name: string; projectId: string; version?: number | null },
-    action: "archived" | "restored",
+    action: "archived" | "restored" | "approved",
     metadata: Record<string, unknown>,
   ) {
     try {
@@ -11824,11 +11826,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // A locked contract can only be unlocked via the explicit "Revert to
       // Approved" flow — never by silently re-approving it here. This keeps the
       // two-stage lock/freeze semantics intact.
-      if (normalizeStatus(existing.status) === "contract") {
-        return res.status(409).json({
-          error: "This estimate is locked as the contract. Revert it to Approved first.",
-          code: "ALREADY_CONTRACT",
-        });
+      // Round 3 §3: admins only, and only from Review (also refuses a
+      // contract — that unlocks only through Revert to Approved).
+      const verdict = estimateApprovePolicy(existing, { isAdmin: await callerIsAdmin(req) });
+      if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
+      }
+
+      // Approved from now on = the new GST rule (gstRuleFor). A revision
+      // duplicated from a pre-round-3 approved estimate may carry the flag.
+      if (existing.legacyGst) {
+        await storage.updateEstimateStatus(req.params.id, { legacyGst: false } as any);
       }
 
       const result = await storage.approveEstimate(req.params.id, req.user.id);
@@ -11836,6 +11844,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(500).json({ error: "Failed to approve estimate" });
       }
       const { estimate: stamped, project: updatedProject, recalcWarnings } = result;
+      await logEstimateLifecycleActivity(req, existing, "approved", {
+        fromStatus: existing.status,
+        approvedAt: (stamped as any)?.approvedAt ?? new Date().toISOString(),
+        confirmed: req.body?.confirmed === true,
+      });
 
       res.json({
         estimate: stamped,
@@ -11958,7 +11971,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // contract price tracks edits again.
       const patch: any = target === "approved"
         ? { status: "approved", isLocked: false, contractedAt: null, contractedById: null }
-        : { status: "draft", isLocked: false, approvedAt: null, approvedById: null, contractedAt: null, contractedById: null };
+        // Back to a working estimate: it leaves the pre-round-3 GST rule for
+        // good (0174, gstRuleFor) — re-approving totals it the new way.
+        : { status: "draft", isLocked: false, legacyGst: false, approvedAt: null, approvedById: null, contractedAt: null, contractedById: null };
       const updated = await storage.updateEstimateStatus(req.params.id, patch);
 
       // Reverting a contract is the explicit "we are renegotiating" act, so the

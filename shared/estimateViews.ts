@@ -232,6 +232,7 @@ export interface ClientDocOptions {
   hideAllowanceMargin?: boolean | null;
   roundRedistributedGroups?: boolean | null;
   estimateId?: string;
+  gstRule?: "once" | "frozen";
 }
 
 /**

@@ -58,6 +58,8 @@ export interface HiddenMarginOptions {
   projectMarkupPercent: number | null | undefined;
   taxRate: number | null | undefined;
   estimateId?: string;
+  /** Decides the GST rule — see gstRuleFor in shared/pricing.ts. */
+  gstRule?: "once" | "frozen";
 }
 
 export interface ClientLineValue {
@@ -148,6 +150,7 @@ export function computeClientLineValues(
     projectMarkupPercent: options.projectMarkupPercent,
     taxRate: options.taxRate,
     estimateId: options.estimateId,
+    gstRule: options.gstRule,
   });
   const totalExTaxCents = dollarsToCents(summary.totalExTax);
   const totalIncTaxCents = dollarsToCents(summary.total);

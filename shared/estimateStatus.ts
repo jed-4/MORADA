@@ -42,6 +42,10 @@ export const WORKING_ESTIMATE_STATUSES: readonly EstimateStatusKey[] = ["draft",
 const LEGACY_STATUS: Record<string, EstimateStatusKey> = {
   working: "pricing",
   locked: "draft",
+  // Round 3 §5: some companies had an "Archive" status beside "Archived".
+  // One value now (scripts/normalise-archived-status.ts fixes the rows).
+  archive: "archived",
+  contracted: "contract",
 };
 
 /** Lowercase, trimmed; legacy keys mapped. Unknown keys come back unchanged. */
@@ -238,6 +242,33 @@ export function estimateRestorePolicy(
   }
   if (!caller.isAdmin) {
     return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can restore an archived estimate." };
+  }
+  return { ok: true };
+}
+
+// ── Approve is deliberate (round 3 §3) ────────────────────────────────────
+// Admins only, and only from Review: the estimate has been checked before it
+// becomes the project's contract basis. The UI disables the button with the
+// same words; the route refuses with them.
+
+export const APPROVE_NEEDS_REVIEW_MESSAGE = "Move to Review to approve";
+
+export function estimateApprovePolicy(
+  estimate: { status?: string | null },
+  caller: { isAdmin: boolean },
+): PolicyResult {
+  const s = canonicalEstimateStatus(estimate.status);
+  if (s === "contract") {
+    return { ok: false, status: 409, code: "ALREADY_CONTRACT", error: "This estimate is locked as the contract. Revert it to Approved first." };
+  }
+  if (s === "archived") {
+    return { ok: false, status: 409, code: ARCHIVED_READ_ONLY_CODE, error: ARCHIVED_READ_ONLY_MESSAGE };
+  }
+  if (!caller.isAdmin) {
+    return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can approve an estimate." };
+  }
+  if (s !== "review") {
+    return { ok: false, status: 409, code: "NEEDS_REVIEW", error: `${APPROVE_NEEDS_REVIEW_MESSAGE}.` };
   }
   return { ok: true };
 }

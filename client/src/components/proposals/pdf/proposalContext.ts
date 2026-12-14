@@ -1,4 +1,5 @@
 import type { Proposal, ProposalSection, Project, Contact, Estimate, EstimateGroup, EstimateItem } from '@shared/schema';
+import { gstRuleFor } from "@shared/pricing";
 import { computeProposalTotals, EMPTY_PROPOSAL_TOTALS, type ProposalTotals } from '@shared/proposalTotals';
 import type { PlaceholderContext } from './placeholders';
 
@@ -58,6 +59,7 @@ export function resolveProposalTotals(
       projectMarkupPercent: data.estimate?.projectMarkupPercent,
       taxRate: data.estimate?.taxRate,
       estimateId,
+      gstRule: gstRuleFor(data.estimate),
       groups: data.groups,
     });
   }

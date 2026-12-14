@@ -1,6 +1,6 @@
 import { Text, View, StyleSheet } from "@react-pdf/renderer";
 import type { ProposalSection, Estimate, EstimateGroup, EstimateItem } from "@shared/schema";
-import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2 } from "@shared/pricing";
+import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2, gstRuleFor } from "@shared/pricing";
 import {
   allowanceLineAmounts,
   clientLineAmounts,
@@ -323,6 +323,7 @@ export function EstimateSection({
     projectMarkupPercent: estimate?.projectMarkupPercent,
     taxRate: taxRatePct,
     estimateId: estimate?.id,
+    gstRule: gstRuleFor(estimate),
   });
   const lineIncTaxClient = (item: EstimateItem) => {
     const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
@@ -399,6 +400,7 @@ export function EstimateSection({
     projectMarkupPercent: estimate?.projectMarkupPercent,
     taxRate: taxRatePct,
     estimateId: estimate?.id,
+    gstRule: gstRuleFor(estimate),
   });
   const grandTotalIncTax = estimateSummary.total;
   const grandTotalExTax = estimateSummary.totalExTax;

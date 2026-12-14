@@ -37,6 +37,7 @@ export interface CompareSide {
   projectMarkupPercent: number | null | undefined;
   taxRate: number | null | undefined;
   estimateId?: string;
+  gstRule?: "once" | "frozen";
 }
 
 export type LineChange = "added" | "removed" | "changed" | "same";
@@ -222,8 +223,8 @@ export function compareEstimates(oldSide: CompareSide, newSide: CompareSide): Es
     };
   });
 
-  const oldMoney = estimateMoneyCents(oldSide.lines, { projectMarkupPercent: oldSide.projectMarkupPercent, taxRate: oldSide.taxRate, estimateId: oldSide.estimateId });
-  const newMoney = estimateMoneyCents(newSide.lines, { projectMarkupPercent: newSide.projectMarkupPercent, taxRate: newSide.taxRate, estimateId: newSide.estimateId });
+  const oldMoney = estimateMoneyCents(oldSide.lines, { projectMarkupPercent: oldSide.projectMarkupPercent, taxRate: oldSide.taxRate, estimateId: oldSide.estimateId, gstRule: oldSide.gstRule });
+  const newMoney = estimateMoneyCents(newSide.lines, { projectMarkupPercent: newSide.projectMarkupPercent, taxRate: newSide.taxRate, estimateId: newSide.estimateId, gstRule: newSide.gstRule });
   const allRows = groups.flatMap((g) => g.lines);
   return {
     oldMoney,

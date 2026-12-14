@@ -52,8 +52,12 @@ const incLine = (typed: number, extra: Record<string, unknown> = {}) => ({
   taxRate: TAX,
   ...extra,
 });
+// Estimate TOTALS here are the "frozen" rule: since round 3 §4 (Jed 12-15) it
+// is kept only for estimates approved before then (0174). Working estimates
+// take GST once on Ex GST — server/__tests__/estimate-gst-once.test.ts. The
+// per-LINE figures (unit, line, stored price) are unchanged under both rules.
 const summary = (items: any[], margin = 0) =>
-  computeEstimateSummary(items, { projectMarkupPercent: margin, taxRate: TAX });
+  computeEstimateSummary(items, { projectMarkupPercent: margin, taxRate: TAX, gstRule: "frozen" });
 
 console.log("\nestimate-inc-gst-pricing");
 

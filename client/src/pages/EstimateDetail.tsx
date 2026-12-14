@@ -73,7 +73,7 @@ import {
   Archive
 } from "lucide-react";
 import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
-import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
+import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax, gstRuleFor } from "@shared/pricing";
 import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import {
@@ -1427,6 +1427,7 @@ export default function EstimateDetail() {
           projectMarkupPercent: data.projectMarkupPercent,
           taxRate: estimate?.taxRate ?? 10,
           estimateId: effectiveEstimateId,
+          gstRule: gstRuleFor(estimate),
         });
         queryClient.setQueryData(["/api/estimates", effectiveEstimateId, "summary"], s);
       }
@@ -3306,6 +3307,7 @@ export default function EstimateDetail() {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
+      gstRule: gstRuleFor(estimate),
     });
     return v.active ? v.lines : null;
   }, [items, groups, estimate]);
@@ -3353,7 +3355,8 @@ export default function EstimateDetail() {
     hideAllowanceMargin: estimate?.hideAllowanceMargin,
     roundRedistributedGroups: estimate?.roundRedistributedGroups,
     estimateId: estimate?.id,
-  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id]);
+    gstRule: gstRuleFor(estimate),
+  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id, estimate?.status, estimate?.legacyGst]);
   // The client's name for the Client view's "Prepared for" line.
   const { data: clientContact } = useQuery<{ id: string; name: string }>({
     queryKey: ["/api/contacts", project?.clientId],
@@ -3455,8 +3458,9 @@ export default function EstimateDetail() {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
+      gstRule: gstRuleFor(estimate),
     });
-  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate]);
+  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.status, estimate?.legacyGst]);
 
   // Auto-select group when adding item from group menu
   useEffect(() => {

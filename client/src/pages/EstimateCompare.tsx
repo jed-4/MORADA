@@ -8,6 +8,7 @@
  * unchanged groups and lines. The maths: shared/estimateCompare.ts.
  */
 import { Fragment, useMemo, useState } from "react";
+import { gstRuleFor } from "@shared/pricing";
 import { useLocation, useParams, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, ChevronRight, Download, GitCompareArrows, Minus, Plus } from "lucide-react";
@@ -48,6 +49,7 @@ function useSide(id: string | null, estimate: EstimateRow | undefined) {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
+      gstRule: gstRuleFor(estimate),
     };
   }, [estimate, items.data, groups.data]);
   return { side, loading: items.isLoading || groups.isLoading };

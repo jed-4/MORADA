@@ -8,6 +8,7 @@
  * function the proposal PDF prints from.
  */
 import { useMemo } from "react";
+import { gstRuleFor } from "@shared/pricing";
 import { useMutation } from "@tanstack/react-query";
 import type { Estimate, EstimateGroup, EstimateItem } from "@shared/schema";
 import { computeClientLineValues, HIDE_MARGIN_ALLOWANCE_TYPES } from "@shared/hiddenMargin";
@@ -41,6 +42,7 @@ export function HiddenMarginDialog({ open, onOpenChange, estimate, items, groups
         projectMarkupPercent: estimate.projectMarkupPercent,
         taxRate: estimate.taxRate,
         estimateId: estimate.id,
+        gstRule: gstRuleFor(estimate),
       }),
     [items, groups, estimate],
   );

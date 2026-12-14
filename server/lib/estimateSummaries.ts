@@ -1,8 +1,8 @@
-import { computeEstimateSummary, type EstimateItemSummaryInput } from "@shared/pricing";
+import { computeEstimateSummary, type EstimateItemSummaryInput, gstRuleFor } from "@shared/pricing";
 
 /** Every estimate, and the lines of all of them, each as ONE read. */
 export interface EstimateSummaryReads {
-  estimates: Array<{ id: string; projectMarkupPercent: number | null; taxRate: number | null }>;
+  estimates: Array<{ id: string; projectMarkupPercent: number | null; taxRate: number | null; status?: string | null; legacyGst?: boolean | null }>;
   lines: Array<EstimateItemSummaryInput & { estimateId: string }>;
 }
 
@@ -18,5 +18,6 @@ export function summariseEstimates({ estimates, lines }: EstimateSummaryReads) {
     projectMarkupPercent: e.projectMarkupPercent,
     taxRate: e.taxRate,
     estimateId: e.id,
+    gstRule: gstRuleFor(e),
   })]));
 }
