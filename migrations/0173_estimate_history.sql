@@ -1,4 +1,4 @@
--- 0172 — Estimates revamp PR 4: persistent undo / redo history.
+-- 0173 — Estimates revamp PR 4: persistent undo / redo history.
 --
 -- One row per recorded change to an estimate (cell edit, line add / delete,
 -- group add / rename / delete, move, markup or allowance change), holding the
