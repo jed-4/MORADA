@@ -37,6 +37,8 @@ import {
 import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey } from "./takeoffScope";
 import { useHealWallTotals } from "./useHealWallTotals";
 
+import { pageImage, usePlanRenders } from "./usePlanRenders";
+
 interface Props {
   plan: TakeoffPlan;
   initialPage: number;
@@ -436,6 +438,21 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
 
   const isScaled = currentPageData?.isScaled === true;
   const finalRenderWidth = renderWidth * zoom;
+
+  // §4.6: the server's pre-rendered image of this page shows straight away
+  // while pdf.js loads the PDF. It's only a stand-in — measuring waits for
+  // pdf.js (pageDims / pageWidthMm come from the PDF), so scale is untouched.
+  const renders = usePlanRenders(projectId, plan.id);
+  const preview = pageImage(renders, currentPage, "preview");
+  const previewPlaceholder = preview ? (
+    <img
+      src={preview.path}
+      alt=""
+      decoding="async"
+      style={{ width: finalRenderWidth, height: (preview.height / preview.width) * finalRenderWidth, display: "block" }}
+      data-testid="img-plan-preview"
+    />
+  ) : null;
   const finalRenderHeight = pageDims ? (pageDims.height / pageDims.width) * finalRenderWidth : 0;
 
   const ensurePageRow = async (): Promise<TakeoffPlanPage> => {
@@ -1015,12 +1032,19 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                         data-testid={`thumb-page-${p}`}
                       >
                         <div className="overflow-hidden rounded bg-muted/30 flex items-center justify-center" style={{ height: 140 }}>
-                          <Page
-                            pageNumber={p}
-                            width={120}
-                            renderTextLayer={false}
-                            renderAnnotationLayer={false}
-                          />
+                          {(() => {
+                            const thumb = pageImage(renders, p, "thumb");
+                            return thumb ? (
+                              <img src={thumb.path} alt="" loading="lazy" decoding="async" className="max-w-full max-h-full object-contain" style={{ width: 120 }} />
+                            ) : (
+                              <Page
+                                pageNumber={p}
+                                width={120}
+                                renderTextLayer={false}
+                                renderAnnotationLayer={false}
+                              />
+                            );
+                          })()}
                         </div>
                         <div className="text-[11px] mt-1 flex items-center justify-between">
                           <span>Page {p}</span>
@@ -1337,9 +1361,11 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
               file={documentFile}
               onLoadSuccess={({ numPages }) => setPdfPageCount(numPages)}
               loading={
-                <div className="p-8 text-sm text-muted-foreground flex items-center gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" /> Loading PDF…
-                </div>
+                previewPlaceholder ?? (
+                  <div className="p-8 text-sm text-muted-foreground flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" /> Loading PDF…
+                  </div>
+                )
               }
               error={
                 <div className="p-8 flex flex-col items-start gap-3">
@@ -1367,6 +1393,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
                 width={finalRenderWidth}
                 renderTextLayer={false}
                 renderAnnotationLayer={false}
+                loading={previewPlaceholder ?? undefined}
                 onLoadSuccess={(page: any) => {
                   // We need the *rendered* (rotation-aware) page width in PDF
                   // user units so scaled measurements line up with what the

@@ -208,6 +208,43 @@ export class ObjectStorageService {
     return `/objects/company/${companyId}${rawObjectPath.replace('/objects', '')}`;
   }
 
+  /**
+   * A stored file at a FIXED name under the private dir, for objects the
+   * server derives rather than uploads (e.g. take-off page renders). The name
+   * is relative ("uploads/takeoff-renders/<planId>/p1-thumb.webp") and must
+   * not climb out with "..".
+   */
+  private fileAt(relativeName: string): StoredFile {
+    const name = relativeName.replace(/^\/+/, "");
+    if (!name || name.split("/").some((seg) => seg === ".." || seg === "")) {
+      throw new Error(`Bad object name: ${relativeName}`);
+    }
+    if (isLocalObjectStorage()) return new LocalObjectFile(name);
+    const dir = this.getPrivateObjectDir().replace(/\/+$/, "");
+    const { bucketName, objectName } = parseObjectPath(`${dir}/${name}`);
+    return objectStorageClient.bucket(bucketName).file(objectName);
+  }
+
+  /** Save at a fixed name; returns the /objects/company/<id>/... path the serving route reads. */
+  async saveObjectEntityAt(relativeName: string, buffer: Buffer, contentType: string, companyId: string): Promise<string> {
+    await this.fileAt(relativeName).save(buffer, { contentType, metadata: { companyId } });
+    return `/objects/company/${companyId}/${relativeName.replace(/^\/+/, "")}`;
+  }
+
+  /** Read a fixed-name object, or null when it doesn't exist. */
+  async readObjectEntityAt(relativeName: string): Promise<Buffer | null> {
+    const file = this.fileAt(relativeName);
+    const [exists] = await file.exists();
+    if (!exists) return null;
+    const [buf] = await file.download();
+    return buf;
+  }
+
+  /** Delete a fixed-name object; missing is fine. */
+  async deleteObjectEntityAt(relativeName: string): Promise<void> {
+    try { await this.fileAt(relativeName).delete(); } catch { /* already gone */ }
+  }
+
   // Gets the object entity file from the object path.
   async getObjectEntityFile(objectPath: string): Promise<StoredFile> {
     if (!objectPath.startsWith("/objects/")) {
