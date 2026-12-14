@@ -3226,6 +3226,10 @@ export const clientInvoices = pgTable("client_invoices", {
   paymentTerms: text("payment_terms"),
   invoicingMethod: text("invoicing_method").notNull().default("progress_payments"),
   markupPercent: doublePrecision("markup_percent"), // Markup percentage (e.g. 7.5)
+  // Margin % on allowance lines (migration 0172). An allowance line charges
+  // (actual − allowance) × (1 + this / 100). Null = the contract estimate's
+  // builder's margin, which the contract price already charged on the allowance.
+  allowanceMarginPercent: doublePrecision("allowance_margin_percent"),
   introductionText: text("introduction_text"),
   closingText: text("closing_text"),
   termsAndConditions: text("terms_and_conditions"),
@@ -3495,6 +3499,9 @@ export const invoiceAllowances = pgTable("invoice_allowances", {
   invoiceId: varchar("invoice_id").notNull().references(() => clientInvoices.id, { onDelete: "cascade" }),
   estimateItemId: varchar("estimate_item_id").notNull().references(() => estimateItems.id, { onDelete: "cascade" }),
   claimPercent: integer("claim_percent").notNull().default(100), // % of allowance being claimed on this invoice
+  // Whether the invoice's allowance margin applies to this line (0172).
+  // False = the difference is charged/credited at cost (e.g. an insurance fee).
+  applyMargin: boolean("apply_margin").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

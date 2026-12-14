@@ -10,6 +10,7 @@ import { invoiceBalanceCents } from "@shared/invoiceMetrics";
 import { findContractEstimate } from "@shared/projectMetrics";
 import { invoiceDateMode, itemClaimDate, scheduleMovedSinceLock } from "@shared/invoiceScheduleDates";
 import { savedContractRowCents } from "@shared/invoiceSavedContract";
+import { allowanceAdjustmentCents } from "@shared/invoiceAllowance";
 import { describePaymentTerms, dueKeyFromTerms, parsePaymentTerms, PAYMENT_TERMS_OPTIONS, termsFromOption } from "@shared/paymentTerms";
 import { parseKey, toDateKey } from "@shared/cashflow/dates";
 import { hasSharedAmountDrift, isClaimIssued, isClaimShared, sharedAmountDrift } from "@shared/claimSchedule";
@@ -363,6 +364,10 @@ function ClientInvoiceDetailInner() {
   const [selectedAllowanceIds, setSelectedAllowanceIds] = useState<string[]>([]);
   const [variationClaims, setVariationClaims] = useState<ClaimState>({});
   const [allowanceClaims, setAllowanceClaims] = useState<ClaimState>({});
+  // Margin % on allowance lines. Null = the contract estimate's builder's margin.
+  const [allowanceMarginPercent, setAllowanceMarginPercent] = useState<number | null>(null);
+  // Per allowance line: whether the margin applies (default true).
+  const [allowanceApplyMargin, setAllowanceApplyMargin] = useState<Record<string, boolean>>({});
   const [columnConfig, setColumnConfig] = useState<ColumnConfig[]>(defaultColumnConfig());
   const [showAmountsIncTax, setShowAmountsIncTax] = useState(true);
   const [contractClaimRows, setContractClaimRows] = useState<ContractClaimRow[]>([
@@ -628,6 +633,24 @@ function ClientInvoiceDetailInner() {
     enabled: !!selectedProjectId,
   });
 
+  // Allowance actuals. The contract price already includes each allowance, so
+  // an allowance line on an invoice charges the DIFFERENCE (actual − allowance,
+  // cents inc GST) — the same `variance` the variation import uses — never the
+  // allowance amount itself.
+  const { data: projectAllowances = [], isSuccess: projectAllowancesReady } = useQuery<any[]>({
+    queryKey: [`/api/projects/${selectedProjectId}/allowances`],
+    enabled: !!selectedProjectId,
+  });
+  const allowanceVarianceCents = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const a of Array.isArray(projectAllowances) ? projectAllowances : []) {
+      const id = a?.item?.id;
+      if (!id) continue;
+      m.set(id, a.variance ?? (a.actualCost || 0) - (a.item?.priceIncTax || 0));
+    }
+    return m;
+  }, [projectAllowances]);
+
   const { data: variations = [], isLoading: variationsLoading } = useQuery<Variation[]>({
     queryKey: [`/api/variations?projectId=${selectedProjectId}`],
     enabled: !!selectedProjectId,
@@ -776,6 +799,7 @@ function ClientInvoiceDetailInner() {
         markupPercent: invoice.markupPercent || undefined,
         scheduleItemId: (invoice as any).scheduleItemId ?? null,
       });
+      setAllowanceMarginPercent((invoice as any).allowanceMarginPercent ?? null);
       if (!termsTouched.current) setPaymentTerms((invoice as any).paymentTerms ?? null);
       // Restore column config
       if ((invoice as any).columnConfig) {
@@ -863,10 +887,13 @@ function ClientInvoiceDetailInner() {
     if (linkedAllowances.length > 0 && isEditMode) {
       setSelectedAllowanceIds(linkedAllowances.map((a: any) => a.estimateItemId));
       const claims: ClaimState = {};
+      const applies: Record<string, boolean> = {};
       linkedAllowances.forEach((a: any) => {
         claims[a.estimateItemId] = a.claimPercent ?? 100;
+        applies[a.estimateItemId] = a.applyMargin ?? true;
       });
       setAllowanceClaims(claims);
+      setAllowanceApplyMargin(applies);
     }
   }, [linkedAllowances, isEditMode]);
 
@@ -1094,11 +1121,27 @@ function ClientInvoiceDetailInner() {
 
   // Allowance claim cents for THIS invoice, trued up when this invoice closes
   // out the allowance (cumulative claim across invoices reaches 100%).
+  // The contract estimate's builder's margin — what the contract price already
+  // charged on top of each allowance.
+  const contractAllowanceMargin = Number(
+    (estimates.find((e) => e.id === selectedEstimateId) as any)?.projectMarkupPercent ?? 0,
+  );
+  const effectiveAllowanceMargin = allowanceMarginPercent ?? contractAllowanceMargin;
+  const allowanceMarginApplies = (itemId: string) => allowanceApplyMargin[itemId] ?? true;
+
+  // Full adjustment for an allowance (cents inc GST): the difference from the
+  // allowance, plus margin when ticked. Positive = overrun charged, negative =
+  // underspend credited. Margin applies both ways: the contract charged margin
+  // on the whole allowance, so an underspend gives it back.
+  const getAllowanceTargetCents = (item: any): number =>
+    allowanceAdjustmentCents(
+      allowanceVarianceCents.get(item.id) ?? 0,
+      effectiveAllowanceMargin,
+      allowanceMarginApplies(item.id),
+    );
+
   const getAllowanceClaimCents = (item: any): number => {
-    // priceIncTax is already the whole line total (qty-inclusive for priced
-    // lines, the typed amount for fixed-price allowances) — do NOT multiply by
-    // quantity again (that was a qty² over-claim).
-    const target = Math.round(item.priceIncTax * 100);
+    const target = getAllowanceTargetCents(item);
     const thisPct = allowanceClaims[item.id] ?? 100;
     const others = projectInvoiceAllowances.filter(
       r => r.estimateItemId === item.id && r.invoiceId !== effectiveInvoiceId
@@ -1343,15 +1386,20 @@ function ClientInvoiceDetailInner() {
         const inc = getAllowanceClaimCents(item);
         const taxable = taxableFor("allowance", item.id);
         const { ex, gst } = splitInc(inc, taxable);
+        const marginNote = allowanceMarginApplies(item.id) && effectiveAllowanceMargin
+          ? ` incl. ${effectiveAllowanceMargin}% margin`
+          : "";
         lines.push({
           source: "allowance",
-          description: `Allowance — ${item.name || ""} (${pct}%)`,
+          description: `Allowance adjustment — ${item.name || ""}${marginNote} (${pct}%)`,
           amountExCents: ex, gstCents: gst, amountIncCents: ex + gst, taxable,
           accountCode: accountFor("allowance", item.id),
           taxType: taxTypeFor("allowance", item.id),
           tracking: trackingFor("allowance", item.id),
           accountKey: lineAccountKey("allowance", item.id),
-          label: `Allowance - ${item.name || ""}`, claimPct: pct,
+          label: `Allowance adjustment - ${item.name || ""}`,
+          pdfDescription: `Actual cost vs allowance${marginNote}`,
+          claimPct: pct,
         });
       }
     } else {
@@ -1560,9 +1608,15 @@ function ClientInvoiceDetailInner() {
   const buildInvoicePayload = (data: InvoiceFormData) => {
     // Header totals and the persisted snapshot come from the SAME per-line
     // cents, so stored totals always equal the sum of the stored lines.
+    // Allowance lines are priced from the project's allowance actuals; saving
+    // before they load would store $0 adjustments.
+    if (invoiceType === "progress_payments" && selectedAllowanceIds.length > 0 && !projectAllowancesReady) {
+      throw new Error("Allowance costs are still loading. Try again in a moment.");
+    }
     const lineBreakdown = buildInvoiceLineBreakdown();
     const totals = breakdownTotals(lineBreakdown);
     return {
+      allowanceMarginPercent: selectedAllowanceIds.length > 0 ? effectiveAllowanceMargin : allowanceMarginPercent,
       projectId: data.projectId,
       invoiceNumber: data.invoiceNumber || undefined,
       name: data.name,
@@ -1649,6 +1703,7 @@ function ClientInvoiceDetailInner() {
     allowances: selectedAllowanceIds.map((estimateItemId) => ({
       estimateItemId,
       claimPercent: allowanceClaims[estimateItemId] ?? 100,
+      applyMargin: allowanceMarginApplies(estimateItemId),
     })),
     bills: invoiceType === "cost_plus" ? selectedBillIds : [],
     timesheets: invoiceType === "cost_plus" ? selectedTimesheetIds : [],
@@ -3829,6 +3884,28 @@ function ClientInvoiceDetailInner() {
                         right: (
                           <>
                             {selectedAllowanceIds.length > 0 && (
+                              <label
+                                className="flex items-center gap-1 text-xs text-muted-foreground"
+                                title={`Margin added to each allowance's difference. Contract estimate's margin: ${contractAllowanceMargin}%.`}
+                              >
+                                Margin
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.5"
+                                  value={effectiveAllowanceMargin}
+                                  disabled={isViewOnly}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    setAllowanceMarginPercent(Number.isFinite(v) && v >= 0 ? v : 0);
+                                  }}
+                                  className="h-6 w-14 text-right text-xs"
+                                  data-testid="input-allowance-margin"
+                                />
+                                %
+                              </label>
+                            )}
+                            {selectedAllowanceIds.length > 0 && (
                               <span className="text-xs font-medium tabular-nums text-muted-foreground">
                                 {formatCurrency(calculateAllowancesTotal() / 100)}
                               </span>
@@ -3855,6 +3932,20 @@ function ClientInvoiceDetailInner() {
                                     <Badge variant="outline" className="text-data">
                                       {item.allowance}
                                     </Badge>
+                                    <label
+                                      className="flex items-center gap-1 text-xs text-muted-foreground cursor-pointer ml-1"
+                                      title="Add the margin to this allowance's difference. Untick to charge or credit it at cost."
+                                    >
+                                      <Checkbox
+                                        checked={allowanceMarginApplies(item.id)}
+                                        disabled={isViewOnly}
+                                        onCheckedChange={(v) =>
+                                          setAllowanceApplyMargin((prev) => ({ ...prev, [item.id]: v === true }))
+                                        }
+                                        data-testid={`checkbox-allowance-margin-${item.id}`}
+                                      />
+                                      margin
+                                    </label>
                                   </div>
                                 ),
                                 description: item.description,
@@ -4948,7 +5039,8 @@ function ClientInvoiceDetailInner() {
           <DialogHeader>
             <DialogTitle>Select Allowances</DialogTitle>
             <DialogDescription>
-              Only finalized allowances (PC/PS items) can be added to an invoice.
+              Only finalized allowances (PC/PS items) can be added to an invoice. Each one charges the
+              difference between its actual cost and the allowance, plus margin (a negative amount is a credit).
             </DialogDescription>
           </DialogHeader>
 
@@ -4963,7 +5055,9 @@ function ClientInvoiceDetailInner() {
               getAllowanceItems().map((item) => {
                 const isFinalized = item.allowanceStatus === "finalized";
                 const isSelected = selectedAllowanceIds.includes(item.id);
-                const totalAmt = item.priceIncTax; // already the full line total; no ×qty
+                // What this allowance would add to the invoice: the difference
+                // from the allowance, plus margin (inc GST).
+                const totalAmt = getAllowanceTargetCents(item) / 100;
                 return (
                   <div
                     key={item.id}
