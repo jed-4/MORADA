@@ -29,7 +29,7 @@ import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, g
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
 import * as estimateHistorySvc from "./services/estimateHistory";
 import { diffRow as historyDiffRow } from "@shared/estimateHistory";
-import { estimateDeletePolicy, estimateLifecycle, estimateStatusChangePolicy, estimateUnlockPolicy } from "@shared/estimateStatus";
+import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, estimateDeletePolicy, estimateLifecycle, estimateRestorePolicy, estimateStatusChangePolicy, estimateUnlockPolicy, isArchivedEstimate, isEstimateWriteRefusal, restoreTargetStatus } from "@shared/estimateStatus";
 import {
   sumRows as sumMoneyRows,
   sumByMonth as sumMoneyByMonth,
@@ -9758,6 +9758,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!estimate) {
         return res.status(404).json({ error: "Estimate not found" });
       }
+      // Archiving records where it came from, so Restore can put it back.
+      if (isArchivedEstimate(estimate.status) && !isArchivedEstimate(existingEstimate.status)) {
+        await logEstimateLifecycleActivity(req, existingEstimate, "archived", { fromStatus: existingEstimate.status ?? "draft" });
+      }
       // History: only the fields an estimator would want undone.
       {
         const pick = (e: any) => ({ name: e.name, projectMarkupPercent: e.projectMarkupPercent, taxRate: e.taxRate });
@@ -9766,7 +9770,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(estimate);
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to update estimate" });
@@ -9815,7 +9819,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.status(204).send();
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to delete estimate" });
@@ -9964,7 +9968,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.status(201).json(item);
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to create estimate item" });
@@ -10419,7 +10423,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
       });
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: error.message || "Failed to import estimate items" });
@@ -10604,6 +10608,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Generic bulk-update endpoint — applies a partial patch (whitelisted
   // fields only) to many estimate items in one call. Each line is repriced
   // through computeEstimateItemPrice so taxAmount/priceIncTax stay correct.
+  // Archived = read-only (revamp round 2 §9). For the routes that write
+  // straight to the tables instead of through the storage guards.
+  function refuseArchived(res: any, estimate: { status?: string | null } | null | undefined): boolean {
+    if (!estimate || !isArchivedEstimate(estimate.status)) return false;
+    res.status(409).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
+    return true;
+  }
+
   app.patch("/api/estimates/:estimateId/items/bulk-update", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const actor = req.user as any;
@@ -10672,6 +10684,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // /items/cost-code route makes, for the same reason. Any other field, or a
       // cost code mixed WITH another field, is still refused: this is for
       // categorising a contracted job, not a side door into its prices.
+      if (refuseArchived(res, estimate)) return;
       if (estimate.isLocked) {
         const keys = Object.keys(parsed.data);
         const costCodeOnly = keys.length > 0 && keys.every((k) => k === "costCode");
@@ -10759,7 +10772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ updated });
     } catch (error: any) {
       console.error("Error in bulk-update:", error);
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to bulk-update items" });
@@ -10790,6 +10803,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!project || project.companyId !== companyId) {
         return res.status(404).json({ error: "Estimate not found" });
       }
+      if (refuseArchived(res, estimate)) return;
       if (estimate.isLocked) {
         return res.status(409).json({ error: "Cannot modify items in a locked estimate" });
       }
@@ -10894,7 +10908,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ success: true, count: results.length });
     } catch (error: any) {
       console.error('[REORDER] Error:', error.message);
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       if (error.message?.includes("Estimate item not found")) {
@@ -11044,7 +11058,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.json(item);
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to update estimate item" });
@@ -11092,6 +11106,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!project || project.companyId !== companyId) {
         return res.status(404).json({ error: "Estimate not found" });
       }
+      if (refuseArchived(res, estimate)) return;
       const ownership = await storage.verifyEstimateItemsOwnership(itemIds as string[], companyId);
       if (!ownership.authorized) {
         return res.status(404).json({ error: `Estimate item not found: ${ownership.invalidItemId}` });
@@ -11136,6 +11151,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existingItem = await getOwnedEstimateItem(req, res, req.params.id);
       if (!existingItem) return;
+      if (refuseArchived(res, await storage.getEstimate(existingItem.estimateId))) return;
 
       const { allowanceStatus } = req.body;
       if (!["pending", "in_progress", "finalized"].includes(allowanceStatus)) {
@@ -11178,7 +11194,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.status(204).send();
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to delete estimate item" });
@@ -11211,7 +11227,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error.message?.includes("not found")) {
         return res.status(404).json({ error: error.message });
       }
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       console.error("Error duplicating estimate item:", error);
@@ -11255,7 +11271,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error.message?.includes("not found")) {
         return res.status(404).json({ error: error.message });
       }
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       console.error("Error copying estimate item:", error);
@@ -11309,7 +11325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.status(201).json(group);
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to create estimate group" });
@@ -11393,7 +11409,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ success: true, count: results.length });
     } catch (error: any) {
       console.error('[REORDER] Error:', error.message);
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       if (error.message?.includes("Failed to update")) {
@@ -11443,7 +11459,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json(group);
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to update estimate group" });
@@ -11471,7 +11487,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.status(204).send();
     } catch (error: any) {
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       res.status(500).json({ error: "Failed to delete estimate group" });
@@ -11499,7 +11515,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error.message?.includes("not found")) {
         return res.status(404).json({ error: error.message });
       }
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       console.error("Error duplicating estimate group:", error);
@@ -11556,7 +11572,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error.message?.includes("not found")) {
         return res.status(404).json({ error: error.message });
       }
-      if (error.message?.includes("locked estimate")) {
+      if (isEstimateWriteRefusal(error.message)) {
         return res.status(409).json({ error: error.message });
       }
       console.error("Error copying estimate group:", error);
@@ -11662,6 +11678,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   };
 
+  // Archive / restore go to the same activity feed as lock / unlock. The
+  // "archived" row's metadata.fromStatus is what Restore puts back.
+  async function logEstimateLifecycleActivity(
+    req: any,
+    estimate: { id: string; name: string; projectId: string; version?: number | null },
+    action: "archived" | "restored",
+    metadata: Record<string, unknown>,
+  ) {
+    try {
+      const u: any = req.user ?? {};
+      const person = u.firstName || u.lastName ? u : (u.dbUser ?? u);
+      const rev = `Rev ${String.fromCharCode(64 + (estimate.version ?? 1))}`;
+      await storage.createActivity({
+        projectId: estimate.projectId,
+        companyId: getSessionCompanyId(req),
+        userId: person.id ?? u.id ?? null,
+        userName: [person.firstName, person.lastName].filter(Boolean).join(" ") || null,
+        activityType: "estimate",
+        action,
+        description: `${action} estimate '${estimate.name}' (${rev})`,
+        entityId: estimate.id,
+        entityName: estimate.name,
+        metadata,
+      } as any);
+    } catch (activityError) {
+      console.error(`[estimate ${action}] Failed to log activity:`, activityError);
+    }
+  }
+
   // ── Manual lock / unlock ─────────────────────────────────────────────────
   // Locking an estimate freezes its content so a quote can be sent knowing it
   // can't drift afterwards — the same snapshot guarantee "New revision" gives
@@ -11676,6 +11721,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedEstimate(req, res, req.params.id);
       if (!existing) return;
+      if (refuseArchived(res, existing)) return;
       if (existing.isLocked) {
         return res.json(existing);
       }
@@ -11693,6 +11739,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedEstimate(req, res, req.params.id);
       if (!existing) return;
+      if (refuseArchived(res, existing)) return;
       if (!existing.isLocked && estimateLifecycle(existing.status) !== "contract") {
         return res.json(existing);
       }
@@ -11709,6 +11756,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Error unlocking estimate:", error.message);
       res.status(500).json({ error: "Failed to unlock estimate" });
+    }
+  });
+
+  // ── Restore an archived estimate (revamp round 2 §9) ─────────────────────
+  // Admin only. Puts back the status it had when archived (the "archived"
+  // activity's fromStatus), else Draft. The lock is left as it is — archived
+  // and locked are separate. The one write an archived estimate accepts.
+  app.post("/api/estimates/:id/restore", requireAuth, async (req: any, res) => {
+    try {
+      const existing = await getOwnedEstimate(req, res, req.params.id);
+      if (!existing) return;
+      const verdict = estimateRestorePolicy(existing, { isAdmin: await callerIsAdmin(req) });
+      if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
+      }
+      const fromStatus = await storage.getLastArchivedFromStatus(existing.id);
+      const status = restoreTargetStatus(fromStatus);
+      const updated = await storage.updateEstimateStatus(existing.id, { status } as any);
+      await logEstimateLifecycleActivity(req, existing, "restored", { toStatus: status });
+      res.json(updated);
+    } catch (error: any) {
+      console.error("Error restoring estimate:", error.message);
+      res.status(500).json({ error: "Failed to restore estimate" });
     }
   });
 
@@ -11738,6 +11808,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await storage.getEstimate(req.params.id);
       if (!existing) return res.status(404).json({ error: "Estimate not found" });
+      if (refuseArchived(res, existing)) return;
       if (!existing.projectId) {
         return res.status(400).json({ error: "Estimate is not associated with a project." });
       }
@@ -11798,6 +11869,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await storage.getEstimate(req.params.id);
       if (!existing) return res.status(404).json({ error: "Estimate not found" });
+      if (refuseArchived(res, existing)) return;
       if (!existing.projectId) {
         return res.status(400).json({ error: "Estimate is not associated with a project." });
       }
@@ -11838,6 +11910,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const target = (req.body?.target as string) === "approved" ? "approved" : "draft";
       const existing = await storage.getEstimate(req.params.id);
       if (!existing) return res.status(404).json({ error: "Estimate not found" });
+      if (refuseArchived(res, existing)) return;
       if (!existing.projectId) {
         return res.status(400).json({ error: "Estimate is not associated with a project." });
       }

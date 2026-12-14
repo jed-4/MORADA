@@ -1,3 +1,4 @@
+import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, isArchivedEstimate } from "@shared/estimateStatus";
 /**
  * POST /api/estimates/:id/move — one move in the estimate tree (revamp PR 2).
  *
@@ -43,9 +44,13 @@ export interface TreeMoveResult {
 }
 
 export async function moveEstimateTreeItem(
-  estimate: { id: string; isLocked?: boolean | null },
+  estimate: { id: string; isLocked?: boolean | null; status?: string | null },
   move: MoveRequest,
 ): Promise<TreeMoveResult> {
+  // Archived = read-only (round 2 §9) — separate from the lock.
+  if (isArchivedEstimate(estimate.status)) {
+    throw new TreeMoveError(409, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
+  }
   if (estimate.isLocked) {
     throw new TreeMoveError(423, "locked", "This estimate is locked. Unlock it to make changes.");
   }

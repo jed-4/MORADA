@@ -116,7 +116,11 @@ test("status: moving between working stages is fine", () => {
   assert.equal(estimateStatusChangePolicy("draft", "pricing").ok, true);
   assert.equal(estimateStatusChangePolicy("review", "sent").ok, true);
   assert.equal(estimateStatusChangePolicy("sent", "archived").ok, true);
-  assert.equal(estimateStatusChangePolicy("archived", "draft").ok, true);
+});
+test("status: out of archived only through Restore (round 2 §9) — a plain PATCH is 409", () => {
+  const r = estimateStatusChangePolicy("archived", "draft");
+  assert.equal(r.ok, false);
+  assert.equal((r as any).status, 409);
 });
 test("status: approved / contract only through their actions (409)", () => {
   for (const [from, to] of [["sent", "approved"], ["approved", "contract"], ["draft", "contract"]]) {

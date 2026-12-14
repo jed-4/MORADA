@@ -41,6 +41,8 @@ export interface AddLineRowProps {
   groupId: string;
   gridTemplate: string;
   tableWidth: number;
+  /** Stretch with the floating cards (estimate page, round 2 §2). */
+  fluid?: boolean;
   visibleCols: ColumnConfig[];
   /** The estimate's unit names (Field Settings), offered as suggestions. */
   units: string[];
@@ -53,7 +55,7 @@ export interface AddLineRowProps {
 
 const blank = { name: "", quantity: "", unitType: "", unitCostExTax: "" };
 
-export function AddLineRow({ groupId, gridTemplate, tableWidth, visibleCols, units, onCreate, onPasteLines, onFocusRow }: AddLineRowProps) {
+export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCols, units, onCreate, onPasteLines, onFocusRow }: AddLineRowProps) {
   const [values, setValues] = useState<Record<Field, string>>(blank);
   const [picked, setPicked] = useState<{ priceListItemId?: string; costCode?: string }>({});
   const [busy, setBusy] = useState(false);
@@ -226,7 +228,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, visibleCols, uni
       onPaste={onPaste}
       onFocus={onFocusRow}
       data-add-line-row=""
-      style={{ display: "grid", gridTemplateColumns: gridTemplate, width: `${tableWidth}px`, minWidth: `${tableWidth}px` }}
+      style={{ display: "grid", gridTemplateColumns: gridTemplate, width: fluid ? "100%" : `${tableWidth}px`, minWidth: `${tableWidth}px` }}
       className="h-[30px] border-t border-border bg-card focus-within:bg-primary/[0.04] transition-colors"
       data-testid={`row-add-line-${groupId}`}
     >

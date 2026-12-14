@@ -32,6 +32,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import type { EstimateGroup, EstimateItem, CostCode, CostCategory, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { activeStatusOptions, effectiveStatusKey, nextStatusKey, resolveStatusChip } from "@/lib/statusChip";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { groupCountLabel } from "./panelModel";
 
 /** Any key configured under Field Settings > Estimate Section Statuses. */
 type GroupStatus = string;
@@ -118,6 +119,12 @@ interface EstimateGroupCardProps {
   onUpdateStatus?: (groupId: string, status: GroupStatus) => void;
   /** Group-level show/hide in the client proposal; hides descendants with it. */
   onToggleProposalVisible?: (groupId: string, next: boolean) => void;
+  /**
+   * The estimate page's floating cards (round 2 §1–§3): 8px radius, one
+   * #E5E2DC hairline, no shadow, no vertical dividers, 24px subgroup indent.
+   * Off for the template page, which keeps its old look.
+   */
+  floating?: boolean;
 }
 
 export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
@@ -159,6 +166,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   costCategories = [],
   onUpdateStatus,
   onToggleProposalVisible,
+  floating = false,
 }) => {
   // Resolve this card's totals: prefer the map (accurate for nested groups) over the prop
   const effectiveGroupTotals = groupTotalsMap?.[group.id] ?? groupTotals;
@@ -236,8 +244,10 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   const columnCellClass = (columnId: string) =>
     `${cellBase}` +
     (NUMERIC_COLUMNS.has(columnId) ? ' justify-end text-right tabular-nums' : '') +
-    (DERIVED_COLUMNS.has(columnId) ? ' text-muted-foreground bg-muted/40' : '') +
-    (columnId === 'unitCostExTax' ? ' border-l border-border' : '');
+    (DERIVED_COLUMNS.has(columnId) ? (floating ? ' text-muted-foreground' : ' text-muted-foreground bg-muted/40') : '') +
+    (columnId === 'unitCostExTax' && !floating ? ' border-l border-border' : '') +
+    // Money never clips (round 2 §3): it may run into the padding, not vanish.
+    (NUMERIC_COLUMNS.has(columnId) ? ' overflow-visible whitespace-nowrap' : '');
 
   // Right-click opens the full list; left click just cycles.
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
@@ -248,6 +258,53 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   const currentStatus: GroupStatus = effectiveStatusKey((group as any).status, statusOptions);
   const statusChip = resolveStatusChip(currentStatus, statusOptions);
   const activeStatuses = activeStatusOptions(statusOptions);
+
+  // Direct lines only: an assembly's sub-items belong to their line, and a
+  // subgroup's lines are that subgroup's count.
+  const directLineCount = groupItems.filter((i) => !(i as any).parentItemId).length;
+  const statusColumnShown = visibleCols.some((c) => c.id === 'status');
+  const proposalColumnShown = visibleCols.some((c) => c.id === 'proposalVisible');
+  const amountColumnShown = visibleCols.some((c) => c.id === 'clientPriceExTax');
+  const groupVisibleInProposal = (group as any).proposalVisible !== false;
+  // With the Status / Proposal columns off (the round-2 default), the group
+  // keeps its status chip and proposal eye beside its name.
+  const statusChipInline = (
+    <span className="flex-shrink-0" data-testid={`badge-group-status-inline-${group.id}`}>
+      {onUpdateStatus && !isLocked ? (
+        <button
+          type="button"
+          className="inline-flex rounded-[9px] hover-elevate active-elevate-2"
+          title="Click to cycle"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation();
+            const next = nextStatusKey(currentStatus, statusOptions);
+            if (next) onUpdateStatus(group.id, next);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <StatusBadge status={statusChip.key} label={statusChip.label} paint={statusChip.paint} tone={statusChip.tone} />
+        </button>
+      ) : (
+        <StatusBadge status={statusChip.key} label={statusChip.label} paint={statusChip.paint} tone={statusChip.tone} />
+      )}
+    </span>
+  );
+  const proposalEyeInline = onToggleProposalVisible && !isLocked ? (
+    <button
+      type="button"
+      className="flex-shrink-0 h-6 w-6 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground"
+      title={groupVisibleInProposal ? "Shown in proposal — click to hide this section" : "Hidden from proposal"}
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={(e) => { e.stopPropagation(); onToggleProposalVisible(group.id, !groupVisibleInProposal); }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      data-testid={`button-toggle-group-proposalVisible-inline-${group.id}`}
+    >
+      <Eye className={`w-3.5 h-3.5 ${groupVisibleInProposal ? '' : 'opacity-30'}`} />
+    </button>
+  ) : (
+    <Eye className={`flex-shrink-0 w-3.5 h-3.5 text-muted-foreground ${groupVisibleInProposal ? '' : 'opacity-30'}`} />
+  );
 
   return (
     <div
@@ -260,7 +317,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
       className={
         nested
           ? `bg-card ${isGroupSelected ? 'ring-2 ring-inset ring-primary' : ''}`
-          : `rounded-xl border border-border bg-card shadow-sm mb-4 overflow-hidden ${isGroupSelected ? 'ring-2 ring-primary' : ''}`
+          : floating
+            ? `rounded-[8px] border border-[#E5E2DC] dark:border-[#36332F] bg-card shadow-none overflow-hidden ${isGroupSelected ? 'ring-2 ring-primary' : ''}`
+            : `rounded-xl border border-border bg-card shadow-sm mb-4 overflow-hidden ${isGroupSelected ? 'ring-2 ring-primary' : ''}`
       }
       data-testid={`card-group-${group.id}`}
     >
@@ -270,7 +329,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
         style={{
           display: 'grid',
           gridTemplateColumns: gridTemplate,
-          width: `${tableWidth}px`,
+          width: floating ? '100%' : `${tableWidth}px`,
           minWidth: `${tableWidth}px`
         }}
         className={
@@ -282,9 +341,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             // so an unfilled heading has nothing to read against and sits at
             // the same visual weight as the lines beneath it.
             // Subgroups: white, so a second level never looks like the first.
-            ? 'bg-card hover:bg-muted/40 border-t '
+            ? (floating ? 'bg-card hover:bg-muted/40 border-t border-[#EFECE7] dark:border-[#36332F] ' : 'bg-card hover:bg-muted/40 border-t ')
             // Top level: a faint warm band (revamp frame 1).
-            : 'bg-[#FCFBF9] dark:bg-muted/30 hover:bg-muted/50 border-b ') +
+            : (floating ? 'bg-[#FCFBF9] dark:bg-[#2E2B28] hover:bg-[#F7F5F1] dark:hover:bg-[#322F2B] border-b border-[#EFECE7] dark:border-[#36332F] ' : 'bg-[#FCFBF9] dark:bg-muted/30 hover:bg-muted/50 border-b ')) +
 ''
         }
         data-testid={`row-group-${group.id}`}
@@ -331,14 +390,14 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                   {nested && (
                     <div
                       className="relative flex-shrink-0 self-stretch"
-                      style={{ width: nestingLevel * 20 }}
+                      style={{ width: nestingLevel * (floating ? 24 : 20) }}
                       aria-hidden
                     >
                       {Array.from({ length: nestingLevel }, (_, lvl) => (
                         <div
                           key={lvl}
-                          className="absolute top-0 bottom-0 w-px bg-[#E5E2DC] dark:bg-[#36332F]"
-                          style={{ left: lvl * 20 + 9 }}
+                          className={`absolute top-0 bottom-0 w-px ${floating ? 'bg-[#EFECE7]' : 'bg-[#E5E2DC]'} dark:bg-[#36332F]`}
+                          style={{ left: lvl * (floating ? 24 : 20) + 9 }}
                         />
                       ))}
                     </div>
@@ -358,11 +417,12 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                     )}
                   </Button>
                   <span className={`flex-shrink-0 ${nested ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'}`}>{group.name}</span>
-                  {effectiveGroupTotals?.lineCount ? (
-                    <span className="flex-shrink-0 text-[11px] font-normal text-muted-foreground" data-testid={`group-count-${group.id}`}>
-                      {effectiveGroupTotals.lineCount} {effectiveGroupTotals.lineCount === 1 ? 'item' : 'items'}
+                  {/* "4 items · 1 subgroup": its OWN lines and subgroups (round 2 §3). */}
+                  {(directLineCount > 0 || childSubgroups.length > 0) && (
+                    <span className="flex-shrink-0 text-[11px] font-normal text-muted-foreground whitespace-nowrap" data-testid={`group-count-${group.id}`}>
+                      {groupCountLabel(directLineCount, childSubgroups.length)}
                     </span>
-                  ) : null}
+                  )}
                   {(group as any).defaultCostCode && costCodes.length > 0 && (() => {
                     const code = costCodes.find(c => c.id === (group as any).defaultCostCode);
                     return code ? (
@@ -371,20 +431,15 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                       </Badge>
                     ) : null;
                   })()}
-                  {effectiveGroupTotals?.allPricedLinesZeroMarkup && (
-                    <span
-                      className="flex-shrink-0 text-[11px] font-medium rounded px-1.5 py-0.5 bg-[hsl(var(--amber-light))] text-[#8A6A1F]"
-                      title="Every priced line in this group has 0% markup and there is no builder margin"
-                      data-testid={`group-zero-markup-${group.id}`}
-                    >
-                      Markup 0% · typical 10–15%
-                    </span>
-                  )}
+                  {/* The "Markup 0% · typical 10–15%" chip lives only in the summary
+                      bar now (round 2 §3, §8). */}
+                  {floating && !statusColumnShown && statusChipInline}
+                  {floating && !proposalColumnShown && proposalEyeInline}
                   {/* Same figure as the group's Amount cell (markup included) —
                       both come from groupRollupCents. */}
-                  {effectiveGroupTotals && effectiveGroupTotals.clientAmountExTax !== 0 && (
+                  {effectiveGroupTotals && effectiveGroupTotals.clientAmountExTax !== 0 && !(floating && amountColumnShown) && (
                     <span
-                      className={`text-xs font-semibold ml-auto flex-shrink-0 ${nested ? 'text-muted-foreground' : 'text-primary'}`}
+                      className={`text-xs font-semibold ml-auto flex-shrink-0 tabular-nums whitespace-nowrap ${nested ? 'text-muted-foreground' : 'text-primary'}`}
                       data-testid={`group-total-badge-${group.id}`}
                     >
                       {formatCurrency(effectiveGroupTotals.clientAmountExTax)}
@@ -569,7 +624,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
           );
         })}
         {/* Actions menu cell — centered + left divider to match line-item rows */}
-        <div className={`${cellBase} justify-center border-l border-border/50`} role="gridcell">
+        <div className={`${cellBase} justify-center ${floating ? '' : 'border-l border-border/50'}`} role="gridcell">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -689,7 +744,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
           {renderBody && groupItems.length > 0 && (
             <div 
               role="rowgroup"
-              style={{ width: `${tableWidth}px`, minWidth: `${tableWidth}px` }}
+              style={{ width: floating ? '100%' : `${tableWidth}px`, minWidth: `${tableWidth}px` }}
             >
               {groupItems.map((item, index, array) => {
                 const isLastInGroup = index === array.length - 1 && childSubgroups.length === 0;
@@ -706,7 +761,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
               style={{ 
                 display: 'grid', 
                 gridTemplateColumns: gridTemplate,
-                width: `${tableWidth}px`,
+                width: floating ? '100%' : `${tableWidth}px`,
                 minWidth: `${tableWidth}px`
               }}
               className="h-10 transition-colors border-t border-border hover:bg-primary/5 group/addline cursor-pointer"
@@ -771,6 +826,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 costCategories={costCategories}
                 onUpdateStatus={onUpdateStatus}
                 onToggleProposalVisible={onToggleProposalVisible}
+                floating={floating}
               />
             </div>
           ))}

@@ -1,3 +1,4 @@
+import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, isArchivedEstimate } from "@shared/estimateStatus";
 /**
  * Estimate history (revamp PR 4): record changes, list them, undo / redo.
  *
@@ -432,7 +433,11 @@ export interface HistoryStepResult {
   restoredLines: Row[];
 }
 
-function assertUnlocked(estimate: { isLocked?: boolean | null }) {
+function assertUnlocked(estimate: { isLocked?: boolean | null; status?: string | null }) {
+  // Archived = read-only too (round 2 §9): no undo / redo into it.
+  if (isArchivedEstimate(estimate.status)) {
+    throw new HistoryError(409, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
+  }
   if (estimate.isLocked) {
     throw new HistoryError(423, "locked", "This estimate is locked. Unlock it to make changes.");
   }
@@ -470,7 +475,7 @@ function labelOf(batch: Entry[]): string {
  * else's later change.
  */
 export async function undoEstimate(
-  estimate: { id: string; isLocked?: boolean | null },
+  estimate: { id: string; isLocked?: boolean | null; status?: string | null },
   opts: { batchId?: string } = {},
 ): Promise<HistoryStepResult> {
   assertUnlocked(estimate);
@@ -511,7 +516,7 @@ export async function redoEstimate(estimate: { id: string; isLocked?: boolean | 
  * the estimate is as it was just after it. The change itself stays.
  */
 export async function undoToEstimate(
-  estimate: { id: string; isLocked?: boolean | null },
+  estimate: { id: string; isLocked?: boolean | null; status?: string | null },
   batchId: string,
 ): Promise<{ steps: HistoryStepResult[] }> {
   assertUnlocked(estimate);

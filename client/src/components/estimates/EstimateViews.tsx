@@ -76,7 +76,13 @@ export function ScopeSummaryText({ summary }: { summary: { lineCount: number; ex
   );
 }
 
-export function EstimateScopeView({ groups, lines, search }: { groups: ViewGroup[]; lines: ViewLine[]; search?: string }) {
+export function EstimateScopeView({ groups, lines, search, onOpenLine }: {
+  groups: ViewGroup[];
+  lines: ViewLine[];
+  search?: string;
+  /** Click a line to open it in the side panel (round 2 §6). */
+  onOpenLine?: (id: string) => void;
+}) {
   const { rows } = useScopeRows(groups, lines);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const q = (search ?? "").trim().toLowerCase();
@@ -138,7 +144,12 @@ export function EstimateScopeView({ groups, lines, search }: { groups: ViewGroup
           );
         }
         return (
-          <div key={r.id} className="flex items-start gap-2 px-4 py-2.5 border-b border-border/60" data-testid={`scope-line-${r.id}`}>
+          <div
+            key={r.id}
+            className={cn("flex items-start gap-2 px-4 py-2.5 border-b border-border/60", onOpenLine && "cursor-pointer hover:bg-muted/30")}
+            onClick={onOpenLine ? () => onOpenLine(r.id) : undefined}
+            data-testid={`scope-line-${r.id}`}
+          >
             <span className="w-[68px] shrink-0 pt-px text-[11px] tabular-nums text-muted-foreground/70">{r.number}</span>
             <div className="min-w-0 flex-1" style={{ paddingLeft: 16 + r.depth * 20 }}>
               <div className="text-[13px] font-medium text-foreground">{r.name}</div>
@@ -211,8 +222,10 @@ export function ClientShowToggles({ show, onChange }: { show: ClientShow; onChan
 }
 
 export function EstimateClientView({
-  groups, lines, options, show, companyName, title, preparedFor, revLabel, date,
+  groups, lines, options, show, companyName, title, preparedFor, revLabel, date, onOpenLine,
 }: {
+  /** Click a line to open it in the side panel (round 2 §6). */
+  onOpenLine?: (id: string) => void;
   groups: ViewGroup[];
   lines: ViewLine[];
   options: ClientDocOptions;
@@ -252,7 +265,12 @@ export function EstimateClientView({
               {show.lineItems && s.lines.length > 0 && (
                 <div className="mt-2 pl-[38px] space-y-1">
                   {s.lines.map((l) => (
-                    <div key={l.id} className="flex items-baseline gap-3 text-xs" data-testid={`client-line-${l.id}`}>
+                    <div
+                      key={l.id}
+                      className={cn("flex items-baseline gap-3 text-xs", onOpenLine && "cursor-pointer hover:bg-muted/30 rounded")}
+                      onClick={onOpenLine ? () => onOpenLine(l.id) : undefined}
+                      data-testid={`client-line-${l.id}`}
+                    >
                       <span className="min-w-0 flex-1 text-foreground">{l.name}</span>
                       {show.quantities && <span className="text-muted-foreground tabular-nums">{l.qty}</span>}
                       <span className="w-24 text-right tabular-nums text-muted-foreground">{l.priceLabel ?? money(l.exTaxCents)}</span>

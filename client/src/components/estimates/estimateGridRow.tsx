@@ -288,8 +288,8 @@ export interface EstimateGridCtx {
   /** Move a line out of its group to Ungrouped. */
   handleUngroupItem?: (id: string) => void;
   form: any;
-  setEditingItemId: (id: string | null) => void;
-  setIsEditDialogOpen: (v: boolean) => void;
+  /** Opens the side panel on a line — the one place a line is edited in full. */
+  openLinePanel: (id: string) => void;
   setIsAddItemOpen: (v: boolean) => void;
   setItemToDelete: (id: string | null) => void;
   setIsDeleteDialogOpen: (v: boolean) => void;
@@ -1484,7 +1484,7 @@ export function renderEstimateItemWithSubItems(
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
 ) {
-  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, handleMoveItemTo, handleUngroupItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
+  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, openLinePanel, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, handleMoveItemTo, handleUngroupItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
   const renderCell = (cellItem: EstimateItem, columnId: string) => renderEstimateCell(ctx, cellItem, columnId);
     const subItems = getSubItems(item.id);
     const isCollapsed = collapsedItems.has(item.id);
@@ -1527,7 +1527,7 @@ export function renderEstimateItemWithSubItems(
     
     const rows = [
       // Parent item row - CSS Grid
-      <SortableRow key={item.id} id={item.id} className={itemClassName} isDraggable={!isLocked} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { setEditingItemId(item.id); setIsEditDialogOpen(true); } : undefined}>
+      <SortableRow key={item.id} id={item.id} className={itemClassName} isDraggable={!isLocked} gridTemplate={effectiveGridTemplate} onDoubleClick={() => openLinePanel(item.id)}>
         {/* Checkbox cell — pl-5 clears the 20px drag-handle lane at the left */}
         <div className="h-9 pl-5 pr-1 flex items-center" role="gridcell">
           <Checkbox
@@ -1605,8 +1605,7 @@ export function renderEstimateItemWithSubItems(
               )}
               <DropdownMenuItem 
                 onClick={() => {
-                  setEditingItemId(item.id);
-                  setIsEditDialogOpen(true);
+                  openLinePanel(item.id);
                 }}
                 data-testid={`button-edit-item-${item.id}`}
                 disabled={estimate?.isLocked}
@@ -1697,7 +1696,7 @@ export function renderEstimateItemWithSubItems(
     if (!isCollapsed) {
       subItems.forEach((subItem, subIndex) => {
         rows.push(
-          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors`} isDraggable={!isLocked && !!ctx.subItemsDraggable} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { setEditingItemId(subItem.id); setIsEditDialogOpen(true); } : undefined}>
+          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors`} isDraggable={!isLocked && !!ctx.subItemsDraggable} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { openLinePanel(subItem.id); } : undefined}>
             <div className="h-9 px-2 flex items-center" role="gridcell">
               <Checkbox
                 checked={selectedItems.has(subItem.id)}
@@ -1731,8 +1730,7 @@ export function renderEstimateItemWithSubItems(
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem 
                     onClick={() => {
-                      setEditingItemId(subItem.id);
-                      setIsEditDialogOpen(true);
+                      openLinePanel(subItem.id);
                     }}
                     data-testid={`button-edit-item-${subItem.id}`}
                     disabled={estimate?.isLocked}

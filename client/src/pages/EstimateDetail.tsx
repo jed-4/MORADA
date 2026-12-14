@@ -111,7 +111,7 @@ import { EstimateBreadcrumb } from "@/components/estimates/EstimateBreadcrumb";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
 import { EstimateGridHeader } from "@/components/estimates/EstimateGridHeader";
 import { useEstimateTreeDnd, TreeDropOverlay } from "@/components/estimates/useEstimateTreeDnd";
-import { ESTIMATE_DEFAULT_COLUMNS, EstimateColumnsPicker, useColumnResize } from "@/components/estimates/estimateColumns";
+import { ESTIMATE_DEFAULT_COLUMNS, EstimateColumnsPicker, floatingGridLayout, mergeSavedColumns, useColumnResize } from "@/components/estimates/estimateColumns";
 import { EstimateSelectionBar } from "@/components/estimates/EstimateSelectionBar";
 import { linesForApply } from "@/components/estimates/templateGroupTree";
 import { templateLoadedToast } from "@/components/estimates/templateLoadedToast";
@@ -125,7 +125,8 @@ import {
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
 import { useEstimateHistory, historyUndo, historyKey } from "@/components/estimates/useEstimateHistory";
-import { EstimateLinePanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
+import { EstimateLinePanel, EstimateGroupPanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
+import { groupCountLabel, groupOptionTree } from "@/components/estimates/panelModel";
 import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/EstimatePhoneView";
 import { EstimateExportSend, EstimateSaveIndicator } from "@/components/estimates/EstimateHeaderActions";
 import { pickLinkedProposal, type ProposalLike } from "@/components/estimates/headerActionsModel";
@@ -141,9 +142,10 @@ import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPo
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
 import type { ContractPreflight } from "@shared/contractPreflight";
-import { History, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
+import { History, MessageSquare, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
-import { formatCents } from "@shared/money";
+import { dollarsToCents, formatCents } from "@shared/money";
+import { formatAuDateTime } from "@shared/estimateDates";
 import { EmptyState } from "@/components/EmptyState";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import {
@@ -480,13 +482,14 @@ export default function EstimateDetail() {
   const [parentGroupForNewSubgroup, setParentGroupForNewSubgroup] = useState<string | null>(null);
   const [preselectedGroupId, setPreselectedGroupId] = useState<string | null>(null);
 
-  // Edit item dialog state
-  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  // (The centre edit-item modal is retired — the side panel is the only editor.)
+  // Every "edit this line" entry point calls this; set once the panel exists.
+  const openLinePanelRef = useRef<(id: string) => void>(() => {});
+  // Comments and the layout / settings popover live in ⋮ now (round 2 §4).
+  const [isCommentsOpen, setIsCommentsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAddNotesOpen, setIsAddNotesOpen] = useState(false);
-  const [isEditNotesOpen, setIsEditNotesOpen] = useState(false);
   const [isAddDescOpen, setIsAddDescOpen] = useState(false);
-  const [isEditDescOpen, setIsEditDescOpen] = useState(false);
 
   // Edit estimate dialog state
   const [isEditEstimateDialogOpen, setIsEditEstimateDialogOpen] = useState(false);
@@ -542,23 +545,11 @@ export default function EstimateDetail() {
       lastAppliedPreferencesRef.current = JSON.stringify(prefs);
       
       if (prefs.columns) {
-        // Drop any removed columns (e.g. the retired 'costCategoryId') from
-        // saved prefs so they can never reappear from an old preference blob.
-        const savedCols = (prefs.columns as ColumnConfig[]).filter(col => col.id !== 'costCategoryId');
-        const savedColumnIds = new Set(savedCols.map(col => col.id));
-        const newColumns = DEFAULT_COLUMNS.filter(col => !savedColumnIds.has(col.id));
-        if (newColumns.length > 0) {
-          const mergedColumns = DEFAULT_COLUMNS.map(col => ({ ...col }));
-          savedCols.forEach((savedCol) => {
-            const index = mergedColumns.findIndex(col => col.id === savedCol.id);
-            if (index !== -1) {
-              mergedColumns[index] = { ...savedCol };
-            }
-          });
-          setColumns(mergedColumns);
-        } else {
-          setColumns(savedCols.map(col => ({ ...col })));
-        }
+        // A saved layout keeps its own order, widths and ticks; columns it
+        // doesn't know arrive with their defaults; retired ones (e.g.
+        // 'costCategoryId') drop out. Only a user with NO saved layout gets
+        // the round-2 defaults (Item … Amount) — see mergeSavedColumns.
+        setColumns(mergeSavedColumns(prefs.columns, DEFAULT_COLUMNS));
       }
       if (prefs.filterType) setFilterType(prefs.filterType);
       if (prefs.filterStatus) setFilterStatus(prefs.filterStatus);
@@ -576,6 +567,16 @@ export default function EstimateDetail() {
     enabled: !isNewEstimate,
   });
   usePageTitle(estimate?.name ?? null);
+  // Archived = read-only (round 2 §9). Separate from the padlock: an archived
+  // estimate may or may not be locked, and either one stops edits.
+  const isArchivedEstimate = estimateLifecycle(estimate?.status) === 'archived';
+  const estimateReadOnly = !!estimate?.isLocked || isArchivedEstimate;
+  // The shared row renderer reads `estimate.isLocked`; hand it a locked copy
+  // when archived so every cell, chip, handle and add row goes read-only.
+  const gridEstimate = useMemo(
+    () => (estimate && isArchivedEstimate && !estimate.isLocked ? { ...estimate, isLocked: true } : estimate),
+    [estimate, isArchivedEstimate],
+  );
 
   // Fetch estimate items
   const { data: items = EMPTY_LIST, isLoading: itemsLoading } = useQuery<EstimateItem[]>({
@@ -1013,7 +1014,7 @@ export default function EstimateDetail() {
       // G = Group selected items
       if (e.key === 'g' || e.key === 'G') {
         e.preventDefault();
-        if (selectedItems.size > 0 && !estimate?.isLocked) {
+        if (selectedItems.size > 0 && !estimateReadOnly) {
           setIsAddGroupOpen(true);
           toast({
             title: "Group Selected Items",
@@ -1025,7 +1026,7 @@ export default function EstimateDetail() {
       // U = Ungroup selected items (remove from group)
       if (e.key === 'u' || e.key === 'U') {
         e.preventDefault();
-        if (selectedItems.size > 0 && !estimate?.isLocked) {
+        if (selectedItems.size > 0 && !estimateReadOnly) {
           // Move selected items to "no group"
           setBulkActionGroup('none');
           setIsBulkGroupDialogOpen(true);
@@ -1039,24 +1040,23 @@ export default function EstimateDetail() {
       // D = Duplicate selected
       if (e.key === 'd' || e.key === 'D') {
         e.preventDefault();
-        if (selectedItems.size === 1 && !estimate?.isLocked) {
+        if (selectedItems.size === 1 && !estimateReadOnly) {
           const itemId = Array.from(selectedItems)[0];
           handleDuplicateItem(itemId);
         }
       }
       
       // Enter = Edit first selected item
-      if (e.key === 'Enter' && selectedItems.size === 1 && !estimate?.isLocked) {
+      if (e.key === 'Enter' && selectedItems.size === 1) {
         e.preventDefault();
         const itemId = Array.from(selectedItems)[0];
-        setEditingItemId(itemId);
-        setIsEditDialogOpen(true);
+        openLinePanelRef.current(itemId);
       }
     };
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedItems, estimate?.isLocked, handleDuplicateItem, setEditingItemId, setIsEditDialogOpen, setBulkActionGroup, setIsBulkGroupDialogOpen]);
+  }, [selectedItems, estimateReadOnly, handleDuplicateItem, setBulkActionGroup, setIsBulkGroupDialogOpen]);
 
   // Mutation for updating individual group properties (including parentGroupId)
   const updateGroupMutation = useMutation({
@@ -1156,8 +1156,8 @@ export default function EstimateDetail() {
 
   // Handle drag end for reordering items, groups, and cross-group moves
   // One way to move anything in the tree: drag, Move to…, keyboard.
-  const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: !!estimate?.isLocked });
-  const estimateHistory = useEstimateHistory(effectiveEstimateId, { locked: !!estimate?.isLocked, listOpen: isHistoryOpen });
+  const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: estimateReadOnly });
+  const estimateHistory = useEstimateHistory(effectiveEstimateId, { locked: estimateReadOnly, listOpen: isHistoryOpen });
   const outlineMap = useMemo(() => treeOutlineNumbers(groups as any), [groups]);
   const [moveToSubject, setMoveToSubject] = useState<{ id: string; type: 'group' | 'line'; name: string } | null>(null);
   const openMoveGroupTo = (groupId: string) => {
@@ -1840,6 +1840,19 @@ export default function EstimateDetail() {
     }),
   });
 
+  // Restore an archived estimate (round 2 §9): admin only, back to the status
+  // it had before (else Draft). Writes the result into every cached copy.
+  const restoreMutation = useMutation({
+    mutationFn: async () => apiRequest(`/api/estimates/${effectiveEstimateId}/restore`, "POST", {}),
+    onSuccess: (data: any) => {
+      if (data?.id) applyEstimateUpdate(queryClient, data);
+      invalidateEstimateAndProject();
+      toast({ title: "Estimate restored" });
+    },
+    onError: (error: any) =>
+      toast({ title: "Couldn't restore", description: String(error?.message ?? "Failed to restore.").replace(/^\d{3}:\s*/, ""), variant: "destructive" }),
+  });
+
   // Working-stage status from the pill: Draft / Pricing / Review / Sent.
   const statusMutation = useMutation({
     mutationFn: async (status: string) =>
@@ -2002,7 +2015,7 @@ export default function EstimateDetail() {
 
   // Handlers for inline name editing
   const handleNameEdit = () => {
-    if (estimate?.isLocked) {
+    if (estimateReadOnly) {
       toast({
         title: "Locked by the contract",
         description: LOCKED_EDIT_HINT,
@@ -2118,7 +2131,7 @@ export default function EstimateDetail() {
 
   // Handlers for inline markup editing
   const handleMarkupEdit = () => {
-    if (estimate?.isLocked) {
+    if (estimateReadOnly) {
       toast({
         title: "Locked by the contract",
         description: LOCKED_EDIT_HINT,
@@ -2193,7 +2206,7 @@ export default function EstimateDetail() {
     // The cost code is the exception: it says which bucket a line reports under,
     // not what it costs, so it stays editable once the estimate is a contract.
     // Everything that moves money stays locked. See the /items/cost-code route.
-    if (estimate?.isLocked && field !== "costCode") {
+    if (estimateReadOnly && field !== "costCode") {
       toast({
         title: "Locked by the contract",
         description: LOCKED_EDIT_HINT,
@@ -2651,7 +2664,7 @@ export default function EstimateDetail() {
    * keeps one implementation of the cycling rather than a keyboard copy.
    */
   const activateCell = (itemId: string, field: string) => {
-    if (estimate?.isLocked) return;
+    if (estimateReadOnly) return;
     const item = items.find(i => i.id === itemId);
     const columnId = columnForField(field);
     if (!item || !columnId) return;
@@ -2780,43 +2793,6 @@ export default function EstimateDetail() {
     return () => subscription.unsubscribe();
   }, [form]);
 
-  // Separate form for editing items
-  const editForm = useForm<z.infer<typeof addItemFormSchema>>({
-    resolver: zodResolver(addItemFormSchema),
-    defaultValues: {
-      name: "",
-      description: "",
-      notes: "",
-      type: "material",
-      quantity: 1,
-      unitType: "Unit",
-      unitCostExTax: 0,
-      markupPercent: 0,
-      status: "pending",
-      groupId: undefined,
-      costCode: undefined,
-      costCategoryId: undefined,
-      allowance: "None",
-      attachmentUrl: "",
-      requestForQuote: false,
-      isSelection: false,
-      proposalVisible: true,
-      shownAs: "price",
-      order: 0,
-      trackLabourHours: false,
-    },
-  });
-
-  // Reset trackLabourHours when type changes away from labour in edit form
-  React.useEffect(() => {
-    const subscription = editForm.watch((value, { name }) => {
-      if (name === "type" && value.type !== "labour" && value.trackLabourHours) {
-        editForm.setValue("trackLabourHours", false);
-      }
-    });
-    return () => subscription.unsubscribe();
-  }, [editForm]);
-
   // Form setup for adding groups
   const addGroupFormSchema = insertEstimateGroupSchema.omit({ 
     estimateId: true 
@@ -2829,7 +2805,7 @@ export default function EstimateDetail() {
 
   // Handlers for adding items
   const handleAddItem = () => {
-    if (estimate?.isLocked) {
+    if (estimateReadOnly) {
       toast({
         title: estimate?.status === "contract" ? "Locked by the contract" : "Estimate is locked",
         description: estimate?.status === "contract"
@@ -2863,7 +2839,7 @@ export default function EstimateDetail() {
 
   // Handlers for adding groups
   const handleAddGroup = () => {
-    if (estimate?.isLocked) {
+    if (estimateReadOnly) {
       toast({
         title: estimate?.status === "contract" ? "Locked by the contract" : "Estimate is locked",
         description: estimate?.status === "contract"
@@ -3157,37 +3133,6 @@ export default function EstimateDetail() {
     discard: handleCloseAddGroup,
   });
 
-  const submitEditItem = (data: z.infer<typeof addItemFormSchema>) => {
-    if (!editingItemId) return;
-    // An assembly line has no money of its own and the server refuses any
-    // (applyAssemblyPatchRules). The dialog shows no cost fields for one; leave
-    // the form's copies of them out so a rename or new quantity always saves.
-    const payload: Record<string, any> = { ...data };
-    if (isAssemblyLine(items.find(i => i.id === editingItemId))) {
-      delete payload.unitCostExTax;
-      delete payload.unitCostIncTax;
-      delete payload.markupPercent;
-    }
-    updateItemMutation.mutate(
-      { itemId: editingItemId, data: payload as typeof data },
-      {
-        onSuccess: () => {
-          setIsEditDialogOpen(false);
-          setEditingItemId(null);
-        },
-      },
-    );
-  };
-  const editFormDirty = editForm.formState.isDirty;
-  const editItemDialogDismiss = useCommitOnDismiss({
-    isDirty: () => editFormDirty,
-    commit: () => editForm.handleSubmit(submitEditItem)(),
-    discard: () => {
-      setIsEditDialogOpen(false);
-      setEditingItemId(null);
-    },
-  });
-
   const saveGroupDescription = () => {
     if (!editingGroupDescription) return;
     const { groupId, value } = editingGroupDescription;
@@ -3445,10 +3390,40 @@ export default function EstimateDetail() {
   // Line side panel (§4.3): selecting a line opens it; Esc or ✕ closes it.
   // Following activeCell means the keyboard moves it too.
   const [panelLineId, setPanelLineId] = useState<string | null>(null);
+  // The panel edits a group too (round 2 §6): Edit Group opens it here, with
+  // the Parent field, instead of a centre dialog. One or the other, never both.
+  const [panelGroupId, setPanelGroupId] = useState<string | null>(null);
   useEffect(() => {
-    if (activeCell?.itemId) setPanelLineId(activeCell.itemId);
+    if (activeCell?.itemId) { setPanelLineId(activeCell.itemId); setPanelGroupId(null); }
   }, [activeCell?.itemId]);
+  const openLinePanel = useCallback((id: string) => {
+    if (estimateView !== 'pricing') setEstimateView('pricing');
+    setPanelGroupId(null);
+    setPanelLineId(id);
+  }, [estimateView]);
+  openLinePanelRef.current = openLinePanel;
+  const openGroupPanel = useCallback((id: string) => {
+    if (estimateView !== 'pricing') setEstimateView('pricing');
+    setActiveCell(null);
+    setPanelLineId(null);
+    setPanelGroupId(id);
+  }, [estimateView]);
+  // ?line=<id> (search results, shared links) opens straight on that line.
+  const deepLinkLine = useRef(urlParams.get('line'));
+  useEffect(() => {
+    const id = deepLinkLine.current;
+    if (!id || !items.some(i => i.id === id)) return;
+    deepLinkLine.current = null;
+    setPanelLineId(id);
+    requestAnimationFrame(() => document.querySelector(`[data-sortable-id="${id}"],[data-item-id="${id}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [items]);
   const panelLine = estimateView === 'pricing' && panelLineId ? items.find(i => i.id === panelLineId) ?? null : null;
+  const panelGroup = estimateView === 'pricing' && panelGroupId ? groups.find(g => g.id === panelGroupId) ?? null : null;
+  const panelGroupOptions = useMemo(() => groupOptionTree(groups as any), [groups]);
+  const panelStatusOptions = useMemo(
+    () => ((estimateItemStatusCategory?.options ?? []) as any[]).filter((o) => o.isActive !== false).map((o) => ({ key: o.key, name: o.name })),
+    [estimateItemStatusCategory],
+  );
   const { data: lineLinks } = useQuery<EstimateLineLinks>({
     queryKey: ["/api/estimates", effectiveEstimateId, "line-links"],
     enabled: !!panelLine && !!effectiveEstimateId,
@@ -3509,43 +3484,6 @@ export default function EstimateDetail() {
       });
     }
   }, [isAddItemOpen, preselectedGroupId, form, groups]);
-
-  // Populate edit form when editing item changes
-  React.useEffect(() => {
-    if (editingItemId && items) {
-      const item = items.find(i => i.id === editingItemId);
-      if (item) {
-        editForm.reset({
-          name: item.name,
-          description: item.description || '',
-          type: item.type,
-          quantity: item.quantity,
-          unitType: item.unitType || 'Unit',
-          unitCostExTax: item.unitCostExTax,
-          unitCostIncTax: (item as any).unitCostIncTax ?? null,
-          markupPercent: item.markupPercent || undefined,
-          // No field for it here, but the schema defaults a missing wastage to
-          // 0 — so saving any edit in this dialog wiped the line's wastage.
-          wastagePercent: item.wastagePercent ?? 0,
-          groupId: item.groupId || undefined,
-          costCode: item.costCode || '',
-          costCategoryId: (item as any).costCategoryId || undefined,
-          status: item.status || 'pending',
-          trackLabourHours: item.trackLabourHours || false,
-          notes: item.notes || '',
-          attachmentUrl: item.attachmentUrl || '',
-          requestForQuote: item.requestForQuote || false,
-          isSelection: item.isSelection || false,
-          proposalVisible: item.proposalVisible ?? true,
-          shownAs: item.shownAs || 'price',
-          allowance: item.allowance || 'None',
-          order: item.order || 0,
-        });
-        setIsEditNotesOpen(Boolean(item.notes));
-        setIsEditDescOpen(Boolean(item.description));
-      }
-    }
-  }, [editingItemId, items, editForm]);
 
   // Auto-focus name cell on a newly inline-added item once it appears in the list
   React.useEffect(() => {
@@ -3714,10 +3652,8 @@ export default function EstimateDetail() {
   };
   
   // Group action handlers
-  const handleEditGroup = (groupId: string) => {
-    setEditingGroupId(groupId);
-    setIsAddGroupOpen(true);
-  };
+  // Edit Group opens the side panel (name, description, parent, status).
+  const handleEditGroup = (groupId: string) => openGroupPanel(groupId);
   
   const handleDuplicateGroup = async (groupId: string) => {
     if (!effectiveEstimateId) return;
@@ -3853,7 +3789,7 @@ export default function EstimateDetail() {
    * which reverts the whole paste through History.
    */
   const pasteLinesInto = (groupId: string | null, text: string): boolean => {
-    if (estimate?.isLocked || !effectiveEstimateId) return false;
+    if (estimateReadOnly || !effectiveEstimateId) return false;
     const parsed = parsePastedLines(text);
     if (parsed.lines.length === 0) return false;
     const estimateId = effectiveEstimateId;
@@ -3894,7 +3830,7 @@ export default function EstimateDetail() {
 
   /** Paste while the cell cursor is on the grid (not inside an editor). */
   const handleGridPaste = (e: React.ClipboardEvent) => {
-    if (editingCell || !activeCell || estimate?.isLocked) return;
+    if (editingCell || !activeCell || estimateReadOnly) return;
     const target = e.target as HTMLElement;
     if (target !== e.currentTarget && typeof target.closest === 'function' && target.closest('input, textarea, [contenteditable="true"]')) return;
     const text = e.clipboardData.getData('text/plain');
@@ -4267,7 +4203,7 @@ export default function EstimateDetail() {
   });
   const treeDnd = useEstimateTreeDnd({
     scrollEl: gridScrollEl,
-    enabled: !estimate?.isLocked,
+    enabled: !estimateReadOnly,
     read: () => dndReadRef.current(),
     describe: (subjects) => {
       const first = subjects[0];
@@ -4324,7 +4260,7 @@ export default function EstimateDetail() {
   // selected row only when no cell is active, so Tab still walks cells.
   const treeKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   treeKeyRef.current = (e: KeyboardEvent) => {
-    if (editingCell || estimate?.isLocked || e.defaultPrevented) return;
+    if (editingCell || estimateReadOnly || e.defaultPrevented) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'))) return;
     if (e.metaKey || e.ctrlKey) return;
@@ -4443,7 +4379,7 @@ export default function EstimateDetail() {
 
     // Type to replace: a printable key opens the cell so the keystroke starts
     // the value, rather than being swallowed. Chips have nothing to type into.
-    if (e.key.length === 1 && !estimate?.isLocked) {
+    if (e.key.length === 1 && !estimateReadOnly) {
       const columnId = columnForField(activeCell.field);
       if (columnId && INTERACTIVE_COLUMNS[columnId] === 'edit') {
         const item = items.find(i => i.id === activeCell.itemId);
@@ -4465,7 +4401,7 @@ export default function EstimateDetail() {
   const gridCtx: EstimateGridCtx = {
     editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell,
     handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus, handlePriceListSelect, handleAssemblySelect, handlePickerAccept,
-    estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
+    estimate: gridEstimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     calculatePricingValues, formatCurrency, getSubItems, getItem,
     hiddenMargin: hiddenMarginLines,
@@ -4475,7 +4411,7 @@ export default function EstimateDetail() {
     updateItemMutation, costCodeMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
     handleMoveItemTo: openMoveItemTo,
     handleUngroupItem: (id: string) => treeMove.moveToParent({ id, type: 'line' }, null),
-    form, setEditingItemId, setIsEditDialogOpen, setIsAddItemOpen,
+    form, openLinePanel, setIsAddItemOpen,
     setItemToDelete, setIsDeleteDialogOpen, setLocation, toast,
     takeoff: {
       measurements: takeoffMeasurements,
@@ -4495,7 +4431,7 @@ export default function EstimateDetail() {
   // Anything a cell DRAWS from must be listed here, or the row shows it stale.
   const stableGridCtx = useStableGridCtx(gridCtx);
   const rowShared = [
-    estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
+    gridEstimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     driftByItem, takeoffMeasurements, takeoffCategories, takeoffNames, quantityPreview,
     createSelectionFromItemMutation.isPending,
@@ -4670,8 +4606,38 @@ export default function EstimateDetail() {
         const extraStatuses = estimateStatuses.filter(
           (o) => !getEstimateStatus(o.key) && !["working", "locked"].includes(o.key),
         );
-        const pill = <EstimateStatusPill status={estimate.status} options={estimateStatuses} data-testid="pill-estimate-status" />;
+        const pill = <EstimateStatusPill status={estimate.status} options={estimateStatuses} variant="chip" data-testid="pill-estimate-status" />;
         return (
+          <>
+          {isArchived && (
+            // Archived = read-only (round 2 §9, frame 174-5049).
+            <div
+              className="flex items-center gap-3 border-b border-[#E5E2DC] dark:border-[#36332F] bg-[#F1EFEA] dark:bg-[#36332F] px-4 py-2 text-[13px]"
+              role="status"
+              data-testid="banner-estimate-archived"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[#6B6561] dark:text-muted-foreground" />
+              <span className="font-semibold text-foreground whitespace-nowrap">Archived · read-only</span>
+              <span className="min-w-0 truncate text-[#6B6561] dark:text-muted-foreground">
+                Archived {formatAuDateTime(estimate.updatedAt)} — restore it to make changes.
+              </span>
+              <span className="flex-1" />
+              {isAdminUser ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-3 text-xs bg-card"
+                  onClick={() => restoreMutation.mutate()}
+                  disabled={restoreMutation.isPending}
+                  data-testid="button-restore-estimate"
+                >
+                  Restore
+                </Button>
+              ) : (
+                <span className="text-[11px] text-muted-foreground whitespace-nowrap">Ask an admin to restore it</span>
+              )}
+            </div>
+          )}
           <div className="flex flex-col gap-[7px] border-b border-[hsl(var(--sheet-border))] pb-3 pl-3 pr-3 pt-3" data-testid="estimate-header">
             <div className="flex min-w-0 items-center gap-2">
               <Button
@@ -4747,22 +4713,26 @@ export default function EstimateDetail() {
                 <EstimateLockToggle
                   locked={!!estimate.isLocked}
                   canUnlock={isAdminUser}
+                  disabledReason={isArchived ? "Archived — restore it to change the lock" : undefined}
                   pending={lockMutation.isPending || unlockMutation.isPending}
                   onLock={() => lockMutation.mutate(undefined)}
                   onUnlockRequest={() => setUnlockDialogOpen(true)}
                 />
               )}
               <span className="flex-1" />
-              {effectiveEstimateId && <EstimateNotesPopover estimateId={effectiveEstimateId} />}
-              <Popover>
+              {/* Comments and the layout / settings popover open from ⋮ (round 2 §4);
+                  these zero-size anchors are where they appear. */}
+              {effectiveEstimateId && (
+                <EstimateNotesPopover
+                  estimateId={effectiveEstimateId}
+                  open={isCommentsOpen}
+                  onOpenChange={setIsCommentsOpen}
+                  anchor={<span className="inline-flex" data-testid="anchor-estimate-comments" />}
+                />
+              )}
+              <Popover open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
                 <PopoverTrigger asChild>
-                  <button
-                    className="flex h-7 w-7 items-center justify-center rounded-md border text-xs hover-elevate active-elevate-2"
-                    data-testid="button-estimate-options"
-                    title="Estimate settings"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                  </button>
+                  <span className="inline-flex" data-testid="button-estimate-options" />
                 </PopoverTrigger>
                 <PopoverContent className="w-64 p-3" align="end">
               <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Builder Margin</p>
@@ -4780,7 +4750,7 @@ export default function EstimateDetail() {
                       updateMarkupMutation.mutate({ projectMarkupPercent: v });
                     }
                   }}
-                  disabled={estimate?.isLocked}
+                  disabled={estimateReadOnly}
                   className="h-8 text-sm pr-7"
                   data-testid="input-builder-margin-popover"
                 />
@@ -4799,7 +4769,7 @@ export default function EstimateDetail() {
                 <button
                   className="flex items-center gap-2 px-2 h-8 text-sm rounded-md border border-border hover-elevate active-elevate-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   onClick={() => setIsImportOpen(true)}
-                  disabled={estimate?.isLocked}
+                  disabled={estimateReadOnly}
                   data-testid="button-import-from-popover"
                 >
                   <Upload className="w-3.5 h-3.5" /> Import from Excel
@@ -4824,7 +4794,7 @@ export default function EstimateDetail() {
                 value={estimate?.assigneeIds || []}
                 onValueChange={(assigneeIds) => updateAssigneesMutation.mutate(assigneeIds)}
                 placeholder="Assignees"
-                disabled={estimate?.isLocked}
+                disabled={estimateReadOnly}
                 className="w-full"
                 data-testid="select-estimate-assignees"
               />
@@ -4841,7 +4811,7 @@ export default function EstimateDetail() {
                 <button
                   className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
                   onClick={() => setIsImportOpen(true)}
-                  disabled={estimate?.isLocked}
+                  disabled={estimateReadOnly}
                   data-testid="button-import-estimate"
                 >
                   <Upload className="w-3.5 h-3.5 text-muted-foreground" />
@@ -4850,7 +4820,7 @@ export default function EstimateDetail() {
                 <button
                   className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
                   onClick={() => setIsTemplatePickerOpen(true)}
-                  disabled={estimate?.isLocked}
+                  disabled={estimateReadOnly}
                   data-testid="button-load-template"
                 >
                   <LayoutTemplate className="w-3.5 h-3.5 text-muted-foreground" />
@@ -4859,7 +4829,7 @@ export default function EstimateDetail() {
                 <button
                   className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
                   onClick={() => setIsCatalogOpen(true)}
-                  disabled={estimate?.isLocked}
+                  disabled={estimateReadOnly}
                   data-testid="button-open-catalog"
                 >
                   <Package className="w-3.5 h-3.5 text-muted-foreground" />
@@ -4927,7 +4897,7 @@ export default function EstimateDetail() {
                   onOpenChange={setIsHistoryOpen}
                   entries={estimateHistory.list.data}
                   loading={estimateHistory.list.isLoading}
-                  locked={!!estimate.isLocked}
+                  locked={estimateReadOnly}
                   onUndoTo={(batchId) => void estimateHistory.undoTo(batchId)}
                   anchor={<span className="inline-flex" />}
                 />
@@ -4943,6 +4913,26 @@ export default function EstimateDetail() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-56">
+                  {isArchived && isAdminUser && (
+                    <>
+                      <DropdownMenuItem onSelect={() => restoreMutation.mutate()} disabled={restoreMutation.isPending} data-testid="menu-estimate-restore">
+                        <Undo2 className="mr-2 h-3.5 w-3.5" />
+                        Restore
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  {effectiveEstimateId && (
+                    <DropdownMenuItem onSelect={() => setTimeout(() => setIsCommentsOpen(true), 0)} data-testid="menu-estimate-comments">
+                      <MessageSquare className="mr-2 h-3.5 w-3.5" />
+                      Comments
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onSelect={() => setTimeout(() => setIsSettingsOpen(true), 0)} data-testid="menu-estimate-settings">
+                    <SlidersHorizontal className="mr-2 h-3.5 w-3.5" />
+                    Layout & settings
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => setIsHistoryOpen(true)} data-testid="menu-estimate-history">
                     <History className="mr-2 h-3.5 w-3.5" />
                     History
@@ -4968,7 +4958,7 @@ export default function EstimateDetail() {
                     <GitCompareArrows className="mr-2 h-3.5 w-3.5" />
                     Compare revisions
                   </DropdownMenuItem>
-                  {(isApproved || isContract || isArchived) && <DropdownMenuSeparator />}
+                  {(isApproved || isContract) && <DropdownMenuSeparator />}
                   {isApproved && (
                     <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "draft" })} data-testid="button-revert-to-draft">
                       <Undo2 className="mr-2 h-3.5 w-3.5" />
@@ -4979,12 +4969,6 @@ export default function EstimateDetail() {
                     <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "approved" })} data-testid="button-revert-to-approved">
                       <Undo2 className="mr-2 h-3.5 w-3.5" />
                       Revert to Approved
-                    </DropdownMenuItem>
-                  )}
-                  {isArchived && (
-                    <DropdownMenuItem onSelect={() => statusMutation.mutate("draft")} data-testid="menu-estimate-restore">
-                      <Undo2 className="mr-2 h-3.5 w-3.5" />
-                      Restore to Draft
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuSeparator />
@@ -5034,6 +5018,7 @@ export default function EstimateDetail() {
               </div>
             )}
           </div>
+          </>
         );
       })()}
 
@@ -5042,105 +5027,33 @@ export default function EstimateDetail() {
       {/* Main Content — floating card on the deep page canvas; only table content scrolls horizontally */}
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
 
-        {/* Tab navigation — Bills-style compact pill tabs */}
-        <div className="h-9 flex items-center border-b border-border bg-muted/30 flex-shrink-0 px-2 gap-1">
-          {(['estimate', 'enotes', 'labour'] as const).map(tab => (
+        {/* ONE 34px toolbar (round 2 §5): the tabs, the Pricing / Scope / Client
+            switch, then Search, Filter, Columns, + Group, + Item. No second row. */}
+        <div className="h-[34px] flex items-center gap-1 px-3 border-b border-[#E5E2DC] dark:border-[#36332F] bg-background flex-shrink-0 overflow-x-auto dt-autohide-scrollbar" data-testid="estimate-toolbar">
+          {(['estimate', 'enotes', 'labour', 'takeoff'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setEstimateTab(tab)}
               className={
                 estimateTab === tab
-                  ? 'h-6 px-3 text-xs font-medium rounded-md bg-primary text-primary-foreground transition-colors'
-                  : 'h-6 px-3 text-xs font-medium rounded-md hover-elevate text-muted-foreground transition-colors'
+                  ? 'h-6 px-2.5 text-xs font-medium rounded-[5px] bg-[#F1EFEA] dark:bg-[#36332F] text-foreground transition-colors'
+                  : 'h-6 px-2.5 text-xs font-medium rounded-[5px] text-muted-foreground hover:text-foreground transition-colors'
               }
+              data-testid={`tab-${tab}`}
             >
-              {tab === 'estimate' ? 'Estimate' : tab === 'enotes' ? 'Details' : 'Labour'}
+              {tab === 'estimate' ? 'Estimate' : tab === 'enotes' ? 'Details' : tab === 'labour' ? 'Labour' : 'Takeoff'}
             </button>
           ))}
-          <button
-            onClick={() => setEstimateTab('takeoff')}
-            className={
-              estimateTab === 'takeoff'
-                ? 'h-6 px-3 text-xs font-medium rounded-md bg-primary text-primary-foreground transition-colors'
-                : 'h-6 px-3 text-xs font-medium rounded-md hover-elevate text-muted-foreground transition-colors'
-            }
-            data-testid="tab-takeoff"
-          >
-            Takeoff
-          </button>
-          {/* Spacer + E-Notes progress bar + Checklist bar */}
-          <div className="flex-1" />
-          {estimateTab === 'enotes' && enotesStats.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
-              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
-              <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
-                <div className="bg-primary h-full rounded-full transition-all"
-                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
-              </div>
-              <span className="text-data">done</span>
-            </div>
-          )}
-          {effectiveEstimateId && project?.id && (
-            <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
-          )}
-        </div>
-
-        <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
-            <EstimateEnotes estimateId={effectiveEstimateId} />
-          ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to access Details.</div>
-          )}
-        </div>
-
-        <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
-            <LabourEstimatePanel projectId={project.id} />
-          ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
-          )}
-        </div>
-
-        <div className={estimateTab !== 'takeoff' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {!visitedTabsRef.current.has('takeoff') ? null : project?.id ? (
-            /* This estimate's own take-off (each estimate and revision has its own). */
-            <Takeoff projectId={project.id} estimateId={effectiveEstimateId ?? undefined} />
-          ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
-          )}
-        </div>
-
-        <div className={estimateTab !== 'estimate' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-
-        {/* Scope / Client views get their own quiet toolbar: no editing tools. */}
-        {estimateView !== 'pricing' && (
-          <div className="flex items-center gap-2 px-4 h-[34px] border-b border-border bg-background flex-shrink-0" data-testid="estimate-view-toolbar">
-            <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
-            <span className="ml-2 text-[11.5px] text-muted-foreground/80 truncate hidden md:inline">{viewHint(estimateView)}</span>
-            <div className="flex-1" />
-            {estimateView === 'scope' && <ScopeSummaryText summary={scopeView.summary} />}
-            {estimateView === 'client' && <ClientShowToggles show={clientShow} onChange={setClientShow} />}
-            {estimateView === 'scope' && (
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-                <Input
-                  placeholder="Search scope..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="h-6 w-44 pl-7 pr-3 text-xs bg-card border border-border rounded-md placeholder:text-muted-foreground"
-                  data-testid="input-search-scope"
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Toolbar row — does NOT scroll horizontally */}
-        <div className={estimateView !== 'pricing' ? 'hidden' : "flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border bg-background flex-shrink-0"}>
-              {/* Left: Controls + Filter Chips */}
-              <div className="flex items-center gap-1.5 flex-1">
-                <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
-                <div className="w-px h-4 bg-border mx-1" />
+          {estimateTab === 'estimate' && (
+            <>
+              <div className="w-px h-4 bg-border mx-1.5 shrink-0" />
+              <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
+              {estimateView !== 'pricing' && (
+                <span className="ml-2 text-[11.5px] text-muted-foreground/80 truncate hidden md:inline">{viewHint(estimateView)}</span>
+              )}
+              <div className="flex-1" />
+              {estimateView === 'pricing' && (
+                <div className="flex items-center gap-1.5 shrink-0">
                 {/* Group Expand/Collapse - Icon only */}
                 {groups.length > 0 && (
                   <TooltipProvider>
@@ -5161,6 +5074,18 @@ export default function EstimateDetail() {
                       <TooltipContent>{groups.some(group => !group.isCollapsed) ? 'Collapse all groups' : 'Expand all groups'}</TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
+                )}
+                {/* Updates available: catalogue prices or Library recipes moved on. */}
+                {driftCount > 0 && (
+                  <button
+                    className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
+                    onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
+                    title="Prices or assemblies in the Library have changed since these lines were priced"
+                    data-testid="button-drift-review"
+                  >
+                    <RefreshCw className="h-3 w-3 text-amber" />
+                    {driftCount} update{driftCount === 1 ? "" : "s"}
+                  </button>
                 )}
                 
                 {/* Search Input */}
@@ -5184,38 +5109,6 @@ export default function EstimateDetail() {
                   )}
                 </div>
                 
-                {/* Updates available: catalogue prices or Library recipes moved on. */}
-                {driftCount > 0 && (
-                  <button
-                    className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
-                    onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
-                    title="Prices or assemblies in the Library have changed since these lines were priced"
-                    data-testid="button-drift-review"
-                  >
-                    <RefreshCw className="h-3 w-3 text-amber" />
-                    {driftCount} update{driftCount === 1 ? "" : "s"}
-                  </button>
-                )}
-                <DriftReviewDialog
-                  open={driftOpen}
-                  onOpenChange={setDriftOpen}
-                  prices={drift?.prices ?? []}
-                  assemblies={drift?.assemblies ?? []}
-                  onApply={(choice) => applyDriftMutation.mutate(choice)}
-                  pending={applyDriftMutation.isPending}
-                  locked={!!estimate?.isLocked}
-                  focusItemId={driftFocus}
-                />
-                {estimate && (
-                  <HiddenMarginDialog
-                    open={isHiddenMarginOpen}
-                    onOpenChange={setIsHiddenMarginOpen}
-                    estimate={estimate}
-                    items={items}
-                    groups={groups}
-                  />
-                )}
-
                 {/* Filters — one button + popover (Type / Status / Group) */}
                 {(() => {
                   const activeFilterCount =
@@ -5293,42 +5186,124 @@ export default function EstimateDetail() {
                     </Popover>
                   );
                 })()}
-              </div>
-
-              {/* Right: Controls */}
-              <div className="flex items-center gap-1.5">
                 <EstimateColumnsPicker
+                  variant="pricing"
                   columns={columns}
                   onChange={(next) => { hasUserModifiedRef.current = true; setColumns(next); }}
                 />
 
-                <button
-                  className="h-6 px-2 text-xs font-medium bg-card border border-border rounded-md text-foreground hover:bg-muted/50 transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                  data-testid="button-add-group"
-                  onClick={handleAddGroup}
-                  disabled={estimate?.isLocked}
-                >
-                  <FolderPlus className="w-3 h-3" />
-                  <span>Group</span>
-                </button>
-
-                <button
-                  className="h-6 px-2.5 text-xs font-semibold bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                  data-testid="button-add-item"
-                  onClick={handleAddItem}
-                  disabled={estimate?.isLocked}
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>New Item</span>
-                </button>
+                  <button
+                    className="h-6 px-2 text-xs font-medium rounded-md text-foreground hover:bg-muted transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                    data-testid="button-add-group"
+                    onClick={handleAddGroup}
+                    disabled={estimateReadOnly}
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Group</span>
+                  </button>
+                  <button
+                    className="h-6 px-2 text-xs font-semibold rounded-md text-primary hover:bg-[hsl(var(--primary-light))] transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                    data-testid="button-add-item"
+                    onClick={handleAddItem}
+                    disabled={estimateReadOnly}
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Item</span>
+                  </button>
+                </div>
+              )}
+              {estimateView !== 'pricing' && (
+                <div className="flex items-center gap-2 shrink-0" data-testid="estimate-view-toolbar">
+            {estimateView === 'scope' && <ScopeSummaryText summary={scopeView.summary} />}
+            {estimateView === 'client' && <ClientShowToggles show={clientShow} onChange={setClientShow} />}
+            {estimateView === 'scope' && (
+              <div className="relative">
+                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
+                <Input
+                  placeholder="Search scope..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-6 w-44 pl-7 pr-3 text-xs bg-card border border-border rounded-md placeholder:text-muted-foreground"
+                  data-testid="input-search-scope"
+                />
               </div>
+            )}
+                </div>
+              )}
+            </>
+          )}
         </div>
+                <DriftReviewDialog
+                  open={driftOpen}
+                  onOpenChange={setDriftOpen}
+                  prices={drift?.prices ?? []}
+                  assemblies={drift?.assemblies ?? []}
+                  onApply={(choice) => applyDriftMutation.mutate(choice)}
+                  pending={applyDriftMutation.isPending}
+                  locked={estimateReadOnly}
+                  focusItemId={driftFocus}
+                />
+                {estimate && (
+                  <HiddenMarginDialog
+                    open={isHiddenMarginOpen}
+                    onOpenChange={setIsHiddenMarginOpen}
+                    estimate={estimate}
+                    items={items}
+                    groups={groups}
+                  />
+                )}
+
+
+        <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
+          {/* The checklist / Details progress (was on the tab row) — round 2 §5. */}
+          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-progress">
+          {enotesStats.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
+              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
+              <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
+                <div className="bg-primary h-full rounded-full transition-all"
+                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
+              </div>
+              <span className="text-data">done</span>
+            </div>
+          )}
+          {effectiveEstimateId && project?.id && (
+            <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
+          )}
+          </div>
+          {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
+            <EstimateEnotes estimateId={effectiveEstimateId} />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to access Details.</div>
+          )}
+        </div>
+
+        <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
+          {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
+            <LabourEstimatePanel projectId={project.id} />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
+          )}
+        </div>
+
+        <div className={estimateTab !== 'takeoff' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
+          {!visitedTabsRef.current.has('takeoff') ? null : project?.id ? (
+            /* This estimate's own take-off (each estimate and revision has its own). */
+            <Takeoff projectId={project.id} estimateId={effectiveEstimateId ?? undefined} />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
+          )}
+        </div>
+
+        <div className={estimateTab !== 'estimate' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
+
         {/* Scrollable content area — only this scrolls horizontally */}
         {estimateView === 'scope' && (
-          <EstimateScopeView groups={groups as any} lines={items as any} search={searchQuery} />
+          <EstimateScopeView groups={groups as any} lines={items as any} search={searchQuery} onOpenLine={openLinePanel} />
         )}
         {estimateView === 'client' && estimate && (
           <EstimateClientView
+            onOpenLine={openLinePanel}
             groups={groups as any}
             lines={items as any}
             options={clientViewOptions}
@@ -5343,15 +5318,15 @@ export default function EstimateDetail() {
         <div className={estimateView !== 'pricing' ? 'hidden' : "flex flex-1 min-h-0"}>
         <div
           ref={gridScrollRef}
-          className="flex-1 min-w-0 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"
+          className="flex-1 min-w-0 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none bg-[#F9F6F1] dark:bg-[#1C1A19]"
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
           onPaste={handleGridPaste}
           data-testid="estimate-grid-scroll"
         >
           <GridScrollRootContext.Provider value={gridScrollWatcher}>
-          <div className="inline-block min-w-full">
-            <div className="bg-background">
+          <div className="w-full">
+            <div className="px-3">
               {itemsLoading || groupsLoading ? (
                   <div className="animate-pulse space-y-3">
                     {[...Array(3)].map((_, i) => (
@@ -5367,7 +5342,7 @@ export default function EstimateDetail() {
                       label: "Add Item",
                       onClick: handleAddItem,
                       icon: Plus,
-                      disabled: estimate?.isLocked,
+                      disabled: estimateReadOnly,
                       "data-testid": "button-add-first-item",
                     }}
                     secondaryActions={[
@@ -5375,28 +5350,28 @@ export default function EstimateDetail() {
                         label: "Add Group",
                         onClick: handleAddGroup,
                         icon: FolderPlus,
-                        disabled: estimate?.isLocked,
+                        disabled: estimateReadOnly,
                         "data-testid": "button-add-first-group",
                       },
                       {
                         label: "Import Items",
                         onClick: () => setIsImportOpen(true),
                         icon: Upload,
-                        disabled: estimate?.isLocked,
+                        disabled: estimateReadOnly,
                         "data-testid": "button-import-items",
                       },
                       {
                         label: "Load Template",
                         onClick: () => setIsTemplatePickerOpen(true),
                         icon: LayoutTemplate,
-                        disabled: estimate?.isLocked,
+                        disabled: estimateReadOnly,
                         "data-testid": "button-load-template-empty",
                       },
                       {
                         label: "Assembly",
                         onClick: () => setIsCatalogOpen(true),
                         icon: Package,
-                        disabled: estimate?.isLocked,
+                        disabled: estimateReadOnly,
                         "data-testid": "button-open-catalog",
                       },
                     ]}
@@ -5409,11 +5384,10 @@ export default function EstimateDetail() {
 {(() => {
                       const { sortedGroups, subgroupsByParent, groupedItems, ungroupedItems } = organizedView;
 
-                      const tableWidth = columns.filter(col => col.visible).reduce((sum, col) => sum + col.widthPx, 0) + 80 + 40;
-                      
-                      // Generate CSS Grid template (no 32px handle column — handle floats in dead zone)
-                      const visibleCols = columns.filter(col => col.visible);
-                      const gridTemplate = `40px ${visibleCols.map(c => `${c.widthPx}px`).join(' ')} 80px`;
+                      // Floating cards (round 2 §2): Item stretches to the width, money
+                      // never narrower than a $1M figure; below tableWidth the
+                      // header and cards scroll sideways together.
+                      const { visibleCols, gridTemplate, tableWidth } = floatingGridLayout(columns);
                       
                       // Get all subgroups for passing to EstimateGroupCard
                       const allSubgroups = groups.filter(g => g.parentGroupId);
@@ -5422,24 +5396,25 @@ export default function EstimateDetail() {
                         <div style={{ minWidth: `${tableWidth}px` }}>
                           {/* Column headings — shared with the template page */}
                           <EstimateGridHeader
+                            variant="floating"
                             visibleCols={visibleCols}
                             gridTemplate={gridTemplate}
                             tableWidth={tableWidth}
                             allSelected={selectedItems.size > 0 && selectedItems.size === items.length}
                             onSelectAll={handleSelectAll}
-                            selectAllDisabled={estimate?.isLocked}
+                            selectAllDisabled={estimateReadOnly}
                             onResizeStart={(columnId, e) => startColumnResize(columnId, e, columns.find((c) => c.id === columnId)?.widthPx ?? 100)}
                             resizingColumn={resizingColumn}
                           />
                           
-                          <div className="space-y-2 py-2">
-                            {/* Ungrouped items - CSS Grid based */}
+                          <div className="space-y-2 py-2 estimate-floating">
+                            {/* Ungrouped items — a floating card like the groups. */}
                             {ungroupedItems.length > 0 && (
-                              <Card className="rounded-md overflow-hidden" style={{ minWidth: `${tableWidth}px` }}>
-                                <div role="grid" style={{ width: `${tableWidth}px`, minWidth: `${tableWidth}px` }}>
+                              <div className="rounded-[8px] border border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-hidden" style={{ minWidth: `${tableWidth}px` }} data-testid="card-ungrouped">
+                                <div role="grid" style={{ width: '100%', minWidth: `${tableWidth}px` }}>
                                   {ungroupedItems.map((item, idx) => renderItemWithSubItems(item, undefined, gridTemplate, visibleCols, idx))}
                                 </div>
-                              </Card>
+                              </div>
                             )}
                             
                             {/* Grouped items using EstimateGroupCard */}
@@ -5447,6 +5422,7 @@ export default function EstimateDetail() {
                               return (
                                 <EstimateGroupCard
                                   key={`group-${group.id}`}
+                                  floating
                                   group={group}
                                   groupedItems={groupedItems}
                                   columns={columns}
@@ -5478,6 +5454,7 @@ export default function EstimateDetail() {
                                       groupId={groupId}
                                       gridTemplate={rowTemplate}
                                       tableWidth={tableWidth}
+                                      fluid
                                       visibleCols={rowCols}
                                       units={estimateUnitNames}
                                       onCreate={handleAddLineRowCreate}
@@ -5485,7 +5462,7 @@ export default function EstimateDetail() {
                                       onFocusRow={() => setActiveCell(null)}
                                     />
                                   )}
-                                  isLocked={estimate?.isLocked || false}
+                                  isLocked={estimateReadOnly}
                                   selectedItems={selectedItems}
                                   selectedGroups={selectedGroups}
                                   onToggleGroupSelection={handleToggleGroupSelection}
@@ -5528,7 +5505,9 @@ export default function EstimateDetail() {
           const pl = panelLine.priceListItemId ? priceListItemMap.get(panelLine.priceListItemId) : undefined;
           const code = panelLine.costCode ? costCodes.find(c => c.id === panelLine.costCode) : undefined;
           const contractLock = estimate.status === 'contract';
-          const lockedMsg = contractLock ? "Locked — this estimate is a contract." : "Locked — unlock the estimate to edit.";
+          const lockedMsg = isArchivedEstimate
+            ? "Archived · read-only — restore it to make changes."
+            : contractLock ? "Locked — this estimate is a contract." : "Locked — unlock the estimate to edit.";
           const closePanel = () => { setPanelLineId(null); setActiveCell(null); document.querySelector<HTMLElement>('[data-testid="estimate-grid-scroll"]')?.focus(); };
           return (
             <EstimateLinePanel
@@ -5536,9 +5515,10 @@ export default function EstimateDetail() {
               lines={items as any}
               groupName={groups.find(g => g.id === panelLine.groupId)?.name ?? null}
               taxRate={estimate.taxRate}
-              locked={!!estimate.isLocked}
+              locked={estimateReadOnly}
               lockedReason={lockedMsg}
-              allowanceLockedReason={contractLock ? "Allowances are locked once the estimate is a contract. Raise a variation to change what's included." : lockedMsg}
+              allowanceLockedReason={isArchivedEstimate ? lockedMsg : contractLock ? "Allowances are locked once the estimate is a contract. Raise a variation to change what's included." : lockedMsg}
+              costCodeLocked={isArchivedEstimate}
               costCodeLabel={code ? `${code.code} - ${code.title}` : null}
               supplierName={
                 (panelLine.priceListItemId ? lineLinks?.priceListSuppliers[panelLine.priceListItemId] : undefined)
@@ -5547,11 +5527,37 @@ export default function EstimateDetail() {
               priceSource={{ listName: pl?.listName ?? null, found: !!pl, drifted: !!drift?.prices.some(p => p.itemId === panelLine.id) }}
               links={panelLinks}
               lastEdit={lastEditFor(panelLine.id, panelHistory)}
-              onSave={(data) => updateItemMutation.mutate({ itemId: panelLine.id, data: data as any })}
+              groupOptions={panelGroupOptions}
+              statusOptions={panelStatusOptions}
+              onSave={(data) => updateItemMutation.mutateAsync({ itemId: panelLine.id, data: data as any }).then(() => true, () => false)}
+              onMoveToGroup={(groupId) => treeMove.moveToParent({ id: panelLine.id, type: 'line' }, groupId)}
               onCostCode={(costCode) => costCodeMutation.mutate({ itemIds: [panelLine.id], costCode })}
               onReviewDrift={() => { setDriftFocus(panelLine.id); setDriftOpen(true); }}
-              onBlocked={(reason) => toast({ title: contractLock ? "Locked by the contract" : "Estimate is locked", description: reason })}
+              onBlocked={(reason) => toast({ title: isArchivedEstimate ? "Archived estimate" : contractLock ? "Locked by the contract" : "Estimate is locked", description: reason })}
               onClose={closePanel}
+            />
+          );
+        })()}
+        {panelGroup && estimate && !panelLine && (() => {
+          const lockedMsg = isArchivedEstimate
+            ? "Archived · read-only — restore it to make changes."
+            : estimate.status === 'contract' ? "Locked — this estimate is a contract." : "Locked — unlock the estimate to edit.";
+          const directLines = items.filter(i => i.groupId === panelGroup.id && !i.parentItemId).length;
+          const directSubs = groups.filter(g => g.parentGroupId === panelGroup.id).length;
+          return (
+            <EstimateGroupPanel
+              group={panelGroup as any}
+              parentName={groups.find(g => g.id === panelGroup.parentGroupId)?.name ?? null}
+              countLabel={groupCountLabel(directLines, directSubs)}
+              amountCents={dollarsToCents(groupTotalsMap[panelGroup.id]?.clientAmountExTax ?? 0)}
+              locked={estimateReadOnly}
+              lockedReason={lockedMsg}
+              parentOptions={groupOptionTree(groups as any, panelGroup.id)}
+              statusOptions={panelStatusOptions}
+              onSave={(data) => updateGroupMutation.mutateAsync({ groupId: panelGroup.id, updates: data as any }).then(() => true, () => false)}
+              onMoveToParent={(parentId) => treeMove.moveToParent({ id: panelGroup.id, type: 'group' }, parentId)}
+              onEditDescription={() => setEditingGroupDescription({ groupId: panelGroup.id, value: panelGroup.description ?? "" })}
+              onClose={() => setPanelGroupId(null)}
             />
           );
         })()}
@@ -6161,646 +6167,6 @@ export default function EstimateDetail() {
           </Form>
         </DialogContent>
       </Dialog>
-
-      {/* Edit Item Dialog */}
-      {(() => {
-        const editingItem = items.find(item => item.id === editingItemId);
-        if (!editingItem) return null;
-        
-        return (
-          <Dialog open={isEditDialogOpen} onOpenChange={editItemDialogDismiss.onOpenChange}>
-            <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col rounded-xl p-0" {...editItemDialogDismiss.contentProps}>
-              <DialogHeader className="px-6 pt-6 pb-4 border-b shrink-0">
-                <DialogTitle>Edit Estimate Item</DialogTitle>
-              </DialogHeader>
-              <Form {...editForm}>
-                <form onSubmit={editForm.handleSubmit(submitEditItem)} className="flex flex-col flex-1 overflow-hidden">
-                  <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-                  <FormField
-                    control={editForm.control}
-                    name="name"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Item Name</FormLabel>
-                        <FormControl>
-                          <PriceListItemPicker
-                            value={field.value ?? ""}
-                            onChange={field.onChange}
-                            onSelect={(picked) => applyPriceListItemToForm(editForm, picked)}
-                            linked={!!editForm.watch('priceListItemId')}
-                            placeholder="e.g. Premium Kitchen Cabinets — or search your price lists"
-                            data-testid="input-edit-item-name"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditDescOpen(v => !v)}
-                      className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors mb-2"
-                    >
-                      <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isEditDescOpen ? 'rotate-90' : ''}`} />
-                      Description (Optional)
-                    </button>
-                    <FormField
-                      control={editForm.control}
-                      name="description"
-                      render={({ field }) => (
-                        <FormItem className={isEditDescOpen ? '' : 'hidden'}>
-                          <FormControl>
-                            <Textarea placeholder="Additional details about this item..." {...field} value={field.value || ""} data-testid="input-edit-item-description" />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={editForm.control}
-                      name="groupId"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Group (Optional)</FormLabel>
-                          <Select 
-                            onValueChange={(value) => field.onChange(value === "none" ? undefined : value)} 
-                            value={field.value || "none"}
-                          >
-                            <FormControl>
-                              <SelectTrigger data-testid="select-edit-item-group">
-                                <SelectValue placeholder="None" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="none">None (ungrouped)</SelectItem>
-                              {groups.map((group) => (
-                                <SelectItem key={group.id} value={group.id}>
-                                  {group.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={editForm.control}
-                      name="costCode"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Cost Code (Optional)</FormLabel>
-                          <FormControl>
-                            <CostCodeSelect
-                              value={field.value || ''}
-                              onValueChange={(value) => {
-                                field.onChange(value || undefined);
-                                if (value) {
-                                  const code = costCodes.find(c => c.id === value);
-                                  if (code?.categoryId && !editForm.getValues('costCategoryId' as any)) {
-                                    editForm.setValue('costCategoryId' as any, code.categoryId);
-                                  }
-                                }
-                              }}
-                              placeholder="None"
-                              data-testid="select-edit-item-costcode"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <FormField
-                    control={editForm.control}
-                    name={"costCategoryId" as any}
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Category (Optional)</FormLabel>
-                        <Select
-                          value={field.value || 'none'}
-                          onValueChange={(v) => field.onChange(v === 'none' ? undefined : v)}
-                        >
-                          <FormControl>
-                            <SelectTrigger data-testid="select-edit-item-category">
-                              <SelectValue placeholder="None" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value="none">None</SelectItem>
-                            {costCategories.map(cat => (
-                              <SelectItem key={cat.id} value={cat.id}>{cat.code} - {cat.title}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={editForm.control}
-                      name="type"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Type</FormLabel>
-                          <Select onValueChange={field.onChange} value={field.value}>
-                            <FormControl>
-                              <SelectTrigger data-testid="select-edit-item-type">
-                                <SelectValue placeholder="Select type" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="material">Material</SelectItem>
-                              <SelectItem value="labour">Labour</SelectItem>
-                              <SelectItem value="equipment">Equipment</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={editForm.control}
-                      name="status"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Status</FormLabel>
-                          <Select onValueChange={field.onChange} value={field.value}>
-                            <FormControl>
-                              <SelectTrigger data-testid="select-edit-item-status">
-                                <SelectValue placeholder="Select status" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              {estimateItemStatusCategory?.options?.filter((opt: any) => opt.isActive).map((option: any) => (
-                                <SelectItem key={option.key} value={option.key}>
-                                  {option.name}
-                                </SelectItem>
-                              )) || (
-                                <>
-                                  <SelectItem value="pending">Pending</SelectItem>
-                                  <SelectItem value="quoted">Quoted</SelectItem>
-                                  <SelectItem value="confirmed">Confirmed</SelectItem>
-                                </>
-                              )}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  {/* Labour Hours Tracking - Only for Labour items */}
-                  {editForm.watch("type") === "labour" && (
-                    <FormField
-                      control={editForm.control}
-                      name="trackLabourHours"
-                      render={({ field }) => (
-                        <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-md border p-4">
-                          <FormControl>
-                            <Checkbox
-                              checked={field.value || false}
-                              onCheckedChange={field.onChange}
-                              data-testid="checkbox-edit-track-labour-hours"
-                            />
-                          </FormControl>
-                          <div className="space-y-1 leading-none">
-                            <FormLabel className="cursor-pointer">
-                              Track labour hours for this item
-                            </FormLabel>
-                            <p className="text-sm text-muted-foreground">
-                              Include this item in the labour hours budget tracking system
-                            </p>
-                          </div>
-                        </FormItem>
-                      )}
-                    />
-                  )}
-
-                  <Separator className="my-4" />
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={editForm.control}
-                      name="quantity"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Quantity</FormLabel>
-                          <FormControl>
-                            <FormattedNumberInput
-                              value={field.value ?? 0}
-                              onChange={field.onChange}
-                              placeholder="1"
-                              data-testid="input-edit-item-quantity"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={editForm.control}
-                      name="unitType"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Unit</FormLabel>
-                          <Select onValueChange={field.onChange} value={field.value}>
-                            <FormControl>
-                              <SelectTrigger data-testid="select-edit-item-unit">
-                                <SelectValue placeholder="Unit" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              {estimateItemUnitCategory?.options
-                                ?.filter(opt => opt.isActive)
-                                .sort((a, b) => a.sortOrder - b.sortOrder)
-                                .map(option => (
-                                  <SelectItem key={option.id} value={option.name}>
-                                    {option.name}
-                                  </SelectItem>
-                                ))}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  {/* Pricing Section. An assembly line has none of its own: the
-                      fields used to be offered here and the save then failed. */}
-                  {isAssemblyLine(editingItem) ? (
-                  <div className="space-y-1.5" data-testid="edit-item-assembly-pricing">
-                    <h4 className="text-sm font-medium">Pricing</h4>
-                    <p className="text-sm text-muted-foreground">
-                      Priced by its components. To change the cost or markup, edit the components under this line.
-                    </p>
-                  </div>
-                  ) : (
-                  <div className="space-y-4">
-                    <h4 className="text-sm font-medium">Pricing</h4>
-                    
-                    <div className="grid grid-cols-3 gap-4">
-                      <FormField
-                        control={editForm.control}
-                        name="unitCostExTax"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Unit cost ex. tax *</FormLabel>
-                            <FormControl>
-                              <div className="relative">
-                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
-                                <FormattedNumberInput
-                                  value={field.value ?? 0}
-                                  onChange={(v) => {
-                                    // An ex-GST cost typed here is authoritative, so a remembered
-                                    // inc-GST price no longer describes the line. Only on a real change:
-                                    // this input can report its own value back without an edit.
-                                    if (Math.abs((Number(v) || 0) - (Number(field.value) || 0)) > 0.0001) {
-                                      editForm.setValue("unitCostIncTax" as any, null, { shouldDirty: true });
-                                    }
-                                    field.onChange(v);
-                                  }}
-                                  isMonetary
-                                  placeholder="0.00"
-                                  className="pl-6"
-                                  data-testid="input-edit-item-builder-cost"
-                                />
-                              </div>
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <div>
-                        <label className="text-sm font-medium mb-2 block">Unit tax</label>
-                        <div className="h-9 flex items-center px-3 text-sm text-muted-foreground">
-                          ${(() => {
-                            const unitCost = editForm.watch("unitCostExTax") || 0;
-                            const taxRate = estimate?.taxRate ?? 10;
-                            // With a typed inc-GST price, GST is inc − ex so the two add up.
-                            const typed = editForm.watch("unitCostIncTax" as any) as number | null | undefined;
-                            const tax = typed
-                              ? Math.round((typed - Math.round(typed / (1 + taxRate / 100) * 100) / 100) * 100) / 100
-                              : Math.round(unitCost * taxRate / 100 * 100) / 100;
-                            return tax.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                          })()}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-sm font-medium mb-2 block">Unit cost inc. tax *</label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm z-10">$</span>
-                          <FormattedNumberInput
-                            value={(() => {
-                              // The typed inc-GST price when there is one; otherwise ex × (1 + GST).
-                              const typed = editForm.watch("unitCostIncTax" as any) as number | null | undefined;
-                              if (typed != null && typed !== 0) return typed;
-                              const unitCost = editForm.watch("unitCostExTax") || 0;
-                              const taxRate = estimate?.taxRate ?? 10;
-                              return Math.round(unitCost * (1 + taxRate / 100) * 100) / 100;
-                            })()}
-                            onChange={(incTax) => {
-                              // Remember the price as typed. Converting it to ex-GST and rounding to
-                              // the cent — what this did — can't represent one inc price in eleven,
-                              // so $60 became $60.01 (#11). The server derives ex-GST from it.
-                              const taxRate = estimate?.taxRate ?? 10;
-                              const typed = Number(incTax) || 0;
-                              const current = (editForm.getValues("unitCostIncTax" as any) as number | null | undefined)
-                                ?? Math.round((Number(editForm.getValues("unitCostExTax")) || 0) * (1 + taxRate / 100) * 100) / 100;
-                              if (Math.abs(typed - current) < 0.005) return;
-                              editForm.setValue("unitCostIncTax" as any, typed || null, { shouldDirty: true });
-                              editForm.setValue("unitCostExTax", typed / (1 + taxRate / 100), { shouldDirty: true });
-                            }}
-                            isMonetary
-                            placeholder="0.00"
-                            className="pl-6"
-                            data-testid="input-edit-item-unit-cost-inc-tax"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <FormField
-                      control={editForm.control}
-                      name="markupPercent"
-                      render={({ field }) => (
-                        <FormItem className="max-w-[200px]">
-                          <FormLabel>Markup</FormLabel>
-                          <div className="flex gap-2">
-                            <FormControl>
-                              <Input 
-                                type="number" 
-                                step="0.1" 
-                                min="0"
-                                placeholder="20"
-                                className="[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                {...field}
-                                value={field.value ?? ''}
-                                onChange={(e) => {
-                                  const value = e.target.value;
-                                  field.onChange(value === '' ? undefined : parseFloat(value) || 0);
-                                }}
-                                data-testid="input-edit-item-markup"
-                              />
-                            </FormControl>
-                            <span className="flex items-center text-sm text-muted-foreground">%</span>
-                          </div>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-                  )}
-
-
-                  <Separator className="my-4" />
-
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditNotesOpen(v => !v)}
-                      className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors mb-2"
-                    >
-                      <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isEditNotesOpen ? 'rotate-90' : ''}`} />
-                      Internal Notes (Optional)
-                    </button>
-                    <FormField
-                      control={editForm.control}
-                      name="notes"
-                      render={({ field }) => (
-                        <FormItem className={isEditNotesOpen ? '' : 'hidden'}>
-                          <FormControl>
-                            <Textarea placeholder="Internal notes for the team..." {...field} value={field.value || ""} data-testid="input-edit-item-notes" />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <FormField
-                    control={editForm.control}
-                    name="allowance"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Allowance</FormLabel>
-                        <Select onValueChange={field.onChange} value={field.value}>
-                          <FormControl>
-                            <SelectTrigger data-testid="select-edit-item-allowance">
-                              <SelectValue placeholder="Select allowance type" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value="None">None</SelectItem>
-                            <SelectItem value="Prime Cost">Prime Cost</SelectItem>
-                            <SelectItem value="Provisional Sum">Provisional Sum</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={editForm.control}
-                    name="attachmentUrl"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Attachment URL (Optional)</FormLabel>
-                        <FormControl>
-                          <Input placeholder="https://..." {...field} value={field.value || ""} data-testid="input-edit-item-attachment" />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={editForm.control}
-                      name="requestForQuote"
-                      render={({ field }) => (
-                        <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                          <FormControl>
-                            <input
-                              type="checkbox"
-                              checked={field.value}
-                              onChange={(e) => field.onChange(e.target.checked)}
-                              className="h-4 w-4 mt-1"
-                              data-testid="checkbox-edit-request-for-quote"
-                            />
-                          </FormControl>
-                          <div className="space-y-1 leading-none">
-                            <FormLabel>Request for Quote</FormLabel>
-                          </div>
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={editForm.control}
-                      name="isSelection"
-                      render={({ field }) => (
-                        <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                          <FormControl>
-                            <input
-                              type="checkbox"
-                              checked={field.value}
-                              onChange={(e) => field.onChange(e.target.checked)}
-                              className="h-4 w-4 mt-1"
-                              data-testid="checkbox-edit-is-selection"
-                            />
-                          </FormControl>
-                          <div className="space-y-1 leading-none">
-                            <FormLabel>Link to Selections</FormLabel>
-                          </div>
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <Separator className="my-4" />
-
-                  <div className="space-y-4">
-                    <h4 className="text-sm font-medium">Proposal Settings</h4>
-                    
-                    <FormField
-                      control={editForm.control}
-                      name="proposalVisible"
-                      render={({ field }) => (
-                        <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                          <FormControl>
-                            <input
-                              type="checkbox"
-                              checked={field.value}
-                              onChange={(e) => field.onChange(e.target.checked)}
-                              className="h-4 w-4 mt-1"
-                              data-testid="checkbox-edit-visible-in-proposal"
-                            />
-                          </FormControl>
-                          <div className="space-y-1 leading-none">
-                            <FormLabel>Show in client proposal</FormLabel>
-                          </div>
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={editForm.control}
-                      name="shownAs"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Show as in proposal</FormLabel>
-                          <Select onValueChange={field.onChange} value={field.value || undefined}>
-                            <FormControl>
-                              <SelectTrigger data-testid="select-edit-show-as-in-proposal">
-                                <SelectValue placeholder="Select display format" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="empty">Empty (no price)</SelectItem>
-                              <SelectItem value="price">Show price</SelectItem>
-                              <SelectItem value="included">Included</SelectItem>
-                              <SelectItem value="excluded">Excluded</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  </div>
-                  {/* Sticky summary bar */}
-                  {(() => {
-                    const qty = editForm.watch("quantity") || 0;
-                    const unitCost = editForm.watch("unitCostExTax") || 0;
-                    const markupRaw = editForm.watch("markupPercent");
-                    const markup = markupRaw != null ? markupRaw : (editingItem?.markupPercent ?? estimate?.projectMarkupPercent ?? 0);
-                    const taxRate = estimate?.taxRate ?? 10;
-                    const round2 = (n: number) => Math.round(n * 100) / 100;
-                    // An assembly line shows what its components come to at the
-                    // quantity in the form — the same rescale the save will do.
-                    const rollup = isAssemblyLine(editingItem)
-                      ? getSubItems(editingItem.id).map(c => {
-                          const a = c as any;
-                          const q = a.assemblyQtyMode && !a.assemblyQtyOverridden
-                            ? componentQuantityOf(
-                                { mode: a.assemblyQtyMode, factor: a.assemblyQtyFactor, formula: a.assemblyQtyFormula },
-                                { quantity: Number(qty) || 0, inputs: (editingItem as any).assemblyInputs },
-                              )
-                            : null;
-                          return calculatePricingValues(q === null ? c : { ...c, quantity: q });
-                        })
-                      : null;
-                    const priced = rollup
-                      ? {
-                          builderCost: round2(rollup.reduce((s, p) => s + p.builderCost, 0)),
-                          lineExTax: round2(rollup.reduce((s, p) => s + p.clientPriceExTax, 0)),
-                          lineIncTax: round2(rollup.reduce((s, p) => s + p.clientPriceIncTax, 0)),
-                        }
-                      : computeEstimateItemPrice({ unitCostExTax: unitCost, unitCostIncTax: editForm.watch("unitCostIncTax" as any) as any, quantity: qty, markupPercent: markup, projectMarkupPercent: 0, taxRate });
-                    const fmt = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
-                    return (
-                      <div className="border-t bg-muted/30 px-6 py-3 shrink-0">
-                        <div className="grid grid-cols-4 gap-2">
-                          <div>
-                            <p className="text-[10px] text-muted-foreground">Builder ex Tax</p>
-                            <p className="text-sm font-semibold">{fmt(priced.builderCost)}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-muted-foreground">Builder inc Tax</p>
-                            <p className="text-sm font-semibold">{fmt(round2(priced.builderCost * (1 + taxRate / 100)))}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-muted-foreground">Client ex Tax</p>
-                            <p className="text-sm font-semibold">{fmt(priced.lineExTax)}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-muted-foreground">Client inc Tax</p>
-                            <p className="text-sm font-semibold text-primary">{fmt(priced.lineIncTax)}</p>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                  <div className="flex justify-end gap-2 px-6 py-4 border-t bg-background shrink-0">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        setIsEditDialogOpen(false);
-                        setEditingItemId(null);
-                      }}
-                      data-testid="button-cancel-edit-item"
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={updateItemMutation.isPending} data-testid="button-submit-edit-item">
-                      {updateItemMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving...</>) : "Save Changes"}
-                    </Button>
-                  </div>
-                </form>
-              </Form>
-            </DialogContent>
-          </Dialog>
-        );
-      })()}
 
       {/* Add Group Dialog */}
       <Dialog open={isAddGroupOpen} onOpenChange={groupDialogDismiss.onOpenChange}>
@@ -7437,7 +6803,7 @@ export default function EstimateDetail() {
         groupCount={selectedGroups.size}
         onClear={handleClearSelection}
         onDelete={() => setIsBulkDeleteDialogOpen(true)}
-        deleteDisabled={estimate?.isLocked}
+        deleteDisabled={estimateReadOnly}
       >
         {selectedItems.size > 0 && effectiveEstimateId && (
           <BulkEditDropdown
@@ -7449,7 +6815,7 @@ export default function EstimateDetail() {
             taxRate={Number(estimate?.taxRate ?? 10)}
             // Not disabled on a contract any more: it drops to cost code
             // only, which is the one field a locked estimate accepts.
-            lockedToCostCode={!!estimate?.isLocked}
+            lockedToCostCode={estimateReadOnly}
             onComplete={() => setSelectedItems(new Set())}
           />
         )}
@@ -7462,7 +6828,7 @@ export default function EstimateDetail() {
                 // POs are raised FROM the contract: creating one never edits
                 // the estimate, so a locked contract still allows it. Other
                 // locked estimates (superseded revisions) do not.
-                disabled={!!estimate?.isLocked && estimate?.status !== "contract"}
+                disabled={!!estimateReadOnly && estimate?.status !== "contract"}
                 data-testid="button-create-from-estimate"
               >
                 <Plus className="w-3 h-3 mr-1" />
@@ -7475,7 +6841,7 @@ export default function EstimateDetail() {
                 <ShoppingCart className="w-3.5 h-3.5 mr-2" />
                 Purchase Order
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)} disabled={!!estimate?.isLocked}>
+              <DropdownMenuItem onClick={() => setIsCreateRFQOpen(true)} disabled={estimateReadOnly}>
                 <Package className="w-3.5 h-3.5 mr-2" />
                 RFQ
               </DropdownMenuItem>

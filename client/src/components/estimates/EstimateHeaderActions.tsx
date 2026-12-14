@@ -77,7 +77,7 @@ export function EstimateExportSend({
       <button className={btn} onClick={exportPdf} data-testid="button-export-pdf" title={proposal ? `Preview ${proposalLabel(proposal)} as a PDF` : "No proposal yet"}>
         <FileDown className="w-3.5 h-3.5" /> Export PDF
       </button>
-      <button className={`${btn} border border-border`} onClick={send} data-testid="button-send-to-client">
+      <button className={btn} onClick={send} data-testid="button-send-to-client">
         <Send className="w-3.5 h-3.5" /> Send to client
       </button>
 

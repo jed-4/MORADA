@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { ESTIMATE_STATUSES, getEstimateStatus, titleCaseStatus, type EstimateStatusTone } from "@shared/estimateStatus";
 import { resolveStatusChip, type FieldStatusOption } from "@/lib/statusChip";
+import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 
 /**
  * The one estimate status pill (estimates revamp §1.2): soft tint, a dot, the
@@ -17,19 +18,31 @@ const TONE_CLASS: Record<EstimateStatusTone, string> = {
   info: "bg-status-info-bg text-status-info",
   success: "bg-status-success-bg text-status-success",
 };
+/** The chip variant keeps the grey ground; only the dot carries the tone. */
+const DOT_CLASS: Record<EstimateStatusTone, string> = {
+  neutral: "bg-[#898680]",
+  action: "bg-status-action",
+  warning: "bg-status-warning",
+  info: "bg-status-info",
+  success: "bg-status-success",
+};
 
 export function EstimateStatusPill({
   status,
   options,
   className,
+  variant = "pill",
   "data-testid": testId,
 }: {
   status: string | null | undefined;
   /** Field Settings options — only used for statuses outside the shared list. */
   options?: FieldStatusOption[];
   className?: string;
+  /** "chip": the header's shared grey chip with a coloured dot (round 2 §4). */
+  variant?: "pill" | "chip";
   "data-testid"?: string;
 }) {
+  const chip = variant === "chip";
   // A standard key → the shared label. A key the company defined in Field
   // Settings (its own, or a legacy one like "working") → its configured name.
   // A legacy key with no Field Settings entry → the shared label it maps to.
@@ -38,16 +51,23 @@ export function EstimateStatusPill({
   const configured = options?.some((o) => o.key === status);
   const def = exact || !configured ? getEstimateStatus(status) : null;
   const base = cn(
-    "inline-flex h-5 items-center gap-[5px] rounded-[5px] pl-[7px] pr-2 text-[11px] font-medium leading-none whitespace-nowrap",
+    chip ? HEADER_CHIP : "inline-flex h-5 items-center gap-[5px] rounded-[5px] pl-[7px] pr-2 text-[11px] font-medium leading-none whitespace-nowrap",
     className,
   );
+  const toneClass = (tone: EstimateStatusTone) => (chip ? "" : TONE_CLASS[tone]);
+  const dotFor = (tone: EstimateStatusTone, color?: string) => (
+    <span
+      aria-hidden
+      className={cn(HEADER_CHIP_DOT, chip ? (color ? "" : DOT_CLASS[tone]) : "bg-current")}
+      style={chip && color ? { backgroundColor: color } : undefined}
+    />
+  );
   const tid = testId ?? `pill-estimate-status-${def?.key ?? status ?? "draft"}`;
-  const dot = <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />;
 
   if (def) {
     return (
-      <span className={cn(base, TONE_CLASS[def.tone])} data-testid={tid} data-status={def.key}>
-        {dot}
+      <span className={cn(base, toneClass(def.tone))} data-testid={tid} data-status={def.key}>
+        {dotFor(def.tone)}
         {def.label}
       </span>
     );
@@ -55,24 +75,25 @@ export function EstimateStatusPill({
 
   const option = options?.find((o) => o.key === status);
   if (option && options) {
-    const chip = resolveStatusChip(option.key, options);
-    const style = chip.paint ? { backgroundColor: chip.paint.background, color: chip.paint.foreground } : undefined;
+    const resolved = resolveStatusChip(option.key, options);
+    const tone = (TONE_CLASS[resolved.tone as EstimateStatusTone] ? resolved.tone : "neutral") as EstimateStatusTone;
+    const style = !chip && resolved.paint ? { backgroundColor: resolved.paint.background, color: resolved.paint.foreground } : undefined;
     return (
       <span
-        className={cn(base, !chip.paint && (TONE_CLASS[chip.tone as EstimateStatusTone] ?? TONE_CLASS.neutral))}
+        className={cn(base, !resolved.paint && toneClass(tone))}
         style={style}
         data-testid={tid}
         data-status={status ?? ""}
       >
-        {dot}
-        {titleCaseStatus(chip.label ?? option.name ?? option.key)}
+        {dotFor(tone, resolved.paint?.foreground)}
+        {titleCaseStatus(resolved.label ?? option.name ?? option.key)}
       </span>
     );
   }
 
   return (
-    <span className={cn(base, TONE_CLASS.neutral)} data-testid={tid} data-status={status ?? ""}>
-      {dot}
+    <span className={cn(base, toneClass("neutral"))} data-testid={tid} data-status={status ?? ""}>
+      {dotFor("neutral")}
       {titleCaseStatus(status) || "Draft"}
     </span>
   );

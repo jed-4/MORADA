@@ -1,3 +1,4 @@
+import { assertEstimateNotArchived } from "@shared/estimateStatus";
 import { 
   type User, type InsertUser, 
   type Note, type InsertNote,
@@ -622,6 +623,8 @@ export interface IStorage {
   // can be applied to a locked estimate, and so unlock-to-edit doesn't strip
   // the approved/contract status.
   updateEstimateStatus(estimateId: string, patch: Partial<Estimate>): Promise<Estimate | undefined>;
+  /** The status an estimate had when last archived (the "archived" activity's metadata), or null. */
+  getLastArchivedFromStatus(estimateId: string): Promise<string | null>;
   promoteEstimateToContract(estimateId: string, userId: string): Promise<Estimate | undefined>;
   // Stage 1: promote an estimate to "approved" — it becomes the project's
   // selected estimate and its full total is stamped onto projects.contractPrice,
@@ -5591,6 +5594,10 @@ export class MemStorage implements IStorage {
     const unlockedEstimate: Estimate = { ...estimate, isLocked: false, updatedAt: new Date() };
     this.estimates.set(estimateId, unlockedEstimate);
     return unlockedEstimate;
+  }
+
+  async getLastArchivedFromStatus(_estimateId: string): Promise<string | null> {
+    return null;
   }
 
   async updateEstimateStatus(estimateId: string, patch: Partial<Estimate>): Promise<Estimate | undefined> {
@@ -11633,6 +11640,12 @@ export class DbStorage implements IStorage {
       // status-only change — archiving a signed contract, dragging it across
       // the kanban board — stays allowed while locked. Anything that touches
       // the priced content is still refused.
+      // Archived = read-only. The one write it takes is the archive itself
+      // (a no-op here); Restore goes through updateEstimateStatus.
+      const touched = Object.keys(sanitizedUpdate);
+      const reArchive = touched.length > 0 && touched.every((f) => f === "status") && sanitizedUpdate.status === "archived";
+      if (!reArchive) assertEstimateNotArchived(estimate);
+
       if (estimate.isLocked) {
         const touchedFields = Object.keys(sanitizedUpdate);
         const statusOnly = touchedFields.length > 0 && touchedFields.every((f) => f === "status");
@@ -11720,6 +11733,7 @@ export class DbStorage implements IStorage {
   async createEstimateItem(insertItem: InsertEstimateItem): Promise<EstimateItem> {
     try {
       const estimate = await this.getEstimate(insertItem.estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot create item in locked estimate. Unlock the estimate first.");
       }
@@ -11775,6 +11789,7 @@ export class DbStorage implements IStorage {
     try {
       const firstEstimateId = insertItems[0].estimateId;
       const estimate = await this.getEstimate(firstEstimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot create items in locked estimate. Unlock the estimate first.");
       }
@@ -11822,6 +11837,7 @@ export class DbStorage implements IStorage {
 
       // Check if parent estimate is locked
       const estimate = await this.getEstimate(existingItem.estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot update item in locked estimate. Unlock the estimate first.");
       }
@@ -11862,6 +11878,7 @@ export class DbStorage implements IStorage {
 
       // Check if parent estimate is locked
       const estimate = await this.getEstimate(item.estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot delete item in locked estimate. Unlock the estimate first.");
       }
@@ -12071,6 +12088,7 @@ export class DbStorage implements IStorage {
   async createEstimateGroup(insertGroup: InsertEstimateGroup): Promise<EstimateGroup> {
     try {
       const estimate = await this.getEstimate(insertGroup.estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot create group in locked estimate. Unlock the estimate first.");
       }
@@ -12097,6 +12115,7 @@ export class DbStorage implements IStorage {
       const onlyTogglingCollapse = Object.keys(updateGroup).length === 1 && 'isCollapsed' in updateGroup;
       if (!onlyTogglingCollapse) {
         const estimate = await this.getEstimate(existingGroup.estimateId);
+        assertEstimateNotArchived(estimate);
         if (estimate?.isLocked) {
           throw new Error("Cannot update group in locked estimate. Unlock the estimate first.");
         }
@@ -12132,6 +12151,7 @@ export class DbStorage implements IStorage {
 
       // Check if parent estimate is locked
       const estimate = await this.getEstimate(group[0].estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot delete group in locked estimate. Unlock the estimate first.");
       }
@@ -12171,6 +12191,7 @@ export class DbStorage implements IStorage {
 
       // Check if parent estimate is locked
       const estimate = await this.getEstimate(group[0].estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot duplicate group in locked estimate. Unlock the estimate first.");
       }
@@ -12252,6 +12273,7 @@ export class DbStorage implements IStorage {
       if (!targetEstimate) {
         throw new Error("Target estimate not found");
       }
+      assertEstimateNotArchived(targetEstimate);
       if (targetEstimate.isLocked) {
         throw new Error("Cannot copy to locked estimate. Unlock the estimate first.");
       }
@@ -13500,6 +13522,7 @@ export class DbStorage implements IStorage {
 
       // Check if parent estimate is locked
       const estimate = await this.getEstimate(item[0].estimateId);
+      assertEstimateNotArchived(estimate);
       if (estimate?.isLocked) {
         throw new Error("Cannot duplicate item in locked estimate. Unlock the estimate first.");
       }
@@ -13545,6 +13568,7 @@ export class DbStorage implements IStorage {
       if (!targetEstimate) {
         throw new Error("Target estimate not found");
       }
+      assertEstimateNotArchived(targetEstimate);
       if (targetEstimate.isLocked) {
         throw new Error("Cannot copy to locked estimate. Unlock the estimate first.");
       }
@@ -14312,6 +14336,20 @@ export class DbStorage implements IStorage {
       console.error("Database error in unlockEstimate:", error);
       throw error;
     }
+  }
+
+  async getLastArchivedFromStatus(estimateId: string): Promise<string | null> {
+    const [row] = await db.select({ metadata: schema.activities.metadata })
+      .from(schema.activities)
+      .where(and(
+        eq(schema.activities.entityId, estimateId),
+        eq(schema.activities.activityType, "estimate"),
+        eq(schema.activities.action, "archived"),
+      ))
+      .orderBy(desc(schema.activities.createdAt))
+      .limit(1);
+    const from = (row?.metadata as any)?.fromStatus;
+    return typeof from === "string" && from ? from : null;
   }
 
   async updateEstimateStatus(estimateId: string, patch: Partial<Estimate>): Promise<Estimate | undefined> {

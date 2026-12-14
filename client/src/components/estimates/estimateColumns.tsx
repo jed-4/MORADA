@@ -23,7 +23,9 @@ export {
   TEMPLATE_DEFAULT_COLUMNS,
   mergeSavedColumns,
   gridLayout,
+  floatingGridLayout,
 } from "@/components/estimates/estimateColumnModel";
+import { ALWAYS_VISIBLE_COLUMN_IDS, CORE_COLUMN_IDS } from "@/components/estimates/estimateColumnModel";
 
 function columnLimits(columnId: string) {
   return columnId === "description" || columnId === "item" ? { min: 80, max: 600 } : { min: 40, max: 400 };
@@ -71,7 +73,7 @@ export function useColumnResize(
 }
 
 // Draggable row in the column visibility/order picker popover.
-function ColumnReorderItem({ column, onToggle }: { column: ColumnConfig; onToggle: (id: string) => void }) {
+function ColumnReorderItem({ column, onToggle, always }: { column: ColumnConfig; onToggle: (id: string) => void; always?: boolean }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: column.id });
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -95,11 +97,14 @@ function ColumnReorderItem({ column, onToggle }: { column: ColumnConfig; onToggl
         <GripVertical className="h-4 w-4" />
       </button>
       <Checkbox
-        checked={column.visible}
+        checked={always || column.visible}
+        disabled={always}
         onCheckedChange={() => onToggle(column.id)}
         className="flex-shrink-0"
+        data-testid={`checkbox-column-${column.id}`}
       />
       <span className="truncate text-sm flex-1">{column.label}</span>
+      {always && <span className="text-[11px] text-muted-foreground">always</span>}
     </div>
   );
 }
@@ -108,10 +113,16 @@ function ColumnReorderItem({ column, onToggle }: { column: ColumnConfig; onToggl
 export function EstimateColumnsPicker({
   columns,
   onChange,
+  variant = "default",
 }: {
   columns: ColumnConfig[];
   /** The whole new list — reordered or with one column toggled. */
   onChange: (next: ColumnConfig[]) => void;
+  /**
+   * "pricing" (estimate page, round 2 §7, frame 168-2812): the eight core
+   * columns first — Item and Amount always on — then a divider and the rest.
+   */
+  variant?: "default" | "pricing";
 }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -140,6 +151,24 @@ export function EstimateColumnsPicker({
           <Columns3 className="w-3 h-3" />
         </button>
       </PopoverTrigger>
+      {variant === "pricing" ? (
+        <PopoverContent align="end" className="w-64 p-2" data-testid="popover-columns">
+          <div className="px-1.5 pt-1 pb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Columns · Pricing view</div>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+            <SortableContext items={columns.map((c) => c.id)} strategy={verticalListSortingStrategy}>
+              <div className="max-h-96 overflow-y-auto space-y-0.5 pr-0.5">
+                {columns.filter((c) => (CORE_COLUMN_IDS as readonly string[]).includes(c.id)).map((column) => (
+                  <ColumnReorderItem key={column.id} column={column} onToggle={onToggle} always={ALWAYS_VISIBLE_COLUMN_IDS.has(column.id)} />
+                ))}
+                <div className="my-1.5 h-px bg-border" />
+                {columns.filter((c) => !(CORE_COLUMN_IDS as readonly string[]).includes(c.id)).map((column) => (
+                  <ColumnReorderItem key={column.id} column={column} onToggle={onToggle} />
+                ))}
+              </div>
+            </SortableContext>
+          </DndContext>
+        </PopoverContent>
+      ) : (
       <PopoverContent align="end" className="w-64 p-2" data-testid="popover-columns">
         <div className="px-1.5 pt-1 text-sm font-semibold">Columns</div>
         <p className="px-1.5 pb-2 text-xs text-muted-foreground">Drag to reorder · toggle to show/hide.</p>
@@ -153,6 +182,7 @@ export function EstimateColumnsPicker({
           </SortableContext>
         </DndContext>
       </PopoverContent>
+      )}
     </Popover>
   );
 }
