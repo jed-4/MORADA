@@ -27,6 +27,8 @@ import { requestRecordId, isIdClash } from "./requestIds";
 import { diaryMoment, safeTimezone } from "./diaryTime";
 import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, gstSplit, formatCents } from "@shared/money";
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
+import * as estimateHistorySvc from "./services/estimateHistory";
+import { diffRow as historyDiffRow } from "@shared/estimateHistory";
 import {
   sumRows as sumMoneyRows,
   sumByMonth as sumMoneyByMonth,
@@ -9706,6 +9708,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!estimate) {
         return res.status(404).json({ error: "Estimate not found" });
       }
+      // History: only the fields an estimator would want undone.
+      {
+        const pick = (e: any) => ({ name: e.name, projectMarkupPercent: e.projectMarkupPercent, taxRate: e.taxRate });
+        const d = historyDiffRow(pick(existingEstimate), pick(estimate));
+        if (d) estimateHistorySvc.recordHistory(estimate.id, estimateHistorySvc.historyActor(req), { kind: "estimate_edit", ...d });
+      }
       res.json(estimate);
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -9857,6 +9865,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const item = await storage.createEstimateItem(validationResult.data);
       await syncItemRefs(item.id, (item as any).quantityFormula);
       triggerBudgetAutoRecalc(estimateId);
+      estimateHistorySvc.recordHistory(estimateId, estimateHistorySvc.historyActor(req), async () => ({
+        kind: "add", groups: [], lines: [item as any],
+        groupName: await estimateHistorySvc.groupNameOf((item as any).groupId),
+      }));
       res.status(201).json(item);
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -10290,6 +10302,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (createdItems.length > 0) {
         triggerBudgetAutoRecalc(estimateId);
+        const groupIdsBefore = new Set(existingGroups.map((g: any) => g.id));
+        const createdIds = createdItems.map((i: any) => i.id);
+        estimateHistorySvc.recordHistory(estimateId, estimateHistorySvc.historyActor(req), async () => {
+          const groupsNow = await storage.getEstimateGroups(estimateId);
+          return {
+            kind: "add",
+            groups: groupsNow.filter((g: any) => !groupIdsBefore.has(g.id)) as any[],
+            lines: await estimateHistorySvc.linesByIds(createdIds),
+          };
+        });
       }
       res.status(201).json({
         success: true,
@@ -10588,6 +10610,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
 
       const items = await storage.getEstimateItems(estimateId);
+      const linesBefore = await estimateHistorySvc.estimateLines(estimateId);
       let updated = 0;
 
       for (const itemId of itemIds) {
@@ -10635,6 +10658,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (updated > 0) {
         triggerBudgetAutoRecalc(estimateId);
+        estimateHistorySvc.recordHistory(estimateId, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "line_edit",
+          changes: estimateHistorySvc.rowChanges(linesBefore, await estimateHistorySvc.estimateLines(estimateId)),
+        }));
       }
       res.json({ updated });
     } catch (error: any) {
@@ -10679,6 +10706,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const items = await storage.getEstimateItems(estimateId);
+      const markupBefore = await estimateHistorySvc.linesByIds(itemIds);
       let updated = 0;
 
       for (const itemId of itemIds) {
@@ -10706,6 +10734,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (updated > 0) {
         triggerBudgetAutoRecalc(estimateId);
+        estimateHistorySvc.recordHistory(estimateId, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "line_edit",
+          changes: estimateHistorySvc.rowChanges(markupBefore, await estimateHistorySvc.linesByIds(itemIds)),
+        }));
       }
       res.json({ updated });
     } catch (error) {
@@ -10887,6 +10919,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
+      // An assembly line's components follow it (afterAssemblyLineSaved), so
+      // their before-state goes into the same history entry.
+      const componentsBefore = (existingItem as any).assemblyId
+        ? await estimateHistorySvc.childLines([existingItem.id])
+        : [];
       const item = await storage.updateEstimateItem(req.params.id, validationResult.data);
       if (!item) {
         return res.status(404).json({ error: "Estimate item not found" });
@@ -10905,6 +10942,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       await afterAssemblyLineSaved(existingItem as any, item as any);
       triggerBudgetAutoRecalc(existingItem.estimateId);
+      estimateHistorySvc.recordHistory(existingItem.estimateId, estimateHistorySvc.historyActor(req), async () => ({
+        kind: "line_edit",
+        changes: estimateHistorySvc.rowChanges(
+          [existingItem, ...componentsBefore],
+          [item as any, ...(componentsBefore.length ? await estimateHistorySvc.childLines([item.id]) : [])],
+        ),
+      }));
       res.json(item);
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -10970,6 +11014,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { estimateItems: estimateItemsTbl } = await import("@shared/schema");
+      const codesBefore = await estimateHistorySvc.linesByIds(itemIds as string[]);
       const result = await db.update(estimateItemsTbl)
         .set({ costCode: (costCode as string | null) || null, updatedAt: new Date() })
         .where(and(
@@ -10979,7 +11024,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .returning({ id: estimateItemsTbl.id });
 
       // Job costing groups by cost code, so the budget has to be rebuilt.
-      if (result.length > 0) triggerBudgetAutoRecalc(estimateId);
+      if (result.length > 0) {
+        triggerBudgetAutoRecalc(estimateId);
+        estimateHistorySvc.recordHistory(estimateId, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "line_edit",
+          changes: estimateHistorySvc.rowChanges(codesBefore, await estimateHistorySvc.linesByIds(itemIds as string[])),
+        }));
+      }
 
       res.json({ updated: result.length });
     } catch (error) {
@@ -11019,12 +11070,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existingItem = await getOwnedEstimateItem(req, res, req.params.id);
       if (!existingItem) return;
+      // Its components go with it (parent_item_id cascades): keep them for undo.
+      const componentsGone = await estimateHistorySvc.childLines([existingItem.id]);
       const deleted = await storage.deleteEstimateItem(req.params.id);
       if (!deleted) {
         return res.status(404).json({ error: "Estimate item not found" });
       }
       if (existingItem?.estimateId) {
         triggerBudgetAutoRecalc(existingItem.estimateId);
+        estimateHistorySvc.recordHistory(existingItem.estimateId, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "delete", groups: [], lines: [existingItem, ...componentsGone], ungrouped: [],
+          groupName: await estimateHistorySvc.groupNameOf(existingItem.groupId),
+        }));
       }
       res.status(204).send();
     } catch (error: any) {
@@ -11050,6 +11107,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (newItem.estimateId) {
         triggerBudgetAutoRecalc(newItem.estimateId);
+        estimateHistorySvc.recordHistory(newItem.estimateId, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "add", groups: [],
+          lines: [...await estimateHistorySvc.linesByIds([newItem.id]), ...await estimateHistorySvc.childLines([newItem.id])],
+          groupName: await estimateHistorySvc.groupNameOf((newItem as any).groupId),
+        }));
       }
       res.status(201).json(newItem);
     } catch (error: any) {
@@ -11149,6 +11211,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const group = await storage.createEstimateGroup(createData);
+      estimateHistorySvc.recordHistory(req.params.id, estimateHistorySvc.historyActor(req), {
+        kind: "add", groups: [group as any], lines: [],
+      });
       res.status(201).json(group);
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -11278,6 +11343,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!group) {
         return res.status(404).json({ error: "Estimate group not found" });
       }
+      // Opening / closing a group is view state, never recorded (diffRow skips it).
+      estimateHistorySvc.recordHistory((owned as any).estimateId, estimateHistorySvc.historyActor(req), {
+        kind: "group_edit",
+        changes: estimateHistorySvc.rowChanges([owned], [group as any], "parentGroupId"),
+      });
       res.json(group);
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -11291,10 +11361,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const owned = await getOwnedEstimateGroup(req, res, req.params.id, "Estimate group not found");
       if (!owned) return;
+      // Subgroups go with it (parent_group_id cascades); its own lines are kept
+      // and moved to Ungrouped. Both are put back on undo.
+      const subtree = await estimateHistorySvc.groupSubtree((owned as any).estimateId, owned.id);
       const deleted = await storage.deleteEstimateGroup(req.params.id);
       if (!deleted) {
         return res.status(404).json({ error: "Estimate group not found" });
       }
+      estimateHistorySvc.recordHistory((owned as any).estimateId, estimateHistorySvc.historyActor(req), {
+        kind: "delete",
+        groups: subtree.groups,
+        lines: [],
+        ungrouped: subtree.lines
+          .filter((l) => l.groupId === owned.id)
+          .map((l) => ({ id: l.id as string, groupId: owned.id })),
+      });
       res.status(204).send();
     } catch (error: any) {
       if (error.message?.includes("locked estimate")) {
@@ -11310,11 +11391,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ownedGroup = await getOwnedEstimateGroup(req, res, req.params.id, "Estimate group not found");
       if (!ownedGroup) return;
       const newGroup = await storage.duplicateEstimateGroup(req.params.id);
-      
+
       if (!newGroup) {
         return res.status(404).json({ error: "Failed to duplicate group" });
       }
-      
+      const dupEstimateId = (ownedGroup as any).estimateId;
+      estimateHistorySvc.recordHistory(dupEstimateId, estimateHistorySvc.historyActor(req), async () => {
+        const t = await estimateHistorySvc.groupSubtree(dupEstimateId, newGroup.id);
+        return { kind: "add", groups: t.groups, lines: t.lines };
+      });
+
       res.status(201).json(newGroup);
     } catch (error: any) {
       if (error.message?.includes("not found")) {
@@ -11742,6 +11828,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await moveEstimateTreeItem(estimate, {
         itemId, itemType, newParentId: newParentId ?? null, newPosition: newPosition ?? null,
       });
+      if (result.before.parentId !== result.newParentId || result.before.position !== result.position) {
+        estimateHistorySvc.recordHistory(estimate.id, estimateHistorySvc.historyActor(req), async () => ({
+          kind: "move",
+          itemType,
+          itemId,
+          name: itemType === "line"
+            ? await estimateHistorySvc.lineNameOf(itemId)
+            : (await estimateHistorySvc.groupNameOf(itemId)) ?? "",
+          toName: await estimateHistorySvc.groupNameOf(result.newParentId),
+          before: result.before,
+          after: { parentId: result.newParentId, position: result.position },
+        }));
+      }
       res.json(result);
     } catch (error: any) {
       // TreeMoveError: 400 bad move, 404 not found, 423 locked.
@@ -11750,6 +11849,80 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       console.error("[POST /api/estimates/:id/move] Error:", error);
       res.status(500).json({ error: "Failed to move" });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Estimate history (revamp PR 4): list, undo, redo, undo to here.
+  // server/services/estimateHistory.ts
+  // ------------------------------------------------------------------
+  const sendHistoryError = (res: any, error: any, what: string) => {
+    if (error instanceof estimateHistorySvc.HistoryError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    console.error(`[estimate history] ${what} failed:`, error);
+    return res.status(500).json({ error: `Couldn't ${what}` });
+  };
+
+  /** After an undo / redo: lines that came back need their take-off links. */
+  const afterHistoryStep = async (estimateId: string, steps: estimateHistorySvc.HistoryStepResult[]) => {
+    for (const step of steps) {
+      for (const line of step.restoredLines) {
+        const formulas = lineTakeoffFormulas(line as any);
+        if (formulas) await syncItemRefs(line.id as string, formulas);
+      }
+    }
+    triggerBudgetAutoRecalc(estimateId);
+  };
+
+  app.get("/api/estimates/:id/history", requireAuth, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      res.set("Cache-Control", "no-store");
+      res.json(await estimateHistorySvc.listHistory(estimate.id));
+    } catch (error) {
+      sendHistoryError(res, error, "load the history");
+    }
+  });
+
+  app.post("/api/estimates/:id/history/undo", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      const batchId = typeof req.body?.batchId === "string" ? req.body.batchId : undefined;
+      const step = await estimateHistorySvc.undoEstimate(estimate, { batchId });
+      await afterHistoryStep(estimate.id, [step]);
+      res.json({ batchId: step.batchId, label: step.label });
+    } catch (error) {
+      sendHistoryError(res, error, "undo");
+    }
+  });
+
+  app.post("/api/estimates/:id/history/redo", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      const step = await estimateHistorySvc.redoEstimate(estimate);
+      await afterHistoryStep(estimate.id, [step]);
+      res.json({ batchId: step.batchId, label: step.label });
+    } catch (error) {
+      sendHistoryError(res, error, "redo");
+    }
+  });
+
+  app.post("/api/estimates/:id/history/undo-to", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      if (typeof req.body?.batchId !== "string") {
+        return res.status(400).json({ error: "batchId is required" });
+      }
+      const { steps } = await estimateHistorySvc.undoToEstimate(estimate, req.body.batchId);
+      await afterHistoryStep(estimate.id, steps);
+      res.json({ undone: steps.length });
+    } catch (error) {
+      sendHistoryError(res, error, "undo");
     }
   });
 
