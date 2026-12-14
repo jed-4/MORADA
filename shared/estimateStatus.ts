@@ -1,0 +1,175 @@
+/**
+ * Estimate statuses — the one list (estimates revamp §1.2).
+ *
+ * Status and lock are separate things. Status says where the estimate is in its
+ * life; `isLocked` says whether it can be edited. The pill shows the status, the
+ * padlock next to it shows the lock.
+ *
+ * Draft → Pricing → Review → Sent are working stages the estimator moves
+ * between freely. Approved and Contract are owned by the two-stage lifecycle
+ * (POST /approve, then /contract) because they set the project's estimate and
+ * contract price — they are never set by a plain status change. Archived is
+ * the end of the road for an estimate that didn't go ahead.
+ *
+ * Kept free of imports so server routes, client and tests can all use it.
+ */
+
+export type EstimateStatusTone = "neutral" | "action" | "warning" | "info" | "success";
+
+export interface EstimateStatusDef {
+  key: EstimateStatusKey;
+  /** Title Case, as the pill shows it. */
+  label: string;
+  tone: EstimateStatusTone;
+}
+
+export const ESTIMATE_STATUSES = [
+  { key: "draft", label: "Draft", tone: "neutral" },
+  { key: "pricing", label: "Pricing", tone: "action" },
+  { key: "review", label: "Review", tone: "warning" },
+  { key: "sent", label: "Sent", tone: "info" },
+  { key: "approved", label: "Approved", tone: "success" },
+  { key: "contract", label: "Contract", tone: "success" },
+  { key: "archived", label: "Archived", tone: "neutral" },
+] as const satisfies readonly { key: string; label: string; tone: EstimateStatusTone }[];
+
+export type EstimateStatusKey = (typeof ESTIMATE_STATUSES)[number]["key"];
+
+/** Statuses a person can pick from the pill. The rest have their own actions. */
+export const WORKING_ESTIMATE_STATUSES: readonly EstimateStatusKey[] = ["draft", "pricing", "review", "sent"];
+
+/** Older keys still in the database, read as their current name. */
+const LEGACY_STATUS: Record<string, EstimateStatusKey> = {
+  working: "pricing",
+  locked: "draft",
+};
+
+/** Lowercase, trimmed; legacy keys mapped. Unknown keys come back unchanged. */
+export function canonicalEstimateStatus(status: string | null | undefined): string {
+  const s = (status ?? "").trim().toLowerCase();
+  if (!s) return "draft";
+  return LEGACY_STATUS[s] ?? s;
+}
+
+export function getEstimateStatus(status: string | null | undefined): EstimateStatusDef | null {
+  const key = canonicalEstimateStatus(status);
+  return (ESTIMATE_STATUSES as readonly EstimateStatusDef[]).find((s) => s.key === key) ?? null;
+}
+
+/**
+ * Where the estimate is in the approve/contract lifecycle. Every working stage
+ * (and any status a company added in Field Settings) counts as "draft" here.
+ */
+export type EstimateLifecycle = "draft" | "approved" | "contract" | "archived";
+
+export function estimateLifecycle(status: string | null | undefined): EstimateLifecycle {
+  const s = canonicalEstimateStatus(status);
+  return s === "approved" || s === "contract" || s === "archived" ? s : "draft";
+}
+
+/** "in progress" → "In Progress". For statuses outside the list. */
+export function titleCaseStatus(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+// ---------------------------------------------------------------------------
+// Policies — the server routes enforce these, the UI uses them to hide or
+// disable. One answer for both.
+// ---------------------------------------------------------------------------
+
+export type PolicyResult = { ok: true } | { ok: false; status: number; code: string; error: string };
+
+export const DELETE_BLOCKED_MESSAGE =
+  "Approved and Contracted estimates can't be deleted — only archived.";
+
+/** Delete: admins only, and never an approved or contract estimate. */
+export function estimateDeletePolicy(
+  estimate: { status?: string | null },
+  caller: { isAdmin: boolean },
+): PolicyResult {
+  const life = estimateLifecycle(estimate.status);
+  if (life === "approved" || life === "contract") {
+    return { ok: false, status: 403, code: "DELETE_APPROVED", error: DELETE_BLOCKED_MESSAGE };
+  }
+  if (!caller.isAdmin) {
+    return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can delete an estimate." };
+  }
+  return { ok: true };
+}
+
+export const UNLOCK_REASON_MIN = 3;
+
+/**
+ * Unlock: admins only, with a reason (it goes to the activity log). A contract
+ * is never unlocked here — its lock belongs to the lifecycle and comes off
+ * only through Revert to Approved.
+ */
+export function estimateUnlockPolicy(
+  estimate: { status?: string | null },
+  caller: { isAdmin: boolean },
+  reason: unknown,
+): PolicyResult {
+  if (estimateLifecycle(estimate.status) === "contract") {
+    return {
+      ok: false,
+      status: 409,
+      code: "USE_LIFECYCLE_ENDPOINT",
+      error: "This estimate is locked as the signed contract. Use “Revert to Approved” to unlock it.",
+    };
+  }
+  if (!caller.isAdmin) {
+    return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can unlock an estimate." };
+  }
+  if (typeof reason !== "string" || reason.trim().length < UNLOCK_REASON_MIN) {
+    return { ok: false, status: 400, code: "REASON_REQUIRED", error: "Say why you're unlocking it." };
+  }
+  return { ok: true };
+}
+
+/**
+ * A plain status change (PATCH). Approve and Mark as Contract have their own
+ * actions; an approved or contract estimate steps back only through Revert,
+ * which also clears the project's contract price.
+ */
+export function estimateStatusChangePolicy(
+  current: string | null | undefined,
+  target: string | null | undefined,
+): PolicyResult {
+  const from = estimateLifecycle(current);
+  const to = estimateLifecycle(target);
+  if (canonicalEstimateStatus(current) === canonicalEstimateStatus(target)) return { ok: true };
+  if (to === "approved" || to === "contract") {
+    if (from === to) return { ok: true };
+    return {
+      ok: false,
+      status: 409,
+      code: "USE_LIFECYCLE_ENDPOINT",
+      error: "Use the Approve or Mark as Contract action to change this estimate's status.",
+    };
+  }
+  // Archiving a signed contract stays allowed (it's board metadata; the lock
+  // and the frozen price stay put). Stepping it back to a working stage isn't.
+  if (from === "contract" && to !== "archived") {
+    return {
+      ok: false,
+      status: 409,
+      code: "USE_LIFECYCLE_ENDPOINT",
+      error: "This estimate is the signed contract. Revert it to Approved first.",
+    };
+  }
+  if (from === "approved" && to === "draft") {
+    return {
+      ok: false,
+      status: 409,
+      code: "USE_LIFECYCLE_ENDPOINT",
+      error: "This estimate is approved. Use “Revert to Draft” to take it back.",
+    };
+  }
+  return { ok: true };
+}

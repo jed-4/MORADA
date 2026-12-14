@@ -319,12 +319,17 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     // Allowances get their own line because the designation is a CONTRACT TERM
     // (it is what says a line is reconciled later at actual cost), so the way
     // to change one is a variation, not an edit.
-    const LOCKED_MSG = "Locked — this estimate is a contract.";
-    const LOCKED_ALLOWANCE_MSG =
-      "Allowances are locked once the estimate is a contract. Raise a variation to change what's included.";
+    // A hand-applied lock (the padlock) isn't a contract — say which it is.
+    const isContractLock = estimate?.status === "contract";
+    const LOCKED_MSG = isContractLock
+      ? "Locked — this estimate is a contract."
+      : "Locked — unlock the estimate to edit.";
+    const LOCKED_ALLOWANCE_MSG = isContractLock
+      ? "Allowances are locked once the estimate is a contract. Raise a variation to change what's included."
+      : LOCKED_MSG;
     const lockedReason = isLocked ? LOCKED_MSG : undefined;
     const notifyLocked = (reason: string) => {
-      toast({ title: "Locked by the contract", description: reason });
+      toast({ title: isContractLock ? "Locked by the contract" : "Estimate is locked", description: reason });
     };
     const pricingValues = calculatePricingValues(item);
     const cellKey = `${item.id}-${columnId}`;
@@ -1412,7 +1417,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                       variant="ghost"
                       size="icon"
                       className={`h-6 w-6 ${item.notes ? 'text-primary' : 'text-muted-foreground/30'}`}
-                      title={isLocked ? 'Notes (read-only — this estimate is a contract)' : undefined}
+                      title={isLocked ? (isContractLock ? 'Notes (read-only — this estimate is a contract)' : 'Notes (read-only — the estimate is locked)') : undefined}
                       data-testid={`button-notes-${item.id}`}
                     >
                       <FileText className="w-4 h-4" />

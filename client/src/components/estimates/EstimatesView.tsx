@@ -60,8 +60,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { type Estimate, type EstimateSummary, type Project, type FieldCategoryWithOptions, type FieldOption } from "@shared/schema";
-import { StatusBadge } from "@/components/StatusBadge";
-import { resolveStatusChip } from "@/lib/statusChip";
+import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
+import { applyEstimateUpdate } from "@/lib/estimateCache";
 import { getRevLabel } from "@/lib/estimateRevisions";
 
 /**
@@ -74,22 +74,9 @@ const EstimateSummariesContext = createContext(NO_SUMMARIES);
 
 /** Single status-badge renderer shared by the list view and the kanban cards. */
 function renderEstimateStatusBadge(estimate: Estimate, statuses: FieldOption[]) {
-  const statusOption = statuses.find((s) => s.key === estimate.status);
-  if (statusOption) {
-    // Label AND colour from Field Settings, through the shared resolver. This
-    // used to pass no colour at all, so StatusBadge guessed a tone from the
-    // key's wording — "working" happens to be in its amber bucket and most
-    // other keys fell to grey, which is why the board read as grey chips with
-    // the odd yellow one. The raw-hex contrast problem that made the palette
-    // look like the safer choice is what deriveChipPaint solves.
-    const chip = resolveStatusChip(statusOption.key, statuses);
-    return <StatusBadge status={chip.key} label={chip.label} paint={chip.paint} tone={chip.tone} />;
-  }
-  // Fallback to isLocked for backward compatibility
-  if (estimate.isLocked) {
-    return <StatusBadge status="locked" tone="info" label="Locked" />;
-  }
-  return <StatusBadge status={estimate.status || "Draft"} />;
+  // The one pill (revamp §1.2) — shared labels for the standard statuses,
+  // Field Settings for any a company added. Lock is the padlock's job, not the pill's.
+  return <EstimateStatusPill status={estimate.status} options={statuses} />;
 }
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -278,7 +265,8 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     mutationFn: async ({ estimateId, status }: { estimateId: string; status: string }) => {
       return await apiRequest(`/api/estimates/${estimateId}`, 'PATCH', { status });
     },
-    onSuccess: async (updatedEstimate, variables) => {
+    onSuccess: async (updatedEstimate: any, variables) => {
+      if (updatedEstimate?.id) applyEstimateUpdate(queryClient, updatedEstimate);
       queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
       toast({
         title: "Status Updated",
@@ -1065,21 +1053,11 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
         {/* The status name IS the header, as a chip in its own colour — the
             same pill the rest of the app uses for a status. */}
         <div className="px-3 py-2 border-b border-border/50 bg-muted/30">
-          {/* The configured Field Settings colour, made legible by the shared
-              resolver rather than painted raw — the same chip the column's
-              cards and the estimate grid now draw. */}
-          {(() => {
-            const chip = resolveStatusChip(status.key, [status]);
-            return (
-              <StatusBadge
-                status={chip.key}
-                label={chip.label}
-                paint={chip.paint}
-                tone={chip.tone}
-                data-testid={`kanban-column-status-${status.key}`}
-              />
-            );
-          })()}
+          <EstimateStatusPill
+            status={status.key}
+            options={[status]}
+            data-testid={`kanban-column-status-${status.key}`}
+          />
         </div>
 
         <div
