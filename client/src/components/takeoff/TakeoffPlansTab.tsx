@@ -39,6 +39,8 @@ import {
 import type { TakeoffPlan, TakeoffPlanPage, TakeoffMeasurement } from "@shared/schema";
 import { normalizeEntries } from "./useTakeoffGeometry";
 import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
+import { allPagesRendered, pageImage, usePlanRenders } from "./usePlanRenders";
+import type { RenderedImage } from "@shared/takeoffRenders";
 
 interface Props {
   projectId: string;
@@ -398,6 +400,11 @@ function PlanGroup({
   const { data: pages = [] } = useQuery<TakeoffPlanPage[]>({ queryKey: pagesKey });
   const [pdfPageCount, setPdfPageCount] = useState<number>(plan.pageCount || 1);
   const [pdfReloadKey, setPdfReloadKey] = useState(0);
+  // §4.6: with every page pre-rendered, thumbnails are plain lazy images and
+  // the PDF isn't downloaded at all here.
+  const renders = usePlanRenders(projectId, plan.id);
+  const imagesOnly = allPagesRendered(renders);
+  const renderedCount = imagesOnly ? renders.pageCount : 0;
 
   const measurementsByPageId = useMemo(
     () => countMeasurementsByPage(measurements.filter((m) => m.planId === plan.id)),
@@ -418,7 +425,7 @@ function PlanGroup({
   });
 
   const pageNumbers = Array.from(
-    { length: Math.max(plan.pageCount || 1, pdfPageCount) },
+    { length: imagesOnly ? renderedCount : Math.max(plan.pageCount || 1, pdfPageCount) },
     (_, i) => i + 1,
   );
 
@@ -496,6 +503,33 @@ function PlanGroup({
 
       {!collapsed && (
         <div className="pl-10">
+          {imagesOnly ? (
+            <div
+              className="grid gap-4"
+              style={{
+                gridTemplateColumns: `repeat(auto-fill, minmax(${THUMB_WIDTH}px, 1fr))`,
+              }}
+            >
+              {pageNumbers.map((pageNumber) => {
+                const pageRow = pages.find((p) => p.pageNumber === pageNumber);
+                const measurementCount = pageRow
+                  ? measurementsByPageId.get(pageRow.id) ?? 0
+                  : 0;
+                return (
+                  <PageThumb
+                    key={pageNumber}
+                    planId={plan.id}
+                    pageNumber={pageNumber}
+                    pageRow={pageRow}
+                    image={pageImage(renders, pageNumber, "thumb")}
+                    measurementCount={measurementCount}
+                    onOpen={() => onOpenPage(pageNumber)}
+                    onRename={(name) => renamePage.mutate({ pageNumber, name })}
+                  />
+                );
+              })}
+            </div>
+          ) : (
           <Document
             key={`group-${pdfReloadKey}`}
             file={documentFile}
@@ -540,6 +574,7 @@ function PlanGroup({
                     planId={plan.id}
                     pageNumber={pageNumber}
                     pageRow={pageRow}
+                    image={pageImage(renders, pageNumber, "thumb")}
                     measurementCount={measurementCount}
                     onOpen={() => onOpenPage(pageNumber)}
                     onRename={(name) => renamePage.mutate({ pageNumber, name })}
@@ -548,6 +583,7 @@ function PlanGroup({
               })}
             </div>
           </Document>
+          )}
         </div>
       )}
     </section>
@@ -563,6 +599,8 @@ function ActivePlanGroup({
   pages: { pageRow: TakeoffPlanPage; count: number }[];
   onOpenPage: (pageNumber: number) => void;
 }) {
+  const renders = usePlanRenders(plan.projectId, plan.id);
+  const imagesOnly = allPagesRendered(renders);
   const documentFile = useMemo(
     () => ({ url: plan.objectPath, withCredentials: true } as any),
     [plan.objectPath],
@@ -572,6 +610,25 @@ function ActivePlanGroup({
       <div className="text-xs font-medium text-muted-foreground mb-2 truncate" title={plan.name}>
         {plan.name}
       </div>
+      {imagesOnly ? (
+        <div
+          className="grid gap-4"
+          style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${THUMB_WIDTH}px, 1fr))` }}
+        >
+          {pages.map(({ pageRow, count }) => (
+            <PageThumb
+              key={pageRow.id}
+              planId={plan.id}
+              pageNumber={pageRow.pageNumber}
+              pageRow={pageRow}
+              image={pageImage(renders, pageRow.pageNumber, "thumb")}
+              measurementCount={count}
+              onOpen={() => onOpenPage(pageRow.pageNumber)}
+              onRename={() => { /* renaming handled in main plan list */ }}
+            />
+          ))}
+        </div>
+      ) : (
       <Document file={documentFile} loading={null} error={null}>
         <div
           className="grid gap-4"
@@ -583,6 +640,7 @@ function ActivePlanGroup({
               planId={plan.id}
               pageNumber={pageRow.pageNumber}
               pageRow={pageRow}
+              image={pageImage(renders, pageRow.pageNumber, "thumb")}
               measurementCount={count}
               onOpen={() => onOpenPage(pageRow.pageNumber)}
               onRename={() => { /* renaming handled in main plan list */ }}
@@ -590,6 +648,7 @@ function ActivePlanGroup({
           ))}
         </div>
       </Document>
+      )}
     </div>
   );
 }
@@ -598,6 +657,8 @@ interface PageThumbProps {
   planId: string;
   pageNumber: number;
   pageRow?: TakeoffPlanPage;
+  /** Pre-rendered thumbnail (§4.6); without one the page renders through pdf.js. */
+  image?: RenderedImage | null;
   measurementCount: number;
   onOpen: () => void;
   onRename: (name: string) => void;
@@ -625,7 +686,7 @@ class PageRenderBoundary extends Component<
   }
 }
 
-function PageThumb({ planId, pageNumber, pageRow, measurementCount, onOpen, onRename }: PageThumbProps) {
+function PageThumb({ planId, pageNumber, pageRow, image, measurementCount, onOpen, onRename }: PageThumbProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -690,7 +751,18 @@ function PageThumb({ planId, pageNumber, pageRow, measurementCount, onOpen, onRe
         className="relative bg-muted flex items-center justify-center overflow-hidden rounded-t-md"
         style={{ width: "100%", aspectRatio: "4 / 3" }}
       >
-        {visible ? (
+        {image ? (
+          <img
+            src={image.path}
+            width={image.width}
+            height={image.height}
+            loading="lazy"
+            decoding="async"
+            alt=""
+            className="max-w-full max-h-full object-contain"
+            data-testid={`img-page-thumb-${planId}-${pageNumber}`}
+          />
+        ) : visible ? (
           <PageRenderBoundary
             fallback={
               <div className="text-xs text-muted-foreground p-2 text-center">

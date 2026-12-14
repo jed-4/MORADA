@@ -15771,6 +15771,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
         if (!parsed.success) return res.status(400).json({ error: "Invalid plan data", details: parsed.error.flatten() });
         const plan = await storage.createTakeoffPlan(parsed.data);
+        // §4.6: render the pages in the background; the response doesn't wait.
+        const { queuePlanRender } = await import("./services/takeoffRenders");
+        queuePlanRender(plan);
         res.status(201).json(plan);
       } catch (e) { console.error("[takeoff] createPlan:", e); res.status(500).json({ error: "Failed to create plan" }); }
     });
@@ -15794,8 +15797,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(404).json({ error: "Plan not found" });
         }
         await storage.deleteTakeoffPlan(req.params.planId, req.user.companyId);
+        const { deletePlanRenders } = await import("./services/takeoffRenders");
+        deletePlanRenders(existing.id).catch((e) => console.error("[takeoff] deletePlanRenders:", e));
         res.status(204).send();
       } catch (e) { console.error("[takeoff] deletePlan:", e); res.status(500).json({ error: "Failed to delete plan" }); }
+    });
+
+    // Pre-rendered page images (§4.6). Queues a render for a plan that has
+    // none yet (e.g. uploaded before this existed), so it's never a dead end.
+    app.get("/api/projects/:projectId/takeoff/plans/:planId/renders", requireAuth, requireTeamMember, async (req: any, res) => {
+      try {
+        const plan = await storage.getTakeoffPlan(req.params.planId, req.user.companyId);
+        if (!plan || plan.projectId !== req.params.projectId) return res.status(404).json({ error: "Plan not found" });
+        const { getPlanRenders } = await import("./services/takeoffRenders");
+        res.json(await getPlanRenders(plan));
+      } catch (e) { console.error("[takeoff] getRenders:", e); res.status(500).json({ error: "Failed to load page images" }); }
     });
 
     // Plan pages (scale data)
