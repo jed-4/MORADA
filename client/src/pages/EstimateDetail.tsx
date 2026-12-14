@@ -126,6 +126,8 @@ import {
 } from "@/components/estimates/estimateGridRow";
 import { useEstimateHistory, historyUndo, historyKey } from "@/components/estimates/useEstimateHistory";
 import { EstimateLinePanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
+import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/EstimatePhoneView";
+import { buildPhoneGroups } from "@/components/estimates/phoneViewModel";
 import { lastEditFor } from "@/components/estimates/linePanelModel";
 import type { EstimateLineLinks } from "@shared/estimateLineLinks";
 import type { HistoryListEntry } from "@shared/estimateHistory";
@@ -3411,6 +3413,13 @@ export default function EstimateDetail() {
     enabled: estimateView === 'client' && !!project?.clientId,
   });
 
+  // Phone (§4.5): a read-only viewer at ≤640px — no grid, no editing, no drag.
+  const isPhone = usePhoneWidth();
+  const phoneGroups = useMemo(
+    () => (isPhone ? buildPhoneGroups(groups as any, items as any, estimate?.taxRate) : []),
+    [isPhone, groups, items, estimate?.taxRate],
+  );
+
   // Line side panel (§4.3): selecting a line opens it; Esc or ✕ closes it.
   // Following activeCell means the keyboard moves it too.
   const [panelLineId, setPanelLineId] = useState<string | null>(null);
@@ -4603,6 +4612,21 @@ export default function EstimateDetail() {
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (isPhone && estimate && liveMoney) {
+    return (
+      <EstimatePhoneView
+        name={estimate.name}
+        projectName={project?.name ?? null}
+        revLabel={getRevLabel(estimate.version ?? 1)}
+        status={estimate.status}
+        money={liveMoney}
+        updatedAt={estimate.updatedAt as any}
+        groups={phoneGroups}
+        onBack={() => setLocation(projectId ? `/projects/${projectId}/estimates` : "/estimates")}
+      />
     );
   }
 
