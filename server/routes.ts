@@ -9,6 +9,7 @@ import * as Sentry from "@sentry/node";
 import { sentryEnabled } from "./instrument";
 import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
 import { summariseEstimates } from "./lib/estimateSummaries";
+import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
@@ -8974,6 +8975,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         cursor = parentOf.get(cursor) ?? null;
       }
     }
+    // Depth: groups nest MAX_GROUP_DEPTH levels at most (shared/estimateTree).
+    const after = Array.from(parentOf.entries()).map(([gid, pid]) => ({ id: gid, parentGroupId: pid }));
+    for (const g of after) {
+      if (groupDepth(after, g.id) > MAX_GROUP_DEPTH) {
+        return `Groups go ${MAX_GROUP_DEPTH} levels deep at most`;
+      }
+    }
     return null;
   };
 
@@ -10778,7 +10786,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Update each item's order and optionally groupId
       const results = await Promise.all(
         items.map(async ({ id, order, groupId }) => {
-          const updateData: any = { order };
+          // Legacy reorder sets integer orders for whole containers: clear the
+          // fractional key so these rows sort by that order (0171).
+          const updateData: any = { order, position: null };
           if (groupId !== undefined) {
             updateData.groupId = groupId;
             console.log(`[REORDER] Updating item ${id} to order ${order} and groupId ${groupId}`);
@@ -11251,7 +11261,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Update each group's order (and parent, when the batch carries one).
       const results = await Promise.all(
         groups.map(async ({ id, order, ...rest }: any) => {
-          const updates: { order: number; parentGroupId?: string | null } = { order };
+          // Legacy reorder: clear the fractional key so `order` decides (0171).
+          const updates: { order: number; position: null; parentGroupId?: string | null } = { order, position: null };
           if ('parentGroupId' in rest) updates.parentGroupId = rest.parentGroupId ?? null;
           const updated = await storage.updateEstimateGroup(id, updates);
           if (!updated) {
@@ -11747,6 +11758,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(summary);
     } catch (error) {
       res.status(500).json({ error: "Failed to calculate estimate summary" });
+    }
+  });
+
+  // One move in the estimate tree (revamp PR 2): a group or line gets a new
+  // parent and a fractional position; only that row is written. Rules are
+  // shared/estimateTree.ts validateMove, the same ones the client applies.
+  app.post("/api/estimates/:id/move", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      const { itemId, itemType, newParentId, newPosition } = req.body ?? {};
+      if (typeof itemId !== "string" || (itemType !== "group" && itemType !== "line")) {
+        return res.status(400).json({ error: "itemId and itemType ('group' | 'line') are required" });
+      }
+      if (newParentId != null && typeof newParentId !== "string") {
+        return res.status(400).json({ error: "newParentId must be a group id or null" });
+      }
+      if (newPosition != null && typeof newPosition !== "string") {
+        return res.status(400).json({ error: "newPosition must be a string" });
+      }
+      const { moveEstimateTreeItem } = await import("./services/estimateTreeMove");
+      const result = await moveEstimateTreeItem(estimate, {
+        itemId, itemType, newParentId: newParentId ?? null, newPosition: newPosition ?? null,
+      });
+      res.json(result);
+    } catch (error: any) {
+      // TreeMoveError: 400 bad move, 404 not found, 423 locked.
+      if (typeof error?.status === "number" && typeof error?.code === "string") {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      console.error("[POST /api/estimates/:id/move] Error:", error);
+      res.status(500).json({ error: "Failed to move" });
     }
   });
 

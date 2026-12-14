@@ -95,6 +95,9 @@ import { type Estimate, type EstimateItem, type EstimateSummary, type Project, t
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
 import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
+import { useEstimateTreeMove } from "@/components/estimates/useEstimateTreeMove";
+import { MoveToDialog } from "@/components/estimates/MoveToDialog";
+import { validateMove as validateTreeMove, groupDepth as treeGroupDepth, outlineNumbers as treeOutlineNumbers, descendantGroupIds as treeDescendantGroupIds } from "@shared/estimateTree";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -1669,6 +1672,19 @@ export default function EstimateDetail() {
   };
 
   // Handle drag end for reordering items, groups, and cross-group moves
+  // One way to move anything in the tree: drag, Move to…, keyboard.
+  const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: !!estimate?.isLocked });
+  const outlineMap = useMemo(() => treeOutlineNumbers(groups as any), [groups]);
+  const [moveToSubject, setMoveToSubject] = useState<{ id: string; type: 'group' | 'line'; name: string } | null>(null);
+  const openMoveGroupTo = (groupId: string) => {
+    const g = groups.find((x) => x.id === groupId);
+    if (g) setMoveToSubject({ id: g.id, type: 'group', name: g.name });
+  };
+  const openMoveItemTo = (itemId: string) => {
+    const it = items.find((x) => x.id === itemId);
+    if (it) setMoveToSubject({ id: it.id, type: 'line', name: it.name });
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     
@@ -1691,207 +1707,19 @@ export default function EstimateDetail() {
 
     if (!effectiveOverId || effectiveOverId === activeIdStr) return;
     
-    // Check if dragging a group (groups have IDs prefixed with "group-")
+    // Every drop is one move through POST /api/estimates/:id/move (0171):
+    // the dragged row gets a parent + fractional key, nothing else is written.
     const isOverGroup = effectiveOverId.startsWith('group-');
-    
-    if (isDraggingGroup) {
-      // Extract group IDs
-      const draggedGroupId = String(active.id).replace('group-', '');
-      const draggedGroup = groups.find(g => g.id === draggedGroupId);
-      
-      if (!draggedGroup) {
-        return;
-      }
-      
-      
-      if (isOverGroup) {
-        // Dragging a group onto another group
-        const overGroupId = effectiveOverId.replace('group-', '');
-        const overGroup = groups.find(g => g.id === overGroupId);
-
-        if (!overGroup || draggedGroupId === overGroupId) {
-          return;
-        }
-
-        // planGroupDrop returns [] for a refused move — onto itself, or into
-        // its own subtree, which would make the totals recursion
-        // non-terminating. handleDragMove already declines to offer those as
-        // targets; this is the second line, for a stale ref.
-        const updates = planGroupDrop(
-          groups,
-          draggedGroupId,
-          overGroupId,
-          capturedDropTarget?.position ?? 'below',
-        );
-        if (updates.length === 0) return;
-
-        // One payload, not two mutations racing. The old nest path fired the
-        // old siblings' resequence and the group's own move separately, and
-        // the second could land first.
-        reorderGroupsMutation.mutate({ groups: updates });
-      } else {
-        // Dragging group onto an item - ignore this case
-      }
-      return;
-    }
-    
-    // Find the dragged item and target item
-    const draggedItem = items.find(item => item.id === active.id);
-    const targetItem = items.find(item => item.id === effectiveOverId);
-    
-    if (!draggedItem) {
-      return;
-    }
-    
-    // Handle dropping onto a group header (cross-group move to end of group)
-    if (isOverGroup) {
-      const targetGroupId = effectiveOverId.replace('group-', '');
-      
-      if (targetGroupId === draggedItem.groupId) {
-        return;
-      }
-      
-      // Get source and target container items
-      const sourceGroupId = draggedItem.groupId || null;
-      const sourceContainerItems = items
-        .filter(item => !item.parentItemId && (item.groupId || null) === sourceGroupId)
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      
-      const targetContainerItems = items
-        .filter(i => i.groupId === targetGroupId && !i.parentItemId)
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      
-      // Remove from source, add to end of target
-      const remainingSourceItems = sourceContainerItems.filter(item => item.id !== draggedItem.id);
-      const updatedTargetItems = [...targetContainerItems, draggedItem];
-      
-      // Build updates for both containers
-      const updates: any[] = [];
-      
-      // Reindex source container
-      remainingSourceItems.forEach((item, index) => {
-        updates.push({ id: item.id, order: index });
-      });
-      
-      // Reindex target container (including moved item at end)
-      updatedTargetItems.forEach((item, index) => {
-        if (item.id === draggedItem.id) {
-          updates.push({ id: item.id, order: index, groupId: targetGroupId });
-          
-          // Also update all sub-items to move with parent
-          const subItems = items.filter(i => i.parentItemId === draggedItem.id);
-          subItems.forEach(subItem => {
-            updates.push({ id: subItem.id, groupId: targetGroupId });
-          });
-        } else {
-          updates.push({ id: item.id, order: index });
-        }
-      });
-      
-      
-      reorderItemsMutation.mutate({ items: updates });
-      return;
-    }
-    
-    if (!targetItem) {
-      return;
-    }
-    
-    // Determine the container (groupId or null for ungrouped)
-    const draggedGroupId = draggedItem.groupId || null;
-    const targetGroupId = targetItem.groupId || null;
-    
-    
-    // Get all parent items in the source container, sorted by order
-    const sourceContainerItems = items
-      .filter(item => !item.parentItemId && (item.groupId || null) === draggedGroupId)
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-    
-    // Find indices within the source container
-    const oldIndex = sourceContainerItems.findIndex(item => item.id === active.id);
-    
-    if (oldIndex === -1) {
-      return;
-    }
-    
-    // If moving to a different group, reindex both containers
-    if (targetGroupId !== draggedGroupId) {
-      
-      // Get target container items to find insertion point
-      const targetContainerItems = items
-        .filter(item => !item.parentItemId && (item.groupId || null) === targetGroupId)
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      
-      // Honour which side of the target row you dropped on, exactly as the
-      // same-group path does. Ignoring it meant a drop BELOW a row inserted AT
-      // that row's index, landing the item one position higher than the
-      // indicator promised — every time you dragged between groups.
-      const targetIndex = targetContainerItems.findIndex(item => item.id === effectiveOverId);
-      const insertBelow = capturedDropTarget?.position === 'below';
-      const insertionIndex =
-        targetIndex >= 0
-          ? targetIndex + (insertBelow ? 1 : 0)
-          : targetContainerItems.length;
-      
-      // Remove from source, add to target at insertion point
-      const remainingSourceItems = sourceContainerItems.filter(item => item.id !== draggedItem.id);
-      const updatedTargetItems = [...targetContainerItems];
-      updatedTargetItems.splice(insertionIndex, 0, draggedItem);
-      
-      // Build updates for both containers
-      const updates: any[] = [];
-      
-      // Reindex source container
-      remainingSourceItems.forEach((item, index) => {
-        updates.push({ id: item.id, order: index });
-      });
-      
-      // Reindex target container (including moved item)
-      updatedTargetItems.forEach((item, index) => {
-        if (item.id === draggedItem.id) {
-          updates.push({ id: item.id, order: index, groupId: targetGroupId });
-          
-          // Also update all sub-items to move with parent
-          const subItems = items.filter(i => i.parentItemId === draggedItem.id);
-          subItems.forEach(subItem => {
-            updates.push({ id: subItem.id, groupId: targetGroupId });
-          });
-        } else {
-          updates.push({ id: item.id, order: index });
-        }
-      });
-      
-      
-      reorderItemsMutation.mutate({ items: updates });
-      return;
-    }
-    
-    // Same container - reorder within it using position-aware insertion
-    const targetIdx = sourceContainerItems.findIndex(item => item.id === effectiveOverId);
-    
-    if (targetIdx === -1) {
-      return;
-    }
-    
-    const sameContainerDraggedItem = sourceContainerItems[oldIndex];
-    const withoutDragged = sourceContainerItems.filter(item => item.id !== sameContainerDraggedItem.id);
-    const targetIdxInRemaining = withoutDragged.findIndex(item => item.id === effectiveOverId);
-    const insertBefore = capturedDropTarget?.position === 'above';
-    const insertAt = insertBefore ? targetIdxInRemaining : targetIdxInRemaining + 1;
-    const reorderedItems = [
-      ...withoutDragged.slice(0, insertAt),
-      sameContainerDraggedItem,
-      ...withoutDragged.slice(insertAt)
-    ];
-    
-    // Build updates with new order values (0, 1, 2, ...)
-    const updates = reorderedItems.map((item, index) => ({
-      id: item.id,
-      order: index
-    }));
-    
-    
-    reorderItemsMutation.mutate({ items: updates });
+    const edge = (capturedDropTarget?.position ?? 'below') as 'above' | 'below' | 'inside';
+    treeMove.move({
+      dragged: isDraggingGroup
+        ? { id: activeIdStr.replace('group-', ''), type: 'group' }
+        : { id: activeIdStr, type: 'line' },
+      target: isOverGroup
+        ? { id: effectiveOverId.replace('group-', ''), type: 'group' }
+        : { id: effectiveOverId, type: 'line' },
+      edge,
+    });
   };
 
   const [filterGroup, setFilterGroup] = useState<string>('all');
@@ -2304,7 +2132,14 @@ export default function EstimateDetail() {
     mutationFn: async (data: InsertEstimateGroup) => {
       return await apiRequest(`/api/estimates/${effectiveEstimateId}/groups`, "POST", data);
     },
-    onSuccess: () => {
+    onSuccess: (created: EstimateGroup | null) => {
+      // Show the new group at once — including the first group of an empty
+      // estimate — rather than waiting on the refetch below.
+      if (created?.id) {
+        queryClient.setQueryData<EstimateGroup[]>(["/api/estimates", effectiveEstimateId, "groups"], (old) =>
+          Array.isArray(old) ? (old.some((g) => g.id === created.id) ? old : [...old, created]) : [created],
+        );
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
       queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
@@ -3783,7 +3618,12 @@ export default function EstimateDetail() {
     if (!estimate) return;
     
     if (editingGroupId) {
-      updateFullGroupMutation.mutate({ groupId: editingGroupId, data });
+      // Order is the tree's position now (0171) — never written from here.
+      const { order: _order, ...rest } = data as any;
+      updateFullGroupMutation.mutate({ groupId: editingGroupId, data: rest });
+      const current = groups.find(g => g.id === editingGroupId)?.parentGroupId ?? null;
+      const next = editGroupParentId === '__top__' ? null : editGroupParentId;
+      if (next !== current) treeMove.moveToParent({ id: editingGroupId, type: 'group' }, next);
     } else {
       const groupData: InsertEstimateGroup = {
         ...data,
@@ -3881,10 +3721,13 @@ export default function EstimateDetail() {
     },
   });
 
+  // Edit Group's Parent field. Saved as a tree move, not a field write.
+  const [editGroupParentId, setEditGroupParentId] = useState<string>('__top__');
   useEffect(() => {
     if (isAddGroupOpen && editingGroupId) {
       const group = groups.find(g => g.id === editingGroupId);
       if (group) {
+        setEditGroupParentId(group.parentGroupId ?? '__top__');
         groupForm.reset({
           name: group.name,
           description: group.description || '',
@@ -4025,7 +3868,7 @@ export default function EstimateDetail() {
     const rollup = groupRollupCents(items as any, groups as any, estimate?.taxRate ?? 10);
     const totalsMap: Record<string, {
       builderCostExTax: number; builderCostIncTax: number; clientAmountExTax: number;
-      clientTax: number; clientAmountIncTax: number; allPricedLinesZeroMarkup: boolean;
+      clientTax: number; clientAmountIncTax: number; allPricedLinesZeroMarkup: boolean; lineCount: number;
       redistributedIncTax?: number | null;
     }> = {};
     // Net redistributed margin under a group, sub-groups included (cents).
@@ -4046,6 +3889,7 @@ export default function EstimateDetail() {
         clientTax: ((t?.amountIncGstCents ?? 0) - (t?.amountCents ?? 0)) / 100,
         clientAmountIncTax: (t?.amountIncGstCents ?? 0) / 100,
         allPricedLinesZeroMarkup: showZeroMarkupHint(t, estimate?.projectMarkupPercent),
+        lineCount: t?.lineCount ?? 0,
         redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
       };
     });
@@ -4709,6 +4553,52 @@ export default function EstimateDetail() {
    * Keys handled while a cell is selected but NOT being edited. Once an editor
    * is open it owns the keyboard and handleCellKeyDown takes over.
    */
+  // ── Tree moves from the keyboard (revamp PR 2) ─────────────────────────────
+  // On the window, not the grid: after ticking a row's checkbox, focus is on
+  // the checkbox, which the grid's own key handler never sees. Never while
+  // typing (inputs, editors) or with a dialog open. Alt+↑/↓ moves the active
+  // cell's line or the one selected row; Tab / Shift+Tab indent / outdent the
+  // selected row only when no cell is active, so Tab still walks cells.
+  const treeKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  treeKeyRef.current = (e: KeyboardEvent) => {
+    if (editingCell || estimate?.isLocked || e.defaultPrevented) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'))) return;
+    if (e.metaKey || e.ctrlKey) return;
+    const selectedRow = (): { id: string; type: 'group' | 'line' } | null => {
+      // Ticking a group ticks its lines too: one group means that group.
+      if (selectedGroups.size === 1) {
+        const [gid] = Array.from(selectedGroups);
+        const inside = new Set([gid, ...treeDescendantGroupIds(groups as any, gid)]);
+        const stray = Array.from(selectedItems).some(id => !inside.has(items.find(i => i.id === id)?.groupId ?? ''));
+        return stray ? null : { id: gid, type: 'group' };
+      }
+      if (selectedGroups.size === 0 && selectedItems.size === 1) {
+        const [iid] = Array.from(selectedItems);
+        return { id: iid, type: 'line' };
+      }
+      return null;
+    };
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const subject = activeCell ? { id: activeCell.itemId, type: 'line' as const } : selectedRow();
+      if (!subject) return;
+      e.preventDefault();
+      treeMove.keyMove(subject, e.key === 'ArrowUp' ? 'up' : 'down');
+      return;
+    }
+    if (e.key === 'Tab' && !e.altKey && !activeCell) {
+      const subject = selectedRow();
+      if (!subject) return;
+      e.preventDefault();
+      treeMove.keyMove(subject, e.shiftKey ? 'outdent' : 'indent');
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => treeKeyRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const handleGridKeyDown = (e: React.KeyboardEvent) => {
     if (!activeCell) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -4795,6 +4685,8 @@ export default function EstimateDetail() {
     selectedItems, handleToggleSelection, collapsedItems, handleToggleItemCollapse,
     dropTarget, activeId,
     updateItemMutation, costCodeMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
+    handleMoveItemTo: openMoveItemTo,
+    handleUngroupItem: (id: string) => treeMove.moveToParent({ id, type: 'line' }, null),
     form, setEditingItemId, setIsEditDialogOpen, setIsAddItemOpen,
     setItemToDelete, setIsDeleteDialogOpen, setLocation, toast,
     takeoff: {
@@ -5835,6 +5727,9 @@ export default function EstimateDetail() {
                                   onDuplicateGroup={handleDuplicateGroup}
                                   onCopyGroup={handleCopyGroup}
                                   onAddSubgroup={handleAddSubgroup}
+                                  onMoveTo={openMoveGroupTo}
+                                  outlineMap={outlineMap}
+                                  onMakeTopLevel={(id) => treeMove.moveToParent({ id, type: 'group' }, null)}
                                   onAddItemToGroup={handleAddItemToGroup}
                                   onInlineAddItem={handleInlineAddItem}
                                   isLocked={estimate?.isLocked || false}
@@ -5885,6 +5780,15 @@ export default function EstimateDetail() {
 
       {/* Pinned money summary — the single source of truth for the totals. */}
       {liveMoney && <EstimateSummaryBar money={liveMoney} hiddenMargin={!!estimate?.hideAllowanceMargin} />}
+
+      <MoveToDialog
+        open={!!moveToSubject}
+        onOpenChange={(o) => { if (!o) setMoveToSubject(null); }}
+        subject={moveToSubject}
+        groups={groups as any}
+        lines={items as any}
+        onPick={(parentId) => { if (moveToSubject) treeMove.moveToParent({ id: moveToSubject.id, type: moveToSubject.type }, parentId); }}
+      />
 
       {/* Add Item Dialog */}
       <Dialog open={isAddItemOpen} onOpenChange={setIsAddItemOpen}>
@@ -7185,27 +7089,34 @@ export default function EstimateDetail() {
                 )}
               />
 
-              <FormField
-                control={groupForm.control}
-                name="order"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Display Order</FormLabel>
-                    <FormControl>
-                      <Input 
-                        type="number" 
-                        min="0"
-                        placeholder="0"
-                        {...field}
-                        onChange={(e) => field.onChange(e.target.value === "" ? "" : parseInt(e.target.value))}
-                        onBlur={(e) => field.onChange(parseInt(e.target.value) || 0)}
-                        data-testid="input-group-order"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              {editingGroupId && (() => {
+                const subject = groups.find(g => g.id === editingGroupId);
+                const options = groups.filter(g => g.id !== editingGroupId);
+                return (
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Parent</label>
+                    <Select value={editGroupParentId} onValueChange={setEditGroupParentId}>
+                      <SelectTrigger data-testid="select-group-parent"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__top__">Top level</SelectItem>
+                        {options.map(g => {
+                          const ok = !subject || validateTreeMove(
+                            { groups: groups as any, lines: [] },
+                            { itemId: subject.id, itemType: 'group', newParentId: g.id },
+                          ).ok;
+                          const depth = treeGroupDepth(groups as any, g.id);
+                          return (
+                            <SelectItem key={g.id} value={g.id} disabled={!ok}>
+                              <span style={{ paddingLeft: (depth - 1) * 12 }}>{g.name}</span>
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">Groups nest 3 levels deep at most.</p>
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end space-x-2 pt-4">
                 <Button type="button" variant="outline" onClick={handleCloseAddGroup} data-testid="button-cancel-add-group">

@@ -22,6 +22,8 @@ import {
   FolderPlus,
   Tag,
   Eye,
+  FolderInput,
+  ArrowUpToLine,
 } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { useQuery } from "@tanstack/react-query";
@@ -63,6 +65,8 @@ type GroupTotals = {
   clientAmountIncTax: number;
   /** 0% markup on every priced line and no builder margin — shows the amber hint. */
   allPricedLinesZeroMarkup?: boolean;
+  /** Lines under the group, sub-groups included. */
+  lineCount?: number;
   /** Hidden margin: net moved onto (+) / off (−) this group, inc GST. Null when off. */
   redistributedIncTax?: number | null;
 };
@@ -83,6 +87,12 @@ interface EstimateGroupCardProps {
   onDuplicateGroup: (groupId: string) => void;
   onCopyGroup: (groupId: string) => void;
   onAddSubgroup: (parentGroupId: string) => void;
+  /** Open the "Move to…" picker for this group. */
+  onMoveTo?: (groupId: string) => void;
+  /** Outline numbers (1 / 1.2 / 1.2.1) for the optional "#" column. */
+  outlineMap?: Map<string, string>;
+  /** Move this subgroup to the top level. */
+  onMakeTopLevel?: (groupId: string) => void;
   onAddItemToGroup: (groupId: string) => void;
   onInlineAddItem?: (groupId: string, name: string) => Promise<void>;
   isLocked: boolean;
@@ -124,6 +134,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   onDuplicateGroup,
   onCopyGroup,
   onAddSubgroup,
+  onMoveTo,
+  onMakeTopLevel,
+  outlineMap,
   onAddItemToGroup,
   onInlineAddItem,
   isLocked,
@@ -294,8 +307,10 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             // it — but it still needs a fill: the grid has no zebra striping,
             // so an unfilled heading has nothing to read against and sits at
             // the same visual weight as the lines beneath it.
-            ? 'bg-muted dark:bg-muted/40 hover:bg-muted-foreground/10 border-t '
-            : 'bg-primary/5 dark:bg-primary/10 hover:bg-primary/10 border-b ') +
+            // Subgroups: white, so a second level never looks like the first.
+            ? 'bg-card hover:bg-muted/40 border-t '
+            // Top level: a faint warm band (revamp frame 1).
+            : 'bg-[#FCFBF9] dark:bg-muted/30 hover:bg-muted/50 border-b ') +
           // 'inside' is the nest gesture mid-drag. An insertion line would be
           // a lie here — nothing is being inserted between two things — so the
           // target group is outlined instead: the group you are dropping INTO.
@@ -311,7 +326,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
           <div
             {...attributes}
             {...listeners}
-            className={`absolute left-0 top-0 ${headerH} w-5 flex items-center justify-center opacity-0 group-hover/ghead:opacity-100 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing transition-all z-20`}
+            className={`absolute left-0 top-0 ${headerH} w-5 flex items-center justify-center opacity-30 group-hover/ghead:opacity-100 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing transition-all z-20`}
             data-testid={`drag-handle-group-${group.id}`}
             title="Drag to reorder group"
           >
@@ -320,9 +335,6 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
         )}
         {/* Purple left stripe — the mark of a top-level section. A subgroup
             carrying it too was most of why a nested card read as a sibling. */}
-        {!nested && (
-          <div className="absolute left-0 top-0 bottom-0 w-1 bg-primary z-10 pointer-events-none" />
-        )}
         {/* Checkbox — pl-5 clears the drag-handle lane at the left */}
         <div className={`${headerH} pl-5 pr-1 flex items-center`} role="gridcell">
           <Checkbox
@@ -347,13 +359,20 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                       stop lining up with the lines above and below. The rule is
                       what carries the containment: it draws the bracket from
                       the parent's name down to its child's. */}
+                  {/* 20px per level, with a 1px guide line for each level. */}
                   {nested && (
                     <div
-                      className="flex-shrink-0 self-stretch flex items-center"
-                      style={{ paddingLeft: (nestingLevel - 1) * 14 }}
+                      className="relative flex-shrink-0 self-stretch"
+                      style={{ width: nestingLevel * 20 }}
                       aria-hidden
                     >
-                      <div className="w-3 border-t border-border" />
+                      {Array.from({ length: nestingLevel }, (_, lvl) => (
+                        <div
+                          key={lvl}
+                          className="absolute top-0 bottom-0 w-px bg-[#E5E2DC] dark:bg-[#36332F]"
+                          style={{ left: lvl * 20 + 9 }}
+                        />
+                      ))}
                     </div>
                   )}
                   <Button
@@ -370,7 +389,12 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                       <ChevronDown className={nested ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
                     )}
                   </Button>
-                  <span className={`flex-shrink-0 font-semibold ${nested ? 'text-[13px]' : 'text-sm'}`}>{group.name}</span>
+                  <span className={`flex-shrink-0 ${nested ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'}`}>{group.name}</span>
+                  {effectiveGroupTotals?.lineCount ? (
+                    <span className="flex-shrink-0 text-[11px] font-normal text-muted-foreground" data-testid={`group-count-${group.id}`}>
+                      {effectiveGroupTotals.lineCount} {effectiveGroupTotals.lineCount === 1 ? 'item' : 'items'}
+                    </span>
+                  ) : null}
                   {(group as any).defaultCostCode && costCodes.length > 0 && (() => {
                     const code = costCodes.find(c => c.id === (group as any).defaultCostCode);
                     return code ? (
@@ -538,6 +562,13 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             );
           }
 
+          if (column.id === 'outline') {
+            return (
+              <div key={column.id} className={`${cellBase} text-muted-foreground tabular-nums text-xs`} role="gridcell" data-testid={`group-outline-${group.id}`}>
+                {outlineMap?.get(group.id) ?? ''}
+              </div>
+            );
+          }
           let cellContent = '';
           if (effectiveGroupTotals) {
             if (column.id === 'builderCost') {
@@ -608,6 +639,26 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 <Edit className="w-4 h-4 mr-2" />
                 Edit Group
               </DropdownMenuItem>
+              {onMoveTo && (
+                <DropdownMenuItem
+                  onClick={() => onMoveTo(group.id)}
+                  data-testid={`button-move-group-${group.id}`}
+                  disabled={isLocked}
+                >
+                  <FolderInput className="w-4 h-4 mr-2" />
+                  Move to…
+                </DropdownMenuItem>
+              )}
+              {onMakeTopLevel && group.parentGroupId && (
+                <DropdownMenuItem
+                  onClick={() => onMakeTopLevel(group.id)}
+                  data-testid={`button-make-top-level-${group.id}`}
+                  disabled={isLocked}
+                >
+                  <ArrowUpToLine className="w-4 h-4 mr-2" />
+                  Make top-level
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onClick={() => onDuplicateGroup(group.id)}
                 data-testid={`button-duplicate-group-${group.id}`}
@@ -726,6 +777,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 onDuplicateGroup={onDuplicateGroup}
                 onCopyGroup={onCopyGroup}
                 onAddSubgroup={onAddSubgroup}
+                onMoveTo={onMoveTo}
+                onMakeTopLevel={onMakeTopLevel}
+                outlineMap={outlineMap}
                 onAddItemToGroup={onAddItemToGroup}
                 onInlineAddItem={onInlineAddItem}
                 isLocked={isLocked}

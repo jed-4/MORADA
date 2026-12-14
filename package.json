@@ -16,6 +16,10 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.110.0",
+    "@atlaskit/pragmatic-drag-and-drop": "^4.0.1",
+    "@atlaskit/pragmatic-drag-and-drop-auto-scroll": "^3.2.1",
+    "@atlaskit/pragmatic-drag-and-drop-hitbox": "^3.0.0",
+    "@atlaskit/pragmatic-drag-and-drop-live-region": "^2.1.0",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
@@ -96,6 +100,7 @@
     "express": "^4.21.2",
     "express-session": "^1.18.2",
     "favico.js": "^0.3.10",
+    "fractional-indexing": "^3.4.0",
     "framer-motion": "^11.13.1",
     "google-auth-library": "^10.5.0",
     "googleapis": "^164.1.0",
