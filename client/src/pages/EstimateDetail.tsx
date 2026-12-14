@@ -50,6 +50,7 @@ import {
   Trash2,
   MoreHorizontal,
   MoreVertical,
+  GitCompareArrows,
   FolderPlus,
   Loader2,
   ChevronDown,
@@ -4904,6 +4905,14 @@ export default function EstimateDetail() {
                   >
                     <Copy className="mr-2 h-3.5 w-3.5" />
                     Duplicate as new revision
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => setLocation(`/projects/${estimate?.projectId ?? projectId}/estimates/${effectiveEstimateId}/compare`)}
+                    disabled={estimateVersions.length < 2 || !(estimate?.projectId ?? projectId)}
+                    data-testid="menu-estimate-compare"
+                  >
+                    <GitCompareArrows className="mr-2 h-3.5 w-3.5" />
+                    Compare revisions
                   </DropdownMenuItem>
                   {(isApproved || isContract || isArchived) && <DropdownMenuSeparator />}
                   {isApproved && (

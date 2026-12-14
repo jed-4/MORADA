@@ -48,6 +48,7 @@ const Estimates = lazy(() => import("@/pages/Estimates"));
 const ProjectEstimates = lazy(() => import("@/pages/ProjectEstimates"));
 const ProjectCostings = lazy(() => import("@/pages/ProjectCostings"));
 const EstimateDetail = lazy(() => import("@/pages/EstimateDetail"));
+const EstimateCompare = lazy(() => import("@/pages/EstimateCompare"));
 const Selections = lazy(() => import("@/pages/Selections"));
 const SelectionDetail = lazy(() => import("@/pages/SelectionDetail"));
 const Suppliers = lazy(() => import("@/pages/Suppliers"));
@@ -254,6 +255,7 @@ function Router() {
       {/* Detail routes (must come before tab routes) */}
       <Route path="/projects/:projectId/minutes/:id" component={MinuteDetail} />
       <Route path="/projects/:projectId/estimates/new" component={EstimateDetail} />
+      <Route path="/projects/:projectId/estimates/:estimateId/compare" component={EstimateCompare} />
       <Route path="/projects/:projectId/estimates/:estimateId" component={EstimateDetail} />
       <Route path="/projects/:projectId/labour-estimate" component={LabourEstimate} />
       <Route path="/projects/:projectId/costings" component={ProjectCostings} />
