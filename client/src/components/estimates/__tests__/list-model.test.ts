@@ -1,0 +1,80 @@
+/**
+ * All Estimates list (§1.8): tabs, groups, group sums, Total sort. Run with:
+ *   npx tsx client/src/components/estimates/__tests__/list-model.test.ts
+ */
+import assert from "node:assert/strict";
+import {
+  compareByTotal, lifecycleGroup, matchesTab, revLetter, sumTotalsCents, tabCounts,
+} from "../estimateListModel";
+
+let passed = 0;
+let failed = 0;
+const test = (name: string, fn: () => void) => {
+  try { fn(); passed++; } catch (e) { failed++; console.error(`✗ ${name}\n`, e); }
+};
+
+const rows = [
+  { id: "a", status: "draft", projectId: "p1" },
+  { id: "b", status: "working", projectId: "p1" }, // legacy → pricing
+  { id: "c", status: "approved", projectId: "p2" },
+  { id: "d", status: "contract", projectId: "p2" },
+  { id: "e", status: "archived", projectId: "p1" },
+  { id: "f", status: "review", projectId: null },
+  { id: "g", status: "sent", projectId: "gone" }, // project deleted / not visible
+];
+const exists = (id: string) => id === "p1" || id === "p2";
+
+test("tab counts: all / active / contracted / archived", () => {
+  assert.deepEqual(tabCounts(rows), { all: 7, active: 5, contracted: 1, archived: 1 });
+});
+
+test("approved is active, not contracted (two-stage ruling)", () => {
+  assert.equal(matchesTab("active", { status: "approved" }), true);
+  assert.equal(matchesTab("contracted", { status: "approved" }), false);
+});
+
+test("legacy locked counts as active", () => {
+  assert.equal(matchesTab("active", { status: "locked" }), true);
+});
+
+test("groups: no project first, whatever the status", () => {
+  assert.equal(lifecycleGroup(rows[5], exists), "no-project");
+  assert.equal(lifecycleGroup(rows[6], exists), "no-project");
+  assert.equal(lifecycleGroup({ id: "x", status: "contract", projectId: null }, exists), "no-project");
+});
+
+test("groups: in progress / approved / contracted / archived", () => {
+  assert.equal(lifecycleGroup(rows[0], exists), "in-progress");
+  assert.equal(lifecycleGroup(rows[1], exists), "in-progress");
+  assert.equal(lifecycleGroup(rows[2], exists), "approved");
+  assert.equal(lifecycleGroup(rows[3], exists), "contracted");
+  assert.equal(lifecycleGroup(rows[4], exists), "archived");
+});
+
+const totals: Record<string, number | undefined> = { a: 0.1, b: 0.2, c: 505221.2, d: 92999.64 };
+const totalOf = (id: string) => totals[id];
+
+test("group sum is exact in cents (0.1 + 0.2 = 30c)", () => {
+  assert.equal(sumTotalsCents([{ id: "a" }, { id: "b" }], totalOf), 30);
+});
+
+test("group sum skips totals not loaded yet", () => {
+  assert.equal(sumTotalsCents([{ id: "c" }, { id: "zzz" }, { id: "d" }], totalOf), 59822084);
+});
+
+test("Total sort: largest first, unknown last", () => {
+  const ids = ["a", "zzz", "d", "c", "b"].map((id) => ({ id }));
+  const desc = [...ids].sort((x, y) => compareByTotal(x, y, totalOf, "desc")).map((r) => r.id);
+  assert.deepEqual(desc, ["c", "d", "b", "a", "zzz"]);
+  const asc = [...ids].sort((x, y) => compareByTotal(x, y, totalOf, "asc")).map((r) => r.id);
+  assert.deepEqual(asc, ["a", "b", "d", "c", "zzz"]);
+});
+
+test("rev letters", () => {
+  assert.equal(revLetter(1), "A");
+  assert.equal(revLetter(4), "D");
+  assert.equal(revLetter(null), "A");
+});
+
+console.log(`list-model: ${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

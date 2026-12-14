@@ -84,6 +84,22 @@ import { useAuth } from "@/hooks/use-auth";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { logActivity } from "@/lib/activityLogger";
 import { EmptyState } from "@/components/EmptyState";
+import { PageTabs, ToolbarIconButton, ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
+import { dollarsToCents, formatCents } from "@shared/money";
+import { formatAuDate, formatAuDateTime, formatUpdated } from "@shared/estimateDates";
+import { estimateLifecycle } from "@shared/estimateStatus";
+import {
+  ESTIMATE_LIST_TABS,
+  LIFECYCLE_GROUPS,
+  compareByTotal,
+  lifecycleGroup,
+  matchesTab,
+  revLetter,
+  sumTotalsCents,
+  tabCounts,
+  type EstimateListTab,
+} from "@/components/estimates/estimateListModel";
+import { FileText, Link2 } from "lucide-react";
 
 export interface EstimatesViewProps {
   /** Scope to one project. Omitted = the cross-project "All Projects" view. */
@@ -111,7 +127,7 @@ type CardWidth = 'compact' | 'comfortable' | 'spacious';
  */
 const LEGACY_VIEW_KEY = "estimates-view";
 const viewKeyFor = (scoped: boolean) => `estimates-view:${scoped ? "project" : "all"}`;
-const defaultViewFor = (scoped: boolean): ViewMode => (scoped ? "list" : "kanban");
+const defaultViewFor = (_scoped: boolean): ViewMode => "list";
 const CARD_WIDTH_KEY = "estimates-card-width";
 
 export default function EstimatesView({ projectId, embedded }: EstimatesViewProps = {}) {
@@ -164,7 +180,11 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // The archive is a separate destination rather than a filter: archived
   // estimates stay out of the normal list and board entirely, and are reached
   // from the overflow menu.
-  const [showArchived, setShowArchived] = useState(false);
+  // Tabs (revamp §1.8): All · Active · Contracted · Archived. Archived used to
+  // be a separate destination behind the ⋯ menu; it is a tab now.
+  const [tab, setTab] = useState<EstimateListTab>("all");
+  const showArchived = tab === "archived";
+  const setShowArchived = (v: boolean) => setTab(v ? "archived" : "all");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [hoveredColumnId, setHoveredColumnId] = useState<string | null>(null);
   // Persisted alongside the view — the card density you chose should survive
@@ -474,13 +494,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       const matchesStatus = selectedStatus === 'All' || estimate.status === selectedStatus;
       // Archived estimates were previously mixed into the "All" list; they now
       // live only behind the archive view.
-      const matchesArchive = showArchived
-        ? estimate.status === ARCHIVED_STATUS
-        : estimate.status !== ARCHIVED_STATUS;
-
-      return matchesSearch && matchesProject && matchesStatus && matchesArchive;
+      return matchesSearch && matchesProject && matchesStatus;
     });
-  }, [estimates, searchTerm, selectedProject, selectedStatus, projects, showArchived, scoped]);
+  }, [estimates, searchTerm, selectedProject, selectedStatus, projects, scoped]);
 
   const archivedCount = useMemo(
     () => estimates.filter((e) => e.status === ARCHIVED_STATUS).length,
@@ -492,7 +508,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // to a single entry, and show the revision you'd actually work on: the
   // editable one if there is one, otherwise the newest. Picking a different
   // revision happens inside the estimate.
-  const visibleEstimates = useMemo(() => {
+  const familyPrimaries = useMemo(() => {
     const families = new Map<string, Estimate[]>();
     for (const estimate of filteredEstimates) {
       const rootId = estimate.parentEstimateId || estimate.id;
@@ -501,19 +517,22 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       else families.set(rootId, [estimate]);
     }
 
-    const primaries = Array.from(families.values()).map((family) => {
+    return Array.from(families.values()).map((family) => {
       const ordered = [...family].sort((a, b) => a.version - b.version);
-      const contract = ordered.find((e) => e.status === "contract");
-      const editable = ordered.find((e) => !e.isLocked);
-      return contract ?? editable ?? ordered[ordered.length - 1];
-    });
-
-    // The signed contract leads — it's the one that matters at a glance.
-    return primaries.sort((a, b) => {
-      const rank = (e: Estimate) => (e.status === "contract" ? 0 : 1);
-      return rank(a) - rank(b);
+      // An archived revision only stands for the family when every revision is.
+      const live = ordered.filter((e) => e.status !== ARCHIVED_STATUS);
+      const pool = live.length ? live : ordered;
+      const contract = pool.find((e) => e.status === "contract");
+      const editable = pool.find((e) => !e.isLocked);
+      return contract ?? editable ?? pool[pool.length - 1];
     });
   }, [filteredEstimates]);
+
+  const counts = useMemo(() => tabCounts(familyPrimaries), [familyPrimaries]);
+  const visibleEstimates = useMemo(
+    () => familyPrimaries.filter((e) => matchesTab(tab, e)),
+    [familyPrimaries, tab],
+  );
 
   /** How many revisions sit behind each visible entry. */
   const revisionCounts = useMemo(() => {
@@ -568,35 +587,40 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   const EstimateTotalCell = ({ estimateId }: { estimateId: string }) => {
     const summary = useContext(EstimateSummariesContext)[estimateId];
     return (
-      <span className="text-xs font-semibold tabular-nums" data-testid={`text-estimate-total-${estimateId}`}>
-        {summary ? formatCurrency(summary.total) : "Loading..."}
+      <span className="text-[13px] font-medium tabular-nums" data-testid={`text-estimate-total-${estimateId}`}>
+        {summary ? formatCents(dollarsToCents(summary.total), { alwaysShowDecimals: true }) : "—"}
       </span>
     );
   };
 
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const projectExists = (id: string) => projectById.has(id);
+  const totalOf = (id: string) => summaries[id]?.total;
+
+  // Frame 4 columns: Name · Project · Rev · Status · Total · Updated · Created.
   const estimateColumns = useMemo<ColumnDef<Estimate, unknown>[]>(() => [
     {
       id: "name",
       header: "Name",
       accessorFn: (e) => e.name || "",
       cell: ({ row }) => {
-        const revisions = revisionCountFor(row.original);
+        const e = row.original;
+        const isContract = estimateLifecycle(e.status) === "contract";
         return (
-          <div className="flex items-center gap-1.5 min-w-0" data-testid={`cell-name-${row.original.id}`}>
-            <span className="text-xs font-medium line-clamp-1">{row.original.name}</span>
-            {revisions > 1 && (
-              <span
-                className="text-data text-muted-foreground flex-shrink-0"
-                title={`${revisions} revisions — open the estimate to switch between them`}
-              >
-                {getRevLabel(row.original.version)}
+          <div className="flex items-center gap-2 min-w-0" data-testid={`cell-name-${e.id}`}>
+            <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="text-[13px] font-medium truncate">{e.name}</span>
+            {isContract && (
+              <span className="inline-flex h-[18px] shrink-0 items-center gap-[3px] rounded-[4px] bg-status-success-bg/60 pl-[5px] pr-1.5 text-[10.5px] font-medium text-status-success" data-testid={`badge-contract-${e.id}`}>
+                <Lock className="h-3 w-3" />
+                Contract
               </span>
             )}
           </div>
         );
       },
-      size: 240,
-      meta: { defaultWidth: 240, headerLabel: "Name" } satisfies DataTableColumnMeta,
+      size: 300,
+      meta: { defaultWidth: 300, headerLabel: "Name" } satisfies DataTableColumnMeta,
     },
     // Inside a project the Project column says the same thing on every row.
     ...(scoped ? [] : [{
@@ -604,23 +628,57 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       header: "Project",
       accessorFn: (e: Estimate) => getProjectName(e.projectId),
       cell: ({ row }: { row: { original: Estimate } }) => {
-        const project = projects.find((p) => p.id === row.original.projectId);
+        const e = row.original;
+        const project = projectById.get(e.projectId);
+        if (!project) {
+          // The fix chip: an estimate must belong to a project. Opens the
+          // estimate, whose details dialog is where its project is set.
+          return (
+            <button
+              type="button"
+              onClick={(ev) => { ev.stopPropagation(); handleRowClick(e); }}
+              className="inline-flex h-5 items-center gap-[5px] rounded-[5px] bg-status-danger-bg pl-1.5 pr-[7px] text-[11px] font-medium text-destructive"
+              data-testid={`chip-no-project-${e.id}`}
+            >
+              <Link2 className="h-3 w-3" />
+              No project <span className="font-semibold">· Link</span>
+            </button>
+          );
+        }
+        const color = project.color || "#87749A";
         return (
-          <div className="flex items-center gap-1.5" data-testid={`cell-project-${row.original.id}`}>
-            <ProjectIcon
-              icon={project?.icon || "Briefcase"}
-              color={project?.color || "#3b82f6"}
-              className="w-3 h-3 flex-shrink-0"
-            />
-            <span className="text-xs text-muted-foreground truncate">
-              {getProjectName(row.original.projectId)}
-            </span>
-          </div>
+          <span
+            className="inline-flex h-5 max-w-full items-center gap-[5px] rounded-[5px] pl-1.5 pr-[7px] text-[11px] font-medium text-foreground"
+            style={{ backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)` }}
+            data-testid={`cell-project-${e.id}`}
+          >
+            <span className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: color }} />
+            <span className="truncate">{project.name}</span>
+          </span>
         );
       },
       size: 200,
       meta: { defaultWidth: 200, headerLabel: "Project" } satisfies DataTableColumnMeta,
     } as ColumnDef<Estimate, unknown>]),
+    {
+      id: "rev",
+      header: "Rev",
+      accessorFn: (e) => e.version ?? 1,
+      cell: ({ row }) => {
+        const revisions = revisionCountFor(row.original);
+        return (
+          <span
+            className="text-xs font-medium text-muted-foreground"
+            title={revisions > 1 ? `${revisions} revisions — open the estimate to switch between them` : undefined}
+            data-testid={`cell-rev-${row.original.id}`}
+          >
+            {revLetter(row.original.version)}
+          </span>
+        );
+      },
+      size: 60,
+      meta: { defaultWidth: 60, headerLabel: "Rev" } satisfies DataTableColumnMeta,
+    },
     {
       id: "status",
       header: "Status",
@@ -632,13 +690,37 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     {
       id: "total",
       header: "Total",
-      enableSorting: false,
+      accessorFn: (e) => summaries[e.id]?.total ?? null,
       cell: ({ row }) => <EstimateTotalCell estimateId={row.original.id} />,
-      size: 120,
-      meta: { defaultWidth: 120, align: "right", headerLabel: "Total" } satisfies DataTableColumnMeta,
+      size: 150,
+      meta: { defaultWidth: 150, align: "right", headerLabel: "Total" } satisfies DataTableColumnMeta,
+    },
+    {
+      id: "updatedAt",
+      header: "Updated",
+      accessorFn: (e) => e.updatedAt,
+      cell: ({ row }) => (
+        <span className="text-xs text-muted-foreground" title={formatAuDateTime(row.original.updatedAt)} data-testid={`cell-updated-${row.original.id}`}>
+          {formatUpdated(row.original.updatedAt)}
+        </span>
+      ),
+      size: 140,
+      meta: { defaultWidth: 140, headerLabel: "Updated" } satisfies DataTableColumnMeta,
+    },
+    {
+      id: "createdAt",
+      header: "Created",
+      accessorFn: (e) => e.createdAt,
+      cell: ({ row }) => (
+        <span className="text-xs text-muted-foreground" data-testid={`cell-created-${row.original.id}`}>
+          {formatAuDate(row.original.createdAt)}
+        </span>
+      ),
+      size: 130,
+      meta: { defaultWidth: 130, headerLabel: "Created" } satisfies DataTableColumnMeta,
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [projects, estimateStatuses, scoped, revisionCounts]);
+  ], [projects, projectById, estimateStatuses, scoped, revisionCounts, summaries]);
 
   const isMobile = useIsMobile();
   const tableColumns = useMemo(() => fromColumnDefs(estimateColumns, { primary: "name" }).map((c) =>
@@ -654,6 +736,19 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   };
   const tableGroups = useMemo<MoradaGroupOption<Estimate>[]>(() => [
     {
+      // Frame 4's default: where each estimate is in its life, with the
+      // group's total on the right. "Needs a project" says what to do instead.
+      id: "lifecycle", label: "Stage",
+      key: (e) => lifecycleGroup(e, projectExists),
+      groupLabel: (k) => LIFECYCLE_GROUPS.find((g) => g.key === k)?.label ?? k,
+      allKeys: () => LIFECYCLE_GROUPS.map((g) => g.key),
+      summary: (k, rows) => (
+        <span className="text-xs font-medium text-muted-foreground tabular-nums" data-testid={`group-sum-${k}`}>
+          {k === "no-project" ? "fix before sending" : formatCents(sumTotalsCents(rows, totalOf), { alwaysShowDecimals: true })}
+        </span>
+      ),
+    },
+    {
       id: "status", label: "Status", key: (e) => e.status || "",
       groupLabel: statusLabel,
       tone: (k) => estimateStatuses.find((s) => s.key === k)?.color || undefined,
@@ -665,27 +760,30 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       tone: (k: string) => projects.find((p) => p.id === k)?.color || undefined,
     }]),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [estimateStatuses, projects, scoped]);
+  ], [estimateStatuses, projects, projectById, scoped, summaries]);
 
   const tableSorts = useMemo<MoradaSortOption<Estimate>[]>(() => {
     const time = (d: unknown) => (d ? new Date(d as string).getTime() || 0 : 0);
     const contractFirst = (e: Estimate) => (e.status === "contract" ? 0 : 1);
     return [
+      { id: "updated", label: "Updated (newest first)", columnId: "updatedAt", descending: true, compare: (a, b) => time(b.updatedAt) - time(a.updatedAt) },
+      { id: "total", label: "Total (largest first)", columnId: "total", descending: true, compare: (a, b) => compareByTotal(a, b, totalOf, "desc") },
+      { id: "total-asc", label: "Total (smallest first)", columnId: "total", compare: (a, b) => compareByTotal(a, b, totalOf, "asc") },
+      { id: "created", label: "Created (newest first)", columnId: "createdAt", descending: true, compare: (a, b) => time(b.createdAt) - time(a.createdAt) },
       // The signed contract leads — it's the one that matters at a glance.
       { id: "contract", label: "Contract first, then newest", compare: (a, b) => contractFirst(a) - contractFirst(b) || time(b.createdAt) - time(a.createdAt) },
-      { id: "newest", label: "Newest first", compare: (a, b) => time(b.createdAt) - time(a.createdAt) },
       { id: "name", label: "Name (A–Z)", columnId: "name", compare: (a, b) => (a.name || "").localeCompare(b.name || "") },
       { id: "status", label: "Status", columnId: "status", compare: (a, b) => statusRank(a.status) - statusRank(b.status) },
     ];
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [estimateStatuses]);
+  }, [estimateStatuses, summaries]);
 
   const tableState = useMoradaTableState({
     storageKey: tableStorageKey,
-    viewKey: showArchived ? "archived" : "active",
+    viewKey: tab,
     columns: tableColumns,
-    defaultGroupBy: "none",
-    defaultSortBy: "contract",
+    defaultGroupBy: "lifecycle",
+    defaultSortBy: "updated",
     legacyScope: tableStorageKey,
     legacyConfigKey: scoped ? undefined : "estimates-column-config-v1",
   });
@@ -701,40 +799,33 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     <EstimateSummariesContext.Provider value={summaries}>
     <div className="flex flex-col h-full" data-testid="estimates-page">
       {/* Breadcrumb — omitted when embedded; the project shell has its own. */}
-      {/* Single toolbar — search and filtering on the left, view and actions
-          on the right. These were two rows; one does the same job. */}
-      <div className="h-[34px] flex items-center justify-between px-2.5 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
-        {/* Left: Search + Filter */}
-        <div className="flex items-center gap-1.5 flex-1">
-          {/* Search */}
-          <div className="relative w-48">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-            <Input
-              placeholder="Search..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-7 pr-2 py-0 h-6 text-xs border"
-              data-testid="estimates-search-input"
-            />
-          </div>
-          
-          {/* Status Filter */}
+      {/* One 34px toolbar (frame 4): search · All/Active/Contracted/Archived
+          tabs · Group · Sort · Filter · view · New estimate. */}
+      <MoradaTableToolbar
+        state={tableState}
+        columns={tableColumns}
+        groups={tableGroups}
+        sorts={tableSorts}
+        search={searchTerm}
+        onSearch={setSearchTerm}
+        searchPlaceholder="Search estimates…"
+        testIdPrefix="estimates"
+        left={
+          <PageTabs
+            tabs={ESTIMATE_LIST_TABS.map((t) => ({ ...t, count: counts[t.id] }))}
+            active={tab}
+            onChange={setTab}
+          />
+        }
+        filters={
           <Popover>
             <PopoverTrigger asChild>
-              <button
-                className="relative h-6 w-6 py-0 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
+              <ToolbarIconButton
+                icon={Filter}
+                label={selectedStatus === "All" ? "Filter by status" : "Filtered by status"}
+                active={selectedStatus !== "All"}
                 data-testid="filter-status-popover"
-                title={selectedStatus === "All" ? "Filter by status" : "Filtered by status"}
-                aria-label="Filter by status"
-              >
-                <Filter className="w-3 h-3" />
-                {selectedStatus !== "All" && (
-                  <span
-                    className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-primary ring-2 ring-background"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
+              />
             </PopoverTrigger>
             <PopoverContent className="w-48 p-2" align="start">
               <div className="space-y-1">
@@ -745,7 +836,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                   }`}
                   data-testid="filter-status-all"
                 >
-                  All Status
+                  All statuses
                 </button>
                 {estimateStatuses
                   .filter(status => status.isActive)
@@ -765,125 +856,43 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
               </div>
             </PopoverContent>
           </Popover>
-        </div>
-
-        {/* Right: view toggle + column picker + actions */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-        {/* View toggle (icon only). Hidden in the archive, which has no
-            board columns to drop into. */}
-        <div
-          className={`bg-muted/40 rounded-md p-0.5 h-[28px] flex ${showArchived ? 'invisible' : ''}`}
-          data-testid="view-toggle"
-        >
-          <button
-            onClick={() => setCurrentView('list')}
-            className={`w-7 h-full flex items-center justify-center rounded transition-colors ${
-              currentView === 'list'
-                ? 'bg-card shadow-sm text-foreground'
-                : 'text-muted-foreground'
-            }`}
-            data-testid="button-list-view"
-            aria-label="List view"
-            title="List view"
-          >
-            <LayoutList className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setCurrentView('kanban')}
-            className={`w-7 h-full flex items-center justify-center rounded transition-colors ${
-              currentView === 'kanban'
-                ? 'bg-card shadow-sm text-foreground'
-                : 'text-muted-foreground'
-            }`}
-            data-testid="button-kanban-view"
-            aria-label="Kanban view"
-            title="Kanban view"
-          >
-            <Columns3 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-          {showArchived ? (
-            <button
-              className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-              onClick={() => setShowArchived(false)}
-              data-testid="button-back-to-active"
-            >
-              <ArrowLeft className="w-3 h-3" />
-              <span>Back to estimates</span>
-            </button>
-          ) : (
-            <button
-              className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-              onClick={handleNewEstimate}
-              data-testid="button-new-estimate"
-            >
-              <Plus className="w-3 h-3" />
-              <span>New Estimate</span>
-            </button>
+        }
+        actions={<>
+          {/* Board view stays a choice; the archive has no board columns. */}
+          {!showArchived && (
+            <ToolbarIconButton
+              icon={currentView === 'list' ? Columns3 : LayoutList}
+              label={currentView === 'list' ? "Board view" : "List view"}
+              onClick={() => setCurrentView(currentView === 'list' ? 'kanban' : 'list')}
+              data-testid={currentView === 'list' ? "button-kanban-view" : "button-list-view"}
+            />
           )}
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center flex-shrink-0"
-                data-testid="button-more-actions"
-                aria-label="More actions"
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem
-                onSelect={() => setShowArchived((v) => !v)}
-                data-testid="menu-item-archived-estimates"
-              >
-                {showArchived ? (
-                  <ArrowLeft className="w-3.5 h-3.5 mr-2" />
-                ) : (
-                  <Archive className="w-3.5 h-3.5 mr-2" />
-                )}
-                <span className="flex-1">
-                  {showArchived ? "Back to estimates" : "Archived estimates"}
-                </span>
-                {!showArchived && archivedCount > 0 && (
-                  <span className="ml-2 text-[10px] font-semibold tabular-nums text-muted-foreground">
-                    {archivedCount}
-                  </span>
-                )}
-              </DropdownMenuItem>
-
-              {/* Card density lives here rather than in the toolbar — it's a
-                  set-once preference, not something reached for every visit. */}
-              {effectiveView === 'kanban' && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground font-medium">
-                    Card width
-                  </DropdownMenuLabel>
-                  <DropdownMenuRadioGroup
-                    value={cardWidth}
-                    onValueChange={(v) => setCardWidth(v as CardWidth)}
-                  >
-                    <DropdownMenuRadioItem value="compact" data-testid="button-width-compact">
-                      Compact
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="comfortable" data-testid="button-width-comfortable">
-                      Comfortable
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="spacious" data-testid="button-width-spacious">
-                      Spacious
-                    </DropdownMenuRadioItem>
-                  </DropdownMenuRadioGroup>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
+          {effectiveView === 'kanban' && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <ToolbarIconButton icon={MoreHorizontal} label="Card width" data-testid="button-more-actions" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground font-medium">
+                  Card width
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuRadioGroup value={cardWidth} onValueChange={(v) => setCardWidth(v as CardWidth)}>
+                  <DropdownMenuRadioItem value="compact" data-testid="button-width-compact">Compact</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="comfortable" data-testid="button-width-comfortable">Comfortable</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="spacious" data-testid="button-width-spacious">Spacious</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <ToolbarPrimaryButton icon={Plus} onClick={handleNewEstimate} data-testid="button-new-estimate">
+            New estimate
+          </ToolbarPrimaryButton>
+        </>}
+      />
 
       {/* Content */}
-      <div className={effectiveView === 'list' && !isMobile ? "flex-1 min-h-0 flex flex-col px-3 pt-1 pb-3" : "flex-1 overflow-auto p-2"}>
+      <div className={effectiveView === 'list' && !isMobile ? "flex-1 min-h-0 flex flex-col" : "flex-1 overflow-auto p-2"}>
         {/* Estimates Display */}
         {estimatesLoading ? (
           <div className="text-center py-8">
@@ -909,7 +918,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
             action={
               showArchived
                 ? {
-                    label: "Back to estimates",
+                    label: "Show all estimates",
                     onClick: () => setShowArchived(false),
                     icon: ArrowLeft,
                     "data-testid": "button-empty-back-to-active",
@@ -931,15 +940,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
             {/* List View */}
             {effectiveView === 'list' && (
               <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="estimates-list">
-                <MoradaTableToolbar
-                  state={tableState}
-                  columns={tableColumns}
-                  groups={tableGroups}
-                  sorts={tableSorts}
-                  testIdPrefix="estimates"
-                  className={isMobile ? "pt-1" : "px-1"}
-                />
-                <div className={isMobile ? "pt-3 pb-24" : "flex-1 min-h-0 flex flex-col pt-3"}>
+                <div className={isMobile ? "pb-24" : "flex-1 min-h-0 flex flex-col"}>
                   <MoradaDataTable
                     rows={visibleEstimates}
                     rowKey={(e) => e.id}
