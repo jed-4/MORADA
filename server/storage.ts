@@ -248,7 +248,7 @@ export type ClientInvoiceChildren = {
     xeroTaxType?: string | null;
   }>;
   variations?: Array<{ variationId: string; claimPercent?: number }>;
-  allowances?: Array<{ estimateItemId: string; claimPercent?: number }>;
+  allowances?: Array<{ estimateItemId: string; claimPercent?: number; applyMargin?: boolean }>;
   bills?: string[];
   timesheets?: string[];
   selections?: string[];
@@ -20030,6 +20030,7 @@ export class DbStorage implements IStorage {
     if ((children.allowances ?? []).length > 0) {
       await tx.insert(schema.invoiceAllowances).values(children.allowances!.map((a) => ({
         invoiceId, estimateItemId: a.estimateItemId, claimPercent: a.claimPercent ?? 100,
+        applyMargin: a.applyMargin ?? true,
       })));
     }
     if ((children.bills ?? []).length > 0) {

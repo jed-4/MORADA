@@ -31814,7 +31814,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       xeroTaxType: z.string().nullish(),
     })).default([]),
     variations: z.array(z.object({ variationId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
-    allowances: z.array(z.object({ estimateItemId: z.string(), claimPercent: z.number().min(0).max(100).default(100) })).default([]),
+    allowances: z.array(z.object({ estimateItemId: z.string(), claimPercent: z.number().min(0).max(100).default(100), applyMargin: z.boolean().default(true) })).default([]),
     bills: z.array(z.string()).default([]),
     timesheets: z.array(z.string()).default([]),
     selections: z.array(z.string()).default([]),
