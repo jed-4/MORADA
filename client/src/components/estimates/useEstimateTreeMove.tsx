@@ -67,44 +67,68 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
     },
   });
 
-  /** Apply a fully-resolved move. Returns false if refused before sending. */
-  const commit = useCallback(
-    (m: MoveRequest & { newPosition: string }, label: { undo?: boolean } = {}) => {
-      if (!estimateId) return false;
+  type Resolved = MoveRequest & { newPosition: string };
+
+  /**
+   * Apply fully-resolved moves, in order, as one action: one optimistic
+   * update, the POSTs one after another (a later key may sit next to an
+   * earlier one), one toast, one Undo that puts every row back. Returns
+   * false if refused before anything was sent.
+   */
+  const commitBatch = useCallback(
+    (moves: Resolved[], label: { undo?: boolean; title?: string } = {}) => {
+      if (!estimateId || !moves.length) return false;
       if (opts.locked) {
         toast({ title: "Estimate is locked", description: "Unlock it to move things." });
         return false;
       }
       const prev = read();
-      const verdict = validateMove(prev, m);
-      if (!verdict.ok) {
-        toast({ title: "Can't move there", description: verdict.message });
-        return false;
+      let next: ReturnType<typeof read> = prev;
+      const befores: Array<{ m: Resolved; parentId: string | null; position: string | null; name?: string | null }> = [];
+      for (const m of moves) {
+        const verdict = validateMove(next, m);
+        if (!verdict.ok) {
+          toast({ title: "Can't move there", description: verdict.message });
+          return false;
+        }
+        const moved = (m.itemType === "group" ? prev.groups : prev.lines).find((r) => r.id === m.itemId);
+        befores.push({
+          m,
+          parentId: (m.itemType === "group" ? moved?.parentGroupId : moved?.groupId) ?? null,
+          position: moved?.position ?? null,
+          name: moved?.name,
+        });
+        next = applyMove(next, m) as typeof next;
       }
-      const moved = (m.itemType === "group" ? prev.groups : prev.lines).find((r) => r.id === m.itemId);
-      const before = {
-        parentId: (m.itemType === "group" ? moved?.parentGroupId : moved?.groupId) ?? null,
-        position: moved?.position ?? null,
-      };
-      write(applyMove(prev, m));
+      write(next);
       inFlight.current++;
-      mutation.mutate(m, {
-        onSuccess: (res) => {
-          // Server may have nudged the key (stale cache / unkeyed siblings).
-          if (res.position !== m.newPosition) write(applyMove(read(), { ...m, newPosition: res.position }));
+      (async () => {
+        try {
+          for (const m of moves) {
+            const res = await mutation.mutateAsync(m);
+            // Server may have nudged the key (stale cache / unkeyed siblings).
+            if (res.position !== m.newPosition) write(applyMove(read(), { ...m, newPosition: res.position }));
+          }
           if (label.undo) return;
-          const what = moved?.name || (m.itemType === "group" ? "Group" : "Line");
-          const where = nameOf("group", m.newParentId);
+          const first = befores[0];
+          const what = moves.length > 1 ? `${moves.length} items` : first.name || (first.m.itemType === "group" ? "Group" : "Line");
+          const where = nameOf("group", first.m.newParentId);
+          const canUndo = befores.every((b) => b.position);
           toast({
             // Long enough to reach Undo (Radix's default is 5s).
             duration: 10_000,
-            title: m.newParentId ? `Moved ${what} to ${where}` : `Moved ${what}${m.itemType === "group" ? " to top level" : ""}`,
-            action: before.position ? (
+            title: label.title ?? (first.m.newParentId ? `Moved ${what} to ${where}` : `Moved ${what}${first.m.itemType === "group" ? " to top level" : " to Ungrouped"}`),
+            action: canUndo ? (
               <ToastAction
                 altText="Undo move"
                 onClick={() =>
-                  commit(
-                    { itemId: m.itemId, itemType: m.itemType, newParentId: before.parentId, newPosition: before.position! },
+                  commitBatch(
+                    [...befores].reverse().map((b) => ({
+                      itemId: b.m.itemId,
+                      itemType: b.m.itemType,
+                      newParentId: b.parentId,
+                      newPosition: b.position!,
+                    })),
                     { undo: true },
                   )
                 }
@@ -113,12 +137,10 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
               </ToastAction>
             ) : undefined,
           });
-        },
-        onError: (err: any) => {
+        } catch (err: any) {
           write(prev);
           toast({ title: "Couldn't move that", description: err?.message?.replace(/^\d+:\s*/, "") || "Please try again.", variant: "destructive" });
-        },
-        onSettled: () => {
+        } finally {
           inFlight.current--;
           // Re-sync once the last of a burst of moves lands; derived `order`
           // and any server-keyed siblings come back with it.
@@ -126,12 +148,17 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
             queryClient.invalidateQueries({ queryKey: itemsKey });
             queryClient.invalidateQueries({ queryKey: groupsKey });
           }
-        },
-      });
+        }
+      })();
       return true;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [estimateId, opts.locked],
+  );
+
+  const commit = useCallback(
+    (m: Resolved, label: { undo?: boolean } = {}) => commitBatch([m], label),
+    [commitBatch],
   );
 
   /** Drop X above/below/inside Y. False when that drop isn't allowed. */
@@ -166,6 +193,49 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
     [move, commit],
   );
 
+  /**
+   * Drag several lines as one stack: the first lands where it was dropped,
+   * each next one just below the one before, in the order given.
+   * `target: null` = the end of Ungrouped / the top level.
+   */
+  const moveMany = useCallback(
+    (
+      dragged: Array<{ id: string; type: TreeItemType }>,
+      target: { id: string; type: TreeItemType } | null,
+      edge: DropEdge,
+    ) => {
+      let tree = read();
+      const moves: Resolved[] = [];
+      let anchor = target;
+      let anchorEdge: DropEdge = edge;
+      for (const d of dragged) {
+        let m: Resolved | null;
+        if (anchor) m = resolveDrop(tree, d, anchor, anchorEdge);
+        else {
+          const rows = d.type === "group" ? tree.groups : tree.lines;
+          const top = rows
+            .filter((r) => r.id !== d.id && (d.type === "group" ? !r.parentGroupId : !r.groupId && !r.parentItemId))
+            .sort((x, y) => ((x.position ?? "~") < (y.position ?? "~") ? -1 : 1));
+          const last = top[top.length - 1];
+          m = last
+            ? resolveDrop(tree, d, { id: last.id, type: d.type }, "below")
+            : { itemId: d.id, itemType: d.type, newParentId: null, newPosition: "a0" };
+        }
+        if (!m) {
+          toast({ title: "Can't move there", description: d.type === "group" ? "Groups go 3 levels deep at most, and never inside themselves." : undefined });
+          return false;
+        }
+        moves.push(m);
+        tree = applyMove(tree, m) as typeof tree;
+        anchor = { id: d.id, type: d.type };
+        anchorEdge = "below";
+      }
+      return commitBatch(moves);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commitBatch],
+  );
+
   /** Keyboard: Alt+↑/↓ (nudge), Tab (indent), Shift+Tab (outdent). */
   const keyMove = useCallback(
     (subject: { id: string; type: TreeItemType }, kind: "up" | "down" | "indent" | "outdent") => {
@@ -186,5 +256,5 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
     [commit],
   );
 
-  return { move, moveToParent, commit, keyMove, isMoving: mutation.isPending };
+  return { move, moveMany, moveToParent, commit, commitBatch, keyMove, isMoving: mutation.isPending };
 }

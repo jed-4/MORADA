@@ -16,19 +16,8 @@
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
-import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import type { DragEndEvent, DragMoveEvent, DragStartEvent, CollisionDetection } from "@dnd-kit/core";
-import {
-  NEST_ZONE_BOTTOM,
-  NEST_ZONE_TOP,
-  descendantsOf,
-  hiddenGroupIds,
-  pickItemDropTarget,
-  planGroupDrop,
-  type DropTarget,
-  type GroupMove,
-} from "@/components/estimates/estimateDragTypes";
+import { planGroupDrop, type GroupMove } from "@/components/estimates/estimateDragTypes";
+import { useEstimateTreeDnd, TreeDropOverlay } from "@/components/estimates/useEstimateTreeDnd";
 import {
   UNGROUPED,
   currentTree,
@@ -41,7 +30,6 @@ import {
 import { computeEstimateItemPrice, round2 } from "@shared/pricing";
 import { checkTemplateFormula, isPlainNumber, normaliseTakeoffName } from "@shared/quantityFormula";
 import type { TakeoffTemplate } from "@shared/takeoffTemplates";
-import { startDragGhost } from "@/components/estimates/estimateDragGhost";
 import type { CostCode, CostCategory, EstimateItem, EstimateGroup, FieldCategoryWithOptions } from "@shared/schema";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
 import {
@@ -457,10 +445,13 @@ export function TemplateEstimateGrid({
   const [driftOpen, setDriftOpen] = useState(false);
   const [driftFocus, setDriftFocus] = useState<string | null>(null);
   const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set());
-  const [activeId, setActiveId] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
+  // The scroll box as state too: drag and drop attaches to it once mounted.
+  const [gridEl, setGridEl] = useState<HTMLDivElement | null>(null);
+  const setGridRefs = useCallback((el: HTMLDivElement | null) => {
+    (gridRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
+    setGridEl(el);
+  }, []);
 
   // NOTE: this grid used to persist its layout server-side under the view key
   // "estimate_template_detail". That followed a user between devices, which the
@@ -1133,125 +1124,6 @@ export function TemplateEstimateGrid({
   // the same pure planner: the middle band of a group header drops the group
   // INSIDE it (last child); the top/bottom edges drop it beside it, which is
   // how groups reorder and how a subgroup is pulled back out.
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-  const dropTargetRef = useRef<DropTarget | null>(null);
-  const setDropTargetSync = (t: DropTarget | null) => {
-    dropTargetRef.current = t;
-    setDropTarget(t);
-  };
-
-  // The live pointer. Reconstructing it from dnd-kit's rect + delta counts the
-  // movement twice (the rect is already translated) — see estimateDragTypes.
-  const pointerYRef = useRef<number | null>(null);
-  useEffect(() => {
-    const track = (e: PointerEvent) => { pointerYRef.current = e.clientY; };
-    document.addEventListener("pointermove", track, { passive: true });
-    document.addEventListener("pointerup", track, { passive: true });
-    return () => {
-      document.removeEventListener("pointermove", track);
-      document.removeEventListener("pointerup", track);
-    };
-  }, []);
-
-  /* The bar under the cursor while dragging — the estimate page's. Without it
-     a drag here showed nothing moving at all (rows don't slide aside). */
-  const stopGhost = useRef<(() => void) | null>(null);
-  const endGhost = () => { stopGhost.current?.(); stopGhost.current = null; };
-  useEffect(() => endGhost, []);
-
-  const handleDragStart = useCallback(
-    (e: DragStartEvent) => {
-      const id = String(e.active.id);
-      setActiveId(id);
-      setDropTargetSync(null);
-      endGhost();
-      const isGroup = id.startsWith("group-");
-      const key = isGroup ? id.slice("group-".length) : id;
-      const sourceEl = gridRef.current?.querySelector<HTMLElement>(
-        isGroup ? `[data-sortable-group-id="${CSS.escape(key)}"]` : `[data-sortable-id="${CSS.escape(key)}"]`,
-      );
-      if (!sourceEl) return;
-      const label = isGroup
-        ? key === UNGROUPED ? "General" : key
-        : latestItems.current.find((i) => i.id === key)?.name || "Line";
-      stopGhost.current = startDragGhost(sourceEl, label, (e.activatorEvent as PointerEvent | null)?.clientY);
-    },
-    [],
-  );
-
-  const handleDragMove = useCallback(
-    (e: DragMoveEvent) => {
-      const activeIdStr = String(e.active.id);
-      const cursorY = pointerYRef.current;
-      if (cursorY == null) return;
-
-      // A LINE: same targeting as the estimate page (pickItemDropTarget), so
-      // it shows the same drop line, crosses into another group only once the
-      // cursor is inside it, and can land in an empty group.
-      if (!activeIdStr.startsWith("group-")) {
-        const root = gridRef.current;
-        if (!root) return;
-        const groupOf = new Map(lineItems.map((l) => [l.id, l.groupName || UNGROUPED]));
-        const measuredGroups: { id: string; top: number; bottom: number }[] = [];
-        root.querySelectorAll<HTMLElement>("[data-sortable-group-id]").forEach((el) => {
-          const r = el.getBoundingClientRect();
-          measuredGroups.push({ id: el.getAttribute("data-sortable-group-id")!, top: r.top, bottom: r.bottom });
-        });
-        const rows: { id: string; groupId: string | null; top: number; bottom: number }[] = [];
-        root.querySelectorAll<HTMLElement>("[data-sortable-id]").forEach((el) => {
-          const id = el.getAttribute("data-sortable-id")!;
-          const g = groupOf.get(id);
-          if (g === undefined) return;
-          const r = el.getBoundingClientRect();
-          if (r.height === 0) return; // inside a collapsed group
-          rows.push({ id, groupId: g, top: r.top, bottom: r.bottom });
-        });
-        const next = pickItemDropTarget(cursorY, activeIdStr, measuredGroups, rows);
-        // Keep the last good target when a frame resolves nothing.
-        if (next) setDropTargetSync(next);
-        return;
-      }
-      const dragged = activeIdStr.slice("group-".length);
-
-      // Not into itself, its own subtree, or a group hidden inside a collapsed
-      // one (clipped, not removed, so it still measures full height).
-      const blocked = descendantsOf(groups as any, dragged);
-      blocked.add(dragged);
-      for (const id of Array.from(hiddenGroupIds(groups as any))) blocked.add(id);
-
-      const headers: { id: string; top: number; height: number; midpoint: number }[] = [];
-      gridRef.current?.querySelectorAll("[data-group-header-id]").forEach((el) => {
-        const gid = el.getAttribute("data-group-header-id");
-        if (!gid || blocked.has(gid)) return;
-        const r = el.getBoundingClientRect();
-        if (r.height === 0) return;
-        headers.push({ id: gid, top: r.top, height: r.height, midpoint: r.top + r.height / 2 });
-      });
-      if (headers.length === 0) { setDropTargetSync(null); return; }
-      headers.sort((a, b) => a.top - b.top);
-
-      // General is the bucket for ungrouped lines: it can't hold subgroups and
-      // can't go inside another group.
-      const canNest = (targetId: string) => dragged !== UNGROUPED && targetId !== UNGROUPED;
-      const nestOver = headers.find(
-        (h) => cursorY >= h.top + h.height * NEST_ZONE_TOP && cursorY <= h.top + h.height * NEST_ZONE_BOTTOM,
-      );
-      if (nestOver && canNest(nestOver.id)) {
-        setDropTargetSync({ id: `group-${nestOver.id}`, position: "inside" });
-        return;
-      }
-      if (cursorY < headers[0].midpoint) {
-        setDropTargetSync({ id: `group-${headers[0].id}`, position: "above" });
-        return;
-      }
-      // Below a header: beside the last header above the cursor.
-      let above = headers[0];
-      for (const h of headers) if (h.midpoint <= cursorY) above = h;
-      setDropTargetSync({ id: `group-${above.id}`, position: "below" });
-    },
-    [groups, lineItems],
-  );
-
   const applyGroupMoves = useCallback(
     (moves: GroupMove[]) => {
       commit((current) => {
@@ -1271,53 +1143,74 @@ export function TemplateEstimateGrid({
     [commit],
   );
 
-  const handleDragEnd = useCallback(
-    (e: DragEndEvent) => {
-      setActiveId(null);
-      endGhost();
-      const target = dropTargetRef.current;
-      setDropTargetSync(null);
-      const { active } = e;
-      const activeIdStr = String(active.id);
-
-      if (activeIdStr.startsWith("group-")) {
+  // Pragmatic drag and drop, shared with the estimate page (useEstimateTreeDnd):
+  // the same hitboxes, drop line, pill and auto-scroll. What a drop DOES is
+  // this grid's own — template rows are a flat list keyed by group name.
+  const tplReadRef = useRef<() => any>(() => null);
+  tplReadRef.current = () => ({
+    groups: groups.map((g) => ({
+      id: g.id, parentGroupId: (g as any).parentGroupId ?? null, isCollapsed: !!g.isCollapsed, name: g.name, position: null,
+    })),
+    lines: lineItems.map((l) => ({
+      id: l.id, groupId: l.groupName || UNGROUPED, parentItemId: isSubLine(l) ? l.parentItemId : null, name: l.name, position: null,
+    })),
+    selectedItems, selectedGroups, collapsedItems, outline: new Map<string, string>(),
+  });
+  const treeDnd = useEstimateTreeDnd({
+    scrollEl: gridEl,
+    enabled: true,
+    read: () => tplReadRef.current(),
+    canDrop: (subjects, target, edge) => {
+      if (subjects[0].type === "line") {
+        // An assembly's component stays in its assembly: it can only be
+        // dropped among that assembly's other components.
+        const parentOf = (id: string) => {
+          const l = lineItems.find((x) => x.id === id);
+          return l && isSubLine(l) ? l.parentItemId ?? null : null;
+        };
+        const from = parentOf(subjects[0].id);
+        if (!from) return true;
+        return target.type === "line" && parentOf(target.id) === from;
+      }
+      const dragged = subjects[0].id;
+      // General is the bucket for ungrouped lines: it can't hold subgroups
+      // and can't go inside another group.
+      if (edge === "inside" && (dragged === UNGROUPED || target.id === UNGROUPED)) return false;
+      const moves = planGroupDrop(groups as any, dragged, target.id, edge);
+      return moves.length > 0 && !moves.some((m) => m.id === UNGROUPED && m.parentGroupId);
+    },
+    describe: (subjects) => {
+      const first = subjects[0];
+      if (!first) return { title: "" };
+      if (first.type === "group") return { title: groups.find((g) => g.id === first.id)?.name || "Group" };
+      return { title: lineItems.find((l) => l.id === first.id)?.name || "Line", count: subjects.length };
+    },
+    onDrop: (subjects, target, edge) => {
+      if (subjects[0]?.type === "group") {
         if (!target) return;
-        const dragged = activeIdStr.slice("group-".length);
-        const targetId = target.id.slice("group-".length);
-        const moves = planGroupDrop(groups as any, dragged, targetId, target.position);
-        // General stays top level whichever way it is dropped.
+        const moves = planGroupDrop(groups as any, subjects[0].id, target.id, edge);
         if (moves.some((m) => m.id === UNGROUPED && m.parentGroupId)) return;
         if (moves.length > 0) applyGroupMoves(moves);
         return;
       }
-
-      // A line lands where the drop line showed — the same target the estimate
-      // page uses. It used to go wherever dnd-kit's closest-centre guess put
-      // it, with no line to show where that was, and it couldn't reach an
-      // empty group at all.
-      //
-      // withGroupRows first: on a template with no group rows yet, group order
-      // is read from where lines sit in the list, so moving the first line into
-      // another group used to drag that whole group to the top. Laying the
-      // group rows down pins every group where it is on screen.
-      if (!target) return;
-      commit((current) => moveTemplateLine(withGroupRows(current), activeIdStr, target));
+      // withGroupRows first: on a template with no group rows yet, group
+      // order is read from where lines sit, so moving the first line used to
+      // drag its whole group to the top. Group rows pin every group in place.
+      commit((current) => {
+        let rows = withGroupRows(current);
+        let t: { id: string; position: "above" | "below" | "inside" } =
+          !target ? { id: `group-${UNGROUPED}`, position: "below" }
+          : target.type === "group" ? { id: `group-${target.id}`, position: "below" }
+          : { id: target.id, position: edge };
+        for (const sub of subjects) {
+          rows = moveTemplateLine(rows, sub.id, t);
+          t = { id: sub.id, position: "below" };
+        }
+        return rows;
+      });
     },
-    [groups, applyGroupMoves, commit],
-  );
-
-  /** Item drags resolve `over` to a line only. A group card's rect encloses all
-      of its rows, so closestCenter would otherwise hand the drop to the card. */
-  const collisionDetection: CollisionDetection = useCallback(
-    (args) =>
-      String(args.active.id).startsWith("group-")
-        ? closestCenter(args)
-        : closestCenter({
-            ...args,
-            droppableContainers: args.droppableContainers.filter((c) => !String(c.id).startsWith("group-")),
-          }),
-    [],
-  );
+    onOpenGroup: (id) => setGroupCollapsed(id, false),
+  });
 
   // ── Layout ─────────────────────────────────────────────────────────────────
   const { visibleCols, gridTemplate, tableWidth } = gridLayout(columns);
@@ -1435,6 +1328,7 @@ export function TemplateEstimateGrid({
       return t ? toEstimateItem(t) : undefined;
     },
     selectedItems,
+    subItemsDraggable: true,
     handleToggleSelection,
     collapsedItems,
     handleToggleItemCollapse: (id: string) =>
@@ -1443,8 +1337,6 @@ export function TemplateEstimateGrid({
         next.has(id) ? next.delete(id) : next.add(id);
         return next;
       }),
-    dropTarget,
-    activeId,
     updateItemMutation,
     createSelectionFromItemMutation: noopMutation,
     handleDuplicateItem: (id: string) => {
@@ -1481,7 +1373,7 @@ export function TemplateEstimateGrid({
   );
 
   return (
-    <div className="flex-1 min-h-0 overflow-auto" ref={gridRef} tabIndex={-1}>
+    <div className="flex-1 min-h-0 overflow-auto" ref={setGridRefs} tabIndex={-1}>
       <div style={{ width: tableWidth, minWidth: "100%" }}>
         {/* Columns picker. Not sticky: the heading row below is the one that
             pins to the top, and two sticky rows at top-0 sat on each other. */}
@@ -1524,18 +1416,7 @@ export function TemplateEstimateGrid({
           resizingColumn={resizingColumn}
         />
 
-        <DndContext
-          sensors={sensors}
-          collisionDetection={collisionDetection}
-          onDragStart={handleDragStart}
-          onDragMove={handleDragMove}
-          onDragCancel={() => { setActiveId(null); setDropTargetSync(null); endGhost(); }}
-          onDragEnd={handleDragEnd}
-        >
-          <SortableContext
-            items={[...groups.map((g) => `group-${g.id}`), ...lineItems.map((i) => i.id)]}
-            strategy={verticalListSortingStrategy}
-          >
+        <>
             <div>
               {groups.filter((g) => !(g as any).parentGroupId).map((group, idx) => (
                 <EstimateGroupCard
@@ -1557,7 +1438,6 @@ export function TemplateEstimateGrid({
                   onAddSubgroup={addSubgroup}
                   subgroups={groups.filter((g) => !!(g as any).parentGroupId)}
                   allGroups={groups}
-                  dropTarget={dropTarget}
                   onAddItemToGroup={addItemToGroup}
                   isLocked={false}
                   selectedItems={selectedItems}
@@ -1569,12 +1449,11 @@ export function TemplateEstimateGrid({
                   costCodes={costCodes}
                   costCategories={costCategories}
                   onCreateFrom={() => {}}
-                  activeDragId={activeId}
                 />
               ))}
             </div>
-          </SortableContext>
-        </DndContext>
+        </>
+        <TreeDropOverlay store={treeDnd.store} />
       </div>
 
       {/* The estimate page's selection pill. */}

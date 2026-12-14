@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -27,12 +27,11 @@ import {
 } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { useQuery } from "@tanstack/react-query";
-import { useSortable } from '@dnd-kit/sortable';
+import { useTreeDraggable } from './useEstimateTreeDnd';
 import { StatusBadge } from "@/components/StatusBadge";
 import type { EstimateGroup, EstimateItem, CostCode, CostCategory, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { activeStatusOptions, effectiveStatusKey, nextStatusKey, resolveStatusChip } from "@/lib/statusChip";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import type { DropTarget } from "./estimateDragTypes";
 
 /** Any key configured under Field Settings > Estimate Section Statuses. */
 type GroupStatus = string;
@@ -106,14 +105,11 @@ interface EstimateGroupCardProps {
   subgroups?: EstimateGroup[];
   allGroups?: EstimateGroup[];
   onCreateFrom: () => void;
-  activeDragId?: string | null;
   hideAddLines?: boolean;
   groupIndex?: number;
   onApplyCostCode?: (groupId: string) => void;
   costCodes?: CostCode[];
   costCategories?: CostCategory[];
-  dropIndicator?: 'above' | 'below' | 'inside' | null;
-  dropTarget?: DropTarget | null;
   onUpdateStatus?: (groupId: string, status: GroupStatus) => void;
   /** Group-level show/hide in the client proposal; hides descendants with it. */
   onToggleProposalVisible?: (groupId: string, next: boolean) => void;
@@ -150,23 +146,16 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   subgroups = [],
   allGroups = [],
   onCreateFrom,
-  activeDragId,
   hideAddLines = false,
   groupIndex = 0,
   onApplyCostCode,
   costCodes = [],
   costCategories = [],
-  dropIndicator,
-  dropTarget,
   onUpdateStatus,
   onToggleProposalVisible,
 }) => {
   // Resolve this card's totals: prefer the map (accurate for nested groups) over the prop
   const effectiveGroupTotals = groupTotalsMap?.[group.id] ?? groupTotals;
-  // Resolve drop indicator: when dropTarget is provided (recursive renders) compute locally
-  const effectiveDropIndicator = dropTarget != null
-    ? (dropTarget.id === `group-${group.id}` ? dropTarget.position : null)
-    : dropIndicator;
   const [isAdding, setIsAdding] = useState(false);
 
   const handleAddLine = async () => {
@@ -181,27 +170,12 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
     }
   };
 
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ 
-    id: `group-${group.id}`,
-    animateLayoutChanges: () => false,
-  });
-
-  const isItemBeingDragged = activeDragId && !String(activeDragId).startsWith('group-');
-  const shouldApplyTransform = transform && !isItemBeingDragged;
-  
-  const style = {
-    transform: shouldApplyTransform ? `translateY(${Math.round(transform.y)}px)` : undefined,
-    transition: transition || 'transform 150ms ease',
-    opacity: isDragging ? 0.4 : 1,
-    minWidth: `${tableWidth}px`,
-  };
+  // Pragmatic drag and drop (revamp PR 3): the grip is the draggable; where
+  // it lands is worked out for the whole page (useEstimateTreeDnd). The card
+  // holds its place, faded, while it is carried.
+  const handleRef = useRef<HTMLDivElement>(null);
+  const isDragging = useTreeDraggable(handleRef, { id: group.id, type: 'group' }, !isLocked);
+  const style: React.CSSProperties = { minWidth: `${tableWidth}px` };
 
   const isGroupSelected = selectedGroups.has(group.id);
   const childSubgroups = subgroups
@@ -271,17 +245,11 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
 
   return (
     <div
-      ref={setNodeRef}
       style={style}
-      className="relative group/grp"
+      className={`relative group/grp ${isDragging ? 'opacity-40 [&>*]:outline-dashed [&>*]:outline-1 [&>*]:outline-border' : ''}`}
+      data-dragging={isDragging || undefined}
       data-sortable-group-id={group.id}
     >
-      {effectiveDropIndicator === 'above' && (
-        <div className="absolute -top-[2px] left-0 right-0 h-1 bg-primary z-50 rounded-full shadow-[0_0_8px_rgba(168,144,212,0.6)]" />
-      )}
-      {effectiveDropIndicator === 'below' && (
-        <div className="absolute -bottom-[2px] left-0 right-0 h-1 bg-primary z-50 rounded-full shadow-[0_0_8px_rgba(168,144,212,0.6)]" />
-      )}
     <Wrapper
       className={
         nested
@@ -311,12 +279,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
             ? 'bg-card hover:bg-muted/40 border-t '
             // Top level: a faint warm band (revamp frame 1).
             : 'bg-[#FCFBF9] dark:bg-muted/30 hover:bg-muted/50 border-b ') +
-          // 'inside' is the nest gesture mid-drag. An insertion line would be
-          // a lie here — nothing is being inserted between two things — so the
-          // target group is outlined instead: the group you are dropping INTO.
-          (effectiveDropIndicator === 'inside'
-            ? 'ring-2 ring-inset ring-primary bg-primary/15 z-30'
-            : '')
+''
         }
         data-testid={`row-group-${group.id}`}
         data-group-header-id={group.id}
@@ -324,8 +287,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
         {/* Drag handle — only on GROUP-ROW hover (not when hovering the group's items) */}
         {!isLocked && (
           <div
-            {...attributes}
-            {...listeners}
+            ref={handleRef}
             className={`absolute left-0 top-0 ${headerH} w-5 flex items-center justify-center opacity-30 group-hover/ghead:opacity-100 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing transition-all z-20`}
             data-testid={`drag-handle-group-${group.id}`}
             title="Drag to reorder group"
@@ -793,13 +755,11 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 subgroups={subgroups}
                 allGroups={allGroups}
                 onCreateFrom={onCreateFrom}
-                activeDragId={activeDragId}
                 hideAddLines={hideAddLines}
                 groupIndex={childIndex}
                 onApplyCostCode={onApplyCostCode}
                 costCodes={costCodes}
                 costCategories={costCategories}
-                dropTarget={dropTarget}
                 onUpdateStatus={onUpdateStatus}
                 onToggleProposalVisible={onToggleProposalVisible}
               />

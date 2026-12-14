@@ -32,26 +32,6 @@ import {
 } from "@shared/quantityFormula";
 import { ToastAction } from "@/components/ui/toast";
 import { useAuth } from "@/hooks/use-auth";
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  DragEndEvent,
-  DragStartEvent,
-  MeasuringStrategy,
-  DragOverlay,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-  arrayMove,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -116,10 +96,9 @@ import { DriftReviewDialog } from "@/components/estimates/DriftReviewDialog";
 import { HiddenMarginDialog } from "@/components/estimates/HiddenMarginDialog";
 import { computeClientLineValues } from "@shared/hiddenMargin";
 import { EstimateBreadcrumb } from "@/components/estimates/EstimateBreadcrumb";
-import { NEST_ZONE_BOTTOM, NEST_ZONE_TOP, descendantsOf, hiddenGroupIds, pickItemDropTarget, planGroupDrop, type DropTarget } from "@/components/estimates/estimateDragTypes";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
 import { EstimateGridHeader } from "@/components/estimates/EstimateGridHeader";
-import { startDragGhost } from "@/components/estimates/estimateDragGhost";
+import { useEstimateTreeDnd, TreeDropOverlay } from "@/components/estimates/useEstimateTreeDnd";
 import { ESTIMATE_DEFAULT_COLUMNS, EstimateColumnsPicker, useColumnResize } from "@/components/estimates/estimateColumns";
 import { EstimateSelectionBar } from "@/components/estimates/EstimateSelectionBar";
 import { linesForApply } from "@/components/estimates/templateGroupTree";
@@ -305,89 +284,10 @@ function FormattedNumberInput({
 
 
 
-// Sortable Group Component for drag & drop groups
-// Uses same placeholder approach as SortableRow to prevent layout collapse
-interface SortableGroupProps {
-  id: string;
-  children: (dragHandleProps: { attributes: any; listeners: any }) => React.ReactNode;
-  className?: string;
-}
-
 // One shared "nothing yet" list. `data: x = []` makes a NEW array on every
 // render while a query is loading or disabled, which reads as "changed" to
 // every memo downstream — the grid rows included.
 const EMPTY_LIST: never[] = [];
-
-const SortableGroup = React.memo(({ id, children, className }: SortableGroupProps) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ 
-    id,
-    animateLayoutChanges: () => false,
-  });
-
-  // Use refs to store the last measured dimensions - persist across renders
-  const lastHeightRef = React.useRef<number>(100);
-  const lastWidthRef = React.useRef<number | undefined>(undefined);
-  const groupRef = React.useRef<HTMLDivElement>(null);
-
-  // Measure dimensions synchronously with useLayoutEffect - runs before paint
-  React.useLayoutEffect(() => {
-    if (groupRef.current && !isDragging) {
-      const height = groupRef.current.offsetHeight;
-      const width = groupRef.current.offsetWidth;
-      if (height > 0) {
-        lastHeightRef.current = height;
-      }
-      if (width > 0) {
-        lastWidthRef.current = width;
-      }
-    }
-  });
-
-  // Combine refs
-  const combinedRef = React.useCallback((node: HTMLDivElement | null) => {
-    (groupRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
-    setNodeRef(node);
-  }, [setNodeRef]);
-
-  // When dragging, render placeholder to maintain dimensions
-  if (isDragging) {
-    return (
-      <div 
-        ref={combinedRef}
-        style={{ 
-          height: lastHeightRef.current, 
-          minHeight: lastHeightRef.current,
-          width: lastWidthRef.current,
-          minWidth: lastWidthRef.current,
-        }}
-        className={`${className} bg-muted/40 rounded-lg`}
-        data-testid={`group-placeholder-${id}`}
-      >
-        {/* Render children invisibly to maintain any internal layout */}
-        <div style={{ visibility: 'hidden', pointerEvents: 'none' }}>
-          {children({ attributes, listeners })}
-        </div>
-      </div>
-    );
-  }
-
-  // Groups hold their position while one is dragged, for the same reason the
-  // rows do: the drop indicator already shows where it will land.
-  const style: React.CSSProperties = {};
-
-  return (
-    <div ref={combinedRef} style={style} className={className}>
-      {children({ attributes, listeners })}
-    </div>
-  );
-});
 
 // Note: SortableGroupRow removed - EstimateGroupCard now handles all group rendering with CSS Grid
 
@@ -1017,26 +917,6 @@ export default function EstimateDetail() {
   // never waits on hundreds of rows re-filtering.
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
-  // Track active drag item
-  const [activeId, setActiveId] = useState<string | null>(null);
-  
-  // Track drop target and position for indicator line
-  // 'inside' is the nest gesture: the cursor is in the middle band of a group
-  // header rather than near one of its edges. Without it, nesting a group was
-  // unreachable — the old code decided nest-vs-reorder by comparing levels, so
-  // on an estimate whose groups are all top level (every estimate, until one
-  // subgroup exists) every target counted as "same level" and it always
-  // reordered.
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-  const dropTargetRef = React.useRef<DropTarget | null>(null);
-  const setDropTargetSync = (val: DropTarget | null) => {
-    dropTargetRef.current = val;
-    setDropTarget(val);
-  };
-
-  // Native DOM ghost refs — updated directly without React re-render for lag-free drag feedback
-  const stopGhostRef = React.useRef<(() => void) | null>(null);
-  
   // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   
@@ -1121,20 +1001,6 @@ export default function EstimateDetail() {
     });
   }, [undoStack.setOnUndo, effectiveEstimateId]);
 
-  // Drag and drop sensors with activation constraints
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        // 8px, matching every other board in the app. At 3px an imprecise
-        // click on a click-to-edit cell started a drag instead of editing.
-        distance: 8,
-      },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    })
-  );
-  
   // Item action handlers
   const handleDuplicateItem = async (itemId: string) => {
     if (!effectiveEstimateId) return;
@@ -1221,179 +1087,6 @@ export default function EstimateDetail() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedItems, estimate?.isLocked, handleDuplicateItem, setEditingItemId, setIsEditDialogOpen, setBulkActionGroup, setIsBulkGroupDialogOpen]);
-
-  // Mutation for reordering items with optimistic updates
-  const reorderItemsMutation = useMutation({
-    mutationFn: async ({ items, previousState }: { items: { id: string; order: number; groupId?: string | null }[], previousState?: any[] }) => {
-      console.log('[REORDER MUTATION] Received items to reorder:', items);
-      
-      // Filter out any items that might not be persisted yet (temporary IDs, optimistic updates, etc.)
-      // Only send items that exist in our current items data
-      const currentItems = queryClient.getQueryData(["/api/estimates", effectiveEstimateId, "items"]) as EstimateItem[] || [];
-      console.log('[REORDER MUTATION] Current items in cache:', currentItems.length, 'items');
-      console.log('[REORDER MUTATION] Current item IDs:', currentItems.map((i: any) => i.id));
-      
-      const validItems = items.filter((update: any) => {
-        const existsInData = currentItems.some((item: any) => item.id === update.id);
-        if (!existsInData) {
-          console.warn('[REORDER MUTATION] Filtering out non-existent item:', update.id);
-        }
-        return existsInData;
-      });
-      
-      console.log('[REORDER MUTATION] Valid items after filter:', validItems.length, 'items');
-      console.log('[REORDER MUTATION] Sending to API:', validItems);
-      
-      if (validItems.length === 0) {
-        console.warn('[REORDER MUTATION] No valid items to reorder, skipping');
-        return { success: true, count: 0 };
-      }
-      
-      return apiRequest("/api/estimate-items/reorder", "PATCH", { items: validItems });
-    },
-    onMutate: async ({ items }) => {
-      // Cancel outgoing refetches to prevent snap-back
-      await queryClient.cancelQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
-      await queryClient.cancelQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
-      
-      // Snapshot previous value for rollback
-      const previousItems = queryClient.getQueryData(["/api/estimates", effectiveEstimateId, "items"]) as EstimateItem[];
-      
-      // Capture previous state for undo (only affected items)
-      const affectedItemIds = new Set(items.map(u => u.id));
-      const previousState = previousItems
-        ?.filter(item => affectedItemIds.has(item.id))
-        .map(item => ({ id: item.id, order: item.order, groupId: item.groupId }));
-      
-      // Optimistically update to cache IMMEDIATELY - this prevents snap-back
-      queryClient.setQueryData(
-        ["/api/estimates", effectiveEstimateId, "items"],
-        (old: any[]) => {
-          if (!old) return old;
-          return old.map(item => {
-            const update = items.find(u => u.id === item.id);
-            if (update) {
-              return { 
-                ...item, 
-                order: update.order,
-                ...(update.groupId !== undefined ? { groupId: update.groupId } : {})
-              };
-            }
-            return item;
-          });
-        }
-      );
-      
-      return { previousItems, previousState };
-    },
-    onError: (error: any, variables, context) => {
-      console.error('[REORDER MUTATION] Failed:', error);
-      
-      // Rollback to previous state
-      if (context?.previousItems) {
-        queryClient.setQueryData(
-          ["/api/estimates", effectiveEstimateId, "items"],
-          context.previousItems
-        );
-      }
-      
-      toast({
-        title: "Failed to reorder items",
-        description: error?.message || "Could not update item order. Please try again.",
-        variant: "destructive",
-      });
-      
-      // Refetch on error to restore server state
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
-    },
-    onSuccess: (data, variables, context) => {
-      // Push action to undo stack silently
-      if (context?.previousState) {
-        undoStack.pushAction('Drag Item', { 
-          previousState: context.previousState,
-          timestamp: Date.now() 
-        });
-      }
-      // NO TOAST - keeps drag operations fast and silent
-      // NO REFETCH - optimistic update is already applied, server confirms it's correct
-    },
-  });
-
-  // Mutation for reordering groups  
-  const reorderGroupsMutation = useMutation({
-    mutationFn: async ({ groups }: { groups: { id: string; order: number; parentGroupId?: string | null }[] }) => {
-      return apiRequest("/api/estimate-groups/reorder", "PATCH", { groups });
-    },
-    onMutate: async ({ groups }) => {
-      // Cancel outgoing refetches to prevent snap-back
-      await queryClient.cancelQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
-      
-      // Snapshot previous groups for rollback
-      const previousGroups = queryClient.getQueryData(["/api/estimates", effectiveEstimateId, "groups"]) as any[];
-      
-      // Capture previous state for undo (only affected groups)
-      const affectedGroupIds = new Set(groups.map(u => u.id));
-      const previousState = previousGroups
-        ?.filter(group => affectedGroupIds.has(group.id))
-        .map(group => ({ id: group.id, order: group.order, parentGroupId: group.parentGroupId }));
-      
-      // Optimistically update cache IMMEDIATELY - this prevents snap-back
-      queryClient.setQueryData(
-        ["/api/estimates", effectiveEstimateId, "groups"],
-        (old: any) => {
-          if (!Array.isArray(old)) return old;
-          
-          // Apply the whole payload, parent included. Applying only `order`
-          // left a nest invisible until the next refetch — and this mutation
-          // deliberately doesn't refetch on success — so the group sprang back
-          // to where it came from and the drag looked broken.
-          const updateMap = new Map(groups.map(u => [u.id, u]));
-
-          return old.map(group => {
-            const update = updateMap.get(group.id);
-            if (!update) return group;
-            return {
-              ...group,
-              order: update.order,
-              ...('parentGroupId' in update ? { parentGroupId: update.parentGroupId ?? null } : {}),
-            };
-          });
-        }
-      );
-      
-      return { previousGroups, previousState };
-    },
-    onSuccess: (data, variables, context) => {
-      // Push action to undo stack silently
-      if (context?.previousState) {
-        undoStack.pushAction('Drag Group', { 
-          previousState: context.previousState,
-          timestamp: Date.now() 
-        });
-      }
-      // NO TOAST - keeps drag operations fast and silent
-      // NO REFETCH - optimistic update is already applied
-    },
-    onError: (error: any, variables, context) => {
-      // Rollback to previous state
-      if (context?.previousGroups) {
-        queryClient.setQueryData(
-          ["/api/estimates", effectiveEstimateId, "groups"],
-          context.previousGroups
-        );
-      }
-      
-      toast({
-        title: "Failed to reorder groups",
-        description: error?.message || "Could not update group order. Please try again.",
-        variant: "destructive",
-      });
-      
-      // Refetch on error to restore server state
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
-    },
-  });
 
   // Mutation for updating individual group properties (including parentGroupId)
   const updateGroupMutation = useMutation({
@@ -1491,186 +1184,6 @@ export default function EstimateDetail() {
     },
   });
 
-  // Handle drag start
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveId(String(event.active.id));
-    setDropTargetSync(null);
-
-    // Create a native DOM ghost immediately — query the DOM directly for the rect
-    // because event.active.rect.current?.initial is null at onDragStart time in dnd-kit v6
-    const activeIdStr = String(event.active.id);
-    const activatorEvent = event.activatorEvent as PointerEvent;
-
-    // Query the source element directly by data attribute
-    const sourceEl = activeIdStr.startsWith('group-')
-      ? (document.querySelector(`[data-sortable-group-id="${activeIdStr.replace('group-', '')}"]`) as HTMLElement | null)
-      : (document.querySelector(`[data-sortable-id="${activeIdStr}"]`) as HTMLElement | null);
-    if (sourceEl) {
-      let displayName = '';
-      if (activeIdStr.startsWith('group-')) {
-        const groupId = activeIdStr.replace('group-', '');
-        displayName = groups.find(g => g.id === groupId)?.name || 'Group';
-      } else {
-        displayName = items.find(i => i.id === activeIdStr)?.name || 'Item';
-      }
-      // Shared with the template page.
-      stopGhostRef.current = startDragGhost(sourceEl, displayName, activatorEvent?.clientY);
-    }
-  };
-  
-  // Helper: remove the native DOM ghost and its pointermove listener
-  const removeNativeGhost = () => {
-    stopGhostRef.current?.();
-    stopGhostRef.current = null;
-  };
-
-  // Handle drag cancel - clear all drag state
-  const handleDragCancel = () => {
-    setActiveId(null);
-    setDropTargetSync(null);
-    removeNativeGhost();
-  };
-  
-  /**
-   * The pointer's live Y, tracked directly.
-   *
-   * The drag handlers used to reconstruct it as
-   * `activeRect.top + activeRect.height / 2 + delta.y`. That double-counts the
-   * movement: dnd-kit puts a `translateY(delta)` on the dragged element, and
-   * getBoundingClientRect() reports the TRANSFORMED box, so delta was already
-   * in `activeRect.top` before being added again. The drop landed about twice
-   * as far from the start as the cursor was — which is how a group dropped
-   * onto the section above it ended up nesting that section into ITSELF.
-   *
-   * Reading the pointer is also just the truth, and it is what the schedule
-   * list already does (currentMouseYRef in MoradaScheduleList).
-   */
-  const pointerYRef = React.useRef<number | null>(null);
-  React.useEffect(() => {
-    const track = (e: PointerEvent) => { pointerYRef.current = e.clientY; };
-    document.addEventListener('pointermove', track, { passive: true });
-    // pointerup too: the release can land somewhere no pointermove reported,
-    // and the release is the position the drop actually means.
-    document.addEventListener('pointerup', track, { passive: true });
-    return () => {
-      document.removeEventListener('pointermove', track);
-      document.removeEventListener('pointerup', track);
-    };
-  }, []);
-
-  // Handle drag move - track position for Google Sheets-style indicator
-  // Uses cursor position to find the exact gap where the item will be inserted
-  const handleDragMove = (event: any) => {
-    const { active, delta } = event;
-
-    /* Keep the last good target when a frame can't resolve one.
-       dnd-kit reports `over: null` whenever its own collision detection finds
-       nothing under the cursor, and that happened on the LAST move of a drag
-       often enough to matter: the handler wiped the target, and the drop —
-       which reads that same ref — then had nothing to act on and silently did
-       nothing. It is also redundant now, because the target comes from the
-       cursor against measured rects, not from `over`. */
-    if (!active) return;
-    
-    const activeIdStr = String(active.id);
-
-    // Get the current cursor Y position — query the DOM directly because
-    // active.rect?.current?.initial can be stale or null during drag
-    const activeEl = activeIdStr.startsWith('group-')
-      ? (document.querySelector(`[data-sortable-group-id="${activeIdStr.replace('group-', '')}"]`) as HTMLElement | null)
-      : (document.querySelector(`[data-sortable-id="${activeIdStr}"]`) as HTMLElement | null);
-    const activeInitialRect = activeEl?.getBoundingClientRect();
-    // Only needed for the keyboard fallback below; a missing rect is not a
-    // reason to forget where the drag was heading.
-    if (!activeInitialRect && pointerYRef.current === null) return;
-
-    // The pointer itself, with the old reconstruction only as a fallback for
-    // the first move of a keyboard drag, where no pointer event has fired.
-    const cursorY = pointerYRef.current ?? (activeInitialRect!.top + activeInitialRect!.height / 2 + (delta?.y ?? 0));
-
-    // Handle group drag — insertion line between groups, or nest into one
-    if (activeIdStr.startsWith('group-')) {
-      const draggedGroupId = activeIdStr.replace('group-', '');
-      // Measure HEADERS, not cards. A card's rect encloses everything nested
-      // inside it, so a subgroup's rect sits within its parent's and midpoints
-      // computed from cards put the insertion line in places that don't exist.
-      const headerEls = document.querySelectorAll('[data-group-header-id]');
-      if (headerEls.length === 0) {
-        setDropTargetSync(null);
-        return;
-      }
-      // A group cannot be dropped into itself or into its own descendants, so
-      // those stop being targets at all — an indicator the drop would refuse
-      // is worse than none.
-      const blocked = descendantsOf(groups, draggedGroupId);
-      blocked.add(draggedGroupId);
-      // ...and anything inside a collapsed section, which is clipped rather
-      // than removed and so still measures its full height.
-      for (const id of Array.from(hiddenGroupIds(groups))) blocked.add(id);
-
-      const headers: { id: string; top: number; height: number; midpoint: number }[] = [];
-      headerEls.forEach((el) => {
-        const gid = el.getAttribute('data-group-header-id');
-        if (!gid || blocked.has(gid)) return;
-        const rect = el.getBoundingClientRect();
-        if (rect.height === 0) return; // collapsed out of view
-        headers.push({ id: `group-${gid}`, top: rect.top, height: rect.height, midpoint: rect.top + rect.height / 2 });
-      });
-      if (headers.length === 0) { setDropTargetSync(null); return; }
-      headers.sort((a, b) => a.top - b.top);
-
-      // Nest wins when the cursor is in a header's middle band: it is the only
-      // gesture that expresses "into", and the edges still give reorder.
-      const nestOver = headers.find(h =>
-        cursorY >= h.top + h.height * NEST_ZONE_TOP &&
-        cursorY <= h.top + h.height * NEST_ZONE_BOTTOM
-      );
-      if (nestOver) {
-        setDropTargetSync({ id: nestOver.id, position: 'inside' });
-        return;
-      }
-
-      if (cursorY < headers[0].midpoint) {
-        setDropTargetSync({ id: headers[0].id, position: 'above' });
-        return;
-      }
-      const lastHeader = headers[headers.length - 1];
-      if (cursorY > lastHeader.midpoint) {
-        setDropTargetSync({ id: lastHeader.id, position: 'below' });
-        return;
-      }
-      for (let i = 0; i < headers.length; i++) {
-        const cur = headers[i];
-        const nxt = headers[i + 1];
-        if (cursorY <= cur.midpoint) { setDropTargetSync({ id: cur.id, position: 'above' }); return; }
-        if (!nxt || cursorY <= nxt.midpoint) { setDropTargetSync({ id: cur.id, position: 'below' }); return; }
-      }
-      setDropTargetSync(null);
-      return;
-    }
-    
-    // --- Item drag: shared with the template page (pickItemDropTarget). ---
-    // The innermost group card under the cursor is the target group; only its
-    // rows are candidates, so a drag stays in its group until the cursor
-    // actually enters another one. An empty group targets its header.
-    const measuredGroups: { id: string; top: number; bottom: number }[] = [];
-    document.querySelectorAll('[data-sortable-group-id]').forEach((el) => {
-      const gid = el.getAttribute('data-sortable-group-id');
-      if (!gid) return;
-      const rect = el.getBoundingClientRect();
-      measuredGroups.push({ id: gid, top: rect.top, bottom: rect.bottom });
-    });
-    const groupOfItem = new Map(items.map((i) => [i.id, i.groupId ?? null]));
-    const measuredRows: { id: string; groupId: string | null; top: number; bottom: number }[] = [];
-    document.querySelectorAll('[data-sortable-id]').forEach((row) => {
-      const id = row.getAttribute('data-sortable-id');
-      if (!id || id.startsWith('group-') || !groupOfItem.has(id)) return;
-      const rect = row.getBoundingClientRect();
-      measuredRows.push({ id, groupId: groupOfItem.get(id) ?? null, top: rect.top, bottom: rect.bottom });
-    });
-    setDropTargetSync(pickItemDropTarget(cursorY, activeIdStr, measuredGroups, measuredRows));
-  };
-
   // Handle drag end for reordering items, groups, and cross-group moves
   // One way to move anything in the tree: drag, Move to…, keyboard.
   const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: !!estimate?.isLocked });
@@ -1683,43 +1196,6 @@ export default function EstimateDetail() {
   const openMoveItemTo = (itemId: string) => {
     const it = items.find((x) => x.id === itemId);
     if (it) setMoveToSubject({ id: it.id, type: 'line', name: it.name });
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    
-    // Read from ref — not state — so we always get the value written by the LAST
-    // handleDragMove call, even if React hasn't flushed that setState yet.
-    const capturedDropTarget = dropTargetRef.current;
-    
-    // Clear active drag state, drop target, and native DOM ghost
-    setActiveId(null);
-    setDropTargetSync(null);
-    removeNativeGhost();
-    
-    const activeIdStr = String(active.id);
-    const isDraggingGroup = activeIdStr.startsWith('group-');
-
-    // Both item and group drags use cursor-based capturedDropTarget — dnd-kit's
-    // closestCenter can return large-area targets (group cards) instead of the
-    // precise row/group the cursor is actually over.
-    const effectiveOverId: string | null = capturedDropTarget?.id ?? null;
-
-    if (!effectiveOverId || effectiveOverId === activeIdStr) return;
-    
-    // Every drop is one move through POST /api/estimates/:id/move (0171):
-    // the dragged row gets a parent + fractional key, nothing else is written.
-    const isOverGroup = effectiveOverId.startsWith('group-');
-    const edge = (capturedDropTarget?.position ?? 'below') as 'above' | 'below' | 'inside';
-    treeMove.move({
-      dragged: isDraggingGroup
-        ? { id: activeIdStr.replace('group-', ''), type: 'group' }
-        : { id: activeIdStr, type: 'line' },
-      target: isOverGroup
-        ? { id: effectiveOverId.replace('group-', ''), type: 'group' }
-        : { id: effectiveOverId, type: 'line' },
-      edge,
-    });
   };
 
   const [filterGroup, setFilterGroup] = useState<string>('all');
@@ -4526,6 +4002,36 @@ export default function EstimateDetail() {
     };
   }, []);
 
+  // Drag and drop (revamp PR 3, Pragmatic): one monitor for the page, the
+  // drop line / tint drawn by <TreeDropOverlay>, every drop a tree move.
+  const dndReadRef = useRef<() => any>(() => null);
+  dndReadRef.current = () => ({
+    groups, lines: items, selectedItems, selectedGroups, collapsedItems, outline: outlineMap,
+  });
+  const treeDnd = useEstimateTreeDnd({
+    scrollEl: gridScrollEl,
+    enabled: !estimate?.isLocked,
+    read: () => dndReadRef.current(),
+    describe: (subjects) => {
+      const first = subjects[0];
+      if (!first) return { title: '' };
+      if (first.type === 'group') {
+        const g = groups.find((x) => x.id === first.id);
+        const t = groupTotalsMap[first.id];
+        const n = t?.lineCount ?? 0;
+        return { title: g?.name || 'Group', chip: `${n} ${n === 1 ? 'item' : 'items'}${t ? ` · ${formatCurrency(t.clientAmountExTax)}` : ''}` };
+      }
+      const it = items.find((x) => x.id === first.id);
+      return {
+        title: it?.name || 'Line',
+        chip: it ? formatCurrency(calculatePricingValues(it).clientPriceExTax) : undefined,
+        count: subjects.length,
+      };
+    },
+    onDrop: (subjects, target, edge) => treeMove.moveMany(subjects, target, edge),
+    onOpenGroup: (groupId) => handleToggleGroupCollapse(groupId, true),
+  });
+
   // When an editor closes, focus falls to the body and the arrow keys stop
   // reaching the grid. Hand it back so the cursor keeps working. preventScroll
   // matters: focusing a scroll container otherwise jumps it to the top.
@@ -4683,7 +4189,6 @@ export default function EstimateDetail() {
     driftByItem, onOpenDrift: (itemId: string) => { setDriftFocus(itemId); setDriftOpen(true); },
     handleSaveAsAssembly: (item: EstimateItem) => saveAsAssemblyMutation.mutate(item.id),
     selectedItems, handleToggleSelection, collapsedItems, handleToggleItemCollapse,
-    dropTarget, activeId,
     updateItemMutation, costCodeMutation, createSelectionFromItemMutation, handleDuplicateItem, handleCopyItem,
     handleMoveItemTo: openMoveItemTo,
     handleUngroupItem: (id: string) => treeMove.moveToParent({ id, type: 'line' }, null),
@@ -4710,7 +4215,7 @@ export default function EstimateDetail() {
     estimate, columns, costCodes, costCategories, priceListItemMap, poLinkMap,
     selectionByEstimateItemId, estimateItemStatusCategory, estimateItemUnitCategory,
     driftByItem, takeoffMeasurements, takeoffCategories, takeoffNames, quantityPreview,
-    activeId, createSelectionFromItemMutation.isPending,
+    createSelectionFromItemMutation.isPending,
   ];
 
   const renderItemWithSubItems = (
@@ -4735,7 +4240,6 @@ export default function EstimateDetail() {
       editingValue={editingValue}
       selectedItems={selectedItems}
       collapsedItems={collapsedItems}
-      dropTarget={dropTarget}
     />
   );
 
@@ -5623,50 +5127,11 @@ export default function EstimateDetail() {
                     className="py-16"
                   />
                 ) : (
-                  <DndContext 
-                    sensors={sensors} 
-                    collisionDetection={closestCenter} 
-                    onDragStart={handleDragStart} 
-                    onDragMove={handleDragMove} 
-                    onDragEnd={handleDragEnd} 
-                    onDragCancel={handleDragCancel}
-                    measuring={{
-                      droppable: {
-                        strategy: MeasuringStrategy.BeforeDragging,
-                      },
-                    }}
-                  >
+                  <>
                     <div className="space-y-4">
 {(() => {
                       const { sortedGroups, subgroupsByParent, groupedItems, ungroupedItems } = organizedView;
 
-                      // Create sortable IDs: group IDs prefixed with "group-" and item IDs (including sub-items)
-                      const groupIds = sortedGroups.map(g => `group-${g.id}`);
-                      // Add subgroup IDs to sortable context
-                      const subgroupIds: string[] = [];
-                      Object.values(subgroupsByParent).forEach(subgroups => {
-                        subgroupIds.push(...subgroups.map(sg => `group-${sg.id}`));
-                      });
-                      const expandedGroupIds = new Set(groups.filter(g => !g.isCollapsed).map(g => g.id));
-                      const allItemIds = [...ungroupedItems.map(i => i.id)];
-                      Object.entries(groupedItems).forEach(([groupId, groupItems]) => {
-                        if (expandedGroupIds.has(groupId)) {
-                          allItemIds.push(...groupItems.map(i => i.id));
-                        }
-                      });
-                      
-                      // Add sub-item IDs only from expanded groups (prevents dnd-kit from tracking hidden nodes)
-                      items.filter(item => item.parentItemId && (!item.groupId || expandedGroupIds.has(item.groupId))).forEach(subItem => {
-                        allItemIds.push(subItem.id);
-                      });
-                      
-                      // Keep SortableContext items stable throughout the entire drag lifecycle.
-                      // Changing this list mid-drag causes dnd-kit to lose its `over` state,
-                      // which prevents handleDragEnd from receiving a valid drop target.
-                      // Item-vs-group interference is handled in SortableRow/EstimateGroupCard
-                      // by skipping transforms based on activeDragId.
-                      const allSortableIds = [...groupIds, ...subgroupIds, ...allItemIds];
-                      
                       const tableWidth = columns.filter(col => col.visible).reduce((sum, col) => sum + col.widthPx, 0) + 80 + 40;
                       
                       // Generate CSS Grid template (no 32px handle column — handle floats in dead zone)
@@ -5678,7 +5143,6 @@ export default function EstimateDetail() {
                       
                       return (
                         <div style={{ minWidth: `${tableWidth}px` }}>
-                        <SortableContext items={allSortableIds} strategy={verticalListSortingStrategy}>
                           {/* Column headings — shared with the template page */}
                           <EstimateGridHeader
                             visibleCols={visibleCols}
@@ -5703,7 +5167,6 @@ export default function EstimateDetail() {
                             
                             {/* Grouped items using EstimateGroupCard */}
                             {sortedGroups.map((group, groupIndex) => {
-                              const groupDropIndicator = dropTarget?.id === `group-${group.id}` ? dropTarget.position : undefined;
                               return (
                                 <EstimateGroupCard
                                   key={`group-${group.id}`}
@@ -5743,14 +5206,11 @@ export default function EstimateDetail() {
                                   subgroups={allSubgroups}
                                   allGroups={groups}
                                   onCreateFrom={() => toast({ title: "Create from Group", description: "Coming soon" })}
-                                  activeDragId={activeId}
                                   hideAddLines={hideAddLines}
                                   groupIndex={groupIndex}
                                   onApplyCostCode={(groupId) => applyGroupCostCodeMutation.mutate(groupId)}
                                   costCodes={costCodes}
                                   costCategories={costCategories}
-                                  dropIndicator={groupDropIndicator}
-                                  dropTarget={dropTarget}
                                   onUpdateStatus={(groupId, status) =>
                                     updateGroupMutation.mutate({ groupId, updates: { status } })
                                   }
@@ -5764,12 +5224,11 @@ export default function EstimateDetail() {
                               );
                             })}
                           </div>
-                        </SortableContext>
                         </div>
                       );
                     })()}
                   </div>
-                </DndContext>
+                </>
               )}
             </div>{/* end table card */}
           </div>
@@ -5780,6 +5239,8 @@ export default function EstimateDetail() {
 
       {/* Pinned money summary — the single source of truth for the totals. */}
       {liveMoney && <EstimateSummaryBar money={liveMoney} hiddenMargin={!!estimate?.hideAllowanceMargin} />}
+
+      <TreeDropOverlay store={treeDnd.store} />
 
       <MoveToDialog
         open={!!moveToSubject}
