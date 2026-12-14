@@ -285,8 +285,8 @@ async function main() {
       assert.ok(r.status === 200 || r.status === 201, `minute ${title}: ${JSON.stringify(r.body)}`);
       return r.body;
     };
-    await minute("M P1", p1.id);
-    await minute("M P2", p2.id);
+    const mP1 = await minute("M P1", p1.id);
+    const mP2 = await minute("M P2", p2.id);
     await minute("M BIZ", null);
     const minuteTitles = async (cookie: string, qs: string) => {
       const r = await api("GET", `/api/minutes?${qs}`, { cookie });
@@ -313,6 +313,31 @@ async function main() {
       for (const qs of ["within=all", "within=business", `within=project&projectId=${p1.id}`]) {
         assert.strictEqual((await minuteTitles(temp, qs)).status, 403, qs);
       }
+    });
+
+    await test("minutes by id: field worker opens P1's minute, not P2's (detail + action items)", async () => {
+      assert.strictEqual((await api("GET", `/api/minutes/${mP1.id}`, { cookie: owen })).status, 200);
+      assert.notStrictEqual((await api("GET", `/api/minutes/${mP2.id}`, { cookie: owen })).status, 200);
+      assert.notStrictEqual((await api("GET", `/api/minutes/${mP2.id}/action-items`, { cookie: owen })).status, 200);
+      assert.notStrictEqual((await api("GET", `/api/minutes/${mP1.id}`, { cookie: temp })).status, 200);
+    });
+
+    await test("phone's personal list (scope=personal) and /users/:id/notes never leak another person's note", async () => {
+      const r = await api("GET", "/api/notes?scope=personal", { cookie: owen });
+      assert.strictEqual(r.status, 200);
+      assert.ok(!(r.body as any[]).some((n) => n.title === "ADMIN PRIVATE" || n.title === "OLD DEFAULT"), "field worker got an admin note");
+      assert.strictEqual((await api("GET", `/api/users/${adminId}/notes`, { cookie: owen })).status, 403);
+    });
+
+    await test("every scope, field worker: no Office or Private note, no P2 note, by list or by id", async () => {
+      const seen = new Set<string>();
+      for (const qs of ["within=all", "within=business", `within=project&projectId=${p1.id}`, `projectId=${p1.id}`, "scope=personal", ""]) {
+        const r = await api("GET", `/api/notes${qs ? `?${qs}` : ""}`, { cookie: owen });
+        if (r.status === 200) for (const n of r.body as any[]) seen.add(n.title);
+      }
+      // (BUDGET was opened up to Team above; these are still Office / Private / P2.)
+      for (const bad of ["OLD DEFAULT", "NO LEVEL GIVEN", "ADMIN PRIVATE", "P2 TEAM", "BIZ OFFICE"]) assert.ok(!seen.has(bad), `field worker saw ${bad}`);
+      for (const n of [legacy, unset, mine, other]) assert.notStrictEqual((await api("GET", `/api/notes/${n.id}`, { cookie: owen })).status, 200, n.title);
     });
 
     await test("another company's project can't be listed", async () => {

@@ -686,7 +686,15 @@ export default function Notes(_props: NotesProps = {}) {
 
           <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-3" data-testid="notes-list">
             {isLoading ? (
-              <p className="text-xs text-muted-foreground text-center py-8">Loading…</p>
+              <div className="space-y-1 px-1.5 pt-2" data-testid="notes-skeleton" aria-busy="true">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="rounded-md px-2.5 py-2 space-y-1.5">
+                    <div className="h-3.5 w-3/4 rounded bg-muted/70 animate-pulse" />
+                    <div className="h-3 w-full rounded bg-muted/50 animate-pulse" />
+                    <div className="h-2.5 w-1/2 rounded bg-muted/40 animate-pulse" />
+                  </div>
+                ))}
+              </div>
             ) : listNotes.length === 0 ? (
               <p className="text-xs text-muted-foreground text-center py-10 px-4" data-testid="notes-list-empty">
                 {searchTerm || visFilter !== "all" || projectFilter !== "any" ? "No notes match" : showArchived ? "No archived notes" : "No notes yet"}
@@ -883,13 +891,15 @@ export default function Notes(_props: NotesProps = {}) {
                 onChange={(e) => { attachFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
               />
             </div>
+          ) : isLoading ? (
+            <div className="flex-1" data-testid="notes-detail-loading" aria-busy="true" />
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-8" data-testid="notes-empty">
               <FileText className="h-8 w-8 text-muted-foreground/30" />
               <p className="text-sm text-muted-foreground">
-                {isLoading ? "Loading…" : notes.length === 0 ? "No notes yet" : "No notes match"}
+                {notes.length === 0 ? "No notes yet" : "No notes match"}
               </p>
-              {!isLoading && notes.length === 0 && (
+              {notes.length === 0 && (
                 <Button size="sm" onClick={handleNewNote} disabled={createNoteMutation.isPending} data-testid="button-first-note">
                   <Plus className="h-4 w-4 mr-1" />New note
                 </Button>
@@ -1023,11 +1033,12 @@ function NoteRow({ note, selected, onSelect, author, project }: {
         data-testid="note-row-meta"
       >
         <span className="shrink-0">{formatAuDate(note.updatedAt)}</span>
-        {author && <span className="shrink-0 max-w-[55%] truncate">· {author}</span>}
+        {/* The author gives way first; the chip keeps up to ~18 characters. */}
+        {author && <span className="min-w-0 truncate">· {author}</span>}
         {project && (
           <>
             <span className="shrink-0">·</span>
-            <ProjectChip name={project.name} color={project.color} business={project.business} className="min-w-0 shrink" />
+            <ProjectChip name={project.name} color={project.color} business={project.business} className="shrink-0" />
           </>
         )}
       </div>

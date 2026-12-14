@@ -212,7 +212,6 @@ export default function MinuteDetail() {
 
   const owner = users.find((u) => u.id === minute?.ownerId);
   const takenBy = cleanPersonName(owner ? personName(owner) : minute?.ownerName, settings?.companyName);
-  const takenByShort = firstName(takenBy) || takenBy;
 
   const source = minuteSource({ recordingUrl: minute?.recordingUrl, contentText: draft?.contentText, contentHtml: draft?.contentHtml });
   const attachments = minuteAttachments((minute as any)?.attachments);
@@ -579,7 +578,7 @@ export default function MinuteDetail() {
               </dd>
 
               <dt className="flex items-center gap-1.5 text-muted-foreground pt-0.5"><UserRound className="h-3.5 w-3.5" />Taken by</dt>
-              <dd className="min-w-0 text-foreground" title={takenBy} data-testid="text-taken-by">{takenByShort || "—"}</dd>
+              <dd className="min-w-0 text-foreground" title={takenBy} data-testid="text-taken-by"><span className="block truncate">{takenBy || "—"}</span></dd>
             </dl>
           </section>
 

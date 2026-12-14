@@ -149,8 +149,11 @@ export function sameAttendee(a: unknown, b: unknown): boolean {
   if (ka === kb) return true;
   // A typed name and a picked person are the same attendee when the names
   // match: this is what stops a list picking up both.
-  const na = attendeeName(a).trim().toLowerCase();
-  const nb = attendeeName(b).trim().toLowerCase();
+  // Older minutes typed the role after the name ("Steve Irwin (Client)"),
+  // which the pills hide — compare without it.
+  const bare = (x: unknown) => attendeeName(x).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
+  const na = bare(a);
+  const nb = bare(b);
   return !!na && na === nb;
 }
 

@@ -95,7 +95,19 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
     enabled: open,
   });
   const { data: contacts = [] } = useQuery<ContactRow[]>({ queryKey: ["/api/contacts"], enabled: open });
-  const { data: projects = [] } = useQuery<Array<{ id: string; clientId?: string | null }>>({ queryKey: ["/api/projects"] });
+  const { data: projects = [] } = useQuery<Array<{ id: string; clientId?: string | null; clientName?: string | null }>>({ queryKey: ["/api/projects"] });
+  // The job's own record and its client contact, read directly — the shared
+  // project / contact lists can be stale or trimmed, which hid the client.
+  const { data: projectRow } = useQuery<{ id: string; clientId?: string | null; clientName?: string | null }>({
+    queryKey: [`/api/projects/${projectId}`],
+    enabled: open && !!projectId,
+  });
+  const projectClientId = projectRow?.clientId ?? (projectId ? projects.find((p) => p.id === projectId)?.clientId ?? null : null);
+  const projectClientName = projectRow?.clientName ?? (projectId ? projects.find((p) => p.id === projectId)?.clientName ?? null : null);
+  const { data: clientContact } = useQuery<ContactRow>({
+    queryKey: [`/api/contacts/${projectClientId}`],
+    enabled: open && !!projectClientId,
+  });
 
   const live = useMemo(() => contacts.filter((c) => !c.isArchived), [contacts]);
 
@@ -117,11 +129,13 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
   }, [users, live]);
 
   const clients = useMemo<Candidate[]>(() => {
-    const clientId = projectId ? projects.find((p) => p.id === projectId)?.clientId ?? null : null;
     const out: Candidate[] = [];
-    if (clientId) {
-      const c = live.find((x) => x.id === clientId);
-      if (c) out.push({ key: `contact:${c.id}`, attendee: { name: c.name, contactId: c.id, kind: "client" }, label: c.name, detail: "Client" });
+    if (projectClientId) {
+      const c = live.find((x) => x.id === projectClientId) ?? (clientContact?.id === projectClientId ? clientContact : undefined);
+      const name = c?.name || projectClientName || "";
+      if (name) out.push({ key: `contact:${projectClientId}`, attendee: { name, contactId: projectClientId, kind: "client" }, label: name, detail: "Client" });
+    } else if (projectClientName) {
+      out.push({ key: `client:${projectClientName}`, attendee: { name: projectClientName, kind: "client" }, label: projectClientName, detail: "Client" });
     }
     for (const u of users) {
       if (u?.userCategory !== "client") continue;
@@ -130,7 +144,7 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
       out.push({ key: `user:${u.id}`, attendee: { name, userId: u.id, kind: "client" }, label: name, detail: "Client portal" });
     }
     return out;
-  }, [projectId, projects, live, users]);
+  }, [projectClientId, projectClientName, clientContact, live, users]);
 
   /** Trade and supplier COMPANIES, each with the people on file there. */
   const companies = useMemo(() => {
@@ -273,7 +287,11 @@ export function MinuteAttendeesPicker({ value, onChange, projectId, disabled }: 
                       </button>
                     ) : clientsShown.length === 0 ? (
                       <p className="px-2 py-1 text-[12px] text-muted-foreground" data-testid="attendee-clients-empty">
-                        {projectId ? "No client on this job yet — type a name to add one." : "Type a name to add a client."}
+                        {!projectId
+                          ? "Business minutes — type a client's name to find or add them."
+                          : clients.length > 0
+                            ? "The job's clients are already here."
+                            : "No client on this job yet — type a name to add one."}
                       </p>
                     ) : null}
                   </Section>
