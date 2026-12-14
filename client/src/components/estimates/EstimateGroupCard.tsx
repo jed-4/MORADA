@@ -22,6 +22,8 @@ import {
   FolderPlus,
   Tag,
   Eye,
+  FolderInput,
+  ArrowUpToLine,
 } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { useQuery } from "@tanstack/react-query";
@@ -83,6 +85,10 @@ interface EstimateGroupCardProps {
   onDuplicateGroup: (groupId: string) => void;
   onCopyGroup: (groupId: string) => void;
   onAddSubgroup: (parentGroupId: string) => void;
+  /** Open the "Move to…" picker for this group. */
+  onMoveTo?: (groupId: string) => void;
+  /** Move this subgroup to the top level. */
+  onMakeTopLevel?: (groupId: string) => void;
   onAddItemToGroup: (groupId: string) => void;
   onInlineAddItem?: (groupId: string, name: string) => Promise<void>;
   isLocked: boolean;
@@ -124,6 +130,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   onDuplicateGroup,
   onCopyGroup,
   onAddSubgroup,
+  onMoveTo,
+  onMakeTopLevel,
   onAddItemToGroup,
   onInlineAddItem,
   isLocked,
@@ -608,6 +616,26 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 <Edit className="w-4 h-4 mr-2" />
                 Edit Group
               </DropdownMenuItem>
+              {onMoveTo && (
+                <DropdownMenuItem
+                  onClick={() => onMoveTo(group.id)}
+                  data-testid={`button-move-group-${group.id}`}
+                  disabled={isLocked}
+                >
+                  <FolderInput className="w-4 h-4 mr-2" />
+                  Move to…
+                </DropdownMenuItem>
+              )}
+              {onMakeTopLevel && group.parentGroupId && (
+                <DropdownMenuItem
+                  onClick={() => onMakeTopLevel(group.id)}
+                  data-testid={`button-make-top-level-${group.id}`}
+                  disabled={isLocked}
+                >
+                  <ArrowUpToLine className="w-4 h-4 mr-2" />
+                  Make top-level
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onClick={() => onDuplicateGroup(group.id)}
                 data-testid={`button-duplicate-group-${group.id}`}
@@ -726,6 +754,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 onDuplicateGroup={onDuplicateGroup}
                 onCopyGroup={onCopyGroup}
                 onAddSubgroup={onAddSubgroup}
+                onMoveTo={onMoveTo}
+                onMakeTopLevel={onMakeTopLevel}
                 onAddItemToGroup={onAddItemToGroup}
                 onInlineAddItem={onInlineAddItem}
                 isLocked={isLocked}

@@ -239,6 +239,111 @@ export function applyMove<G extends TreeGroup, L extends TreeLine>(tree: { group
   return { groups: tree.groups, lines: withDerivedOrder(lines, lineContainer) as L[] };
 }
 
+export type DropEdge = "above" | "below" | "inside";
+
+/**
+ * Turn "dropped X above/below/inside Y" into a move with a real key. Every
+ * way of moving — drag, Move to…, Make top-level, keyboard — goes through
+ * this, so they all land rows in the same slots.
+ *
+ * `target` is a group or line id (its type is looked up). Dropping a line
+ * onto a group (any edge) puts it at the end of that group; dropping a group
+ * onto a line is refused (null). `inside` only applies to groups.
+ */
+export function resolveDrop(
+  tree: { groups: TreeGroup[]; lines: TreeLine[] },
+  dragged: { id: string; type: TreeItemType },
+  target: { id: string; type: TreeItemType },
+  edge: DropEdge,
+): (MoveRequest & { newPosition: string }) | null {
+  const rows: Array<TreeGroup | TreeLine> = dragged.type === "group" ? tree.groups : tree.lines;
+  let parentId: string | null;
+  let index: number;
+
+  if (dragged.type === "group") {
+    if (target.type !== "group") return null;
+    const t = tree.groups.find((g) => g.id === target.id);
+    if (!t) return null;
+    if (edge === "inside") {
+      parentId = t.id;
+      index = Number.MAX_SAFE_INTEGER;
+    } else {
+      parentId = t.parentGroupId ?? null;
+      const sib = containerSiblings(rows, "group", parentId, dragged.id);
+      const at = sib.findIndex((s) => s.id === t.id);
+      index = at < 0 ? sib.length : at + (edge === "below" ? 1 : 0);
+    }
+  } else if (target.type === "group") {
+    parentId = target.id;
+    index = Number.MAX_SAFE_INTEGER;
+  } else {
+    const t = tree.lines.find((l) => l.id === target.id);
+    if (!t) return null;
+    // A sub-item target means its parent line's slot.
+    const anchor = t.parentItemId ? tree.lines.find((l) => l.id === t.parentItemId) ?? t : t;
+    parentId = anchor.groupId ?? null;
+    const sib = containerSiblings(rows, "line", parentId, dragged.id);
+    const at = sib.findIndex((s) => s.id === anchor.id);
+    index = at < 0 ? sib.length : at + (edge === "above" ? 0 : 1);
+  }
+
+  const siblings = containerSiblings(rows, dragged.type, parentId, dragged.id);
+  // Unkeyed siblings (pre-0171 inserts) have no key to sit between; put the
+  // row after the last keyed one and let the server key the rest.
+  const keyed = siblings.filter((s) => s.position);
+  const slot = Math.min(index, keyed.length);
+  const move = { itemId: dragged.id, itemType: dragged.type, newParentId: parentId, newPosition: positionAtIndex(keyed, slot) };
+  return validateMove(tree, move).ok ? move : null;
+}
+
+type Tree = { groups: TreeGroup[]; lines: TreeLine[] };
+type Subject = { id: string; type: TreeItemType };
+
+function parentOf(tree: Tree, s: Subject): string | null {
+  if (s.type === "group") return tree.groups.find((g) => g.id === s.id)?.parentGroupId ?? null;
+  return tree.lines.find((l) => l.id === s.id)?.groupId ?? null;
+}
+
+/** Alt+↑ / Alt+↓: swap with the sibling above / below. Null at an edge. */
+export function nudgeMove(tree: Tree, s: Subject, dir: "up" | "down"): (MoveRequest & { newPosition: string }) | null {
+  const parent = parentOf(tree, s);
+  const rows: Array<TreeGroup | TreeLine> = s.type === "group" ? tree.groups : tree.lines;
+  const all = containerSiblings(rows, s.type, parent);
+  const i = all.findIndex((r) => r.id === s.id);
+  if (i < 0) return null;
+  const neighbour = all[dir === "up" ? i - 1 : i + 1];
+  if (!neighbour) return null;
+  return resolveDrop(tree, s, { id: neighbour.id, type: s.type }, dir === "up" ? "above" : "below");
+}
+
+/**
+ * Tab: a group becomes the last child of the group just above it (same
+ * level). Lines don't indent — they live in groups, not under other lines.
+ */
+export function indentMove(tree: Tree, s: Subject): (MoveRequest & { newPosition: string }) | null {
+  if (s.type !== "group") return null;
+  const all = containerSiblings(tree.groups, "group", parentOf(tree, s));
+  const i = all.findIndex((g) => g.id === s.id);
+  const above = i > 0 ? all[i - 1] : null;
+  if (!above) return null;
+  return resolveDrop(tree, s, { id: above.id, type: "group" }, "inside");
+}
+
+/**
+ * Shift+Tab: leave the current parent and sit just after it. A line in a
+ * top-level group goes to Ungrouped.
+ */
+export function outdentMove(tree: Tree, s: Subject): (MoveRequest & { newPosition: string }) | null {
+  const parent = parentOf(tree, s);
+  if (!parent) return null;
+  if (s.type === "group") return resolveDrop(tree, s, { id: parent, type: "group" }, "below");
+  const grand = tree.groups.find((g) => g.id === parent)?.parentGroupId ?? null;
+  if (grand) return resolveDrop(tree, s, { id: grand, type: "group" }, "inside");
+  const ungrouped = containerSiblings(tree.lines, "line", null, s.id).filter((l) => l.position);
+  const m = { itemId: s.id, itemType: "line" as const, newParentId: null, newPosition: positionAtIndex(ungrouped, ungrouped.length) };
+  return validateMove(tree, m).ok ? m : null;
+}
+
 /** "1", "1.2", "1.2.3" — the optional outline-number column. */
 export function outlineNumbers(groups: TreeGroup[]): Map<string, string> {
   const out = new Map<string, string>();

@@ -43,6 +43,7 @@ import {
 import {
   MoreVertical, Plus, Edit, Copy, FileText, Trash2, Palette, ExternalLink,
   ChevronRight, ChevronDown, Eye, Tag, ShoppingCart, GripVertical, Ruler, Boxes, RotateCcw, RefreshCw,
+  FolderInput, ArrowUpToLine,
 } from "lucide-react";
 import { PriceListItemPicker } from "@/components/estimates/PriceListItemPicker";
 import QuantityFormulaEditor from "@/components/estimates/QuantityFormulaEditor";
@@ -346,6 +347,10 @@ export interface EstimateGridCtx {
   createSelectionFromItemMutation: any;
   handleDuplicateItem: (id: string) => void;
   handleCopyItem: (id: string) => void;
+  /** Open the "Move to…" picker for a line (revamp PR 2). */
+  handleMoveItemTo?: (id: string) => void;
+  /** Move a line out of its group to Ungrouped. */
+  handleUngroupItem?: (id: string) => void;
   form: any;
   setEditingItemId: (id: string | null) => void;
   setIsEditDialogOpen: (v: boolean) => void;
@@ -1564,7 +1569,7 @@ export function renderEstimateItemWithSubItems(
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
 ) {
-  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, dropTarget, activeId, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
+  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, dropTarget, activeId, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, handleMoveItemTo, handleUngroupItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
   const renderCell = (cellItem: EstimateItem, columnId: string) => renderEstimateCell(ctx, cellItem, columnId);
     const subItems = getSubItems(item.id);
     const isCollapsed = collapsedItems.has(item.id);
@@ -1711,6 +1716,26 @@ export function renderEstimateItemWithSubItems(
                 <FileText className="w-4 h-4 mr-2" />
                 Copy To...
               </DropdownMenuItem>
+              {handleMoveItemTo && !item.parentItemId && (
+                <DropdownMenuItem
+                  onClick={() => handleMoveItemTo(item.id)}
+                  data-testid={`button-move-item-${item.id}`}
+                  disabled={estimate?.isLocked}
+                >
+                  <FolderInput className="w-4 h-4 mr-2" />
+                  Move to…
+                </DropdownMenuItem>
+              )}
+              {handleUngroupItem && !item.parentItemId && item.groupId && (
+                <DropdownMenuItem
+                  onClick={() => handleUngroupItem(item.id)}
+                  data-testid={`button-ungroup-item-${item.id}`}
+                  disabled={estimate?.isLocked}
+                >
+                  <ArrowUpToLine className="w-4 h-4 mr-2" />
+                  Make top-level
+                </DropdownMenuItem>
+              )}
               {item.isSelection && (() => {
                 const linkedSelection = selectionByEstimateItemId.get(item.id);
                 return (<>

@@ -16,6 +16,10 @@ import {
   materialisePositions,
   MAX_GROUP_DEPTH,
   outlineNumbers,
+  resolveDrop,
+  nudgeMove,
+  indentMove,
+  outdentMove,
   positionAtIndex,
   subtreeHeight,
   validateMove,
@@ -164,6 +168,35 @@ test("outline numbers 1 / 1.2 / 1.2.1", () => {
   assert.equal(n.get("fitoff"), "1.2");
   assert.equal(n.get("ensuite"), "1.2.1");
   assert.equal(n.get("flooring"), "3");
+});
+
+test("resolveDrop: line below a line, line onto a group, group onto a line refused", () => {
+  const m1 = resolveDrop(tree, { id: "a", type: "line" }, { id: "c", type: "line" }, "below")!;
+  assert.deepEqual(order(applyMove(tree, m1).lines, "flooring", "line"), ["b", "c", "a"]);
+  const m2 = resolveDrop(tree, { id: "a", type: "line" }, { id: "framing", type: "group" }, "above")!;
+  assert.equal(m2.newParentId, "framing");
+  assert.equal(resolveDrop(tree, { id: "framing", type: "group" }, { id: "a", type: "line" }, "above"), null);
+  assert.equal(resolveDrop(tree, { id: "plumbing", type: "group" }, { id: "ensuite", type: "group" }, "inside"), null);
+});
+
+test("Alt+↑/↓ nudges within the container, stops at the edges", () => {
+  const up = nudgeMove(tree, { id: "framing", type: "group" }, "up")!;
+  assert.deepEqual(order(applyMove(tree, up).groups, null, "group"), ["framing", "plumbing", "flooring"]);
+  assert.equal(nudgeMove(tree, { id: "plumbing", type: "group" }, "up"), null);
+  assert.equal(nudgeMove(tree, { id: "c", type: "line" }, "down"), null);
+});
+
+test("Tab indents a group under the one above; Shift+Tab outdents", () => {
+  const ind = indentMove(tree, { id: "framing", type: "group" })!;
+  assert.equal(ind.newParentId, "plumbing");
+  assert.equal(indentMove(tree, { id: "plumbing", type: "group" }), null, "nothing above");
+  assert.equal(indentMove(tree, { id: "a", type: "line" }), null, "lines don't indent");
+  const out = outdentMove(tree, { id: "ensuite", type: "group" })!;
+  const after = applyMove(tree, out);
+  assert.deepEqual(order(after.groups, "plumbing", "group"), ["roughin", "fitoff", "ensuite"]);
+  const outLine = outdentMove(tree, { id: "a", type: "line" })!;
+  assert.equal(outLine.newParentId, null);
+  assert.equal(outdentMove(tree, { id: "plumbing", type: "group" }), null, "already top level");
 });
 
 if (failed) {
