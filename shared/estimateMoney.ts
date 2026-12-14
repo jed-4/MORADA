@@ -54,6 +54,8 @@ export interface LineMoneyCents {
   gstCents: number;
   /** amount + line GST, display only. */
   amountIncGstCents: number;
+  /** cost + GST on cost, display only. */
+  costIncGstCents: number;
   markupPercent: number;
   /** A line that carries a real per-unit price (not a flat allowance). */
   priced: boolean;
@@ -85,6 +87,7 @@ export function lineMoneyCents(item: EstimateItemSummaryInput, taxRate: number |
       amountCents: costCents + markupCents,
       gstCents: toCents(p.taxAmount),
       amountIncGstCents: toCents(p.lineIncTax),
+      costIncGstCents: toCents(p.builderCostIncTax),
       markupPercent: p.effectiveMarkupPercent,
       priced: true,
     };
@@ -98,6 +101,7 @@ export function lineMoneyCents(item: EstimateItemSummaryInput, taxRate: number |
     amountCents: exCents,
     gstCents: incCents - exCents,
     amountIncGstCents: incCents,
+    costIncGstCents: incCents,
     markupPercent: 0,
     priced: false,
   };
@@ -108,6 +112,7 @@ export interface GroupMoneyCents {
   markupCents: number;
   amountCents: number;
   amountIncGstCents: number;
+  costIncGstCents: number;
   /** Lines anywhere under the group, sub-groups included. */
   lineCount: number;
   pricedLineCount: number;
@@ -116,7 +121,7 @@ export interface GroupMoneyCents {
 }
 
 const EMPTY_GROUP: GroupMoneyCents = {
-  costCents: 0, markupCents: 0, amountCents: 0, amountIncGstCents: 0,
+  costCents: 0, markupCents: 0, amountCents: 0, amountIncGstCents: 0, costIncGstCents: 0,
   lineCount: 0, pricedLineCount: 0, allPricedLinesZeroMarkup: false,
 };
 
@@ -163,6 +168,7 @@ export function groupRollupCents(
       t.markupCents += l.markupCents;
       t.amountCents += l.amountCents;
       t.amountIncGstCents += l.amountIncGstCents;
+      t.costIncGstCents += l.costIncGstCents;
       t.lineCount += 1;
       if (l.priced) {
         t.pricedLineCount += 1;
@@ -175,6 +181,7 @@ export function groupRollupCents(
       t.markupCents += ct.markupCents;
       t.amountCents += ct.amountCents;
       t.amountIncGstCents += ct.amountIncGstCents;
+      t.costIncGstCents += ct.costIncGstCents;
       t.lineCount += ct.lineCount;
       t.pricedLineCount += ct.pricedLineCount;
       if (hasMarkedUp.get(c)) markedUp = true;

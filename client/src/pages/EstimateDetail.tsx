@@ -92,7 +92,9 @@ import {
   Archive
 } from "lucide-react";
 import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
-import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary } from "@shared/pricing";
+import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
+import { estimateMoneyCents, groupRollupCents, lineMoneyCents } from "@shared/estimateMoney";
+import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -413,7 +415,6 @@ export default function EstimateDetail() {
   
   // Inline editing state
   const [isEditingName, setIsEditingName] = useState(false);
-  const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
   // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
   // off page links here: each estimate and revision has its own).
   const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
@@ -625,11 +626,8 @@ export default function EstimateDetail() {
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
 
-  // Fetch estimate summary
-  const { data: summary } = useQuery<EstimateSummary>({
-    queryKey: ["/api/estimates", effectiveEstimateId, "summary"],
-    enabled: !!effectiveEstimateId && !isNewEstimate,
-  });
+  // Totals come from the items cache (liveMoney below), not a separate
+  // server summary — that round-trip is what flashed the old total after edits.
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
@@ -3922,10 +3920,13 @@ export default function EstimateDetail() {
     // PC/PS-shows-$0 bug. Preserve the amount and split GST out of it, exactly
     // like resolveEstimateStoredPrice / the summary's fixed-price branch. Note
     // the builder's margin is NOT shown per row — it is a single summary line.
-    if (isFixedPriceLine(item.unitCostExTax)) {
-      const clientPriceIncTax = round2(Number(item.priceIncTax ?? 0));
-      const clientPriceExTax = round2(clientPriceIncTax / (1 + taxRate / 100));
-      const clientTax = round2(clientPriceIncTax - clientPriceExTax);
+    if (isFixedPriceLine(item.unitCostExTax) && typedUnitCostIncTax((item as any).unitCostIncTax) === null) {
+      // Same split the summary and group totals use (shared/estimateMoney.ts),
+      // so this row's Amount always adds up to its group header.
+      const m = lineMoneyCents(item as any, taxRate);
+      const clientPriceIncTax = m.amountIncGstCents / 100;
+      const clientPriceExTax = m.amountCents / 100;
+      const clientTax = m.gstCents / 100;
       return {
         unitCostIncTax: 0,
         builderCost: clientPriceExTax,
@@ -3966,53 +3967,6 @@ export default function EstimateDetail() {
     const safeQty = Number.isFinite(quantity) ? quantity : 0;
     const actualQty = safeQty.toFixed(4).replace(/\.?0+$/, '');
     return `${actualQty}${unitType ? ` ${unitType}` : ''}`;
-  };
-
-  // Helper function to calculate group totals recursively
-  const calculateGroupTotals = (groupId: string, allItems: EstimateItem[], allGroups: EstimateGroup[]) => {
-    // Get all subgroups for this group
-    const subgroups = allGroups.filter(g => g.parentGroupId === groupId);
-    
-    // Get all items directly in this group (including sub-items)
-    // Sub-items have their own individual costs and should be counted
-    const groupItems = allItems.filter(item => item.groupId === groupId);
-    
-    let builderCostExTax = 0;
-    let builderCostIncTax = 0;
-    let clientAmountExTax = 0;
-    let clientTax = 0;
-    let clientAmountIncTax = 0;
-    
-    // Sum up all items in this group (including sub-items)
-    groupItems.forEach(item => {
-      const values = calculatePricingValues(item);
-      builderCostExTax += values.builderCost;
-      builderCostIncTax += values.builderCostIncTax;
-      clientAmountExTax += values.clientPriceExTax;
-      clientTax += values.clientTax;
-      clientAmountIncTax += values.clientPriceIncTax;
-    });
-    
-    // Recursively add subgroup totals
-    subgroups.forEach(subgroup => {
-      const subgroupTotals = calculateGroupTotals(subgroup.id, allItems, allGroups);
-      builderCostExTax += subgroupTotals.builderCostExTax;
-      builderCostIncTax += subgroupTotals.builderCostIncTax;
-      clientAmountExTax += subgroupTotals.clientAmountExTax;
-      clientTax += subgroupTotals.clientTax;
-      clientAmountIncTax += subgroupTotals.clientAmountIncTax;
-    });
-    
-    // Round once at the boundary so float accumulation (e.g. 999.9999999999)
-    // never leaks into the currency formatter and flips a group's display
-    // between "$1,000" and "$1,000.00".
-    return {
-      builderCostExTax: round2(builderCostExTax),
-      builderCostIncTax: round2(builderCostIncTax),
-      clientAmountExTax: round2(clientAmountExTax),
-      clientTax: round2(clientTax),
-      clientAmountIncTax: round2(clientAmountIncTax),
-    };
   };
 
   // Filter items based on current filter state
@@ -4066,7 +4020,14 @@ export default function EstimateDetail() {
   }, [items, groups, estimate]);
 
   const groupTotalsMap = useMemo(() => {
-    const totalsMap: Record<string, ReturnType<typeof calculateGroupTotals> & { redistributedIncTax?: number | null }> = {};
+    // One roll-up in integer cents (shared/estimateMoney.ts): the header beside
+    // a group's name and its Amount cell read the same figure, markup included.
+    const rollup = groupRollupCents(items as any, groups as any, estimate?.taxRate ?? 10);
+    const totalsMap: Record<string, {
+      builderCostExTax: number; builderCostIncTax: number; clientAmountExTax: number;
+      clientTax: number; clientAmountIncTax: number; allPricedLinesZeroMarkup: boolean;
+      redistributedIncTax?: number | null;
+    }> = {};
     // Net redistributed margin under a group, sub-groups included (cents).
     const redistributedUnder = (groupId: string, seen = new Set<string>()): number => {
       if (seen.has(groupId) || !hiddenMarginLines) return 0;
@@ -4077,13 +4038,30 @@ export default function EstimateDetail() {
       return c;
     };
     groups.forEach(group => {
+      const t = rollup.get(group.id);
       totalsMap[group.id] = {
-        ...calculateGroupTotals(group.id, items, groups),
+        builderCostExTax: (t?.costCents ?? 0) / 100,
+        builderCostIncTax: (t?.costIncGstCents ?? 0) / 100,
+        clientAmountExTax: (t?.amountCents ?? 0) / 100,
+        clientTax: ((t?.amountIncGstCents ?? 0) - (t?.amountCents ?? 0)) / 100,
+        clientAmountIncTax: (t?.amountIncGstCents ?? 0) / 100,
+        allPricedLinesZeroMarkup: t?.allPricedLinesZeroMarkup ?? false,
         redistributedIncTax: hiddenMarginLines ? redistributedUnder(group.id) / 100 : null,
       };
     });
     return totalsMap;
-  }, [items, groups, hiddenMarginLines]);
+  }, [items, groups, hiddenMarginLines, estimate?.taxRate]);
+
+  // The summary bar's figures, from the SAME items cache the rows render, so
+  // an edit moves rows and totals together — no flash of the old server total.
+  const liveMoney = useMemo(() => {
+    if (!estimate) return null;
+    return estimateMoneyCents(items as any, {
+      projectMarkupPercent: estimate.projectMarkupPercent,
+      taxRate: estimate.taxRate,
+      estimateId: estimate.id,
+    });
+  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate]);
 
   // Auto-select group when adding item from group menu
   useEffect(() => {
@@ -5071,24 +5049,6 @@ export default function EstimateDetail() {
           {effectiveEstimateId && (
             <EstimateNotesPopover estimateId={effectiveEstimateId} />
           )}
-          {summary && (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                    onClick={() => setIsSummaryExpanded(v => !v)}
-                    data-testid="button-toggle-summary"
-                  >
-                    {isSummaryExpanded
-                      ? <ChevronUp className="h-3 w-3" />
-                      : <ChevronDown className="h-3 w-3" />}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>{isSummaryExpanded ? 'Collapse summary' : 'Expand summary'}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -5446,81 +5406,6 @@ export default function EstimateDetail() {
           </Popover>
         </div>
       </div>
-
-      {/* Finance summary — collapsible */}
-      {summary && !isSummaryExpanded && (
-        <div className="border-b border-[hsl(var(--sheet-border))] flex items-center justify-between px-4 py-2">
-          <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Summary</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-base font-semibold tabular-nums text-foreground">{formatCurrency(summary.total)}</span>
-            <span className="text-xs text-muted-foreground">inc. GST</span>
-          </div>
-        </div>
-      )}
-      {summary && isSummaryExpanded && (
-        <div className="border-b border-[hsl(var(--sheet-border))] flex items-center px-4 py-2.5 gap-6 flex-wrap">
-
-          {/* Hard left — breakdown: builder cost, line markup, global markup (ledger-aligned) */}
-          <div className="flex flex-col gap-1 min-w-[240px]">
-            <div className="flex items-baseline justify-between gap-4">
-              <span className="text-xs font-medium text-muted-foreground">Builder Cost</span>
-              <span className="text-base font-semibold text-foreground tabular-nums text-right" data-testid="text-builder-cost-subtotal">
-                {formatCurrency((summary as any).builderCostTotal ?? summary.subtotal)}
-              </span>
-            </div>
-            {((summary as any).lineItemMarkupAmount ?? 0) !== 0 && (
-              <div className="flex items-baseline justify-between gap-4">
-                <span className="text-xs font-medium text-muted-foreground">Markup</span>
-                <span className="text-base font-semibold text-foreground tabular-nums text-right" data-testid="text-line-item-markup">
-                  {formatCurrency((summary as any).lineItemMarkupAmount ?? 0)}
-                </span>
-              </div>
-            )}
-            <div className="flex items-baseline justify-between gap-4">
-              <span className="text-xs font-medium text-muted-foreground flex items-baseline gap-1.5">
-                Builder Margin
-                <span className="text-xs font-semibold text-foreground tabular-nums" data-testid="text-markup-percentage">
-                  {estimate?.projectMarkupPercent || 0}%
-                </span>
-              </span>
-              <span className="text-base font-semibold text-primary tabular-nums text-right" data-testid="text-global-markup">
-                {formatCurrency((summary as any).globalMarkupAmount ?? summary.markupAmount)}
-              </span>
-            </div>
-          </div>
-
-          {/* Spacer */}
-          <div className="flex-1" />
-
-          {/* Pre-totals: ex-tax and inc-tax stacked, to the left of the big total */}
-          <div className="flex flex-col gap-1 items-end">
-            <div className="flex items-baseline gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Ex-tax</span>
-              <span className="text-base font-semibold text-foreground tabular-nums" data-testid="text-total-ex-tax">
-                {formatCurrency((summary as any).totalExTax ?? summary.subtotalWithMarkup)}
-              </span>
-            </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-xs font-medium text-muted-foreground">GST ({estimate?.taxRate || 10}%)</span>
-              <span className="text-base font-semibold text-foreground tabular-nums" data-testid="text-tax">
-                {formatCurrency(summary.taxAmount)}
-              </span>
-            </div>
-          </div>
-
-          {/* Divider */}
-          <div className="w-px bg-border mx-6 self-stretch" />
-
-          {/* Far right — big total */}
-          <div className="flex flex-col items-end">
-            <span className="text-xl font-bold text-foreground tabular-nums leading-tight" data-testid="text-total-inc-tax">
-              {formatCurrency(summary.total)}
-            </span>
-            <span className="text-xs text-muted-foreground mt-0.5">Total (inc. GST)</span>
-          </div>
-
-        </div>
-      )}
 
       </div>{/* end header card */}
 
@@ -5998,7 +5883,8 @@ export default function EstimateDetail() {
         </div>
       </div>
 
-      {/* Quick Totals Footer removed — financial summary at the top is the single source of truth. */}
+      {/* Pinned money summary — the single source of truth for the totals. */}
+      {liveMoney && <EstimateSummaryBar money={liveMoney} hiddenMargin={!!estimate?.hideAllowanceMargin} />}
 
       {/* Add Item Dialog */}
       <Dialog open={isAddItemOpen} onOpenChange={setIsAddItemOpen}>
