@@ -123,7 +123,11 @@ import {
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
-import { useEstimateHistory, historyUndo } from "@/components/estimates/useEstimateHistory";
+import { useEstimateHistory, historyUndo, historyKey } from "@/components/estimates/useEstimateHistory";
+import { EstimateLinePanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
+import { lastEditFor } from "@/components/estimates/linePanelModel";
+import type { EstimateLineLinks } from "@shared/estimateLineLinks";
+import type { HistoryListEntry } from "@shared/estimateHistory";
 import { AddLineRow, type AddLineFields } from "@/components/estimates/AddLineRow";
 import { nextAllowance } from "@/components/estimates/AllowanceToggle";
 import { isLineBlock, matchUnit, parsePastedLines } from "@/components/estimates/pasteLines";
@@ -710,6 +714,7 @@ export default function EstimateDetail() {
     poId: string;
     poNumber: string;
     poStatus: string;
+    supplierName?: string | null;
   }
   const { data: poLinks = EMPTY_LIST } = useQuery<POLink[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "po-links"],
@@ -3405,6 +3410,38 @@ export default function EstimateDetail() {
     enabled: estimateView === 'client' && !!project?.clientId,
   });
 
+  // Line side panel (§4.3): selecting a line opens it; Esc or ✕ closes it.
+  // Following activeCell means the keyboard moves it too.
+  const [panelLineId, setPanelLineId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeCell?.itemId) setPanelLineId(activeCell.itemId);
+  }, [activeCell?.itemId]);
+  const panelLine = estimateView === 'pricing' && panelLineId ? items.find(i => i.id === panelLineId) ?? null : null;
+  const { data: lineLinks } = useQuery<EstimateLineLinks>({
+    queryKey: ["/api/estimates", effectiveEstimateId, "line-links"],
+    enabled: !!panelLine && !!effectiveEstimateId,
+  });
+  const { data: panelHistory } = useQuery<HistoryListEntry[]>({
+    queryKey: historyKey(effectiveEstimateId),
+    enabled: !!panelLine && !!effectiveEstimateId,
+  });
+  // An edit to the open line (here or in the grid) → re-read "Last edited by".
+  const panelLineStamp = panelLine ? String((panelLine as any).updatedAt ?? '') : '';
+  useEffect(() => {
+    if (panelLineStamp) queryClient.invalidateQueries({ queryKey: historyKey(effectiveEstimateId) });
+  }, [panelLineStamp, effectiveEstimateId]);
+  const panelLinks = useMemo<LinePanelLink[]>(() => {
+    if (!panelLine) return [];
+    const pos = (poLinkMap.get(panelLine.id) ?? []).map(p => ({
+      id: p.poId, number: p.poNumber, label: p.supplierName ?? null, status: p.poStatus,
+      href: `/purchase-orders/${p.poId}`,
+    }));
+    const rfqs = (lineLinks?.rfqs[panelLine.id] ?? []).map(r => ({
+      id: r.id, number: r.number, label: r.title, status: r.status, href: `/rfqs/${r.id}`,
+    }));
+    return [...pos, ...rfqs];
+  }, [panelLine, poLinkMap, lineLinks]);
+
   const liveMoney = useMemo(() => {
     if (!estimate) return null;
     return estimateMoneyCents(items as any, {
@@ -4368,6 +4405,7 @@ export default function EstimateDetail() {
 
     if (e.key === 'Escape') {
       setActiveCell(null);
+      setPanelLineId(null);
       return;
     }
 
@@ -5239,9 +5277,10 @@ export default function EstimateDetail() {
             date={estimate.updatedAt}
           />
         )}
+        <div className={estimateView !== 'pricing' ? 'hidden' : "flex flex-1 min-h-0"}>
         <div
           ref={gridScrollRef}
-          className={estimateView !== 'pricing' ? 'hidden' : "flex-1 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"}
+          className="flex-1 min-w-0 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
           onPaste={handleGridPaste}
@@ -5421,6 +5460,38 @@ export default function EstimateDetail() {
             </div>{/* end table card */}
           </div>
           </GridScrollRootContext.Provider>
+        </div>
+        {panelLine && estimate && (() => {
+          const pl = panelLine.priceListItemId ? priceListItemMap.get(panelLine.priceListItemId) : undefined;
+          const code = panelLine.costCode ? costCodes.find(c => c.id === panelLine.costCode) : undefined;
+          const contractLock = estimate.status === 'contract';
+          const lockedMsg = contractLock ? "Locked — this estimate is a contract." : "Locked — unlock the estimate to edit.";
+          const closePanel = () => { setPanelLineId(null); setActiveCell(null); document.querySelector<HTMLElement>('[data-testid="estimate-grid-scroll"]')?.focus(); };
+          return (
+            <EstimateLinePanel
+              line={panelLine as any}
+              lines={items as any}
+              groupName={groups.find(g => g.id === panelLine.groupId)?.name ?? null}
+              taxRate={estimate.taxRate}
+              locked={!!estimate.isLocked}
+              lockedReason={lockedMsg}
+              allowanceLockedReason={contractLock ? "Allowances are locked once the estimate is a contract. Raise a variation to change what's included." : lockedMsg}
+              costCodeLabel={code ? `${code.code} - ${code.title}` : null}
+              supplierName={
+                (panelLine.priceListItemId ? lineLinks?.priceListSuppliers[panelLine.priceListItemId] : undefined)
+                ?? poLinkMap.get(panelLine.id)?.[0]?.supplierName ?? null
+              }
+              priceSource={{ listName: pl?.listName ?? null, found: !!pl, drifted: !!drift?.prices.some(p => p.itemId === panelLine.id) }}
+              links={panelLinks}
+              lastEdit={lastEditFor(panelLine.id, panelHistory)}
+              onSave={(data) => updateItemMutation.mutate({ itemId: panelLine.id, data: data as any })}
+              onCostCode={(costCode) => costCodeMutation.mutate({ itemIds: [panelLine.id], costCode })}
+              onReviewDrift={() => { setDriftFocus(panelLine.id); setDriftOpen(true); }}
+              onBlocked={(reason) => toast({ title: contractLock ? "Locked by the contract" : "Estimate is locked", description: reason })}
+              onClose={closePanel}
+            />
+          );
+        })()}
         </div>
         </div>
       </div>

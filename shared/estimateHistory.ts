@@ -319,4 +319,22 @@ export interface HistoryListEntry {
   /** True while undone and waiting for redo. */
   undone: boolean;
   count: number;
+  /** Lines this change touched — the side panel's "Last edited by". */
+  lineIds?: string[];
+}
+
+/** The estimate lines a change touched (groups and the estimate itself don't count). */
+export function historyLineIds(p: HistoryPayload | null | undefined): string[] {
+  if (!p) return [];
+  switch (p.kind) {
+    case "line_edit":
+      return p.changes.map((c) => c.id);
+    case "add":
+    case "delete":
+      return p.lines.map((l) => String(l.id ?? "")).filter(Boolean);
+    case "move":
+      return p.itemType === "line" ? [p.itemId] : [];
+    default:
+      return [];
+  }
 }

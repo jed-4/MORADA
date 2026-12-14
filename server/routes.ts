@@ -9880,6 +9880,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Line side panel (revamp §4.3): POs / RFQs raised from each line and the
+  // price-list item behind its rate. One read for the whole estimate.
+  app.get("/api/estimates/:id/line-links", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
+      const { getEstimateLineLinks } = await import("./services/estimateLineLinks");
+      res.json(await getEstimateLineLinks(estimate.id, (req as any).user.companyId));
+    } catch (error) {
+      console.error("Failed to load estimate line links:", error);
+      res.status(500).json({ error: "Failed to load line links" });
+    }
+  });
+
   app.get("/api/estimate-items/:id", async (req, res) => {
     try {
       const item = await getOwnedEstimateItem(req, res, req.params.id);
@@ -30659,7 +30673,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           poi.source_estimate_item_id as "estimateItemId",
           po.id as "poId",
           po.po_number as "poNumber",
-          po.status as "poStatus"
+          po.status as "poStatus",
+          po.supplier_name as "supplierName"
         FROM purchase_order_items poi
         JOIN purchase_orders po ON poi.purchase_order_id = po.id
         JOIN estimate_items ei ON ei.id = poi.source_estimate_item_id

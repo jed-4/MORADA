@@ -24,6 +24,7 @@ import {
   describeBatch,
   describeHistory,
   historyIcon,
+  historyLineIds,
   HISTORY_BATCH_HEADER,
   HISTORY_LIMIT,
   type HistoryListEntry,
@@ -237,6 +238,7 @@ export function toBatches(rows: Entry[]): HistoryListEntry[] {
       createdAt: (r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt)).toISOString(),
       undone: list.every((e) => e.undoneAt != null),
       count: list.length,
+      lineIds: Array.from(new Set(payloads.flatMap((p) => historyLineIds(p)))),
     });
   }
   return out;
