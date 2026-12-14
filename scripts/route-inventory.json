@@ -361,6 +361,7 @@
     "server/routes.ts GET /api/estimates/:id/groups",
     "server/routes.ts GET /api/estimates/:id/history",
     "server/routes.ts GET /api/estimates/:id/items",
+    "server/routes.ts GET /api/estimates/:id/line-links",
     "server/routes.ts GET /api/estimates/:id/notes",
     "server/routes.ts GET /api/estimates/:id/summary",
     "server/routes.ts GET /api/estimates/:id/versions",
