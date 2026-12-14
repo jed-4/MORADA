@@ -1853,3 +1853,15 @@ input[type="number"] {
 .ProseMirror li.note-line-hover { background: hsl(var(--mdt-hover)); border-radius: 6px; }
 /* Room on the right of each line for that pill, so it never sits on the text. */
 @media (hover: hover) { .note-canvas .ProseMirror > ul > li, .note-canvas .ProseMirror > ol > li { padding-right: 7rem; } }
+
+/* Notes: nothing in a note is wider than the screen (a phone at 390px): long
+   links wrap, pictures shrink to fit, code and tables scroll inside
+   themselves, and the page itself never scrolls sideways. */
+.note-scroll { overflow-x: hidden; }
+.note-canvas,
+.note-canvas .ProseMirror { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.note-canvas img,
+.note-canvas video,
+.note-canvas iframe { max-width: 100% !important; height: auto; }
+.note-canvas pre { max-width: 100%; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-canvas table { display: block; max-width: 100%; overflow-x: auto; }

@@ -281,8 +281,11 @@ export default function Notes(_props: NotesProps = {}) {
     : "Unknown User";
 
   // ── mutations ─────────────────────────────────────────────────────────────
-  const invalidateNotes = useCallback(() => {
-    queryClient.invalidateQueries({ predicate: (q) => Array.isArray(q.queryKey) && q.queryKey[0] === "/api/notes" });
+  // `goneId`: a note just deleted — its own queries are left alone.
+  const invalidateNotes = useCallback((goneId?: string) => {
+    queryClient.invalidateQueries({
+      predicate: (q) => Array.isArray(q.queryKey) && q.queryKey[0] === "/api/notes" && (!goneId || q.queryKey[1] !== goneId),
+    });
     if (effectiveProjectId) queryClient.invalidateQueries({ queryKey: ["/api/activities", effectiveProjectId] });
   }, [effectiveProjectId]);
   const invalidateGroups = () => queryClient.invalidateQueries({ queryKey: ["/api/note-groups"] });
@@ -314,9 +317,19 @@ export default function Notes(_props: NotesProps = {}) {
 
   const deleteNoteMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/notes/${id}`, "DELETE"),
-    onSuccess: (_, id) => {
-      invalidateNotes();
-      if (selectedNoteId === id) closeNote();
+    onSuccess: async (_, id) => {
+      // The note is gone: forget it before anything refetches, so nothing asks
+      // the server for it (its files, a queued save) and gets a 404.
+      freshNoteIdsRef.current.delete(id);
+      discardedIdsRef.current.add(id);
+      if (pendingSaveRef.current?.noteId === id) { clearTimeout(saveTimerRef.current); pendingSaveRef.current = null; }
+      if (syncedNoteIdRef.current === id) syncedNoteIdRef.current = null;
+      if (selectedNoteId === id) setSelectedNoteId(null);
+      const attachmentsKey = ["/api/notes", id, "attachments"];
+      await queryClient.cancelQueries({ queryKey: attachmentsKey });
+      queryClient.removeQueries({ queryKey: attachmentsKey });
+      queryClient.setQueryData<Note[]>(notesKey, (old) => old?.filter((n) => n.id !== id));
+      invalidateNotes(id);
       toast({ title: "Note deleted" });
     },
     onError: (err) => toast({ title: "Couldn't delete note", description: serverMessage(err, "Try again."), variant: "destructive" }),
@@ -867,7 +880,7 @@ export default function Notes(_props: NotesProps = {}) {
       {/* ── RIGHT: writing canvas ──────────────────────────────────────── */}
       {showCanvas && (
         <section className="flex-1 min-w-0 flex flex-col min-h-0 bg-[hsl(var(--sheet))]" data-testid="notes-canvas-pane">
-          <div className="h-[34px] flex-shrink-0 flex items-center gap-1 px-2.5 border-b border-[hsl(var(--sheet-border))]">
+          <div className="h-[34px] flex-shrink-0 flex items-center gap-1 px-2.5 min-w-0 overflow-hidden border-b border-[hsl(var(--sheet-border))]">
             {isMobile && (
               <ToolbarIconButton icon={ArrowLeft} label="All notes" onClick={closeNote} data-testid="button-back-to-list" />
             )}
@@ -926,7 +939,7 @@ export default function Notes(_props: NotesProps = {}) {
 
           {selectedNote ? (
             <div
-              className={cn("flex-1 min-h-0 overflow-y-auto relative", dragOver && "ring-2 ring-inset ring-primary/40")}
+              className={cn("note-scroll flex-1 min-h-0 overflow-y-auto relative", dragOver && "ring-2 ring-inset ring-primary/40")}
               onDragOver={(e) => {
                 if (Array.from(e.dataTransfer.types).includes("Files")) { e.preventDefault(); setDragOver(true); }
               }}
@@ -1159,7 +1172,8 @@ function NoteRow({ note, selected, onSelect, author, project }: {
         {project && (
           <>
             <span className="shrink-0">·</span>
-            <ProjectChip name={project.name} color={project.color} business={project.business} className="shrink" />
+            {/* At most 160px; longer names end in "…", full name on hover. */}
+            <ProjectChip name={project.name} color={project.color} business={project.business} className="shrink max-w-[160px]" />
           </>
         )}
       </div>
