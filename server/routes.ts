@@ -29,6 +29,7 @@ import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, g
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
 import * as estimateHistorySvc from "./services/estimateHistory";
 import { diffRow as historyDiffRow } from "@shared/estimateHistory";
+import { estimateDeletePolicy, estimateLifecycle, estimateStatusChangePolicy, estimateUnlockPolicy } from "@shared/estimateStatus";
 import {
   sumRows as sumMoneyRows,
   sumByMonth as sumMoneyByMonth,
@@ -8843,6 +8844,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return variation;
   };
 
+  // Same rule as requireAdmin and the client's isAdminLike: a team member on a
+  // built-in admin / owner / general manager role. Inline (not middleware) so
+  // the estimate routes can give their own message.
+  const callerIsAdmin = async (req: any): Promise<boolean> => {
+    const u: any = req?.user;
+    if (!u?.roleId || !u.companyId) return false;
+    if (u.userCategory && u.userCategory !== "team") return false;
+    try {
+      const role = await storage.getUserRole(u.roleId, u.companyId);
+      return !!role && isAdminRole(role);
+    } catch {
+      return false;
+    }
+  };
+
   const getOwnedEstimate = async (
     req: any, res: any, estimateId: string, notFound = "Estimate not found",
   ): Promise<any | null> => {
@@ -9692,15 +9708,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { isLocked: _ignoredLock, ...safeUpdate } = validationResult.data as any;
       const incomingStatus = (validationResult.data as any).status as string | undefined;
       if (incomingStatus !== undefined) {
-        const existing = existingEstimate;
-        const norm = (s?: string | null) =>
-          s === "approved" || s === "contract" || s === "archived" ? s : "draft";
-        const target = norm(incomingStatus);
-        if (target !== norm(existing.status) && (target === "approved" || target === "contract")) {
-          return res.status(409).json({
-            error: "Use the Approve or Mark as Contract action to change this estimate's status.",
-            code: "USE_LIFECYCLE_ENDPOINT",
-          });
+        const verdict = estimateStatusChangePolicy(existingEstimate.status, incomingStatus);
+        if (!verdict.ok) {
+          return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
         }
       }
 
@@ -9730,9 +9740,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Estimate not found" });
       }
       if (!(await enforceProjectCompany(req, res, existing.projectId, "Estimate not found"))) return;
+      // Revamp §1.4: admins only, and never an approved or contract estimate —
+      // those can only be archived.
+      const verdict = estimateDeletePolicy(existing, { isAdmin: await callerIsAdmin(req) });
+      if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
+      }
+      // storage.deleteEstimate swallows its own "locked" error and returns
+      // false, which used to come back as a misleading 404.
+      if (existing.isLocked) {
+        return res.status(409).json({ error: "This estimate is locked. Unlock it first.", code: "LOCKED" });
+      }
       const deleted = await storage.deleteEstimate(req.params.id);
       if (!deleted) {
         return res.status(404).json({ error: "Estimate not found" });
+      }
+      try {
+        const u: any = (req as any).user ?? {};
+        const person = u.firstName || u.lastName ? u : (u.dbUser ?? u);
+        await storage.createActivity({
+          projectId: existing.projectId,
+          companyId: getSessionCompanyId(req),
+          userId: person.id ?? u.id ?? null,
+          userName: [person.firstName, person.lastName].filter(Boolean).join(" ") || null,
+          activityType: "estimate",
+          action: "deleted",
+          description: `deleted estimate '${existing.name}' (Rev ${String.fromCharCode(64 + (existing.version ?? 1))})`,
+          entityId: existing.id,
+          entityName: existing.name,
+          metadata: { version: existing.version, status: existing.status },
+        } as any);
+      } catch (activityError) {
+        console.error("[DELETE /api/estimates/:id] Failed to log activity:", activityError);
       }
       res.status(204).send();
     } catch (error: any) {
@@ -11538,6 +11577,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Who/when/why for a manual lock change, in the project's activity feed.
+  const logEstimateLockActivity = async (
+    req: any,
+    estimate: { id: string; name: string; projectId: string; version?: number | null },
+    action: "locked" | "unlocked",
+    reason: string | null,
+  ) => {
+    try {
+      const u: any = req.user ?? {};
+      const person = u.firstName || u.lastName ? u : (u.dbUser ?? u);
+      const rev = `Rev ${String.fromCharCode(64 + (estimate.version ?? 1))}`;
+      await storage.createActivity({
+        projectId: estimate.projectId,
+        // The feed is company-scoped; a row without it never shows.
+        companyId: getSessionCompanyId(req),
+        userId: person.id ?? u.id ?? null,
+        userName: [person.firstName, person.lastName].filter(Boolean).join(" ") || null,
+        activityType: "estimate",
+        action,
+        description: reason
+          ? `${action} estimate '${estimate.name}' (${rev}) — ${reason}`
+          : `${action} estimate '${estimate.name}' (${rev})`,
+        entityId: estimate.id,
+        entityName: estimate.name,
+        metadata: reason ? { reason } : {},
+      } as any);
+    } catch (activityError) {
+      console.error(`[estimate ${action}] Failed to log activity:`, activityError);
+    }
+  };
+
   // ── Manual lock / unlock ─────────────────────────────────────────────────
   // Locking an estimate freezes its content so a quote can be sent knowing it
   // can't drift afterwards — the same snapshot guarantee "New revision" gives
@@ -11555,7 +11625,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (existing.isLocked) {
         return res.json(existing);
       }
+      // Anyone who can edit may lock (revamp §1.2).
       const updated = await storage.setEstimateLock(req.params.id, true);
+      await logEstimateLockActivity(req, existing, "locked", null);
       res.json(updated);
     } catch (error: any) {
       console.error("Error locking estimate:", error.message);
@@ -11567,16 +11639,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedEstimate(req, res, req.params.id);
       if (!existing) return;
-      if (existing.status === "contract") {
-        return res.status(409).json({
-          error: "This estimate is locked as the signed contract. Use \u201cRevert to Approved\u201d to unlock it.",
-          code: "USE_LIFECYCLE_ENDPOINT",
-        });
-      }
-      if (!existing.isLocked) {
+      if (!existing.isLocked && estimateLifecycle(existing.status) !== "contract") {
         return res.json(existing);
       }
+      // Revamp \u00a71.2: unlocking needs an admin and a reason, and goes to the
+      // activity log (who, when, why). A contract unlocks only via Revert.
+      const reason = req.body?.reason;
+      const verdict = estimateUnlockPolicy(existing, { isAdmin: await callerIsAdmin(req) }, reason);
+      if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
+      }
       const updated = await storage.setEstimateLock(req.params.id, false);
+      await logEstimateLockActivity(req, existing, "unlocked", String(reason).trim());
       res.json(updated);
     } catch (error: any) {
       console.error("Error unlocking estimate:", error.message);

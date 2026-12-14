@@ -1,0 +1,134 @@
+import { useEffect, useState } from "react";
+import { Lock, LockOpen } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { UNLOCK_REASON_MIN } from "@shared/estimateStatus";
+
+/**
+ * The padlock next to the status pill (revamp §1.2). Anyone who can edit can
+ * lock; unlocking takes an admin and a reason. Not shown on a contract — its
+ * lock belongs to the lifecycle (Jed's ruling), and Revert to Approved is the
+ * way out.
+ */
+export function EstimateLockToggle({
+  locked,
+  canUnlock,
+  pending,
+  onLock,
+  onUnlockRequest,
+}: {
+  locked: boolean;
+  canUnlock: boolean;
+  pending?: boolean;
+  onLock: () => void;
+  onUnlockRequest: () => void;
+}) {
+  const button = (
+    <button
+      type="button"
+      onClick={() => (locked ? canUnlock && onUnlockRequest() : onLock())}
+      disabled={pending || (locked && !canUnlock)}
+      aria-pressed={locked}
+      className={cn(
+        "inline-flex h-6 items-center gap-1 rounded-[5px] pl-1.5 pr-2 text-[11px] font-medium leading-none transition-colors",
+        "disabled:cursor-not-allowed",
+        locked
+          ? "bg-status-success-bg text-status-success"
+          : "border border-[hsl(var(--sheet-border))] text-muted-foreground hover:bg-muted/60",
+      )}
+      data-testid="toggle-estimate-lock"
+      data-locked={locked ? "true" : "false"}
+    >
+      {locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
+      {locked ? "Locked" : "Unlocked"}
+    </button>
+  );
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex shrink-0">{button}</span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {locked
+          ? canUnlock
+            ? "Locked — click to unlock (you'll be asked why)"
+            : "Locked — only an admin can unlock it"
+          : "Lock to freeze the pricing"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Unlock needs a reason; it goes to the activity log with who and when. */
+export function UnlockEstimateDialog({
+  open,
+  onOpenChange,
+  label,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** "Main build — Rev C" */
+  label: string;
+  pending?: boolean;
+  onConfirm: (reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  useEffect(() => {
+    if (open) setReason("");
+  }, [open]);
+  const ok = reason.trim().length >= UNLOCK_REASON_MIN;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md" data-testid="dialog-unlock-estimate">
+        <DialogHeader>
+          <DialogTitle>Unlock {label}?</DialogTitle>
+          <DialogDescription>
+            It becomes editable again. Your name, the time and the reason go to the project's activity log.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (ok && !pending) onConfirm(reason.trim());
+          }}
+          className="space-y-3"
+        >
+          <label className="block text-xs font-medium text-muted-foreground" htmlFor="unlock-reason">
+            Reason
+          </label>
+          <Textarea
+            id="unlock-reason"
+            autoFocus
+            rows={3}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Client asked to swap the tiles before signing"
+            data-testid="input-unlock-reason"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={!ok || pending} data-testid="button-confirm-unlock">
+              Unlock
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

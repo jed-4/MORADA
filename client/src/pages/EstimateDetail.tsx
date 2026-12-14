@@ -186,6 +186,19 @@ import { MultiUserSelect } from "@/components/MultiUserSelect";
 import { GridRow, GridCell, GridHeaderRow, GridHeaderCell } from "@/components/estimates/GridRow";
 import { EstimateGridLayoutProvider, useEstimateGridLayout } from "@/contexts/EstimateGridLayoutContext";
 import { EstimateNotesPopover } from "@/components/estimates/EstimateNotesPopover";
+import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
+import { EstimateLockToggle, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
+import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
+import { ContractNote, EstimateMetaLine, RevPicker, StatusPillTooltip, revLabel } from "@/components/estimates/EstimateHeaderParts";
+import { applyEstimateUpdate } from "@/lib/estimateCache";
+import {
+  DELETE_BLOCKED_MESSAGE,
+  WORKING_ESTIMATE_STATUSES,
+  canonicalEstimateStatus,
+  estimateDeletePolicy,
+  estimateLifecycle,
+  getEstimateStatus,
+} from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel } from "@/pages/LabourEstimate";
@@ -1604,6 +1617,7 @@ export default function EstimateDetail() {
       return apiRequest(`/api/estimates/${id}/approve`, "POST");
     },
     onSuccess: (data: any) => {
+      if (data?.estimate?.id) applyEstimateUpdate(queryClient, data.estimate);
       invalidateEstimateAndProject();
       if (estimate?.projectId) {
         queryClient.invalidateQueries({ queryKey: ["/api/projects", estimate.projectId] });
@@ -1632,6 +1646,7 @@ export default function EstimateDetail() {
       return apiRequest(`/api/estimates/${id}/contract`, "POST");
     },
     onSuccess: (data: any) => {
+      if (data?.estimate?.id) applyEstimateUpdate(queryClient, data.estimate);
       invalidateEstimateAndProject();
       if (estimate?.projectId) {
         queryClient.invalidateQueries({ queryKey: ["/api/projects", estimate.projectId] });
@@ -1654,7 +1669,8 @@ export default function EstimateDetail() {
   const revertMutation = useMutation({
     mutationFn: async ({ target, id }: { target: "draft" | "approved"; id?: string }) =>
       apiRequest(`/api/estimates/${id ?? effectiveEstimateId}/revert`, "POST", { target }),
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       if (estimate?.projectId) {
         queryClient.invalidateQueries({ queryKey: ["/api/projects", estimate.projectId] });
@@ -1672,7 +1688,8 @@ export default function EstimateDetail() {
   const lockMutation = useMutation({
     mutationFn: async (estimateId?: string) =>
       apiRequest(`/api/estimates/${estimateId ?? effectiveEstimateId}/lock`, "POST"),
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "versions"] });
       toast({
@@ -1684,16 +1701,22 @@ export default function EstimateDetail() {
       toast({ title: "Couldn't lock", description: error.message || "Failed to lock estimate.", variant: "destructive" }),
   });
 
+  // Unlock takes an admin and a reason (revamp §1.2); the server logs both.
+  const [unlockDialogOpen, setUnlockDialogOpen] = useState(false);
+  const [isRevPickerOpen, setIsRevPickerOpen] = useState(false);
+  const isAdminUser = !!(user as any)?.isAdminLike;
   const unlockMutation = useMutation({
-    mutationFn: async (estimateId?: string) =>
-      apiRequest(`/api/estimates/${estimateId ?? effectiveEstimateId}/unlock`, "POST"),
-    onSuccess: () => {
+    mutationFn: async ({ reason }: { reason: string }) =>
+      apiRequest(`/api/estimates/${effectiveEstimateId}/unlock`, "POST", { reason }),
+    onSuccess: (data: any) => {
+      if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "versions"] });
-      toast({ title: "Estimate unlocked", description: "It's editable again." });
+      setUnlockDialogOpen(false);
+      toast({ title: "Estimate unlocked", description: "It's editable again. The reason is in the activity log." });
     },
     onError: (error: any) =>
-      toast({ title: "Couldn't unlock", description: error.message || "Failed to unlock estimate.", variant: "destructive" }),
+      toast({ title: "Couldn't unlock", description: String(error?.message ?? "Failed to unlock estimate.").replace(/^\d{3}:\s*/, ""), variant: "destructive" }),
   });
 
   const createVersionMutation = useMutation({
@@ -1722,22 +1745,6 @@ export default function EstimateDetail() {
       toast({ title: "Revision renamed" });
     },
     onError: () => toast({ title: "Error", description: "Failed to rename.", variant: "destructive" }),
-  });
-
-  // Unlocks a revision from the revisions list. Previously PATCHed isLocked
-  // directly, which the route strips — so the button did nothing at all.
-  const setAsWorkingMutation = useMutation({
-    mutationFn: async (id: string) => {
-      return await apiRequest(`/api/estimates/${id}/unlock`, "POST");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "versions"] });
-      invalidateEstimateAndProject();
-      toast({ title: "Set as working", description: "This revision is now unlocked for editing." });
-    },
-    onError: (error: any) =>
-      toast({ title: "Error", description: error.message || "Failed to set as working.", variant: "destructive" }),
   });
 
   // setAsContractMutation removed: the single Approve action below now does
@@ -1781,7 +1788,10 @@ export default function EstimateDetail() {
     mutationFn: async () => {
       return await apiRequest(`/api/estimates/${effectiveEstimateId}`, "PATCH", { status: "archived" });
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      // Write the new status into every cached copy — invalidating alone left
+      // the header and list saying the old status (revamp §1.2).
+      if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       setArchiveDialogOpen(false);
       toast({ title: "Estimate archived" });
@@ -1793,19 +1803,39 @@ export default function EstimateDetail() {
     }),
   });
 
+  // Working-stage status from the pill: Draft / Pricing / Review / Sent.
+  const statusMutation = useMutation({
+    mutationFn: async (status: string) =>
+      apiRequest(`/api/estimates/${effectiveEstimateId}`, "PATCH", { status }),
+    onSuccess: (data: any) => {
+      if (data?.id) applyEstimateUpdate(queryClient, data);
+      invalidateEstimateAndProject();
+    },
+    onError: (error: any) =>
+      toast({ title: "Couldn't change status", description: String(error?.message ?? "Failed to update status.").replace(/^\d{3}:\s*/, ""), variant: "destructive" }),
+  });
+
+  // Delete (revamp §1.4): type-DELETE dialog, admins only, never approved or
+  // contract. The server enforces both; the menu just doesn't offer it.
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const deleteRevisionMutation = useMutation({
     mutationFn: async (id: string) => {
       return await apiRequest(`/api/estimates/${id}`, "DELETE");
     },
     onSuccess: (_data, deletedId) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/estimates"] });
+      setDeleteDialogOpen(false);
+      queryClient.removeQueries({ queryKey: ["/api/estimates", deletedId] });
+      queryClient.invalidateQueries({
+        predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0] as string).includes("estimates"),
+      });
       toast({ title: "Revision deleted" });
-      if (deletedId === effectiveEstimateId && estimateVersions.length > 1) {
-        const other = estimateVersions.find(v => v.id !== deletedId);
-        if (other) setLocation(`/projects/${other.projectId}/estimates/${other.id}`);
+      if (deletedId === effectiveEstimateId) {
+        const other = [...estimateVersions].filter(v => v.id !== deletedId).sort((a, b) => b.version - a.version)[0];
+        setLocation(other ? `/projects/${other.projectId}/estimates/${other.id}` : `/projects/${estimate?.projectId}/estimates`);
       }
     },
-    onError: () => toast({ title: "Error", description: "Failed to delete revision.", variant: "destructive" }),
+    onError: (error: any) =>
+      toast({ title: "Couldn't delete", description: String(error?.message ?? "Failed to delete revision.").replace(/^\d{3}:\s*/, ""), variant: "destructive" }),
   });
 
   const [renamingRevisionId, setRenamingRevisionId] = useState<string | null>(null);
@@ -2764,8 +2794,10 @@ export default function EstimateDetail() {
   const handleAddItem = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Locked by the contract",
-        description: `New items can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`,
+        title: estimate?.status === "contract" ? "Locked by the contract" : "Estimate is locked",
+        description: estimate?.status === "contract"
+          ? `New items can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`
+          : `Unlock the estimate to add items.`,
       });
       return;
     }
@@ -2796,8 +2828,10 @@ export default function EstimateDetail() {
   const handleAddGroup = () => {
     if (estimate?.isLocked) {
       toast({
-        title: "Locked by the contract",
-        description: `New sections can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`,
+        title: estimate?.status === "contract" ? "Locked by the contract" : "Estimate is locked",
+        description: estimate?.status === "contract"
+          ? `New sections can't be added once the estimate is a contract. Raise a variation for work outside the signed scope.`
+          : `Unlock the estimate to add sections.`,
       });
       return;
     }
@@ -4425,28 +4459,6 @@ export default function EstimateDetail() {
     );
   }
 
-  // Helper function to get status badge
-  const getStatusBadge = (estimate: Estimate) => {
-    // Workflow statuses take precedence over the legacy "Locked" pill so users
-    // can always tell at a glance whether an estimate is the Contract one.
-    // These were 24px Badges with hand-written colours while the rest of the
-    // app uses the 18px StatusBadge pill. Same component and palette now.
-    if (estimate.status === "contract") {
-      return <StatusBadge status="contract" label="Contract" tone="success" />;
-    }
-    if (estimate.status === "approved") {
-      return <StatusBadge status="approved" label="Approved" tone="success" />;
-    }
-    if (estimate.isLocked) {
-      return <StatusBadge status="locked" label="Locked" tone="info" />;
-    }
-
-    // Configured status: label from Field Settings, colour from the app's
-    // palette — the configured hex renders as a bright wash that doesn't match.
-    const statusOption = estimateStatuses.find(s => s.key === estimate.status);
-    return <StatusBadge status={estimate.status || "Draft"} label={statusOption?.name} />;
-  };
-
   // Handle new estimate creation
   if (isNewEstimate) {
     return (
@@ -4520,100 +4532,113 @@ export default function EstimateDetail() {
       <div className="flex-shrink-0">
 
 
-      {/* Row 1 - Back + Status + Actions */}
-      <div className="h-[34px] flex items-center justify-between px-2 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
-        {/* Left: Back + name (click to edit) + Status */}
-        <div className="flex items-center gap-2 min-w-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 flex-shrink-0"
-            onClick={() => setLocation(backTarget ?? `/projects/${project?.id}/estimates`)}
-            data-testid="button-back-to-estimates"
-            aria-label="Back to Estimates"
-          >
-            <ArrowLeft className="w-3 h-3" />
-          </Button>
-          {isEditingName ? (
-            <Input
-              value={editingName}
-              onChange={(e) => setEditingName(e.target.value)}
-              onKeyDown={handleNameKeyDown}
-              onBlur={handleNameSave}
-              className="h-5 text-xs font-medium bg-transparent border-b border-primary p-0 px-1 focus-visible:ring-0 focus-visible:ring-offset-0"
-              data-testid="input-estimate-name"
-              autoFocus
-            />
-          ) : (
-            <span
-              className="text-xs font-medium text-foreground truncate cursor-pointer hover:text-primary transition-colors"
-              data-testid="text-estimate-title"
-              onClick={handleNameEdit}
-              title="Click to edit estimate name"
-            >
-              {estimate?.name || 'Estimate'}
-            </span>
-          )}
-          {estimate && <span className="flex-shrink-0">{getStatusBadge(estimate)}</span>}
-          {/* Which revision this is. Only shown once more than one exists —
-              on a single-revision estimate "Rev A" is noise. The case that
-              matters is being sat on an old revision without noticing, so the
-              superseded ones are marked rather than just the newest. */}
-          {estimate && estimateVersions.length > 1 && (
-            <Badge
-              variant="outline"
-              className="h-[18px] px-1.5 text-label flex-shrink-0 font-medium"
-              title={
-                estimate.version === latestRevisionNumber
-                  ? "Latest revision"
-                  : `Superseded — Rev ${String.fromCharCode(64 + latestRevisionNumber)} is the latest`
-              }
-              data-testid="badge-revision"
-            >
-              {getRevLabel(estimate.version)}
-              {estimate.version !== latestRevisionNumber && (
-                <span className="ml-1 text-muted-foreground">· superseded</span>
-              )}
-            </Badge>
-          )}
-        </div>
-
-        {/* Right: Notes + Collapse summary + Options popover */}
-        <div className="flex items-center gap-1 flex-shrink-0">
-          {effectiveEstimateId && (
-            <EstimateHistoryPopover
-              open={isHistoryOpen}
-              onOpenChange={setIsHistoryOpen}
-              entries={estimateHistory.list.data}
-              loading={estimateHistory.list.isLoading}
-              locked={!!estimate?.isLocked}
-              onUndoTo={(batchId) => void estimateHistory.undoTo(batchId)}
-              anchor={
-                <button
-                  className="h-6 px-1.5 gap-1 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                  onClick={() => setIsHistoryOpen((o) => !o)}
-                  title="History — Ctrl/⌘+Z undoes, Ctrl/⌘+Shift+Z redoes"
-                  data-testid="button-estimate-history"
-                >
-                  <History className="w-3 h-3" />
-                  <span>History</span>
-                </button>
-              }
-            />
-          )}
-          {effectiveEstimateId && (
-            <EstimateNotesPopover estimateId={effectiveEstimateId} />
-          )}
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-                data-testid="button-estimate-options"
+      {/* Header (revamp §1.2–1.5, Figma frames 1 + 5): title row with the Rev
+          picker, status pill and padlock; meta line; contract note. */}
+      {estimate && (() => {
+        const life = estimateLifecycle(estimate.status);
+        const isContract = life === "contract";
+        const isApproved = life === "approved";
+        const isArchived = life === "archived";
+        const deleteBlocked = !estimateDeletePolicy(estimate, { isAdmin: true }).ok;
+        const canDelete = !deleteBlocked && isAdminUser;
+        const extraStatuses = estimateStatuses.filter(
+          (o) => !getEstimateStatus(o.key) && !["working", "locked"].includes(o.key),
+        );
+        const pill = <EstimateStatusPill status={estimate.status} options={estimateStatuses} data-testid="pill-estimate-status" />;
+        return (
+          <div className="flex flex-col gap-[7px] border-b border-[hsl(var(--sheet-border))] pb-3 pl-3 pr-3 pt-3" data-testid="estimate-header">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 flex-shrink-0"
+                onClick={() => setLocation(backTarget ?? `/projects/${project?.id}/estimates`)}
+                data-testid="button-back-to-estimates"
+                aria-label="Back to Estimates"
               >
-                <SlidersHorizontal className="w-3 h-3" />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-64 p-3" align="end">
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </Button>
+              {isEditingName ? (
+                <Input
+                  value={editingName}
+                  onChange={(e) => setEditingName(e.target.value)}
+                  onKeyDown={handleNameKeyDown}
+                  onBlur={handleNameSave}
+                  className="h-7 max-w-[320px] border-0 border-b border-primary bg-transparent p-0 px-1 text-xl font-semibold focus-visible:ring-0 focus-visible:ring-offset-0"
+                  data-testid="input-estimate-name"
+                  autoFocus
+                />
+              ) : (
+                <span
+                  className="min-w-0 cursor-pointer truncate text-xl font-semibold text-foreground transition-colors hover:text-primary"
+                  data-testid="text-estimate-title"
+                  onClick={handleNameEdit}
+                  title="Click to rename"
+                >
+                  {estimate.name || "Estimate"}
+                </span>
+              )}
+              <RevPicker
+                current={estimate as any}
+                versions={estimateVersions as any}
+                open={isRevPickerOpen}
+                onOpenChange={setIsRevPickerOpen}
+                onSelect={(v) => setLocation(`/projects/${v.projectId}/estimates/${v.id}`)}
+                onNewRevision={() => createVersionMutation.mutate(undefined)}
+              />
+              {life === "draft" ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button type="button" className="shrink-0 rounded-[5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="button-estimate-status" title="Change status">
+                      {pill}
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-44">
+                    {WORKING_ESTIMATE_STATUSES.map((key) => (
+                      <DropdownMenuItem
+                        key={key}
+                        onSelect={() => key !== canonicalEstimateStatus(estimate.status) && statusMutation.mutate(key)}
+                        data-testid={`status-option-${key}`}
+                      >
+                        <EstimateStatusPill status={key} />
+                      </DropdownMenuItem>
+                    ))}
+                    {extraStatuses.map((o) => (
+                      <DropdownMenuItem key={o.key} onSelect={() => o.key !== estimate.status && statusMutation.mutate(o.key)} data-testid={`status-option-${o.key}`}>
+                        <EstimateStatusPill status={o.key} options={estimateStatuses} />
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <div className="px-2 py-1 text-[11px] leading-snug text-muted-foreground">
+                      Approved comes from the Approve button.
+                    </div>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <span className="shrink-0">{pill}</span>
+              )}
+              {!isContract && (
+                <EstimateLockToggle
+                  locked={!!estimate.isLocked}
+                  canUnlock={isAdminUser}
+                  pending={lockMutation.isPending || unlockMutation.isPending}
+                  onLock={() => lockMutation.mutate(undefined)}
+                  onUnlockRequest={() => setUnlockDialogOpen(true)}
+                />
+              )}
+              <span className="flex-1" />
+              {effectiveEstimateId && <EstimateNotesPopover estimateId={effectiveEstimateId} />}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    className="flex h-7 w-7 items-center justify-center rounded-md border text-xs hover-elevate active-elevate-2"
+                    data-testid="button-estimate-options"
+                    title="Estimate settings"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="w-64 p-3" align="end">
               <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Builder Margin</p>
               <div className="relative mb-3">
                 <Input
@@ -4677,153 +4702,6 @@ export default function EstimateDetail() {
                 className="w-full"
                 data-testid="select-estimate-assignees"
               />
-              <div className="flex items-center justify-between mt-3 mb-1.5">
-                <p className="text-table font-medium text-muted-foreground uppercase tracking-wide">Revisions</p>
-                {estimate?.isLocked && (
-                  <button
-                    className="flex items-center gap-1 px-2 h-6 text-table rounded border hover-elevate active-elevate-2 disabled:opacity-40 disabled:cursor-not-allowed"
-                    onClick={() => createVersionMutation.mutate()}
-                    disabled={createVersionMutation.isPending}
-                    data-testid="button-new-revision"
-                    title="Create new revision from current"
-                  >
-                    <Plus className="w-3 h-3" />
-                    New
-                  </button>
-                )}
-              </div>
-              <div className="rounded-md border overflow-hidden">
-                {estimateVersions.map(v => {
-                  const vStatus = v.status === "approved" || v.status === "contract" || v.status === "archived" ? v.status : "draft";
-                  const isContract = vStatus === "contract";
-                  const isSelected = v.id === project?.selectedEstimateId;
-                  // "Approved" = the live, still-editable selected estimate
-                  // (stage 1); "Contract" = locked + frozen (stage 2).
-                  const isApprovedLive = isSelected && !isContract;
-                  const isCurrent = v.id === effectiveEstimateId;
-                  const isRenaming = renamingRevisionId === v.id;
-                  return (
-                    <div key={v.id} className={`flex items-center group/rev border-b last:border-b-0 ${isCurrent ? 'bg-accent/50' : ''}`}>
-                      {isRenaming ? (
-                        <form
-                          className="flex-1 flex items-center gap-1 px-2 h-8"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            if (renameValue.trim()) {
-                              renameRevisionMutation.mutate({ id: v.id, name: renameValue.trim() });
-                            }
-                            setRenamingRevisionId(null);
-                          }}
-                        >
-                          <input
-                            autoFocus
-                            value={renameValue}
-                            onChange={e => setRenameValue(e.target.value)}
-                            className="flex-1 text-xs bg-background border rounded px-1.5 py-0.5 outline-none focus:ring-1 focus:ring-primary"
-                            onBlur={() => setRenamingRevisionId(null)}
-                            onKeyDown={e => e.key === 'Escape' && setRenamingRevisionId(null)}
-                          />
-                          <button type="submit" className="text-primary"><Check className="h-3 w-3" /></button>
-                        </form>
-                      ) : (
-                        <button
-                          className="flex-1 flex items-center gap-1.5 px-2 h-8 text-xs text-left min-w-0 hover-elevate"
-                          onClick={() => setLocation(`/projects/${v.projectId}/estimates/${v.id}`)}
-                          data-testid={`revision-item-${v.id}`}
-                        >
-                          <Layers className="h-3 w-3 text-muted-foreground flex-shrink-0" />
-                          <span className="truncate flex-1">{getRevLabel(v.version)}{v.name && v.name !== estimate?.name ? ` — ${v.name}` : ''}</span>
-                          {isContract && <Badge className="text-label px-1 h-4 bg-status-success-bg text-status-success border-status-success/30 no-default-active-elevate">Contract</Badge>}
-                          {isApprovedLive && <Badge className="text-label px-1 h-4 bg-status-info-bg text-status-info border-status-info/30 no-default-active-elevate">Approved</Badge>}
-                          {!isContract && !isApprovedLive && v.isLocked && <Lock className="h-2.5 w-2.5 text-muted-foreground/50 flex-shrink-0" />}
-                          {!v.isLocked && isCurrent && <span className="text-label text-primary flex-shrink-0">working</span>}
-                        </button>
-                      )}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 invisible group-hover/rev:visible flex-shrink-0 mr-0.5"
-                            data-testid={`button-revision-menu-${v.id}`}
-                          >
-                            <MoreHorizontal className="h-3.5 w-3.5" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44">
-                          <DropdownMenuItem
-                            onClick={() => { setRenamingRevisionId(v.id); setRenameValue(v.name || getRevLabel(v.version)); }}
-                            data-testid={`revision-rename-${v.id}`}
-                          >
-                            <Pencil className="w-3.5 h-3.5 mr-2" />
-                            Rename
-                          </DropdownMenuItem>
-                          {v.isLocked && (
-                            <DropdownMenuItem
-                              onClick={() => setAsWorkingMutation.mutate(v.id)}
-                              data-testid={`revision-set-working-${v.id}`}
-                            >
-                              <LockOpen className="w-3.5 h-3.5 mr-2" />
-                              Set as Working
-                            </DropdownMenuItem>
-                          )}
-                          {vStatus === "contract" ? (
-                            <DropdownMenuItem
-                              onClick={() => revertMutation.mutate({ target: "approved", id: v.id })}
-                              data-testid={`revision-revert-approved-${v.id}`}
-                            >
-                              <Undo2 className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
-                              Revert to Approved
-                            </DropdownMenuItem>
-                          ) : vStatus === "approved" ? (
-                            <DropdownMenuItem
-                              onClick={() => setContractDialogRevisionId(v.id)}
-                              data-testid={`revision-mark-contract-${v.id}`}
-                            >
-                              <Lock className="w-3.5 h-3.5 mr-2 text-status-success" />
-                              Mark as Contract
-                            </DropdownMenuItem>
-                          ) : (
-                            <DropdownMenuItem
-                              onClick={() => setApproveDialogRevisionId(v.id)}
-                              data-testid={`revision-approve-${v.id}`}
-                            >
-                              <Check className="w-3.5 h-3.5 mr-2 opacity-0" />
-                              Approve
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem
-                            onClick={() => createVersionMutation.mutate(v.id)}
-                            data-testid={`revision-duplicate-${v.id}`}
-                          >
-                            <Copy className="w-3.5 h-3.5 mr-2" />
-                            Duplicate
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => {
-                              if (estimateVersions.length <= 1) return;
-                              setConfirmAction({
-                                title: `Delete ${getRevLabel(v.version)}?`,
-                                description: "This cannot be undone.",
-                                confirmLabel: "Delete",
-                                destructive: true,
-                                run: () => deleteRevisionMutation.mutate(v.id),
-                              });
-                            }}
-                            disabled={estimateVersions.length <= 1}
-                            className="text-destructive focus:text-destructive"
-                            data-testid={`revision-delete-${v.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5 mr-2" />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  );
-                })}
-              </div>
               <Separator className="my-3" />
               <div className="flex flex-col gap-0.5">
                 <button
@@ -4871,96 +4749,151 @@ export default function EstimateDetail() {
                     : <EyeOff className="w-3.5 h-3.5 text-muted-foreground" />}
                   {hideAddLines ? 'Show "Add Line" rows' : 'Hide "Add Line" rows'}
                 </button>
-                <Separator className="my-1" />
-                {/* Manual lock — snapshot the pricing before sending a quote
-                    out. Hidden on contract estimates, whose lock is owned by
-                    the lifecycle and released only via Revert to Approved. */}
-                {estimate && estimate.status !== "contract" && (
-                  estimate.isLocked ? (
-                    <button
-                      className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                      onClick={() => unlockMutation.mutate(undefined)}
-                      disabled={unlockMutation.isPending}
-                      data-testid="button-unlock-estimate"
-                    >
-                      <LockOpen className="w-3.5 h-3.5 text-muted-foreground" />
-                      Unlock estimate
-                    </button>
-                  ) : (
-                    <button
-                      className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                      onClick={() => lockMutation.mutate(undefined)}
-                      disabled={lockMutation.isPending}
-                      data-testid="button-lock-estimate"
-                    >
-                      <Lock className="w-3.5 h-3.5 text-muted-foreground" />
-                      Lock estimate
-                    </button>
-                  )
-                )}
-                {/* Stage 1 — Approve: available for draft/working estimates.
-                    Promotes to the live (editable) selected estimate. */}
-                {estimate && estimate.status !== "approved" && estimate.status !== "contract" && (
-                  <button
-                    className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                    onClick={() => setApproveDialogRevisionId(effectiveEstimateId ?? null)}
-                    disabled={approveMutation.isPending}
-                    data-testid="button-approve-estimate"
-                  >
-                    <Check className="w-3.5 h-3.5 text-status-success" />
-                    Approve estimate
-                  </button>
-                )}
-                {/* Stage 2 — Mark as Contract: available once approved. Locks +
-                    freezes the contract price. Also allow reverting to draft. */}
-                {estimate && estimate.status === "approved" && (
-                  <>
-                    <button
-                      className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                      onClick={() => setContractDialogRevisionId(effectiveEstimateId ?? null)}
-                      disabled={contractMutation.isPending}
-                      data-testid="button-mark-contract"
-                    >
-                      <Lock className="w-3.5 h-3.5 text-status-success" />
-                      Mark as Contract
-                    </button>
-                    <button
-                      className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                      onClick={() => revertMutation.mutate({ target: "draft" })}
-                      disabled={revertMutation.isPending}
-                      data-testid="button-revert-to-draft"
-                    >
-                      <Undo2 className="w-3.5 h-3.5 text-muted-foreground" />
-                      Revert to Draft
-                    </button>
-                  </>
-                )}
-                {/* Locked contract — only Revert to Approved (unlocks). */}
-                {estimate && estimate.status === "contract" && (
-                  <button
-                    className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                    onClick={() => revertMutation.mutate({ target: "approved" })}
-                    disabled={revertMutation.isPending}
-                    data-testid="button-revert-to-approved"
-                  >
-                    <Undo2 className="w-3.5 h-3.5 text-muted-foreground" />
-                    Revert to Approved
-                  </button>
-                )}
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                  onClick={() => setArchiveDialogOpen(true)}
-                  disabled={archiveMutation.isPending || estimate?.status === "archived"}
-                  data-testid="button-archive-estimate"
-                >
-                  <Archive className="w-3.5 h-3.5 text-muted-foreground" />
-                  {estimate?.status === "archived" ? "Archived" : "Archive estimate"}
-                </button>
               </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </div>
+                </PopoverContent>
+              </Popover>
+              {/* Two stages (Jed's ruling): Approve, then Mark as Contract. */}
+              {life === "draft" && (
+                <Button
+                  size="sm"
+                  className="h-7 px-3 text-xs"
+                  onClick={() => setApproveDialogRevisionId(effectiveEstimateId ?? null)}
+                  disabled={approveMutation.isPending}
+                  data-testid="button-approve-estimate"
+                >
+                  Approve
+                </Button>
+              )}
+              {isApproved && (
+                <Button
+                  size="sm"
+                  className="h-7 gap-1.5 px-3 text-xs"
+                  onClick={() => setContractDialogRevisionId(effectiveEstimateId ?? null)}
+                  disabled={contractMutation.isPending}
+                  data-testid="button-mark-contract"
+                >
+                  <Lock className="h-3 w-3" />
+                  Mark as Contract
+                </Button>
+              )}
+              {isContract && (
+                <StatusPillTooltip text="The signed contract. Revert to Approved is in the ⋮ menu.">
+                  <span
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[hsl(152_37%_37%)] pl-2.5 pr-3 text-xs font-semibold text-white"
+                    data-testid="state-contracted"
+                  >
+                    <Check className="h-3 w-3" />
+                    Contracted
+                  </span>
+                </StatusPillTooltip>
+              )}
+              {effectiveEstimateId && (
+                <EstimateHistoryPopover
+                  open={isHistoryOpen}
+                  onOpenChange={setIsHistoryOpen}
+                  entries={estimateHistory.list.data}
+                  loading={estimateHistory.list.isLoading}
+                  locked={!!estimate.isLocked}
+                  onUndoTo={(batchId) => void estimateHistory.undoTo(batchId)}
+                  anchor={<span className="inline-flex" />}
+                />
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                    aria-label="More"
+                    data-testid="button-estimate-more"
+                  >
+                    <MoreVertical className="h-3.5 w-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuItem onSelect={() => setIsHistoryOpen(true)} data-testid="menu-estimate-history">
+                    <History className="mr-2 h-3.5 w-3.5" />
+                    History
+                    <span className="ml-auto text-[11px] text-muted-foreground">⌘Z</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setTimeout(() => setIsRevPickerOpen(true), 0)} data-testid="menu-estimate-revisions">
+                    <Layers className="mr-2 h-3.5 w-3.5" />
+                    Revisions
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => createVersionMutation.mutate(undefined)}
+                    disabled={createVersionMutation.isPending}
+                    data-testid="menu-estimate-duplicate"
+                  >
+                    <Copy className="mr-2 h-3.5 w-3.5" />
+                    Duplicate as new revision
+                  </DropdownMenuItem>
+                  {(isApproved || isContract || isArchived) && <DropdownMenuSeparator />}
+                  {isApproved && (
+                    <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "draft" })} data-testid="button-revert-to-draft">
+                      <Undo2 className="mr-2 h-3.5 w-3.5" />
+                      Revert to Draft
+                    </DropdownMenuItem>
+                  )}
+                  {isContract && (
+                    <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "approved" })} data-testid="button-revert-to-approved">
+                      <Undo2 className="mr-2 h-3.5 w-3.5" />
+                      Revert to Approved
+                    </DropdownMenuItem>
+                  )}
+                  {isArchived && (
+                    <DropdownMenuItem onSelect={() => statusMutation.mutate("draft")} data-testid="menu-estimate-restore">
+                      <Undo2 className="mr-2 h-3.5 w-3.5" />
+                      Restore to Draft
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  {!isArchived && (
+                    <DropdownMenuItem
+                      onSelect={() => setArchiveDialogOpen(true)}
+                      disabled={archiveMutation.isPending}
+                      data-testid="button-archive-estimate"
+                    >
+                      <Archive className="mr-2 h-3.5 w-3.5" />
+                      Archive
+                    </DropdownMenuItem>
+                  )}
+                  {canDelete ? (
+                    <DropdownMenuItem
+                      onSelect={() => setDeleteDialogOpen(true)}
+                      className="text-destructive focus:text-destructive"
+                      data-testid="menu-estimate-delete"
+                    >
+                      <Trash2 className="mr-2 h-3.5 w-3.5" />
+                      Delete…
+                    </DropdownMenuItem>
+                  ) : (
+                    <StatusPillTooltip text={deleteBlocked ? DELETE_BLOCKED_MESSAGE : "Only an admin can delete an estimate."}>
+                      <div>
+                        <DropdownMenuItem disabled className="text-destructive" data-testid="menu-estimate-delete">
+                          <Trash2 className="mr-2 h-3.5 w-3.5" />
+                          Delete…
+                        </DropdownMenuItem>
+                      </div>
+                    </StatusPillTooltip>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <div className="pl-8">
+              <EstimateMetaLine
+                estimate={estimate as any}
+                project={project ?? null}
+                groupCount={groups.length}
+                lineCount={items.length}
+              />
+            </div>
+            {(isApproved || isContract) && project?.id && (
+              <div className="pl-8">
+                <ContractNote status={estimate.status} version={estimate.version} projectId={project.id} />
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       </div>{/* end header card */}
 
@@ -7503,14 +7436,34 @@ export default function EstimateDetail() {
       {/* Archive confirmation dialog. Mirrors the Approve flow so changing
           status to "archived" — whether from the options menu or the Edit
           Estimate dialog — is always a deliberate, confirmed action. */}
+      <UnlockEstimateDialog
+        open={unlockDialogOpen}
+        onOpenChange={setUnlockDialogOpen}
+        label={`${estimate?.name ?? "estimate"} — ${revLabel(estimate?.version)}`}
+        pending={unlockMutation.isPending}
+        onConfirm={(reason) => unlockMutation.mutate({ reason })}
+      />
+      <DeleteEstimateDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        name={estimate?.name ?? "Estimate"}
+        revLabel={revLabel(estimate?.version)}
+        lineCount={items.length}
+        contractRevLabel={(() => {
+          const c = estimateVersions.find((v) => estimateLifecycle(v.status) === "contract");
+          return c ? revLabel(c.version) : null;
+        })()}
+        pending={deleteRevisionMutation.isPending}
+        onConfirm={() => effectiveEstimateId && deleteRevisionMutation.mutate(effectiveEstimateId)}
+      />
       <Dialog open={archiveDialogOpen} onOpenChange={setArchiveDialogOpen}>
         <DialogContent data-testid="dialog-archive-estimate">
           <DialogHeader>
             <DialogTitle>Archive this estimate?</DialogTitle>
             <DialogDescription>
               The estimate will be marked as archived and hidden from active
-              workflows. You can change its status back at any time from the
-              Edit Estimate dialog.
+              workflows. You can bring it back any time with Restore to Draft
+              in the ⋮ menu.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
