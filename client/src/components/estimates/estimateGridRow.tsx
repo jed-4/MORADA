@@ -13,8 +13,7 @@
  */
 import React from "react";
 import { Link } from "wouter";
-import type { DropPosition, DropTarget } from "./estimateDragTypes";
-import { useSortable } from "@dnd-kit/sortable";
+import { useTreeDraggable } from "./useEstimateTreeDnd";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -69,8 +68,6 @@ export interface SortableRowProps {
   className?: string;
   isDraggable?: boolean;
   gridTemplate: string;
-  dropIndicator?: DropPosition | null;
-  activeDragId?: string | null;
   onDoubleClick?: () => void;
 }
 
@@ -141,73 +138,13 @@ function CellChip({
   );
 }
 
-export const SortableRow = React.memo(({ id, children, className, isDraggable = true, gridTemplate, dropIndicator, activeDragId, onDoubleClick }: SortableRowProps) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ 
-    id, 
-    disabled: !isDraggable,
-    animateLayoutChanges: () => false,
-  });
+export const SortableRow = React.memo(({ id, children, className, isDraggable = true, gridTemplate, onDoubleClick }: SortableRowProps) => {
+  // Pragmatic drag and drop (revamp PR 3): only the grip is draggable, and
+  // where it lands is worked out once for the page (useEstimateTreeDnd). The
+  // row just dims while it is the one being carried.
+  const handleRef = React.useRef<HTMLDivElement>(null);
+  const isDragging = useTreeDraggable(handleRef, { id, type: "line" }, isDraggable);
 
-  // Use a ref to store the last measured height - persists across renders
-  const lastHeightRef = React.useRef<number>(40);
-  const rowRef = React.useRef<HTMLDivElement>(null);
-  
-  // Measure height synchronously with useLayoutEffect - runs before paint
-  // This ensures we capture the height BEFORE any drag state changes
-  React.useLayoutEffect(() => {
-    if (rowRef.current && !isDragging) {
-      const height = rowRef.current.offsetHeight;
-      if (height > 0) {
-        lastHeightRef.current = height;
-      }
-    }
-  });
-
-  // Combine refs for both measurement and sortable
-  const combinedRef = React.useCallback((node: HTMLDivElement | null) => {
-    (rowRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
-    setNodeRef(node);
-  }, [setNodeRef]);
-
-  // When dragging, render a placeholder that maintains the exact height AND width
-  // The placeholder must have the same grid layout as the normal row
-  if (isDragging) {
-    return (
-      <div 
-        ref={combinedRef}
-        role="row"
-        style={{ 
-          display: 'grid',
-          gridTemplateColumns: gridTemplate,
-          height: lastHeightRef.current, 
-          minHeight: lastHeightRef.current,
-        }}
-        className="relative bg-muted/40 border-b border-border"
-        data-testid={`row-placeholder-${id}`}
-        data-sortable-id={id}
-      >
-        {/* The row being dragged just holds its space. It used to also carry a
-            dashed outline, which made three things saying the same thing at
-            once: the ghost under the cursor, the drop indicator, and this. */}
-        {/* Render children with visibility hidden to maintain column widths */}
-        <div style={{ display: 'contents', visibility: 'hidden' }}>
-          {children}
-        </div>
-      </div>
-    );
-  }
-
-  // Normal rendering when not dragging.
-  // Rows deliberately do NOT shift out of the way. A drop indicator already
-  // says exactly where the row will land, so sliding every other row as well
-  // was a second, noisier answer to the same question.
   const style: React.CSSProperties = {
     display: 'grid',
     gridTemplateColumns: gridTemplate,
@@ -215,28 +152,20 @@ export const SortableRow = React.memo(({ id, children, className, isDraggable = 
 
   return (
     <div
-      ref={combinedRef}
       role="row"
       style={style}
-      className={`relative ${className} group hover-elevate transition-colors border-b border-border/50 last:border-b-0`}
+      className={`relative ${className} group hover-elevate transition-colors border-b border-border/50 last:border-b-0 ${isDragging ? 'opacity-40' : ''}`}
       data-testid={`row-item-${id}`}
       data-sortable-id={id}
+      data-dragging={isDragging || undefined}
       onDoubleClick={onDoubleClick}
     >
-      {/* Drop indicator line - shows above or below based on position */}
-      {dropIndicator === 'above' && (
-        <div className="absolute -top-px left-0 right-0 h-0.5 bg-primary z-50" />
-      )}
-      {dropIndicator === 'below' && (
-        <div className="absolute -bottom-px left-0 right-0 h-0.5 bg-primary z-50" />
-      )}
       {/* Drag handle — its own 20px lane at the left (checkbox is shifted right),
           so it no longer overlaps the checkbox and is actually grabbable. */}
       {isDraggable && (
         <div
-          {...attributes}
-          {...listeners}
-          className="absolute left-0 top-0 h-full w-5 flex items-center justify-center opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing transition-all z-20"
+          ref={handleRef}
+          className="absolute left-0 top-0 h-full w-5 flex items-center justify-center opacity-30 group-hover:opacity-100 text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing transition-all z-20"
           title="Drag to reorder"
           data-testid={`drag-handle-${id}`}
         >
@@ -315,14 +244,15 @@ export interface EstimateGridCtx {
 
   // selection / collapse / drag
   selectedItems: Set<string>;
+  /**
+   * Can an assembly's components be dragged? The template grid reorders them
+   * within their assembly; the estimate tree moves a line with its
+   * components, never one on its own, so there they get no grip.
+   */
+  subItemsDraggable?: boolean;
   handleToggleSelection: (id: string) => void;
   collapsedItems: Set<string>;
   handleToggleItemCollapse: (id: string) => void;
-  // Widened to the shared DropTarget: 'inside' is only ever produced for a
-  // GROUP drag, and the row renderers compare against 'above'/'below', so it
-  // reaches here as "no indicator" rather than needing a branch of its own.
-  dropTarget: DropTarget | null;
-  activeId: string | null;
 
   // take-off backed quantities (optional: the template grid has no take-off)
   takeoff?: {
@@ -1569,7 +1499,7 @@ export function renderEstimateItemWithSubItems(
     visibleCols?: ColumnConfig[],
     rowIndex: number = 0
 ) {
-  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, dropTarget, activeId, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, handleMoveItemTo, handleUngroupItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
+  const { getSubItems, handleSaveAsAssembly, collapsedItems, estimate, columns, editingCell, selectedItems, setEditingItemId, setIsEditDialogOpen, handleToggleSelection, form, setIsAddItemOpen, handleDuplicateItem, handleCopyItem, handleMoveItemTo, handleUngroupItem, selectionByEstimateItemId, setLocation, createSelectionFromItemMutation, setItemToDelete, setIsDeleteDialogOpen } = ctx;
   const renderCell = (cellItem: EstimateItem, columnId: string) => renderEstimateCell(ctx, cellItem, columnId);
     const subItems = getSubItems(item.id);
     const isCollapsed = collapsedItems.has(item.id);
@@ -1609,11 +1539,10 @@ export function renderEstimateItemWithSubItems(
     }
 
     // Calculate drop indicator for this item
-    const itemDropIndicator = dropTarget?.id === item.id ? dropTarget.position : undefined;
     
     const rows = [
       // Parent item row - CSS Grid
-      <SortableRow key={item.id} id={item.id} className={itemClassName} isDraggable={!isLocked} gridTemplate={effectiveGridTemplate} dropIndicator={itemDropIndicator} activeDragId={activeId} onDoubleClick={!isLocked ? () => { setEditingItemId(item.id); setIsEditDialogOpen(true); } : undefined}>
+      <SortableRow key={item.id} id={item.id} className={itemClassName} isDraggable={!isLocked} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { setEditingItemId(item.id); setIsEditDialogOpen(true); } : undefined}>
         {/* Checkbox cell — pl-5 clears the 20px drag-handle lane at the left */}
         <div className="h-9 pl-5 pr-1 flex items-center" role="gridcell">
           <Checkbox
@@ -1782,9 +1711,8 @@ export function renderEstimateItemWithSubItems(
     // Add sub-items if not collapsed - CSS Grid based
     if (!isCollapsed) {
       subItems.forEach((subItem, subIndex) => {
-        const subItemDropIndicator = dropTarget?.id === subItem.id ? dropTarget.position : undefined;
         rows.push(
-          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors`} isDraggable={!isLocked} gridTemplate={effectiveGridTemplate} dropIndicator={subItemDropIndicator} activeDragId={activeId} onDoubleClick={!isLocked ? () => { setEditingItemId(subItem.id); setIsEditDialogOpen(true); } : undefined}>
+          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors`} isDraggable={!isLocked && !!ctx.subItemsDraggable} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { setEditingItemId(subItem.id); setIsEditDialogOpen(true); } : undefined}>
             <div className="h-9 px-2 flex items-center" role="gridcell">
               <Checkbox
                 checked={selectedItems.has(subItem.id)}
@@ -1945,7 +1873,6 @@ export interface EstimateItemRowsProps {
   editingValue: string;
   selectedItems: Set<string>;
   collapsedItems: Set<string>;
-  dropTarget: DropTarget | null;
 }
 
 const sameArray = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) => {
@@ -1980,11 +1907,6 @@ function rowsPropsEqual(p: EstimateItemRowsProps, n: EstimateItemRowsProps): boo
   }
   if (p.collapsedItems !== n.collapsedItems && p.collapsedItems.has(n.item.id) !== n.collapsedItems.has(n.item.id)) {
     return false;
-  }
-  if (p.dropTarget !== n.dropTarget) {
-    const before = mine(p.dropTarget?.id) ? `${p.dropTarget!.id}:${p.dropTarget!.position}` : "";
-    const after = mine(n.dropTarget?.id) ? `${n.dropTarget!.id}:${n.dropTarget!.position}` : "";
-    if (before !== after) return false;
   }
   return true;
 }
