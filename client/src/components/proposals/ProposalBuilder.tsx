@@ -1241,6 +1241,21 @@ export function ProposalBuilder({
   const orderedRevisions = [...revisionSiblings].sort((a, b) => (a.version || 1) - (b.version || 1));
   const isSuperseded = proposal.status === 'superseded';
   const isDraft = (proposal.status ?? 'draft') === 'draft';
+  // Arrived from the estimate's "Send to client" (?send=1): open the send
+  // dialog once the PDF exists. It only OPENS the dialog — the email still
+  // goes out only when someone presses Send in it. The flag is dropped from
+  // the URL so a reload doesn't reopen it.
+  const sendRequested = useRef(
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('send') === '1',
+  );
+  useEffect(() => {
+    if (!sendRequested.current || !pdfBlob) return;
+    sendRequested.current = false;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('send');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    if (can.send && isDraft) setIsSendOpen(true);
+  }, [pdfBlob, can.send, isDraft]);
   // Soft lock: a sent proposal stays editable, but the client is holding a
   // frozen copy, so edits made here no longer reach them. The banner says so
   // and offers the revision that would.

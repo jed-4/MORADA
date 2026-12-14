@@ -127,6 +127,8 @@ import {
 import { useEstimateHistory, historyUndo, historyKey } from "@/components/estimates/useEstimateHistory";
 import { EstimateLinePanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
 import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/EstimatePhoneView";
+import { EstimateExportSend, EstimateSaveIndicator } from "@/components/estimates/EstimateHeaderActions";
+import { pickLinkedProposal, type ProposalLike } from "@/components/estimates/headerActionsModel";
 import { buildPhoneGroups } from "@/components/estimates/phoneViewModel";
 import { lastEditFor } from "@/components/estimates/linePanelModel";
 import type { EstimateLineLinks } from "@shared/estimateLineLinks";
@@ -3413,6 +3415,26 @@ export default function EstimateDetail() {
     enabled: estimateView === 'client' && !!project?.clientId,
   });
 
+  // Header Export PDF / Send to client (§4.1) hand over to the proposal
+  // quoting this estimate. Read only once the project is known.
+  const headerProjectId = estimate?.projectId ?? projectId ?? null;
+  const { data: projectProposals } = useQuery<ProposalLike[]>({
+    queryKey: ["/api/proposals", { projectId: headerProjectId }],
+    queryFn: async () => {
+      const res = await fetch(`/api/proposals?projectId=${encodeURIComponent(headerProjectId!)}`, { credentials: "include" });
+      return res.ok ? res.json() : [];
+    },
+    enabled: !!headerProjectId && !!effectiveEstimateId,
+  });
+  const linkedProposal = useMemo(
+    () => (effectiveEstimateId ? pickLinkedProposal(projectProposals, effectiveEstimateId, estimateVersions.map(v => v.id)) : null),
+    [projectProposals, effectiveEstimateId, estimateVersions],
+  );
+  const { data: headerClient } = useQuery<{ id: string; name: string }>({
+    queryKey: ["/api/contacts", project?.clientId],
+    enabled: !!project?.clientId,
+  });
+
   // Phone (§4.5): a read-only viewer at ≤640px — no grid, no editing, no drag.
   const isPhone = usePhoneWidth();
   const phoneGroups = useMemo(
@@ -4856,6 +4878,14 @@ export default function EstimateDetail() {
               </div>
                 </PopoverContent>
               </Popover>
+              <EstimateSaveIndicator />
+              <EstimateExportSend
+                projectId={headerProjectId}
+                proposal={linkedProposal}
+                clientName={headerClient?.name ?? null}
+                totalCents={liveMoney?.totalCents ?? null}
+                estimateName={estimate?.name ?? ''}
+              />
               {/* Two stages (Jed's ruling): Approve, then Mark as Contract. */}
               {life === "draft" && (
                 <Button
