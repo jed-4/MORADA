@@ -75,6 +75,17 @@ import { type Estimate, type EstimateItem, type EstimateSummary, type Project, t
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
 import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
+import {
+  ClientShowToggles,
+  EstimateClientView,
+  EstimateScopeView,
+  EstimateViewTabs,
+  ScopeSummaryText,
+  useClientShow,
+  useScopeRows,
+  viewHint,
+} from "@/components/estimates/EstimateViews";
+import type { EstimateViewMode } from "@shared/estimateViews";
 import { useEstimateTreeMove } from "@/components/estimates/useEstimateTreeMove";
 import { MoveToDialog } from "@/components/estimates/MoveToDialog";
 import { validateMove as validateTreeMove, groupDepth as treeGroupDepth, outlineNumbers as treeOutlineNumbers, descendantGroupIds as treeDescendantGroupIds } from "@shared/estimateTree";
@@ -341,6 +352,22 @@ export default function EstimateDetail() {
   const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
     () => (urlParams.get('tab') === 'takeoff' ? 'takeoff' : 'estimate'),
   );
+  // Pricing | Scope | Client (revamp §4.2) — views of the Estimate tab.
+  // ?view=scope|client opens straight on one, so a link can be shared.
+  const [estimateView, setEstimateViewState] = useState<EstimateViewMode>(() => {
+    const v = urlParams.get('view');
+    return v === 'scope' || v === 'client' ? v : 'pricing';
+  });
+  const setEstimateView = (v: EstimateViewMode) => {
+    setEstimateViewState(v);
+    try {
+      const url = new URL(window.location.href);
+      if (v === 'pricing') url.searchParams.delete('view');
+      else url.searchParams.set('view', v);
+      window.history.replaceState(window.history.state, '', url.toString());
+    } catch { /* noop */ }
+  };
+  const [clientShow, setClientShow] = useClientShow();
   // The other tabs are built the first time they're opened, then kept (so
   // switching back keeps their scroll and state). Building them hidden on
   // every open cost a dozen extra requests, contacts and labour included.
@@ -3364,6 +3391,20 @@ export default function EstimateDetail() {
 
   // The summary bar's figures, from the SAME items cache the rows render, so
   // an edit moves rows and totals together — no flash of the old server total.
+  const scopeView = useScopeRows(groups as any, items as any);
+  const clientViewOptions = useMemo(() => ({
+    projectMarkupPercent: estimate?.projectMarkupPercent,
+    taxRate: estimate?.taxRate,
+    hideAllowanceMargin: estimate?.hideAllowanceMargin,
+    roundRedistributedGroups: estimate?.roundRedistributedGroups,
+    estimateId: estimate?.id,
+  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id]);
+  // The client's name for the Client view's "Prepared for" line.
+  const { data: clientContact } = useQuery<{ id: string; name: string }>({
+    queryKey: ["/api/contacts", project?.clientId],
+    enabled: estimateView === 'client' && !!project?.clientId,
+  });
+
   const liveMoney = useMemo(() => {
     if (!estimate) return null;
     return estimateMoneyCents(items as any, {
@@ -4970,10 +5011,35 @@ export default function EstimateDetail() {
 
         <div className={estimateTab !== 'estimate' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
 
+        {/* Scope / Client views get their own quiet toolbar: no editing tools. */}
+        {estimateView !== 'pricing' && (
+          <div className="flex items-center gap-2 px-4 h-[34px] border-b border-border bg-background flex-shrink-0" data-testid="estimate-view-toolbar">
+            <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
+            <span className="ml-2 text-[11.5px] text-muted-foreground/80 truncate hidden md:inline">{viewHint(estimateView)}</span>
+            <div className="flex-1" />
+            {estimateView === 'scope' && <ScopeSummaryText summary={scopeView.summary} />}
+            {estimateView === 'client' && <ClientShowToggles show={clientShow} onChange={setClientShow} />}
+            {estimateView === 'scope' && (
+              <div className="relative">
+                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
+                <Input
+                  placeholder="Search scope..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-6 w-44 pl-7 pr-3 text-xs bg-card border border-border rounded-md placeholder:text-muted-foreground"
+                  data-testid="input-search-scope"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Toolbar row — does NOT scroll horizontally */}
-        <div className="flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border bg-background flex-shrink-0">
+        <div className={estimateView !== 'pricing' ? 'hidden' : "flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border bg-background flex-shrink-0"}>
               {/* Left: Controls + Filter Chips */}
               <div className="flex items-center gap-1.5 flex-1">
+                <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
+                <div className="w-px h-4 bg-border mx-1" />
                 {/* Group Expand/Collapse - Icon only */}
                 {groups.length > 0 && (
                   <TooltipProvider>
@@ -5157,9 +5223,25 @@ export default function EstimateDetail() {
               </div>
         </div>
         {/* Scrollable content area — only this scrolls horizontally */}
+        {estimateView === 'scope' && (
+          <EstimateScopeView groups={groups as any} lines={items as any} search={searchQuery} />
+        )}
+        {estimateView === 'client' && estimate && (
+          <EstimateClientView
+            groups={groups as any}
+            lines={items as any}
+            options={clientViewOptions}
+            show={clientShow}
+            companyName={companySettings?.companyName || companySettings?.nickname || null}
+            title={project?.name ? `${project.name} — ${estimate.name}` : estimate.name}
+            preparedFor={[clientContact?.name ? `Prepared for ${clientContact.name}` : null, project?.location || null].filter(Boolean).join(' · ') || null}
+            revLabel={`Rev ${String.fromCharCode(64 + (estimate.version ?? 1))}`}
+            date={estimate.updatedAt}
+          />
+        )}
         <div
           ref={gridScrollRef}
-          className="flex-1 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"
+          className={estimateView !== 'pricing' ? 'hidden' : "flex-1 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none"}
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
           onPaste={handleGridPaste}
@@ -5344,7 +5426,8 @@ export default function EstimateDetail() {
       </div>
 
       {/* Pinned money summary — the single source of truth for the totals. */}
-      {liveMoney && <EstimateSummaryBar money={liveMoney} hiddenMargin={!!estimate?.hideAllowanceMargin} />}
+      {/* Internal figures (cost, GP) — never on the Scope or Client views. */}
+      {liveMoney && estimateView === 'pricing' && <EstimateSummaryBar money={liveMoney} hiddenMargin={!!estimate?.hideAllowanceMargin} />}
 
       <TreeDropOverlay store={treeDnd.store} />
 
