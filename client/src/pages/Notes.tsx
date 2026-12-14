@@ -1033,12 +1033,14 @@ function NoteRow({ note, selected, onSelect, author, project }: {
         data-testid="note-row-meta"
       >
         <span className="shrink-0">{formatAuDate(note.updatedAt)}</span>
-        {/* The author gives way first; the chip keeps up to ~18 characters. */}
-        {author && <span className="min-w-0 truncate">· {author}</span>}
+        {/* Out of room, the author's name gives way first (it shrinks far
+            faster); the chip only truncates once the author is down to a few
+            letters. */}
+        {author && <span className="min-w-[2.5rem] shrink-[1000] truncate">· {author}</span>}
         {project && (
           <>
             <span className="shrink-0">·</span>
-            <ProjectChip name={project.name} color={project.color} business={project.business} className="shrink-0" />
+            <ProjectChip name={project.name} color={project.color} business={project.business} className="shrink" />
           </>
         )}
       </div>

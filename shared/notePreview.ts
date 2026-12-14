@@ -187,18 +187,36 @@ const FILLER_LINE = /^(?:(?:meeting\s+)?notes|minutes|summary|agenda|attendees|a
  * a bare link — cut at `max`. Empty when there is nothing to show.
  */
 export function minuteRowPreview(
-  minute: { title?: string | null; contentHtml?: string | null; contentText?: string | null },
-  max = 120,
+  minute: { title?: string | null; contentHtml?: string | null; contentText?: string | null; aiSummary?: string | null },
+  max = 160,
 ): string {
+  // The summary says what the meeting was about — use it when there is one.
+  const summary = stripMarkdown(htmlToPlainText(minute.aiSummary)).replace(/\s+/g, " ").trim();
+  if (summary) return summary.length > max ? `${summary.slice(0, max).trimEnd()}…` : summary;
   const title = String(minute.title ?? "").trim().toLowerCase();
   // Headings only name a section ("1. Progress Update") — read past them.
   const html = String(minute.contentHtml ?? "");
   const body = /<h[1-6][\s>]/i.test(html)
     ? { contentHtml: html.replace(/<h([1-6])[^>]*>[\s\S]*?<\/h\1>/gi, " ") }
     : minute;
-  const line = noteLines(body).find((l) => {
+  const line = noteLines(body).map(stripMarkdown).find((l) => {
     const t = l.trim();
     return t && t.toLowerCase() !== title && !FILLER_LINE.test(t);
   }) ?? "";
   return line.length > max ? `${line.slice(0, max).trimEnd()}…` : line;
+}
+
+/**
+ * Markdown marks taken off one line of text: headings, list bullets, quotes,
+ * bold / italic / code marks, and links (their text kept). Plain text passes
+ * through unchanged.
+ */
+export function stripMarkdown(line: string): string {
+  return String(line ?? "")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .trim();
 }

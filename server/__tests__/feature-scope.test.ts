@@ -10,7 +10,7 @@ import {
   scopeNewItemProjectId, scopeQuery, scopeShowsProject,
 } from "../../shared/featureScope";
 import { attendeeNames, attendeeSummary, normaliseAttendees, sameAttendee, splitAttendeeText } from "../../shared/minuteAttendees";
-import { hasRealTitle, minuteRowPreview, noteDisplayTitle, noteRowPreview } from "../../shared/notePreview";
+import { hasRealTitle, minuteRowPreview, noteDisplayTitle, noteRowPreview, stripMarkdown } from "../../shared/notePreview";
 import { minuteActionCounts } from "../../shared/minuteActionItems";
 import { isProjectSite, resolveLocation } from "../../client/src/components/minutes/minuteLocation";
 
@@ -143,6 +143,22 @@ test("minute list preview: first real line, past headings, 'Notes' labels, links
   assert.equal(minuteRowPreview({ title: "Site", contentText: "Site\nPour booked Tuesday" }), "Pour booked Tuesday");
   assert.equal(minuteRowPreview({ title: "Empty", contentHtml: "" }), "");
   assert.equal(minuteRowPreview({ title: "L", contentText: "x".repeat(200) }, 10), "xxxxxxxxxx…");
+});
+
+test("minute list preview: the summary first, markdown and HTML stripped, one line", () => {
+  assert.equal(minuteRowPreview({ title: "P", aiSummary: "**Frame** signed off; lock-up at _85%_.\nNext: [doors](http://x).", contentHtml: "<p>body</p>" }), "Frame signed off; lock-up at 85%. Next: doors.");
+  assert.equal(minuteRowPreview({ title: "P", aiSummary: "<p>Agreed <strong>stone</strong> tops.</p>" }), "Agreed stone tops.");
+  assert.equal(minuteRowPreview({ title: "P", aiSummary: "   ", contentText: "## Notes\n- **Pour** booked Tuesday" }), "Pour booked Tuesday");
+  assert.equal(minuteRowPreview({ title: "P", aiSummary: null, contentHtml: "" }), "");
+});
+
+test("stripMarkdown: marks off, plain text untouched", () => {
+  assert.equal(stripMarkdown("### Heading"), "Heading");
+  assert.equal(stripMarkdown("- [x] done item"), "done item");
+  assert.equal(stripMarkdown("1. Item one"), "Item one");
+  assert.equal(stripMarkdown("see `code` and *this*"), "see code and this");
+  assert.equal(stripMarkdown("snake_case_name stays"), "snake_case_name stays");
+  assert.equal(stripMarkdown("2 * 3 * 4"), "2 * 3 * 4");
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

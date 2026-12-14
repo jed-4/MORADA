@@ -84,7 +84,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
   const [deleteTarget, setDeleteTarget] = useState<MinuteRow | null>(null);
 
   const listKey = ["/api/minutes", scopeKey(scope)] as const;
-  const { data: minutes = [], isLoading } = useQuery<MinuteRow[]>({
+  const { data, isError, refetch } = useQuery<MinuteRow[]>({
     queryKey: listKey,
     queryFn: async () => {
       const r = await fetch(`/api/minutes?${scopeQuery(scope)}`, { credentials: "include" });
@@ -92,6 +92,10 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
       return r.json();
     },
   });
+  const minutes = data ?? [];
+  // Counts and the empty state wait for an answer: until the list has come
+  // back (first load, a new scope, a failed fetch) nothing reads as "0".
+  const loaded = data !== undefined;
 
   const { data: projects = [] } = useQuery<Array<{ id: string; name: string; icon?: string | null; color?: string | null; location?: string | null }>>({
     queryKey: ["/api/projects"],
@@ -178,9 +182,9 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
               <span className={m.title ? "block truncate font-medium" : "block truncate text-muted-foreground"}>
                 {m.title || "Untitled meeting"}
               </span>
-              {/* The first line of the notes; dropped on phone cards, where it crowds the card. */}
-              {!isMobile && previews.get(m.id) && (
-                <span className="block truncate text-[12px] leading-4 text-muted-foreground" data-testid={`cell-preview-${m.id}`}>
+              {/* The summary, or the first line of the notes; no line when there's neither. */}
+              {previews.get(m.id) && (
+                <span className="block truncate whitespace-nowrap text-[12px] leading-4 text-[#898680]" title={previews.get(m.id)} data-testid={`cell-preview-${m.id}`}>
                   {previews.get(m.id)}
                 </span>
               )}
@@ -352,7 +356,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
         }
         left={
           <MoradaViewTabs
-            tabs={[{ id: "all", label: "All", count: isLoading ? undefined : minutes.length }, { id: "open", label: "With open actions", count: isLoading ? undefined : openCount }]}
+            tabs={[{ id: "all", label: "All", count: loaded ? minutes.length : undefined }, { id: "open", label: "With open actions", count: loaded ? openCount : undefined }]}
             active={view}
             onChange={(id) => setView(id as "all" | "open")}
           />
@@ -392,16 +396,38 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             icon: () => <FileText className="h-4 w-4 text-muted-foreground" />,
             title: (m) => <span>{m.title || "Untitled meeting"}</span>,
             meta: (m) => (
-              <span className="truncate">
-                {[formatAuDate(m.meetingDate), showProject ? (projectOf(m.projectId)?.name ?? (m.projectId ? null : "Business")) : null, placeOf(m).short, (m.actionCounts?.open ?? 0) > 0 ? `${m.actionCounts!.open} open` : null]
-                  .filter(Boolean).join(" · ")}
+              <span className="flex flex-col min-w-0 w-full gap-0.5">
+                {previews.get(m.id) && (
+                  <span className="block truncate whitespace-nowrap text-[12px] leading-4 text-[#898680]" data-testid={`card-preview-${m.id}`}>
+                    {previews.get(m.id)}
+                  </span>
+                )}
+                <span className="truncate">
+                  {[formatAuDate(m.meetingDate), showProject ? (projectOf(m.projectId)?.name ?? (m.projectId ? null : "Business")) : null, placeOf(m).short, (m.actionCounts?.open ?? 0) > 0 ? `${m.actionCounts!.open} open` : null]
+                    .filter(Boolean).join(" · ")}
+                </span>
               </span>
             ),
           }}
-          emptyState={isLoading ? (
-            <div className="space-y-2 p-3" data-testid="minutes-skeleton">
-              {[0, 1, 2].map((i) => <div key={i} className="h-7 rounded bg-muted/60 animate-pulse" />)}
-            </div>
+          emptyState={!loaded ? (
+            isError ? (
+              <div className="flex flex-col items-center gap-2" data-testid="minutes-load-error">
+                <p className="text-sm text-muted-foreground">Couldn't load the minutes.</p>
+                <Button size="sm" variant="outline" onClick={() => refetch()}>Try again</Button>
+              </div>
+            ) : (
+              <div className="-my-16 text-left" data-testid="minutes-skeleton" aria-busy="true" aria-label="Loading minutes">
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="flex items-center gap-4 h-[44px] px-3 border-b border-border/60">
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="h-3 rounded bg-muted/70 animate-pulse" style={{ width: `${55 - (i % 3) * 10}%` }} />
+                      <div className="h-2.5 rounded bg-muted/40 animate-pulse" style={{ width: `${70 - (i % 2) * 15}%` }} />
+                    </div>
+                    {!isMobile && [90, 70, 110].map((w, j) => <div key={j} className="h-3 rounded bg-muted/50 animate-pulse" style={{ width: w }} />)}
+                  </div>
+                ))}
+              </div>
+            )
           ) : search || view !== "all" || sourceFilter.length || placeFilter.length || projectFilter.length ? "No minutes match." : scope.kind === "business" ? (
             // Business lists the business's own minutes (no project) on
             // purpose: job minutes live under each job and all together in
@@ -430,7 +456,7 @@ export default function Minutes({ embedded }: { embedded?: boolean } = {}) {
             />
           )}
         />
-        {!isMobile && minutes.length > 0 && (
+        {!isMobile && loaded && minutes.length > 0 && (
           <div className="h-7 flex-shrink-0 flex items-center px-3 text-[11px] text-[hsl(var(--mdt-faint))] border-t border-[hsl(var(--sheet-border))]" data-testid="minutes-footer">
             {filtered.length} {filtered.length === 1 ? "minute" : "minutes"}{sortLabel ? ` · ${sortLabel}` : ""}
           </div>
