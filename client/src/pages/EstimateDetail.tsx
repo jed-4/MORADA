@@ -100,7 +100,6 @@ import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
 import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
 import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
-import { detailProgress } from "@shared/detailTick";
 import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
 import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
@@ -726,14 +725,6 @@ export default function EstimateDetail() {
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
 
-  // E-Notes stats for the compact progress bar in the tab bar
-  const { data: enotesStats = [] } = useQuery<any[]>({
-    queryKey: ["/api/estimates", effectiveEstimateId, "enotes"],
-    queryFn: () => fetch(`/api/estimates/${effectiveEstimateId}/enotes`, { credentials: "include" }).then(r => r.json()),
-    enabled: estimateTab === 'details' && !!effectiveEstimateId && !isNewEstimate,
-  });
-  /** Not-required rows are in neither number. */
-  const detailStats = useMemo(() => detailProgress(Array.isArray(enotesStats) ? enotesStats : []), [enotesStats]);
 
   const getRevLabel = (v: number) => "Rev " + String.fromCharCode(64 + v);
   const latestRevisionNumber = estimateVersions.reduce(
@@ -5280,17 +5271,9 @@ export default function EstimateDetail() {
 
         <div className={estimateTab !== 'details' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
           {/* The checklist / Details progress (was on the tab row) — round 2 §5. */}
-          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-progress">
-          {enotesStats.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
-              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
-              <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
-                <div className="bg-primary h-full rounded-full transition-all"
-                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
-              </div>
-              <span className="text-data">done</span>
-            </div>
-          )}
+          {/* The checklist's own progress ("Estimate checklist x/y done") is
+              in the Details toolbar now — one label, not two. */}
+          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-meta-strip">
           {effectiveEstimateId && project?.id && (
             <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
           )}

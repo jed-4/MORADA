@@ -90,7 +90,7 @@ check("defaults: Sweep / Estimating / Take-off, Item + Done always", () => {
   assert.deepEqual(p.views.map((v) => v.name), ["Sweep", "Estimating", "Take-off"]);
   assert.deepEqual(visibleProperties(all, p).map((x) => x.id), ["item", "required", "brainstorm", "rfi", "rfq", "rfqDate", "labour", "done"]);
   assert.deepEqual(visibleProperties(all, { ...p, active: "estimating" }).map((x) => x.id), ["item", "estimated", "estimatorNotes", "done"]);
-  assert.deepEqual(visibleProperties(all, { ...p, active: "takeoff" }).map((x) => x.id), ["item", "done", "takeOffReview", "revisit", "revisitReason"]);
+  assert.deepEqual(visibleProperties(all, { ...p, active: "takeoff" }).map((x) => x.id), ["item", "takeOffReview", "revisit", "revisitReason", "done"]);
 });
 check("status is hidden by default and can be shown", () => {
   const p = defaultViewsPref();
@@ -109,6 +109,12 @@ check("move left/right and drag reorder; Item stays first", () => {
   assert.deepEqual(visibleProperties(all, q).map((x) => x.id).slice(0, 4), ["item", "required", "rfi", "brainstorm"]);
   const r = reorderProperty(all, p, "labour", "required");
   assert.deepEqual(visibleProperties(all, r).map((x) => x.id).slice(0, 3), ["item", "labour", "required"]);
+});
+check("a new custom property goes before Done", () => {
+  const withCustom = [...all, { id: "c1", label: "Allowance $", type: "number" as const, builtIn: false }];
+  const p = toggleInView(defaultViewsPref(), "sweep", "c1", true);
+  const ids = visibleProperties(withCustom, p).map((x) => x.id);
+  assert.deepEqual(ids.slice(-2), ["c1", "done"]);
 });
 check("a broken saved pref falls back to defaults", () => {
   assert.deepEqual(parseViewsPref(null), defaultViewsPref());

@@ -36,6 +36,9 @@ export function DescriptionEditor({
   onUpdate,
   onSubmit,
   onCancel,
+  bare,
+  ariaLabel,
+  placeholder,
 }: {
   value: string;
   disabled?: boolean;
@@ -53,6 +56,10 @@ export function DescriptionEditor({
   onSubmit?: () => void;
   /** Esc (after the text is put back). */
   onCancel?: () => void;
+  /** In a table cell: no toolbar (⌘B / ⌘I still work), no box, no min height. */
+  bare?: boolean;
+  ariaLabel?: string;
+  placeholder?: string;
 }) {
   const saved = useRef(cleanDescriptionHtml(toEditorHtml(value)));
   const cbRef = useRef({ onSubmit, onCancel, onUpdate, autoFocus });
@@ -63,9 +70,12 @@ export function DescriptionEditor({
     editable: !disabled,
     editorProps: {
       attributes: {
-        class: "rich-text min-h-[64px] px-2 py-1.5 text-[13px] leading-snug focus:outline-none",
+        class: bare
+          ? "rich-text min-h-[20px] px-0 py-0 text-[13px] leading-snug focus:outline-none"
+          : "rich-text min-h-[64px] px-2 py-1.5 text-[13px] leading-snug focus:outline-none",
         "data-testid": testId,
-        "aria-label": "Description / scope",
+        "aria-label": ariaLabel ?? "Description / scope",
+        ...(placeholder ? { "data-placeholder": placeholder } : {}),
       },
       handleKeyDown: (_view, e) => {
         // Esc puts it back and leaves (the panel's Esc then closes the panel).
@@ -116,14 +126,14 @@ export function DescriptionEditor({
   return (
     <div
       className={cn(
-        sheet
+        sheet || bare
           ? "bg-transparent"
           : "rounded border border-[#E5E2DC] dark:border-[#36332F] bg-muted/30 focus-within:ring-1 focus-within:ring-primary/40",
         disabled && "cursor-not-allowed opacity-80",
         failed && "ring-1 ring-destructive",
       )}
     >
-      {!disabled && (
+      {!disabled && !bare && (
         <div className="flex items-center gap-0.5 border-b border-[#EFECE7] dark:border-[#36332F] px-1 py-0.5" onMouseDown={(e) => e.preventDefault()}>
           <button type="button" className={btn(!!editor?.isActive("bold"))} onClick={() => editor?.chain().focus().toggleBold().run()} aria-label="Bold" title="Bold (⌘B)" data-testid={`${testId}-bold`}>
             <Bold className="h-3.5 w-3.5" />

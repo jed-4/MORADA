@@ -32,11 +32,12 @@ export const BUILT_IN_PROPERTIES: PropertyDef[] = [
   { id: "labour", label: "Labour", type: "checkbox", builtIn: true },
   { id: "estimated", label: "Estimate", type: "checkbox", builtIn: true },
   { id: "estimatorNotes", label: "Estimator notes", type: "text", builtIn: true },
-  { id: "done", label: "Done", type: "checkbox", builtIn: true },
   { id: "takeOffReview", label: "Take-off review", type: "checkbox", builtIn: true },
   { id: "revisit", label: "Revisit", type: "checkbox", builtIn: true },
   { id: "revisitReason", label: "Reason", type: "text", builtIn: true },
   { id: "status", label: "Status", type: "status", builtIn: true },
+  // Last in every view: the column you tick as you finish a row.
+  { id: "done", label: "Done", type: "checkbox", builtIn: true },
 ];
 
 export const CUSTOM_TYPES: { type: PropertyType; label: string }[] = [
@@ -94,8 +95,12 @@ export function orderedProperties(all: PropertyDef[], order: string[]): Property
       // Item stays first whatever the saved order says.
       if (a.p.id === "item") return -1;
       if (b.p.id === "item") return 1;
-      const ra = rank.has(a.p.id) ? rank.get(a.p.id)! : 1000 + a.i;
-      const rb = rank.has(b.p.id) ? rank.get(b.p.id)! : 1000 + b.i;
+      // Done stays the last column (custom properties go before it) until
+      // someone moves it themselves.
+      const at = (x: { p: PropertyDef; i: number }) =>
+        rank.has(x.p.id) ? rank.get(x.p.id)! : x.p.id === "done" ? 1e6 : 1000 + x.i;
+      const ra = at(a);
+      const rb = at(b);
       return ra - rb;
     })
     .map(({ p }) => p);
@@ -161,7 +166,8 @@ export function trackFor(p: PropertyDef): string {
   switch (p.type) {
     case "title": return "minmax(150px, 1.1fr)";
     case "text": return "minmax(150px, 2fr)";
-    case "checkbox": return p.id === "required" ? "84px" : p.label.length > 8 ? "minmax(64px, 96px)" : "64px";
+    // Wide enough for the icon + the whole label ("Required", "Labour").
+    case "checkbox": return `${Math.min(140, Math.max(64, 46 + p.label.length * 7))}px`;
     case "date": return "116px";
     case "number": return "88px";
     case "person": return "120px";

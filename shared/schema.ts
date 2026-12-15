@@ -8841,7 +8841,7 @@ export const detailFieldDefs = pgTable("detail_field_defs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   label: text("label").notNull(),
-  /** "text" | "checkbox" | "date" | "select" — anything else renders as text. */
+  /** "text" | "checkbox" | "date" | "select" | "number" | "person" — anything else renders as text. */
   type: text("type").notNull().default("text"),
   /** Choices for `select` only. */
   options: jsonb("options").notNull().default([]),

@@ -12461,7 +12461,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
    *
    * body: { action: "update" | "delete" | "duplicate", ids: string[],
    *         changes?: { required?, rfiRequired?, rfqRequired?, labourRequired?,
-   *                     completed?, status?, groupName? } }
+   *                     completed?, estimated?, takeOffReview?, revisit?,
+   *                     status?, groupName? } }
    *
    * Ids are filtered to rows on THIS estimate. Delete takes any row, but
    * never every row on the estimate — the same rule as the single delete.
@@ -12488,7 +12489,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (c.required !== null && typeof c.required !== "boolean") return res.status(400).json({ error: "Bad required value" });
           set.required = c.required;
         }
-        for (const k of ["rfiRequired", "rfqRequired", "labourRequired", "completed"] as const) {
+        for (const k of ["rfiRequired", "rfqRequired", "labourRequired", "completed", "estimated", "takeOffReview", "revisit"] as const) {
           if (c[k] !== undefined) {
             if (typeof c[k] !== "boolean") return res.status(400).json({ error: `Bad ${k} value` });
             set[k] = c[k];
@@ -13271,6 +13272,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * templates it is built from. Values live on each row in `customFields`,
    * keyed by the id returned here.
    */
+  /** Property types a company can add (number + person since the tune-up §14). */
+  const DETAIL_FIELD_TYPES = ["text", "checkbox", "date", "select", "number", "person"];
+
   app.get("/api/detail-field-defs", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
@@ -13292,7 +13296,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "No company" });
       const label = String(req.body?.label ?? "").trim().slice(0, 60);
       if (!label) return res.status(400).json({ error: "A column needs a name" });
-      const type = ["text", "checkbox", "date", "select"].includes(req.body?.type) ? req.body.type : "text";
+      const type = DETAIL_FIELD_TYPES.includes(req.body?.type) ? req.body.type : "text";
       const options = Array.isArray(req.body?.options)
         ? req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50)
         : [];
@@ -13324,7 +13328,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!label) return res.status(400).json({ error: "A column needs a name" });
         patch.label = label;
       }
-      if (["text", "checkbox", "date", "select"].includes(req.body?.type)) patch.type = req.body.type;
+      if (DETAIL_FIELD_TYPES.includes(req.body?.type)) patch.type = req.body.type;
       if (Array.isArray(req.body?.options)) {
         patch.options = req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50);
       }
