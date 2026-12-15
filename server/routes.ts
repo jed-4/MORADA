@@ -12447,6 +12447,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         changes.rfqDate = d;
       }
       Object.assign(changes, enoteDoneStamp(changes, enote, (req.user as any)?.id ?? null));
+      // Nothing left to write (only server-owned fields were sent): no-op.
+      if (Object.keys(changes).length === 0) return res.json(enote);
       const updated = await storage.updateEstimateEnote(req.params.categoryId, changes);
       res.json(updated);
     } catch (error) {
