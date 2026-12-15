@@ -497,7 +497,8 @@ import multer from "multer";
 import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
 import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
-import { canSeeTask, isTaskAdmin } from "@shared/taskAccess";
+import { canSeeTaskUnderRole, isTaskAdmin } from "@shared/taskAccess";
+import { loadTaskViewAccess } from "./task-view-access";
 import { canViewNote, changesPrivacy, isNoteOwner, letsOthersIn, namesViewer } from "./noteAccess";
 import { noteViewerFor, userCanWriteNotes } from "./noteViewer";
 import { DEFAULT_NOTE_VISIBILITY, normaliseNoteVisibility } from "@shared/noteVisibility";
@@ -3243,7 +3244,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Hidden answers 404, never 403, so a note's existence doesn't leak.
   const isHiddenNote = async (req: Request, note: any): Promise<boolean> =>
     note?.type === "task"
-      ? !canSeeTask(req.user as any, note)
+      ? !(await taskVisibilityForReq(req))(note)
       : !canViewNote(await noteViewerFor(req.user), note);
 
   // Writing needs the notes permission for the place the note lives, unless the
@@ -4383,36 +4384,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Tasks API Routes (with optional date range filtering for calendar performance)
   // The tasks a user may see: private tasks only for assignees/admins, and
   // project tasks only on projects they can open (or are assigned to).
-  // Shared by GET /api/tasks and the dashboard's task summary.
-  async function visibleTasksFor<T>(user: any, input: T[]): Promise<T[]> {
-    if (!user?.id) return input;
+  // On top of that, the role's Tasks settings (Roles & Permissions → Tasks):
+  // the Own / Selected roles / All dropdown and the Project Tasks / Business
+  // Tasks View ticks — before this they were saved but never read, so every
+  // role saw every non-private task. Tasks someone is assigned to or created
+  // always show. One rule for the list, the task by id, its comments and edits.
+  // Shared by GET /api/tasks, the dashboard's task summary and project summary.
+  async function taskVisibilityFor(user: any): Promise<(task: any) => boolean> {
+    if (!user?.id) return () => false;
+    const access = await loadTaskViewAccess(user);
+    if (access.admin) return (task) => canSeeTaskUnderRole(user, access, task, () => true);
     const userId = String(user.id);
-    let tasks = input.filter((task: any) => canSeeTask(user, task));
-    if (isTaskAdmin(user)) return tasks;
     const [userAccess, ownedProjects] = await Promise.all([
       storage.getUserProjectAccess(userId),
       storage.getProjects(userId),
     ]);
-    const accessibleProjectIds = new Set(userAccess.map(a => a.projectId));
-    const ownedProjectIds = new Set(ownedProjects.map(p => p.id));
-    return tasks.filter((task: any) => {
-      // Legacy format: filter by projectId field
-      if (task.projectId) {
-        return accessibleProjectIds.has(task.projectId) ||
-          ownedProjectIds.has(task.projectId) ||
-          (task.assigneeIds || []).includes(userId) ||
-          task.assigneeId === userId;
-      }
-      // New polymorphic format: filter by taskContextId when type is "project"
-      if (task.taskContextType === "project" && task.taskContextId) {
-        return accessibleProjectIds.has(task.taskContextId) ||
-          ownedProjectIds.has(task.taskContextId) ||
-          (task.assigneeIds || []).includes(userId) ||
-          task.assigneeId === userId;
-      }
-      // Business tasks or tasks with no project context — allow through
-      return true;
-    });
+    const openable = new Set<string>([
+      ...userAccess.map((a) => a.projectId),
+      ...ownedProjects.map((p) => p.id),
+    ]);
+    return (task) => canSeeTaskUnderRole(user, access, task, (pid) => openable.has(pid));
+  }
+
+  // Once per request: bulk actions check every id through getOwnedTask, and
+  // each lookup is a round trip to the database.
+  const taskVisibilityForReq = (req: any): Promise<(task: any) => boolean> => {
+    if (!req.__taskVisibility) req.__taskVisibility = taskVisibilityFor(req.user);
+    return req.__taskVisibility;
+  };
+
+  async function visibleTasksFor<T>(user: any, input: T[]): Promise<T[]> {
+    if (!user?.id) return input;
+    const canSee = await taskVisibilityFor(user);
+    return input.filter((task) => canSee(task));
   }
 
   /**
@@ -9182,7 +9186,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     // A private task is hidden from lists; knowing its id must not open it,
     // its comments or its edits either.
-    if (!canSeeTask(req.user, task as any)) {
+    if (!(await taskVisibilityForReq(req))(task)) {
       res.status(404).json({ error: notFound }); return null;
     }
     return task;
@@ -50284,7 +50288,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Gather project data
       const [project, tasks, rfis, rfqs, estimates] = await Promise.all([
         storage.getProject(projectId),
-        storage.getTasks(projectId).then((rows) => rows.filter((t: any) => canSeeTask(user, t))),
+        storage.getTasks(projectId).then((rows) => visibleTasksFor(user, rows)),
         storage.getRFIs(user.companyId, projectId),
         storage.getRFQs(user.companyId, projectId),
         storage.getEstimates(projectId),
