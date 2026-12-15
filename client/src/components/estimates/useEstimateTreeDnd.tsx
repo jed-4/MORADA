@@ -25,7 +25,7 @@ import { combine } from "@atlaskit/pragmatic-drag-and-drop/combine";
 import { autoScrollForElements } from "@atlaskit/pragmatic-drag-and-drop-auto-scroll/element";
 import { announce } from "@atlaskit/pragmatic-drag-and-drop-live-region";
 import { resolveDrop, groupDepth, descendantGroupIds, type TreeGroup, type TreeLine } from "@shared/estimateTree";
-import { pickTreeDrop, LEVEL_PX, NAME_INSET_PX, type MeasuredRow, type TreeDrop } from "./treeDropTarget";
+import { cardGapLineY, pickTreeDrop, rowBoundaryLineY, LEVEL_PX, NAME_INSET_PX, type CardRect, type MeasuredRow, type TreeDrop } from "./treeDropTarget";
 
 const TREE_KEY = "morada-estimate-tree";
 type Subject = { id: string; type: "group" | "line" };
@@ -83,6 +83,8 @@ export function TreeDropOverlay({ store }: { store: TreeOverlayStore }) {
   const s = useSyncExternalStore(store.subscribe, store.get, store.get);
   if (!s) return null;
   if (s.kind === "line") {
+    // Round 5 §29: a 2px plum line (#A08DB3 in dark) with a 6px dot at its
+    // left end, centred on \`top\`. Fixed-position, so the layout never moves.
     return (
       <div
         aria-hidden
@@ -90,19 +92,21 @@ export function TreeDropOverlay({ store }: { store: TreeOverlayStore }) {
         style={{ top: s.top - 1, left: s.left, width: s.width, height: 2 }}
         data-testid="tree-drop-line"
       >
-        <div className="absolute inset-0 bg-primary" />
-        <div className="absolute -left-1 -top-[3px] h-2 w-2 rounded-full border-2 border-primary bg-card" />
+        <div className="absolute inset-0 rounded-full bg-[#87749A] dark:bg-[#A08DB3]" />
+        <div className="absolute -left-[3px] -top-[2px] h-1.5 w-1.5 rounded-full bg-[#87749A] dark:bg-[#A08DB3]" data-testid="tree-drop-line-dot" />
       </div>
     );
   }
+  // Dropping INTO a group: no line — the whole target card takes a #F3EFF6
+  // tint (a 10% wash, so its rows still read through) and a 1px outline.
   return (
     <div
       aria-hidden
-      className="pointer-events-none fixed z-[60] rounded-[3px] bg-primary/10 ring-2 ring-inset ring-primary"
+      className="pointer-events-none fixed z-[60] rounded-[8px] bg-[rgba(135,95,165,0.1)] shadow-[inset_0_0_0_1px_#87749A] dark:bg-[rgba(160,141,179,0.12)] dark:shadow-[inset_0_0_0_1px_#A08DB3]"
       style={{ top: s.top, left: s.left, width: s.width, height: s.height }}
       data-testid="tree-drop-inside"
     >
-      <span className="absolute right-3 top-1/2 -translate-y-1/2 whitespace-nowrap rounded-md bg-primary px-2 py-0.5 text-[11.5px] font-medium text-primary-foreground shadow-sm">
+      <span className="absolute right-3 top-2 whitespace-nowrap rounded-md bg-primary px-2 py-0.5 text-[11.5px] font-medium text-primary-foreground shadow-sm">
         {s.label}
       </span>
     </div>
@@ -176,15 +180,31 @@ export function useEstimateTreeDnd(opts: TreeDndOptions) {
       // the "Move into" label lands past the right edge.
       const vis = el.getBoundingClientRect();
       if (drop.kind === "between") {
+        hover = null;
+        // Round 5 §29 (drawing only — the target above is unchanged).
+        const card = drop.target?.type === "group" ? cardRectOf(drop.target.id) : null;
+        if (card) {
+          // Beside a group: in the gap between the floating cards, card-wide.
+          const others = allCardRects().filter((c) => c !== card && !sameRect(c, card));
+          const left = Math.max(vis.left, card.left);
+          const right = Math.min(vis.right, card.right);
+          store.set({ kind: "line", top: cardGapLineY(card, others, drop.edge), left, width: Math.max(40, right - left) });
+          return;
+        }
+        // Between lines: on the hairline between the two rows.
         const left = Math.max(vis.left, drop.left + NAME_INSET_PX + drop.depth * LEVEL_PX);
         const right = Math.min(vis.right, drop.right);
-        store.set({ kind: "line", top: drop.lineY, left, width: Math.max(40, right - left) });
-        hover = null;
+        const top = drop.target ? rowBoundaryLineY(drop.lineY) : drop.lineY;
+        store.set({ kind: "line", top, left, width: Math.max(40, right - left) });
         return;
       }
       const header = document.querySelector(`[data-group-header-id="${drop.target.id}"]`) as HTMLElement | null;
-      const r = header?.getBoundingClientRect();
-      if (!r) return store.set(null);
+      // The whole card takes the tint, clipped to what's on screen.
+      const cardEl = document.querySelector(`[data-sortable-group-id="${drop.target.id}"]`) as HTMLElement | null;
+      const cr = (cardEl ?? header)?.getBoundingClientRect();
+      const r = cr && { top: Math.max(vis.top, cr.top), bottom: Math.min(vis.bottom, cr.bottom), left: cr.left, right: cr.right, height: 0 };
+      if (r) r.height = Math.max(0, r.bottom - r.top);
+      if (!r || r.height === 0) return store.set(null);
       const g = t.groups.find((x) => x.id === drop!.target!.id);
       let label = `Move into ${g?.name || "group"}`;
       if (dragType === "group") {
@@ -263,6 +283,18 @@ export function useEstimateTreeDnd(opts: TreeDndOptions) {
 
   return { store };
 }
+
+function cardRectOf(id: string): CardRect | null {
+  const r = document.querySelector(`[data-sortable-group-id="${id}"]`)?.getBoundingClientRect();
+  return r && r.height > 0 ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right } : null;
+}
+function allCardRects(): CardRect[] {
+  return Array.from(document.querySelectorAll("[data-sortable-group-id]"))
+    .map((e) => e.getBoundingClientRect())
+    .filter((r) => r.height > 0)
+    .map((r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right }));
+}
+const sameRect = (a: CardRect, b: CardRect) => a.top === b.top && a.bottom === b.bottom && a.left === b.left && a.right === b.right;
 
 /** One row, or every selected line when the grabbed line is one of them. */
 function subjectsFor(s: Subject, t: ReturnType<TreeDndOptions["read"]>): Subject[] {

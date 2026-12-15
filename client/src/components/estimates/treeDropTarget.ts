@@ -185,3 +185,40 @@ function pickForLine(a: PickArgs): TreeDrop | null {
   }
   return drop;
 }
+
+// ── Where the indicator is drawn (round 5 §29) ─────────────────────────────
+// Visual only: pickTreeDrop above decides the target; these only place the
+// line. The overlay is position:fixed, so nothing here moves the layout.
+
+/** Group cards float 8px apart; the line sits in the middle of that gap. */
+export const CARD_GAP_PX = 8;
+
+export interface CardRect { top: number; bottom: number; left: number; right: number }
+
+/**
+ * The y for a drop line beside a group card: centred in the gap to the
+ * neighbouring card (a card within 24px), or half a gap outside the card
+ * when it's the first / last — never over a header or content.
+ */
+export function cardGapLineY(card: CardRect, others: CardRect[], edge: "above" | "below"): number {
+  const near = CARD_GAP_PX * 3;
+  if (edge === "above") {
+    const prev = others
+      .filter((o) => o.bottom <= card.top + 0.5 && o.bottom > card.top - near)
+      .reduce<number | null>((m, o) => (m === null || o.bottom > m ? o.bottom : m), null);
+    return prev === null ? card.top - CARD_GAP_PX / 2 : (prev + card.top) / 2;
+  }
+  const next = others
+    .filter((o) => o.top >= card.bottom - 0.5 && o.top < card.bottom + near)
+    .reduce<number | null>((m, o) => (m === null || o.top < m ? o.top : m), null);
+  return next === null ? card.bottom + CARD_GAP_PX / 2 : (card.bottom + next) / 2;
+}
+
+/**
+ * The y for a drop line between two rows: centred on the hairline. A row's
+ * hairline is its own 1px bottom border, so the boundary above a row is the
+ * previous row's border (0.5px above its top) and below it, its own.
+ */
+export function rowBoundaryLineY(edgeY: number): number {
+  return edgeY - 0.5;
+}

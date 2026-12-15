@@ -95,11 +95,12 @@ export function EstimatePhoneView({
                   data-testid={`phone-group-${g.number}`}
                 >
                   {isOpen ? <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" /> : <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
+                  {/* Round 5 §11/§22: the name gets the full width (two lines, then
+                      …) and the amount sits under it; no item count. */}
                   <span className="flex-1 min-w-0">
-                    <span className="block font-medium line-clamp-2 break-words" data-testid={`phone-group-name-${g.number}`}>{g.number !== "—" ? `${g.number}  ` : ""}{g.name}</span>
-                    <span className="block text-xs text-muted-foreground" data-testid={`phone-group-count-${g.number}`}>{g.countLabel}</span>
+                    <span className="font-medium line-clamp-2 break-words" data-testid={`phone-group-name-${g.number}`}>{g.number !== "—" ? `${g.number}  ` : ""}{g.name}</span>
+                    <span className="mt-0.5 block text-[13px] font-semibold tabular-nums" data-testid={`phone-group-amount-${g.number}`}>{fmt(g.cents)}</span>
                   </span>
-                  <span className="font-semibold tabular-nums">{fmt(g.cents)}</span>
                 </button>
                 {isOpen && (
                   <div className="px-3 pb-3 space-y-2 bg-muted/30">

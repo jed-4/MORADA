@@ -140,7 +140,9 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-stretch gap-4", className)} role="tablist">
+    // Scrolls sideways when it can't fit (a 390px phone), so no label is ever
+    // clipped (estimates round 5 §21) — full labels, no scrollbar drawn.
+    <div className={cn("flex min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} role="tablist">
       {tabs.map((t) => {
         const on = t.id === active;
         return (
@@ -151,7 +153,7 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
             aria-selected={on}
             onClick={() => onChange(t.id)}
             className={cn(
-              "relative flex items-center gap-1 text-[13px] whitespace-nowrap bg-transparent transition-colors",
+              "relative flex shrink-0 items-center gap-1 text-[13px] whitespace-nowrap bg-transparent transition-colors",
               on ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground",
             )}
             data-testid={`tab-${t.id}`}

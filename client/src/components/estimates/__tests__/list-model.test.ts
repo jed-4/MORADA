@@ -22,7 +22,6 @@ const rows = [
   { id: "f", status: "review", projectId: null },
   { id: "g", status: "sent", projectId: "gone" }, // project deleted / not visible
 ];
-const exists = (id: string) => id === "p1" || id === "p2";
 
 test("tab counts: all / active / contracted / archived", () => {
   assert.deepEqual(tabCounts(rows), { all: 7, active: 5, contracted: 1, archived: 1 });
@@ -37,18 +36,24 @@ test("legacy locked counts as active", () => {
   assert.equal(matchesTab("active", { status: "locked" }), true);
 });
 
-test("groups: no project first, whatever the status", () => {
-  assert.equal(lifecycleGroup(rows[5], exists), "no-project");
-  assert.equal(lifecycleGroup(rows[6], exists), "no-project");
-  assert.equal(lifecycleGroup({ id: "x", status: "contract", projectId: null }, exists), "no-project");
+test("groups: no project first — projectId presence only (round 5 §16)", () => {
+  assert.equal(lifecycleGroup(rows[5]), "no-project");
+  // A project the viewer's list can't name is still a project.
+  assert.equal(lifecycleGroup(rows[6]), "in-progress");
+  assert.equal(lifecycleGroup({ id: "x", status: "contract", projectId: null }), "no-project");
+});
+
+test("groups: archived never needs a project (round 5 §16)", () => {
+  assert.equal(lifecycleGroup({ id: "y", status: "archived", projectId: null }), "archived");
+  assert.equal(lifecycleGroup({ id: "z", status: "Archive", projectId: "p1" }), "archived");
 });
 
 test("groups: in progress / approved / contracted / archived", () => {
-  assert.equal(lifecycleGroup(rows[0], exists), "in-progress");
-  assert.equal(lifecycleGroup(rows[1], exists), "in-progress");
-  assert.equal(lifecycleGroup(rows[2], exists), "approved");
-  assert.equal(lifecycleGroup(rows[3], exists), "contracted");
-  assert.equal(lifecycleGroup(rows[4], exists), "archived");
+  assert.equal(lifecycleGroup(rows[0]), "in-progress");
+  assert.equal(lifecycleGroup(rows[1]), "in-progress");
+  assert.equal(lifecycleGroup(rows[2]), "approved");
+  assert.equal(lifecycleGroup(rows[3]), "contracted");
+  assert.equal(lifecycleGroup(rows[4]), "archived");
 });
 
 const totals: Record<string, number | undefined> = { a: 0.1, b: 0.2, c: 505221.2, d: 92999.64 };

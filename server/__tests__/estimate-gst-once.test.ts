@@ -96,9 +96,20 @@ test("gstRuleFor: only flagged Approved / Contract are frozen", () => {
   assert.equal(gstRuleFor({ status: "approved", legacyGst: true }), "frozen");
   assert.equal(gstRuleFor({ status: "contract", legacyGst: true }), "frozen");
   assert.equal(gstRuleFor({ status: "Contract", legacyGst: true }), "frozen");
+  // Round 5 §20: older spellings of the contract stay frozen too.
+  assert.equal(gstRuleFor({ status: "contracted", legacyGst: true }), "frozen");
+  assert.equal(gstRuleFor({ status: " Contracted ", legacyGst: true }), "frozen");
   assert.equal(gstRuleFor({ status: "approved", legacyGst: false }), "once", "approved after round 3");
   assert.equal(gstRuleFor({ status: "contract" }), "once");
   assert.equal(gstRuleFor(null), "once");
+});
+
+test("migration 0176 flags the older 'contracted' spelling 0174 missed (round 5 §20)", () => {
+  const sql = read("migrations/0176_estimate_legacy_gst_contracted.sql");
+  assert.match(sql, /SET legacy_gst = true/);
+  assert.match(sql, /lower\(trim\(status\)\) = 'contracted'/);
+  assert.match(sql, /AND legacy_gst = false/);
+  assert.doesNotMatch(sql, /DROP|DELETE|ALTER/i);
 });
 
 test("migration 0174 flags only approved and contract estimates, re-runnably", () => {

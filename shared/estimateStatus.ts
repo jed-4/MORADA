@@ -55,6 +55,33 @@ export function canonicalEstimateStatus(status: string | null | undefined): stri
   return LEGACY_STATUS[s] ?? s;
 }
 
+/**
+ * The status as everyone sees it (round 5 §4, §15) — chip, board column,
+ * filter and status group all use this one answer.
+ *
+ * A legacy key ("locked", "working") that the company renamed in Field
+ * Settings to one of the working stages reads as that stage: a company that
+ * called its old "Locked" stage "Sent" sees those estimates as Sent, in the
+ * Sent column, under the Sent filter. Only working stages are taken from a
+ * name; Approved, Contract and Archived stay owned by the lifecycle.
+ */
+export function resolveEstimateStatusKey(
+  status: string | null | undefined,
+  options?: readonly { key: string; name?: string | null }[] | null,
+): string {
+  const raw = (status ?? "").trim().toLowerCase();
+  const canonical = canonicalEstimateStatus(status);
+  if (options && raw in LEGACY_STATUS && estimateLifecycle(canonical) === "draft") {
+    const opt = options.find((o) => (o.key ?? "").trim().toLowerCase() === raw);
+    const name = (opt?.name ?? "").trim().toLowerCase();
+    const stage = name
+      ? WORKING_ESTIMATE_STATUSES.find((k) => k === name || getEstimateStatus(k)?.label.toLowerCase() === name)
+      : undefined;
+    if (stage) return stage;
+  }
+  return canonical;
+}
+
 export function getEstimateStatus(status: string | null | undefined): EstimateStatusDef | null {
   const key = canonicalEstimateStatus(status);
   return (ESTIMATE_STATUSES as readonly EstimateStatusDef[]).find((s) => s.key === key) ?? null;

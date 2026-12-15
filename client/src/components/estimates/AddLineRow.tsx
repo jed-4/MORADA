@@ -1,11 +1,13 @@
 /**
  * The "Add line…" row at the bottom of each group (revamp §3.2, frame 1).
  *
- * Typed straight across, like a spreadsheet's next empty row: name → qty →
- * unit → rate. Enter moves along; Enter on the last cell creates the line and
- * the cursor comes back to an empty name, ready for the next one. The name
- * cell is the price-list picker, so picking a catalogue item fills the unit
- * and rate. Pasting a block of rows here makes one line per row (§3.3).
+ * Round 5 §5: only a name is needed. Type it, press Enter: the line is added
+ * (Qty 1, Unit blank or the price-list item's, Rate 0, Waste 0, the
+ * estimate's default markup) and the cursor comes back to a fresh name — type,
+ * Enter, type, Enter. Qty / Unit / Rate are optional: Tab moves into them and
+ * Enter from any of them adds. Esc clears and leaves. The name cell is the
+ * price-list picker (↑/↓ + Enter picks and adds). Pasting a block of rows
+ * here makes one line per row (§3.3).
  *
  * It is plain inputs, so ⌘Z / Ctrl+Z is the input's own text undo: the
  * estimate history hook leaves keys alone inside a field, and nothing here
@@ -65,7 +67,6 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
 
   const visibleIds = new Set(visibleCols.map((c) => c.id));
   const fields = ORDER.filter((f) => visibleIds.has(FIELD_COLUMN[f]));
-  const lastField = fields[fields.length - 1];
   const lastColId = visibleCols[visibleCols.length - 1]?.id;
 
   const focusField = (f: Field | undefined) => {
@@ -76,19 +77,25 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
   };
 
   const set = (f: Field, v: string) => setValues((prev) => ({ ...prev, [f]: v }));
+  // A price-list pick made by Enter adds in the same keystroke, before React
+  // has re-rendered with the picked values — so the pick is handed over here.
+  const busyRef = useRef(false);
 
-  const create = async () => {
-    const name = values.name.trim();
+  const create = async (override?: { values: Record<Field, string>; picked: typeof picked }) => {
+    const v = override?.values ?? values;
+    const pk = override?.picked ?? picked;
+    const name = v.name.trim();
     if (!name) { focusField("name"); return; }
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await onCreate(groupId, {
         name,
-        quantity: parseSheetNumber(values.quantity) ?? 1,
-        unit: values.unitType.trim(),
-        unitCostExTax: Math.round((parseSheetNumber(values.unitCostExTax) ?? 0) * 100) / 100,
-        ...picked,
+        quantity: parseSheetNumber(v.quantity) ?? 1,
+        unit: v.unitType.trim(),
+        unitCostExTax: Math.round((parseSheetNumber(v.unitCostExTax) ?? 0) * 100) / 100,
+        ...pk,
       });
       setValues(blank);
       setPicked({});
@@ -96,6 +103,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
       // Back to the name of the next new line (§3.2).
       requestAnimationFrame(() => focusField("name"));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -104,17 +112,23 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
 
   const onFieldKey = (f: Field) => (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
+      // Enter from any cell adds the line (§5). Tab is what moves along.
       e.preventDefault();
-      if (f === lastField) void create();
-      else focusField(next(f));
+      void create();
       return;
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      setValues(blank);
-      setPicked({});
-      (e.target as HTMLInputElement).blur();
+      clearAndLeave();
     }
+  };
+
+  const clearAndLeave = () => {
+    setValues(blank);
+    setPicked({});
+    pickRef.current = null;
+    setRound((r) => r + 1);
+    (document.activeElement as HTMLElement | null)?.blur();
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
@@ -123,15 +137,19 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
     if (onPasteLines(groupId, text)) e.preventDefault();
   };
 
+  const pickRef = useRef<{ values: Record<Field, string>; picked: typeof picked } | null>(null);
   const onPick = (item: PriceListLookupItem) => {
     const f = priceListItemToLineFields(item, { allowedUnits: units });
-    setValues((prev) => ({
-      ...prev,
+    const nextValues = {
+      ...values,
       name: f.name,
-      unitType: f.unitType ?? prev.unitType,
+      unitType: f.unitType ?? values.unitType,
       unitCostExTax: String(f.unitCostExTax),
-    }));
-    setPicked({ priceListItemId: f.priceListItemId, ...(f.costCode ? { costCode: f.costCode } : {}) });
+    };
+    const nextPicked = { priceListItemId: f.priceListItemId, ...(f.costCode ? { costCode: f.costCode } : {}) };
+    pickRef.current = { values: nextValues, picked: nextPicked };
+    setValues(nextValues);
+    setPicked(nextPicked);
   };
 
   const inputClass =
@@ -147,10 +165,15 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
               value={values.name}
               onChange={(v) => { set("name", v); if (picked.priceListItemId) setPicked({}); }}
               onSelect={onPick}
-              onAccept={(via) => { if (via === "enter" || via === "tab") focusField(next("name")); }}
+              onAccept={(via) => {
+                // ↑/↓ + Enter picks and adds; Tab picks and moves on to Qty.
+                if (via === "enter") { const p = pickRef.current; pickRef.current = null; void create(p ?? undefined); }
+                else focusField(next("name"));
+              }}
               onKeyDown={onFieldKey("name")}
-              onCancel={() => { setValues(blank); setPicked({}); }}
+              onCancel={clearAndLeave}
               hints
+              preHighlight={false}
               placeholder="Add line…  type a name or pick from price list"
               className="h-full w-full bg-transparent border-0 rounded-none shadow-none px-0 text-xs md:text-xs focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-[#aaa6a0] dark:placeholder:text-muted-foreground/70"
               data-testid={`input-add-line-name-${groupId}`}
@@ -213,7 +236,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
           <div className="h-[30px] px-2 flex items-center justify-end" key={colId}>
             {colId === lastColId && (
               <span className="text-[11px] text-[#c9c5bf] dark:text-muted-foreground/50 whitespace-nowrap">
-                {busy ? "Adding…" : "↵ to add"}
+                {busy ? "Adding…" : "↵ to add · Tab for qty"}
               </span>
             )}
           </div>

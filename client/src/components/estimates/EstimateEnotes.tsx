@@ -25,6 +25,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
+import { TableSkeleton } from "./TableSkeleton";
+
 import {
   Dialog,
   DialogContent,
@@ -620,7 +622,7 @@ function AttachmentPanel({
 
           {/* File list */}
           {isLoading ? (
-            <div className="py-8 text-center text-sm text-muted-foreground">Loading…</div>
+            <TableSkeleton rows={3} testId="attachments-skeleton" />
           ) : attachments.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted-foreground italic">No attachments yet</div>
           ) : (
@@ -1500,9 +1502,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
   if (isLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8 text-muted-foreground text-sm">
-        Loading Details…
-      </div>
+      <TableSkeleton rows={6} testId="details-skeleton" />
     );
   }
 

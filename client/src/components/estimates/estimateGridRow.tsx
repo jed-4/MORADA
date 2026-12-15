@@ -12,7 +12,9 @@
  * grid container when an editor closes).
  */
 import React from "react";
-import { plainName } from "@shared/notePreview";
+import { htmlToLinesText, plainName } from "@shared/notePreview";
+import { RichText } from "@/components/RichText";
+import { toEditorHtml } from "@/lib/descriptionHtml";
 import { Link } from "wouter";
 import { useTreeDraggable } from "./useEstimateTreeDnd";
 import { Button } from "@/components/ui/button";
@@ -383,7 +385,10 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
       (DERIVED_COLUMNS.has(columnId) ? " text-muted-foreground bg-muted/40" : "") +
       (columnId === MONEY_BOUNDARY ? " border-l border-border" : "") +
       (isCursor ? ` ${cellHighlight}` : "");
-    const cellActive = cellHighlight;
+    // Round 5 §6 — one edit state for every inline cell: the editor fills the
+    // whole cell, white (dark #282623), a 1px #87749A inset ring, 4px radius,
+    // and the editor keeps the display's font, size and padding so nothing jumps.
+    const cellActive = "relative z-[5] overflow-visible bg-white dark:bg-[#282623] shadow-[inset_0_0_0_1px_#87749A] rounded-[4px]";
     // Editable cell hover: layout-neutral bottom-border underline (border-b space pre-reserved)
     const cellEditable = !isLocked ? "border-b border-transparent hover:border-primary/30 transition-colors cursor-pointer" : "";
 
@@ -590,7 +595,10 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 onAccept={ctx.handlePickerAccept ? (via, shift) => ctx.handlePickerAccept!(item, via, shift) : undefined}
                 hints
                 linked={!!item.priceListItemId}
-                className="h-full w-full bg-transparent border-0 border-none rounded-none shadow-none outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 px-0 text-xs md:text-xs font-medium"
+                multiline
+                // Wraps and grows down over the rows below while typing (§6);
+                // same 12px/500 and left padding as the display text.
+                className="absolute inset-x-0 top-0 z-[6] block min-h-full w-full resize-none overflow-hidden whitespace-pre-wrap break-words rounded-[4px] border-0 bg-white px-2 py-[9px] text-xs font-medium leading-[18px] text-foreground shadow-[inset_0_0_0_1px_#87749A] outline-none focus:outline-none dark:bg-[#282623]"
                 autoFocus
                 data-testid={`input-edit-name-${item.id}`}
               />
@@ -640,9 +648,11 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   )}
                 </Button>
               )}
+              {/* Round 5 §9: one line as typed, ellipsis, the full text on hover. */}
               <span
-                className="font-medium truncate text-xs flex-1 min-w-0"
-                title={isLocked ? `${plainName(item.name)} — click to view` : 'Click to open · double-click to rename'}
+                className="font-medium truncate text-xs leading-[18px] flex-1 min-w-0 normal-case"
+                title={plainName(item.name)}
+                data-testid={`text-item-name-${item.id}`}
               >
                 {plainName(item.name)}
               </span>
@@ -680,6 +690,9 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   and reads the same way: a quiet icon, the detail in the tooltip.
                   It disappears the moment someone edits the unit cost, which is the
                   whole point — the marker only ever claims "this IS the book price". */}
+              {/* A fixed slot at the cell's right edge, so names line up whether or not
+                  a line is priced from the list (round 5 §9). */}
+              <span className="ml-auto flex w-3.5 shrink-0 justify-end" data-testid={`slot-price-list-${item.id}`}>
               {item.priceListItemId && (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -702,6 +715,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   </TooltipContent>
                 </Tooltip>
               )}
+              </span>
               {poLinkMap.has(item.id) && (() => {
                 // "PO created" pill: the first PO's number, opening that PO;
                 // any others are counted, with every number in the tooltip.
@@ -760,19 +774,18 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           >
             <HoverCard openDelay={200}>
               <HoverCardTrigger asChild>
+                {/* Round 5 §8: one decoded line here (no raw tags, &amp; or lost
+                    breaks), the formatted text on hover — sanitised. */}
                 <div
                   className={`truncate w-full min-w-0 ${!isLocked ? 'border-b border-transparent hover:border-primary/30 transition-colors' : ''}`}
-                  dangerouslySetInnerHTML={{ 
-                    __html: item.description || '' 
-                  }}
-                />
+                  data-testid={`text-description-${item.id}`}
+                >
+                  {htmlToLinesText(item.description).replace(/\n/g, " · ")}
+                </div>
               </HoverCardTrigger>
-              {item.description && (
+              {htmlToLinesText(item.description) && (
                 <HoverCardContent className="w-96" align="start">
-                  <div 
-                    className="prose prose-sm max-w-none"
-                    dangerouslySetInnerHTML={{ __html: item.description }}
-                  />
+                  <RichText html={toEditorHtml(item.description)} className="text-[13px]" />
                 </HoverCardContent>
               )}
             </HoverCard>
@@ -896,19 +909,13 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
 
       case 'allowance': {
         const allowanceType = item.allowance || 'None';
-        // Most lines carry no allowance, and a column of empty toggles saying
-        // "nothing" is noise. It fades in on row hover (or keyboard focus) so it
-        // is still obviously there when you want to set one.
-        const allowanceFade = allowanceType === 'None'
-          ? 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity'
-          : '';
+        // Round 5 §10: one chip that cycles; "—" is faint, PC / PS read clearly.
         return (
           <div className={cellBase} role="gridcell" key={`${item.id}-allowance`} data-testid={`cell-allowance-${item.id}`}>
             <AllowanceToggle
               value={allowanceType}
               lockedReason={isLocked ? LOCKED_ALLOWANCE_MSG : undefined}
               onBlocked={notifyLocked}
-              className={isCursor ? '' : allowanceFade}
               testId={`button-toggle-allowance-${item.id}`}
               onChange={(next) => updateItemMutation.mutate({ itemId: item.id, data: { allowance: next } })}
             />
@@ -939,7 +946,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                 />
               ) : (
                 <Input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   value={editingValue}
                   onChange={(e) => setEditingValue(e.target.value)}
                   onKeyDown={(e) => handleCellKeyDown(e, item, 'quantity')}
@@ -1196,7 +1204,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           return (
             <div className={`${cellBase} ${cellActive}`} role="gridcell">
               <Input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 value={editingValue}
                 onChange={(e) => setEditingValue(e.target.value)}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'unitCostExTax')}
@@ -1251,7 +1260,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           return (
             <div className={`${cellBase} ${cellActive}`} role="gridcell">
               <Input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 value={editingValue}
                 onChange={(e) => setEditingValue(e.target.value)}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'unitCostIncTax')}
@@ -1297,7 +1307,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           return (
             <div className={`${cellBase} ${cellActive}`} role="gridcell">
               <Input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 value={editingValue}
                 onChange={(e) => setEditingValue(e.target.value)}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'builderCost')}
@@ -1345,7 +1356,8 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
           return (
             <div className={`${cellBase} ${cellActive}`} role="gridcell">
               <Input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 value={editingValue}
                 onChange={(e) => setEditingValue(e.target.value)}
                 onKeyDown={(e) => handleCellKeyDown(e, item, 'markup')}

@@ -178,26 +178,32 @@ test("list/board: All Estimates opens as saved (server, then this browser); proj
 
 test("All Estimates: the project cell links to the project and doesn't open the row", () => {
   const v = read("client/src/components/estimates/EstimatesView.tsx");
-  assert.match(v, /href=\{`\/projects\/\$\{project\.id\}`\}[\s\S]{0,80}stopPropagation/);
+  assert.match(v, /href=\{`\/projects\/\$\{e\.projectId\}`\}[\s\S]{0,80}stopPropagation/);
 });
 
 // ── §18 search ───────────────────────────────────────────────────────────
 
 test("search hides groups without matches and never saves open/closed", () => {
   const d = read("client/src/pages/EstimateDetail.tsx");
-  assert.match(d, /if \(searchActive\) \{\s*setSearchCollapsed/);
+  // Round 5 §28: search and the status filter share one "narrowed" path.
+  assert.match(d, /const narrowed = searchActive \|\| lineStatusFiltered;/);
+  assert.match(d, /if \(narrowed\) \{\s*setSearchCollapsed/);
   assert.match(d, /\.filter\(g => keep\.has\(g\.id\)\)/);
 });
 
 // ── §19 Scope qty ────────────────────────────────────────────────────────
 
-test('qty 0 reads "—"; labour keeps its own unit; things say items', () => {
+test('qty 0 reads "—"; every line keeps its own unit (round 5 §23)', () => {
   assert.equal(formatQty(0, "ea"), "—");
   assert.equal(formatQty(null, "ea"), "—");
   assert.equal(formatQty(3, "ea", "Labour"), "3 ea");
   assert.equal(formatQty(2, "day", "Labour"), "2 days");
-  assert.equal(formatQty(3, "ea", "Material"), "3 items");
-  assert.equal(formatQty(1, "each"), "1 item");
+  // Round 5 §23: the line's own unit, never rewritten to "items".
+  assert.equal(formatQty(3, "ea", "Material"), "3 ea");
+  assert.equal(formatQty(24, "each", "Material"), "24 each");
+  assert.equal(formatQty(24, "each", "labour"), "24 each");
+  assert.equal(formatQty(5, "", "Material"), "5");
+  assert.equal(formatQty(1, "each"), "1 each");
   assert.equal(formatQty(2, "week"), "2 weeks");
 });
 

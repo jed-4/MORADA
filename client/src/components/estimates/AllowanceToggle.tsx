@@ -1,83 +1,64 @@
 /**
- * The – / PC / PS allowance toggle (revamp §3.5, Figma "Allowance toggle").
+ * The allowance chip (revamp §3.5; one button since round 5 §10).
  *
- * All three options are always visible. Only a click that lands ON an option
- * changes the value: the control's padding and the gaps between segments are
- * not buttons, so a stray click there — or a click meant to select the row —
- * saves nothing. That was the bug with the old single chip, which cycled on
- * any click anywhere in it.
+ * One 24px chip that cycles on click: "—" (faint, none) → PC → PS → "—".
+ * PC wears the plum tint (#87749A), PS the green (#3B8160), both readable at
+ * a glance. The grid cell and the side panel use this same chip. Disabled on
+ * a read-only estimate (locked, contracted, archived) — the tooltip says why.
+ *
+ * The old three-way toggle existed because an even older chip cycled on any
+ * click anywhere in its cell; this one is only the chip itself, and the cell
+ * around it stops the click so it never selects the row.
  */
 import React from "react";
 
 export type AllowanceValue = "None" | "Prime Cost" | "Provisional Sum";
 
-const OPTIONS: Array<{ value: AllowanceValue; label: string; title: string }> = [
-  { value: "None", label: "–", title: "No allowance" },
-  { value: "Prime Cost", label: "PC", title: "Prime Cost — the client picks the item; charged at cost + markup" },
-  { value: "Provisional Sum", label: "PS", title: "Provisional Sum — the builder's estimate; reconciled to actual cost" },
-];
+export const ALLOWANCE_CHIP_TOOLTIP = "Allowance: none / Prime cost / Provisional sum · click to change";
 
-/** The next value when the keyboard cycles it (Enter / Space on the cell). */
+/** The next value on a click, or Enter / Space on the cell: — → PC → PS → —. */
 export function nextAllowance(current: string | null | undefined): AllowanceValue {
   return current === "Prime Cost" ? "Provisional Sum" : current === "Provisional Sum" ? "None" : "Prime Cost";
 }
+
+const LOOK: Record<AllowanceValue, { label: string; cls: string; name: string }> = {
+  None: { label: "—", name: "none", cls: "bg-transparent text-[#C9C5BF] dark:text-[#6B6561] border-[#E5E2DC] dark:border-[#4A4641] hover:text-[#6B6561] hover:border-[#C9C5BF]" },
+  "Prime Cost": { label: "PC", name: "Prime cost", cls: "bg-[#87749A]/15 text-[#5E4479] dark:text-[#C9B8DB] border-[#87749A]/40" },
+  "Provisional Sum": { label: "PS", name: "Provisional sum", cls: "bg-[#3B8160]/15 text-[#2F6B4F] dark:text-[#8FD1AE] border-[#3B8160]/40" },
+};
 
 export function AllowanceToggle({
   value,
   onChange,
   lockedReason,
-  onBlocked,
   className,
   testId,
 }: {
   value: string | null | undefined;
   onChange: (next: AllowanceValue) => void;
-  /** Set on a contracted estimate: options explain why instead of changing. */
+  /** Set on a read-only estimate: the chip is disabled and says why. */
   lockedReason?: string;
+  /** Kept for callers; a disabled chip no longer fires it. */
   onBlocked?: (reason: string) => void;
   className?: string;
   testId: string;
 }) {
   const current: AllowanceValue =
     value === "Prime Cost" || value === "Provisional Sum" ? value : "None";
+  const look = LOOK[current];
   return (
-    <div
-      role="radiogroup"
-      aria-label="Allowance"
-      title={lockedReason}
-      // The frame itself is inert: clicks on padding/gaps stop here and save nothing.
-      onClick={(e) => e.stopPropagation()}
+    <button
+      type="button"
+      disabled={!!lockedReason}
+      title={lockedReason ? `${lockedReason}` : `${ALLOWANCE_CHIP_TOOLTIP} (now: ${look.name})`}
+      aria-label={`Allowance: ${look.name}. Click to change.`}
+      onClick={(e) => { e.stopPropagation(); if (!lockedReason) onChange(nextAllowance(current)); }}
       onDoubleClick={(e) => e.stopPropagation()}
-      className={`inline-flex items-center gap-0 rounded-[5px] bg-[#F3EFEA] dark:bg-muted p-[2px] ${lockedReason ? "opacity-60" : ""} ${className ?? ""}`}
+      className={`box-border inline-flex h-6 min-w-[32px] shrink-0 items-center justify-center rounded-[6px] border px-1.5 text-[11px] font-semibold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${look.cls} ${className ?? ""}`}
       data-testid={testId}
       data-value={current}
     >
-      {OPTIONS.map((o) => {
-        const active = o.value === current;
-        const tone =
-          !active ? "text-[#AAA6A0] dark:text-muted-foreground font-medium hover:text-foreground"
-          : o.value === "Prime Cost" ? "bg-card shadow-[0_1px_2px_rgba(43,41,36,0.14)] text-[#5E4479] dark:text-primary font-semibold"
-          : o.value === "Provisional Sum" ? "bg-card shadow-[0_1px_2px_rgba(43,41,36,0.14)] text-status-warning font-semibold"
-          : "bg-card shadow-[0_1px_2px_rgba(43,41,36,0.14)] text-muted-foreground font-semibold";
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            title={lockedReason ?? o.title}
-            className={`h-4 w-[18px] rounded-[4px] text-[10px] leading-none flex items-center justify-center transition-colors ${lockedReason ? "cursor-not-allowed" : ""} ${tone}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (lockedReason) { onBlocked?.(lockedReason); return; }
-              if (!active) onChange(o.value);
-            }}
-            data-testid={`${testId}-${o.label === "–" ? "none" : o.label.toLowerCase()}`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
+      {look.label}
+    </button>
   );
 }

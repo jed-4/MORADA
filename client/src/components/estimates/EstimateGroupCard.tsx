@@ -2,7 +2,6 @@ import React, { useRef, useState } from "react";
 import { plainName } from "@shared/notePreview";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
@@ -33,7 +32,6 @@ import { StatusBadge } from "@/components/StatusBadge";
 import type { EstimateGroup, EstimateItem, CostCode, CostCategory, FieldCategoryWithOptions, FieldOption } from "@shared/schema";
 import { activeStatusOptions, effectiveStatusKey, nextStatusKey, resolveStatusChip } from "@/lib/statusChip";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { groupCountLabel } from "./panelModel";
 
 /** Any key configured under Field Settings > Estimate Section Statuses. */
 type GroupStatus = string;
@@ -262,7 +260,6 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
 
   // Direct lines only: an assembly's sub-items belong to their line, and a
   // subgroup's lines are that subgroup's count.
-  const directLineCount = groupItems.filter((i) => !(i as any).parentItemId).length;
   const statusColumnShown = visibleCols.some((c) => c.id === 'status');
   const proposalColumnShown = visibleCols.some((c) => c.id === 'proposalVisible');
   const amountColumnShown = visibleCols.some((c) => c.id === 'clientPriceExTax');
@@ -418,20 +415,9 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                     )}
                   </Button>
                   <span className={`flex-shrink-0 ${nested ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'}`}>{plainName(group.name)}</span>
-                  {/* "4 items · 1 subgroup": its OWN lines and subgroups (round 2 §3). */}
-                  {(directLineCount > 0 || childSubgroups.length > 0) && (
-                    <span className="flex-shrink-0 text-[11px] font-normal text-muted-foreground whitespace-nowrap" data-testid={`group-count-${group.id}`}>
-                      {groupCountLabel(directLineCount, childSubgroups.length)}
-                    </span>
-                  )}
-                  {(group as any).defaultCostCode && costCodes.length > 0 && (() => {
-                    const code = costCodes.find(c => c.id === (group as any).defaultCostCode);
-                    return code ? (
-                      <Badge variant="outline" className="text-xs px-1.5 py-0 h-5 flex-shrink-0">
-                        {code.code}
-                      </Badge>
-                    ) : null;
-                  })()}
+                  {/* Round 5 §11–§12: no item count and no cost-code chip on group
+                      headers — name, status, eye and amount only. Cost codes are
+                      a line's (side panel and the optional column). */}
                   {/* The "Markup 0% · typical 10–15%" chip lives only in the summary
                       bar now (round 2 §3, §8). */}
                   {floating && !statusColumnShown && statusChipInline}

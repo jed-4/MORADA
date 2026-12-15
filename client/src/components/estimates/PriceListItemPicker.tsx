@@ -136,10 +136,27 @@ interface PriceListItemPickerProps {
    * catalogue name comes straight back. Arrow keys / click still pick.
    */
   linked?: boolean;
+  /**
+   * Pre-highlight the first suggestion (default). The Add line row turns it
+   * off (round 5 §5): Enter adds the typed name; ↑/↓ + Enter picks.
+   */
+  preHighlight?: boolean;
+  /**
+   * Round 5 §6 (grid name cell): a textarea that wraps and grows downward
+   * over the rows below while you type, and the caret lands at the end
+   * instead of selecting everything. Enter still commits (no newlines).
+   */
+  multiline?: boolean;
   "data-testid"?: string;
 }
 
 const MIN_QUERY_LENGTH = 2;
+
+/** A textarea as tall as its text (round 5 §6). */
+function growToFit(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
 const DEBOUNCE_MS = 200;
 
 /**
@@ -166,11 +183,13 @@ export function PriceListItemPicker({
   placeholder,
   autoFocus,
   linked = false,
+  preHighlight = true,
+  multiline = false,
   "data-testid": testId,
 }: PriceListItemPickerProps) {
   const [debounced, setDebounced] = useState(value);
   const [open, setOpen] = useState(false);
-  const noHighlight = linked ? -1 : 0;
+  const noHighlight = linked || !preHighlight ? -1 : 0;
   const [highlight, setHighlight] = useState(noHighlight);
   // The name the input opened with. A linked line opening on its own catalogue
   // name would otherwise pop the list the moment the cell is clicked.
@@ -322,30 +341,54 @@ export function PriceListItemPicker({
   // sides on a row near the fold is worse than one that's a little short.
   const flipUp = anchorRect != null && spaceBelow < 140 && anchorRect.top > spaceBelow;
 
+  const fieldProps = {
+    value,
+    onBlur: () => {
+      if (selectingRef.current) return;
+      setOpen(false);
+      onCommit?.();
+    },
+    placeholder,
+    autoFocus,
+    autoComplete: "off",
+    role: "combobox",
+    "aria-expanded": visible,
+    "aria-controls": visible ? "price-list-picker-list" : undefined,
+    "data-testid": testId,
+  } as const;
+
   return (
     <div ref={anchorRef} className="relative w-full h-full">
+      {multiline ? (
+        <textarea
+          {...fieldProps}
+          rows={1}
+          onChange={e => { onChange(e.target.value); growToFit(e.target); }}
+          onKeyDown={e => {
+            // Enter commits, never a newline (the name is one line of text that wraps).
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) e.preventDefault();
+            handleKeyDown(e as unknown as React.KeyboardEvent<HTMLInputElement>);
+          }}
+          onFocus={e => {
+            initialTermRef.current = e.target.value.trim();
+            const end = e.target.value.length;
+            e.target.setSelectionRange(end, end);
+            growToFit(e.target);
+          }}
+          className={className}
+        />
+      ) : (
       <Input
-        value={value}
+        {...fieldProps}
         onChange={e => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
-        onBlur={() => {
-          if (selectingRef.current) return;
-          setOpen(false);
-          onCommit?.();
-        }}
         onFocus={e => {
           initialTermRef.current = e.target.value.trim();
           e.target.select();
         }}
         className={className}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-        autoComplete="off"
-        role="combobox"
-        aria-expanded={visible}
-        aria-controls={visible ? "price-list-picker-list" : undefined}
-        data-testid={testId}
       />
+      )}
       {visible && anchorRect && createPortal(
         <div
           className="fixed z-[60] flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-[0_8px_24px_rgba(43,41,36,0.12)]"

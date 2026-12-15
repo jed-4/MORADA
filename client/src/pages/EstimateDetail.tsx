@@ -3,7 +3,7 @@ import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useCallback, useDeferredValue, useState, useEffect, useMemo, useRef } from "react";
-import { defaultStatusKey } from "@/lib/statusChip";
+import { defaultStatusKey, effectiveStatusKey } from "@/lib/statusChip";
 import { useCommitOnDismiss } from "@/hooks/useCommitOnDismiss";
 
 /**
@@ -128,7 +128,11 @@ import { useEstimateHistory, historyUndo, historyKey } from "@/components/estima
 import { EstimateLinePanel, EstimateGroupPanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
 import { groupCountLabel, groupOptionTree } from "@/components/estimates/panelModel";
 import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/EstimatePhoneView";
-import { EstimateExportPdf, EstimateSaveIndicator } from "@/components/estimates/EstimateHeaderActions";
+import { ExportPdfIcon, EstimateSaveIndicator, useEstimateExportPdf } from "@/components/estimates/EstimateHeaderActions";
+import { HEADER_CHIP_SKELETON } from "@/components/estimates/HeaderChip";
+import { TableSkeleton } from "@/components/estimates/TableSkeleton";
+import { FilterDot, StatusFilter, StatusFilterChip, useStatusFilterPref } from "@/components/estimates/StatusFilter";
+import { STATUS_FILTER_PREF_KEYS, isStatusFiltered, isStatusShown, type StatusFilterOption } from "@/components/estimates/statusFilterModel";
 import { ApproveEstimateDialog } from "@/components/estimates/ApproveEstimateDialog";
 import { undoShortcutLabel } from "@/components/estimates/historyShortcut";
 import { pickLinkedProposal, type ProposalLike } from "@/components/estimates/headerActionsModel";
@@ -144,7 +148,7 @@ import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPo
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
 import type { ContractPreflight } from "@shared/contractPreflight";
-import { History, MessageSquare, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
+import { History, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { dollarsToCents, formatCents } from "@shared/money";
 import { formatAuDateTime } from "@shared/estimateDates";
@@ -211,7 +215,7 @@ import { GridRow, GridCell, GridHeaderRow, GridHeaderCell } from "@/components/e
 import { EstimateGridLayoutProvider, useEstimateGridLayout } from "@/contexts/EstimateGridLayoutContext";
 import { EstimateNotesPopover } from "@/components/estimates/EstimateNotesPopover";
 import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
-import { EstimateLockToggle, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
+import { EstimateLockToggle, EstimateReadOnlyChip, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
 import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
 import { ContractNote, EstimateMetaLine, RevPicker, StatusPillTooltip, revLabel } from "@/components/estimates/EstimateHeaderParts";
 import { applyEstimateUpdate } from "@/lib/estimateCache";
@@ -558,7 +562,8 @@ export default function EstimateDetail() {
         setColumns(mergeSavedColumns(prefs.columns, DEFAULT_COLUMNS));
       }
       if (prefs.filterType) setFilterType(prefs.filterType);
-      if (prefs.filterStatus) setFilterStatus(prefs.filterStatus);
+      // prefs.filterStatus (one status) is retired: round 5 §28's checklist
+      // is saved under its own key (STATUS_FILTER_PREF_KEYS.estimateDetail).
       if (prefs.filterGroup) setFilterGroup(prefs.filterGroup);
     } else {
       lastAppliedPreferencesRef.current = 'none';
@@ -966,7 +971,7 @@ export default function EstimateDetail() {
 
   // Save view preferences mutation
   const saveViewPreferencesMutation = useMutation({
-    mutationFn: async (preferences: { columns: ColumnConfig[]; filterType: string; filterStatus: string; filterGroup: string }) => {
+    mutationFn: async (preferences: { columns: ColumnConfig[]; filterType: string; filterGroup: string }) => {
       return await apiRequest("/api/user-view-preferences", "POST", {
         viewKey: "estimate_detail",
         preferences,
@@ -976,7 +981,30 @@ export default function EstimateDetail() {
 
   // Filter state (declared here so preferences can set them)
   const [filterType, setFilterType] = useState<string>('all');
-  const [filterStatus, setFilterStatus] = useState<string>('all');
+  // Round 5 §28: line statuses as a checklist — all ticked to start; the
+  // unticked ones are saved per person for this page. Hiding is client-side
+  // only: lines and empty groups drop out of view, nothing is written.
+  const [lineStatusHidden, setLineStatusHidden] = useStatusFilterPref(STATUS_FILTER_PREF_KEYS.estimateDetail);
+  const lineStatusOptions = useMemo<StatusFilterOption[]>(() => {
+    const opts = ((estimateItemStatusCategory?.options ?? []) as any[]).filter((o) => o.isActive !== false);
+    const counts = new Map<string, number>();
+    for (const it of items) {
+      const k = effectiveStatusKey(it.status, estimateItemStatusCategory?.options);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const known = opts.map((o) => ({ key: o.key as string, label: (o.name as string) || o.key, count: counts.get(o.key) ?? 0, dotColor: (o.color as string) || null }));
+    const knownKeys = new Set(known.map((o) => o.key));
+    // A status removed from Field Settings that lines still carry: listed too,
+    // so it can be filtered like the rest.
+    const orphans = Array.from(counts.keys()).filter((k) => !knownKeys.has(k)).sort().map((k) => ({
+      key: k,
+      label: k ? k.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "No status",
+      count: counts.get(k) ?? 0,
+      dotColor: null,
+    }));
+    return [...known, ...orphans];
+  }, [items, estimateItemStatusCategory]);
+  const lineStatusFiltered = isStatusFiltered(lineStatusHidden, lineStatusOptions.map((o) => o.key));
   const [searchQuery, setSearchQuery] = useState<string>('');
   // The box updates on every key; the grid filters a beat behind, so typing
   // never waits on hundreds of rows re-filtering.
@@ -985,7 +1013,10 @@ export default function EstimateDetail() {
   // — never saved — and clearing the search brings back the saved view.
   const searchActive = deferredSearchQuery.trim() !== '';
   const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
-  useEffect(() => { if (!searchActive) setSearchCollapsed(new Set()); }, [searchActive]);
+  // Round 5 §28: a status filter narrows the grid the same way a search does
+  // — only groups with a visible line show, opened on this screen only.
+  const narrowed = searchActive || lineStatusFiltered;
+  useEffect(() => { if (!narrowed) setSearchCollapsed(new Set()); }, [narrowed]);
 
   // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -1203,13 +1234,12 @@ export default function EstimateDetail() {
         saveViewPreferencesMutation.mutate({
           columns,
           filterType,
-          filterStatus,
           filterGroup,
         });
       }, 1000); // Debounce for 1 second
       return () => clearTimeout(timer);
     }
-  }, [columns, filterType, filterStatus, filterGroup, effectiveEstimateId, preferencesLoaded, isNewEstimate, resizingColumn]);
+  }, [columns, filterType, filterGroup, effectiveEstimateId, preferencesLoaded, isNewEstimate, resizingColumn]);
 
   // Early validation - show error if invalid ID for non-new estimates
   if (!effectiveEstimateId && !isNewEstimate) {
@@ -1223,7 +1253,7 @@ export default function EstimateDetail() {
   });
 
   // Fetch estimate statuses from field settings
-  const { data: estimateStatusCategory } = useQuery<FieldCategoryWithOptions>({
+  const { data: estimateStatusCategory, isFetched: estimateStatusesFetched } = useQuery<FieldCategoryWithOptions>({
     queryKey: ["/api/field-categories/by-key/estimate.status"],
   });
   const estimateStatuses = estimateStatusCategory?.options?.filter(o => o.isActive) ?? [];
@@ -3077,7 +3107,7 @@ export default function EstimateDetail() {
 
   // Handler for toggling group collapse
   const handleToggleGroupCollapse = (groupId: string, currentIsCollapsed: boolean) => {
-    if (searchActive) {
+    if (narrowed) {
       setSearchCollapsed(prev => {
         const next = new Set(prev);
         next.has(groupId) ? next.delete(groupId) : next.add(groupId);
@@ -3301,7 +3331,7 @@ export default function EstimateDetail() {
       if (filterType !== 'all' && item.type !== filterType) return false;
       
       // Status filter
-      if (filterStatus !== 'all' && item.status !== filterStatus) return false;
+      if (lineStatusFiltered && !isStatusShown(lineStatusHidden, effectiveStatusKey(item.status, estimateItemStatusCategory?.options))) return false;
       
       // Group filter
       if (filterGroup !== 'all') {
@@ -3413,6 +3443,8 @@ export default function EstimateDetail() {
     () => (effectiveEstimateId ? pickLinkedProposal(projectProposals, effectiveEstimateId, estimateVersions.map(v => v.id)) : null),
     [projectProposals, effectiveEstimateId, estimateVersions],
   );
+  // Export PDF lives in ⋮ (round 5 §1); its "No proposal yet" dialog outlives the menu.
+  const exportPdf = useEstimateExportPdf(headerProjectId, linkedProposal);
   const { data: headerClient } = useQuery<{ id: string; name: string }>({
     queryKey: ["/api/contacts", project?.clientId],
     enabled: !!project?.clientId,
@@ -3430,14 +3462,31 @@ export default function EstimateDetail() {
   // The panel edits a group too (round 2 §6): Edit Group opens it here, with
   // the Parent field, instead of a centre dialog. One or the other, never both.
   const [panelGroupId, setPanelGroupId] = useState<string | null>(null);
+  // Round 5 §7: the keyboard moves an OPEN panel along with the cell cursor,
+  // but clicking a cell never opens it — a single click on the Item name does.
+  const panelOpenRef = useRef(false);
+  panelOpenRef.current = !!panelLineId;
   useEffect(() => {
-    if (activeCell?.itemId) { setPanelLineId(activeCell.itemId); setPanelGroupId(null); }
+    if (activeCell?.itemId && panelOpenRef.current) { setPanelLineId(activeCell.itemId); setPanelGroupId(null); }
   }, [activeCell?.itemId]);
+  // A click away just closed the panel for this line: the same click landing
+  // on that line's name mustn't open it again ("click the same row again" closes).
+  const panelClosedByClickRef = useRef<{ id: string; at: number } | null>(null);
+  const panelViewSwitchRef = useRef(false);
   const openLinePanel = useCallback((id: string) => {
-    if (estimateView !== 'pricing') setEstimateView('pricing');
+    const closed = panelClosedByClickRef.current;
+    if (closed && closed.id === id && Date.now() - closed.at < 800) { panelClosedByClickRef.current = null; return; }
+    if (estimateView !== 'pricing') { panelViewSwitchRef.current = true; setEstimateView('pricing'); }
     setPanelGroupId(null);
     setPanelLineId(id);
   }, [estimateView]);
+  // Switching tab or view closes it (§7) — except the switch openLinePanel
+  // itself makes to show the line.
+  useEffect(() => {
+    if (panelViewSwitchRef.current) { panelViewSwitchRef.current = false; return; }
+    setPanelLineId(null);
+    setPanelGroupId(null);
+  }, [estimateView, estimateTab]);
   openLinePanelRef.current = openLinePanel;
   const openGroupPanel = useCallback((id: string) => {
     if (estimateView !== 'pricing') setEstimateView('pricing');
@@ -3487,14 +3536,16 @@ export default function EstimateDetail() {
   }, [panelLine, poLinkMap, lineLinks]);
 
   const liveMoney = useMemo(() => {
-    if (!estimate) return null;
+    // Round 5 §25: no figures until the lines are here — a bar reading $0.00
+    // on a contract while it loads looks like the money changed.
+    if (!estimate || itemsLoading) return null;
     return estimateMoneyCents(items as any, {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
       gstRule: gstRuleFor(estimate),
     });
-  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.status, estimate?.legacyGst]);
+  }, [items, itemsLoading, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.status, estimate?.legacyGst]);
 
   // History popover extras (round 3 §3 + §9): who approved / contracted and
   // when, and when history recording began (for an older estimate's empty list).
@@ -3782,7 +3833,8 @@ export default function EstimateDetail() {
         groupId: groupId as any,
         type: 'Material',
         quantity: r.quantity,
-        unitType: known ? unit : 'Unit',
+        // Round 5 §5: no unit typed → blank (a typed one we don't list → "Unit").
+        unitType: known ? unit : unit ? 'Unit' : '',
         status: defaultStatusKey(estimateItemStatusCategory?.options) ?? 'incomplete',
         unitCostExTax: r.unitCostExTax,
         taxAmount: 0,
@@ -4158,7 +4210,8 @@ export default function EstimateDetail() {
     // match somewhere under them show, opened for the search (client-side —
     // the saved open/closed state is untouched).
     let allSortedGroups = [...groups].sort((a, b) => (a.order || 0) - (b.order || 0));
-    if (searchActive) {
+    // Round 5 §28: the status filter narrows the same way (no group PATCH).
+    if (narrowed) {
       const keep = new Set<string>();
       const byId = new Map(groups.map(g => [g.id, g]));
       for (const it of filteredItems) {
@@ -4237,7 +4290,7 @@ export default function EstimateDetail() {
   const organizedView = useMemo(
     () => organizeItemsByGroups(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery, searchCollapsed],
+    [items, groups, filterType, lineStatusHidden, lineStatusFiltered, estimateItemStatusCategory, filterGroup, deferredSearchQuery, searchCollapsed],
   );
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
@@ -4320,7 +4373,11 @@ export default function EstimateDetail() {
     // Seeded by a keystroke: leave the caret where the browser put it, after
     // the character we just wrote. Selecting here is what ate it.
     if (editorEntryRef.current === "append") return;
-    e.target.select();
+    // Round 5 §6: caret at the end, never select-all — clicking in to fix one
+    // digit shouldn't wipe the number on the next keystroke.
+    const el = e.target;
+    const end = el.value.length;
+    try { el.setSelectionRange(end, end); } catch { /* inputs without a text selection */ }
   };
 
   /**
@@ -4337,7 +4394,7 @@ export default function EstimateDetail() {
   treeKeyRef.current = (e: KeyboardEvent) => {
     if (editingCell || estimateReadOnly || e.defaultPrevented) return;
     const t = e.target as HTMLElement | null;
-    if (t && (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'))) return;
+    if (t && typeof t.closest === 'function' && (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'))) return;
     if (e.metaKey || e.ctrlKey) return;
     const selectedRow = (): { id: string; type: 'group' | 'line' } | null => {
       // Ticking a group ticks its lines too: one group means that group.
@@ -4648,6 +4705,11 @@ export default function EstimateDetail() {
     );
   }
 
+  if (isPhone && estimate && !liveMoney) {
+    // Lines still loading (round 5 §25): rows, not the desktop layout or $0.
+    return <div className="flex h-full flex-col pt-2"><TableSkeleton rows={8} testId="phone-estimate-skeleton" /></div>;
+  }
+
   if (isPhone && estimate && liveMoney) {
     return (
       <EstimatePhoneView
@@ -4681,7 +4743,11 @@ export default function EstimateDetail() {
         const extraStatuses = estimateStatuses.filter(
           (o) => !getEstimateStatus(o.key) && !["working", "locked"].includes(o.key),
         );
-        const pill = <EstimateStatusPill status={estimate.status} options={estimateStatuses} variant="chip" data-testid="pill-estimate-status" />;
+        // Round 5 §4: no chip until the company's status names are in — a
+        // renamed legacy key ("locked" = "Sent") used to flash "Draft" first.
+        const pill = estimateStatusesFetched
+          ? <EstimateStatusPill status={estimate.status} options={estimateStatuses} variant="chip" data-testid="pill-estimate-status" />
+          : <span className={HEADER_CHIP_SKELETON} aria-label="Loading status" data-testid="pill-estimate-status-loading" />;
         return (
           <>
           {isArchived && (
@@ -4756,7 +4822,7 @@ export default function EstimateDetail() {
               {life === "draft" ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button type="button" className="shrink-0 rounded-[5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="button-estimate-status" title="Change status">
+                    <button type="button" className="inline-flex shrink-0 items-center rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="button-estimate-status" title="Change status">
                       {pill}
                     </button>
                   </DropdownMenuTrigger>
@@ -4782,19 +4848,11 @@ export default function EstimateDetail() {
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : (
-                <span className="shrink-0">{pill}</span>
+                <span className="inline-flex shrink-0 items-center">{pill}</span>
               )}
               <span className="flex-1" />
-              {/* Comments and the layout / settings popover open from ⋮ (round 2 §4);
-                  these zero-size anchors are where they appear. */}
-              {effectiveEstimateId && (
-                <EstimateNotesPopover
-                  estimateId={effectiveEstimateId}
-                  open={isCommentsOpen}
-                  onOpenChange={setIsCommentsOpen}
-                  anchor={<span className="inline-flex" data-testid="anchor-estimate-comments" />}
-                />
-              )}
+              {/* The layout / settings popover opens from ⋮ (round 2 §4); this
+                  zero-size anchor is where it appears. */}
               <Popover open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
                 <PopoverTrigger asChild>
                   <span className="inline-flex" data-testid="button-estimate-options" />
@@ -4913,64 +4971,41 @@ export default function EstimateDetail() {
               </div>
                 </PopoverContent>
               </Popover>
+              {/* Round 5 §1/§3/§26 — the right-hand group, always in this order:
+                  Saved · lock chip · Comments · ⋮. Export PDF, Approve and
+                  Mark as Contract live in ⋮. */}
               <EstimateSaveIndicator />
-              {!isContract && (
+              {isContract ? (
+                <EstimateReadOnlyChip
+                  label="Locked"
+                  tooltip="The signed contract. Revert to Approved is in the ⋮ menu."
+                  testId="state-contracted"
+                />
+              ) : isArchived ? (
+                <EstimateReadOnlyChip
+                  label="Read-only"
+                  dotClass="bg-[#898680]"
+                  tooltip="Archived — restore it to make changes."
+                  testId="state-archived-readonly"
+                />
+              ) : (
                 <EstimateLockToggle
                   locked={!!estimate.isLocked}
                   canUnlock={isAdminUser}
-                  disabledReason={isArchived ? "Archived — restore it to change the lock" : undefined}
                   pending={lockMutation.isPending || unlockMutation.isPending}
                   onLock={() => lockMutation.mutate(undefined)}
                   onUnlockRequest={() => setUnlockDialogOpen(true)}
                 />
               )}
-              <EstimateExportPdf projectId={headerProjectId} proposal={linkedProposal} />
-              {/* Two stages (Jed's ruling): Approve, then Mark as Contract.
-                  Approve is deliberate (round 3 §3): quiet outline, admins only,
-                  enabled only from Review, then a confirm dialog with a tick. */}
-              {life === "draft" && isAdminUser && (() => {
-                const inReview = canonicalEstimateStatus(estimate.status) === "review";
-                const approveBtn = (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-7 px-3 text-xs"
-                    onClick={() => setApproveDialogRevisionId(effectiveEstimateId ?? null)}
-                    disabled={!inReview || approveMutation.isPending}
-                    data-testid="button-approve-estimate"
-                  >
-                    Approve
-                  </Button>
-                );
-                return inReview ? approveBtn : (
-                  <StatusPillTooltip text={APPROVE_NEEDS_REVIEW_MESSAGE}>
-                    <span className="inline-flex" data-testid="approve-needs-review">{approveBtn}</span>
-                  </StatusPillTooltip>
-                );
-              })()}
-              {isApproved && (
-                <Button
-                  size="sm"
-                  className="h-7 gap-1.5 px-3 text-xs"
-                  onClick={() => setContractDialogRevisionId(effectiveEstimateId ?? null)}
-                  disabled={contractMutation.isPending}
-                  data-testid="button-mark-contract"
-                >
-                  <Lock className="h-3 w-3" />
-                  Mark as Contract
-                </Button>
+              {effectiveEstimateId && (
+                <EstimateNotesPopover
+                  estimateId={effectiveEstimateId}
+                  open={isCommentsOpen}
+                  onOpenChange={setIsCommentsOpen}
+                  headerButton
+                />
               )}
-              {isContract && (
-                <StatusPillTooltip text="The signed contract. Revert to Approved is in the ⋮ menu.">
-                  <span
-                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-[hsl(152_37%_37%)] pl-2.5 pr-3 text-xs font-semibold text-white"
-                    data-testid="state-contracted"
-                  >
-                    <Check className="h-3 w-3" />
-                    Contracted
-                  </span>
-                </StatusPillTooltip>
-              )}
+              {exportPdf.dialog}
               {effectiveEstimateId && (
                 <EstimateHistoryPopover
                   open={isHistoryOpen}
@@ -4995,7 +5030,47 @@ export default function EstimateDetail() {
                     <MoreVertical className="h-3.5 w-3.5" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuContent align="end" className="w-60">
+                  <DropdownMenuItem onSelect={() => setTimeout(exportPdf.exportPdf, 0)} title={exportPdf.title} data-testid="button-export-pdf">
+                    <ExportPdfIcon className="mr-2 h-3.5 w-3.5" />
+                    Export PDF
+                  </DropdownMenuItem>
+                  {/* Two stages (Jed's ruling): Approve, then Mark as Contract.
+                      Approve is deliberate (round 3 §3): admins only, enabled
+                      only from Review, then the confirm dialog with a tick. */}
+                  {life === "draft" && isAdminUser && (() => {
+                    const inReview = canonicalEstimateStatus(estimate.status) === "review";
+                    return inReview ? (
+                      <DropdownMenuItem
+                        onSelect={() => setTimeout(() => setApproveDialogRevisionId(effectiveEstimateId ?? null), 0)}
+                        disabled={approveMutation.isPending}
+                        data-testid="button-approve-estimate"
+                      >
+                        <Check className="mr-2 h-3.5 w-3.5" />
+                        Approve estimate…
+                      </DropdownMenuItem>
+                    ) : (
+                      <StatusPillTooltip text={APPROVE_NEEDS_REVIEW_MESSAGE} side="left">
+                        <div data-testid="approve-needs-review">
+                          <DropdownMenuItem disabled data-testid="button-approve-estimate">
+                            <Check className="mr-2 h-3.5 w-3.5" />
+                            Approve estimate…
+                          </DropdownMenuItem>
+                        </div>
+                      </StatusPillTooltip>
+                    );
+                  })()}
+                  {isApproved && (
+                    <DropdownMenuItem
+                      onSelect={() => setTimeout(() => setContractDialogRevisionId(effectiveEstimateId ?? null), 0)}
+                      disabled={contractMutation.isPending}
+                      data-testid="button-mark-contract"
+                    >
+                      <Lock className="mr-2 h-3.5 w-3.5" />
+                      Mark as Contract…
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
                   {isArchived && isAdminUser && (
                     <>
                       <DropdownMenuItem onSelect={() => restoreMutation.mutate()} disabled={restoreMutation.isPending} data-testid="menu-estimate-restore">
@@ -5004,12 +5079,6 @@ export default function EstimateDetail() {
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                     </>
-                  )}
-                  {effectiveEstimateId && (
-                    <DropdownMenuItem onSelect={() => setTimeout(() => setIsCommentsOpen(true), 0)} data-testid="menu-estimate-comments">
-                      <MessageSquare className="mr-2 h-3.5 w-3.5" />
-                      Comments
-                    </DropdownMenuItem>
                   )}
                   <DropdownMenuItem onSelect={() => setTimeout(() => setIsSettingsOpen(true), 0)} data-testid="menu-estimate-settings">
                     <SlidersHorizontal className="mr-2 h-3.5 w-3.5" />
@@ -5194,81 +5263,77 @@ export default function EstimateDetail() {
                   )}
                 </div>
                 
-                {/* Filters — one button + popover (Type / Status / Group) */}
+                {/* Filters (round 5 §28): the status checklist, with Type and
+                    Group underneath. A plum dot on the icon while anything
+                    is filtered; "3 of 7 statuses ×" beside it. */}
                 {(() => {
-                  const activeFilterCount =
-                    (filterType !== 'all' ? 1 : 0) +
-                    (filterStatus !== 'all' ? 1 : 0) +
-                    (filterGroup !== 'all' ? 1 : 0);
-                  const hasActiveFilters = activeFilterCount > 0;
+                  const otherFiltersActive = filterType !== 'all' || filterGroup !== 'all';
                   return (
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button
-                          className={`relative h-6 w-6 text-xs border rounded-md flex items-center justify-center hover-elevate active-elevate-2 transition-colors ${
-                            hasActiveFilters ? 'bg-primary/10 text-primary border-primary/20' : 'border-border text-foreground'
-                          }`}
-                          data-testid="button-filter"
-                          title={hasActiveFilters ? `Filter (${activeFilterCount})` : 'Filter'}
-                          aria-label="Filter"
-                        >
-                          <Filter className="w-3 h-3" />
-                          {hasActiveFilters && (
-                            <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] leading-[14px] font-semibold text-center" data-testid="badge-filter-count">
-                              {activeFilterCount}
-                            </span>
-                          )}
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-64 p-3 space-y-3" data-testid="popover-estimate-filters">
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Type</p>
-                          <Select value={filterType} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterType(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-type"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Types</SelectItem>
-                              {Array.from(new Set(items.map(item => item.type))).map(type => (
-                                <SelectItem key={type} value={type}>{type}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Status</p>
-                          <Select value={filterStatus} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterStatus(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-status"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Status</SelectItem>
-                              {estimateItemStatusCategory?.options?.filter((opt: any) => opt.isActive).map((option: any) => (
-                                <SelectItem key={option.key} value={option.key}>{option.name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Group</p>
-                          <Select value={filterGroup} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterGroup(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-group"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Groups</SelectItem>
-                              <SelectItem value="ungrouped">Ungrouped</SelectItem>
-                              {groups.filter(g => !g.parentGroupId).map(g => (
-                                <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        {hasActiveFilters && (
+                    <>
+                      <StatusFilter
+                        options={lineStatusOptions}
+                        hidden={lineStatusHidden}
+                        onChange={setLineStatusHidden}
+                        testId="button-filter"
+                        extraActive={otherFiltersActive}
+                        trigger={({ active }) => (
                           <button
-                            className="w-full h-7 text-xs rounded-md border border-border hover-elevate active-elevate-2"
-                            onClick={() => { hasUserModifiedRef.current = true; setFilterType('all'); setFilterStatus('all'); setFilterGroup('all'); }}
-                            data-testid="button-clear-filters"
+                            className={`relative h-6 w-6 text-xs border rounded-md flex items-center justify-center hover-elevate active-elevate-2 transition-colors ${
+                              active ? 'text-foreground border-[#E5E2DC] dark:border-[#4A4641]' : 'border-border text-foreground'
+                            }`}
+                            title="Filter"
+                            aria-label="Filter"
                           >
-                            Clear filters
+                            <Filter className="w-3 h-3" />
+                            {active && <FilterDot />}
                           </button>
                         )}
-                      </PopoverContent>
-                    </Popover>
+                        extra={
+                          <div className="space-y-2 px-2 pb-1">
+                            <div className="space-y-1">
+                              <p className="text-xs text-muted-foreground">Type</p>
+                              <Select value={filterType} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterType(v); }}>
+                                <SelectTrigger className="h-8 text-xs" data-testid="filter-type"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="all">All Types</SelectItem>
+                                  {Array.from(new Set(items.map(item => item.type))).map(type => (
+                                    <SelectItem key={type} value={type}>{type}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-xs text-muted-foreground">Group</p>
+                              <Select value={filterGroup} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterGroup(v); }}>
+                                <SelectTrigger className="h-8 text-xs" data-testid="filter-group"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="all">All Groups</SelectItem>
+                                  <SelectItem value="ungrouped">Ungrouped</SelectItem>
+                                  {groups.filter(g => !g.parentGroupId).map(g => (
+                                    <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            {otherFiltersActive && (
+                              <button
+                                className="w-full h-7 text-xs rounded-md border border-border hover-elevate active-elevate-2"
+                                onClick={() => { hasUserModifiedRef.current = true; setFilterType('all'); setFilterGroup('all'); }}
+                                data-testid="button-clear-filters"
+                              >
+                                Clear type & group
+                              </button>
+                            )}
+                          </div>
+                        }
+                      />
+                      <StatusFilterChip
+                        options={lineStatusOptions}
+                        hidden={lineStatusHidden}
+                        onReset={() => setLineStatusHidden([])}
+                        testId="line-status-filter-chip"
+                      />
+                    </>
                   );
                 })()}
                 <EstimateColumnsPicker
@@ -5377,7 +5442,7 @@ export default function EstimateDetail() {
           {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
             <LabourEstimatePanel projectId={project.id} />
           ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
+            <TableSkeleton rows={6} testId="labour-skeleton" />
           )}
         </div>
 
@@ -5386,7 +5451,7 @@ export default function EstimateDetail() {
             /* This estimate's own take-off (each estimate and revision has its own). */
             <Takeoff projectId={project.id} estimateId={effectiveEstimateId ?? undefined} />
           ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Loading project…</div>
+            <TableSkeleton rows={6} testId="takeoff-skeleton" />
           )}
         </div>
 
@@ -5423,11 +5488,7 @@ export default function EstimateDetail() {
           <div className="w-full">
             <div className="px-3">
               {itemsLoading || groupsLoading ? (
-                  <div className="animate-pulse space-y-3">
-                    {[...Array(3)].map((_, i) => (
-                      <div key={i} className="h-32 bg-muted rounded-lg"></div>
-                    ))}
-                  </div>
+                  <TableSkeleton rows={10} testId="estimate-grid-skeleton" />
                 ) : items.length === 0 && groups.length === 0 ? (
                   <EmptyState
                     icon={FileText}
@@ -5630,6 +5691,7 @@ export default function EstimateDetail() {
               onReviewDrift={() => { setDriftFocus(panelLine.id); setDriftOpen(true); }}
               onBlocked={(reason) => toast({ title: isArchivedEstimate ? "Archived estimate" : contractLock ? "Locked by the contract" : "Estimate is locked", description: reason })}
               onClose={closePanel}
+              onClickAway={() => { panelClosedByClickRef.current = { id: panelLine.id, at: Date.now() }; setPanelLineId(null); }}
             />
           );
         })()}
