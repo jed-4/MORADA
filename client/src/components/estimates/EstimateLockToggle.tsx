@@ -11,8 +11,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UNLOCK_REASON_MIN } from "@shared/estimateStatus";
+import { lockedByLine } from "./estimateDetailsModel";
+export { lockedByLine };
 import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 
 /**
@@ -20,6 +32,10 @@ import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
  * lock; unlocking takes an admin and a reason. Not shown on a contract — its
  * lock belongs to the lifecycle (Jed's ruling), and Revert to Approved is the
  * way out.
+ *
+ * Round 5 §31: a click never locks on the spot — `onLock` / `onUnlockRequest`
+ * open a confirm (LockEstimateDialog / UnlockEstimateDialog). Hover says who
+ * locked it and when.
  */
 export function EstimateLockToggle({
   locked,
@@ -28,14 +44,20 @@ export function EstimateLockToggle({
   disabledReason,
   onLock,
   onUnlockRequest,
+  lockedBy,
+  lockedAt,
 }: {
   locked: boolean;
   canUnlock: boolean;
   pending?: boolean;
   /** Archived: the lock can't change until it's restored. */
   disabledReason?: string;
+  /** Opens the lock confirm; never locks by itself. */
   onLock: () => void;
   onUnlockRequest: () => void;
+  /** From GET /api/estimates/:id/lock-info. */
+  lockedBy?: string | null;
+  lockedAt?: string | Date | null;
 }) {
   const button = (
     <button
@@ -62,12 +84,60 @@ export function EstimateLockToggle({
         {disabledReason
           ? disabledReason
           : locked
-          ? canUnlock
-            ? "Locked — click to unlock (you'll be asked why)"
-            : "Locked — only an admin can unlock it"
+          ? <span className="block text-left">
+              {lockedByLine(lockedBy, lockedAt)}
+              <span className="block text-muted-foreground">
+                {canUnlock ? "Click to unlock (you'll be asked why)" : "Only an admin can unlock it"}
+              </span>
+            </span>
           : "Lock to freeze the pricing"}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+/**
+ * Round 5 §31: locking is deliberate. Cancel has focus, so Enter or a stray
+ * click on the chip never freezes the pricing.
+ */
+export function LockEstimateDialog({
+  open,
+  onOpenChange,
+  revLabel,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** "Rev B" */
+  revLabel: string;
+  pending?: boolean;
+  onConfirm: () => void;
+}) {
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent className="max-w-md" data-testid="dialog-lock-estimate">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Lock pricing on {revLabel}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Lines, rates and markup will be frozen. Only an admin can unlock.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel autoFocus data-testid="button-cancel-lock">Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={pending}
+            onClick={(e) => {
+              e.preventDefault();
+              onConfirm();
+            }}
+            data-testid="button-confirm-lock"
+          >
+            Lock
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -104,7 +174,7 @@ export function UnlockEstimateDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** "Main build — Rev C" */
+  /** "Rev C" */
   label: string;
   pending?: boolean;
   onConfirm: (reason: string) => void;
@@ -119,9 +189,9 @@ export function UnlockEstimateDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md" data-testid="dialog-unlock-estimate">
         <DialogHeader>
-          <DialogTitle>Unlock {label}?</DialogTitle>
+          <DialogTitle>Unlock pricing on {label}?</DialogTitle>
           <DialogDescription>
-            It becomes editable again. Your name, the time and the reason go to the project's activity log.
+            Lines, rates and markup become editable again. Your name, the time and the reason go to the project's activity log.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -136,7 +206,6 @@ export function UnlockEstimateDialog({
           </label>
           <Textarea
             id="unlock-reason"
-            autoFocus
             rows={3}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
@@ -144,7 +213,8 @@ export function UnlockEstimateDialog({
             data-testid="input-unlock-reason"
           />
           <DialogFooter>
-            <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+            {/* Round 5 §31: Cancel has focus, as on Lock. */}
+            <Button type="button" variant="outline" size="sm" autoFocus onClick={() => onOpenChange(false)} data-testid="button-cancel-unlock">
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={!ok || pending} data-testid="button-confirm-unlock">

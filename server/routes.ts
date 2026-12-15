@@ -9751,7 +9751,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // selection, canonical contract-price stamping and lock/freeze guards.
       // Strip any direct lock change and reject lifecycle transitions here so
       // this generic editor can't become a side-door around the two-stage flow.
-      const { isLocked: _ignoredLock, ...safeUpdate } = validationResult.data as any;
+      // projectId is stripped too (round 5 §30): it was never checked against
+      // the caller's company here, and moving one revision split the family.
+      // POST /api/estimates/:id/project is the way to change it.
+      const { isLocked: _ignoredLock, projectId: _ignoredProject, ...safeUpdate } = validationResult.data as any;
       const incomingStatus = (validationResult.data as any).status as string | undefined;
       if (incomingStatus !== undefined) {
         const verdict = estimateStatusChangePolicy(existingEstimate.status, incomingStatus);
@@ -11762,6 +11765,84 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Error unlocking estimate:", error.message);
       res.status(500).json({ error: "Failed to unlock estimate" });
+    }
+  });
+
+  // Round 5 §30: the Details tab's Project picker. Moves the estimate and all
+  // its revisions; refused when anything on the old job already uses it
+  // (server/services/estimateProjectMove.ts).
+  app.post("/api/estimates/:id/project", requireAuth, requireTeamMember, async (req: any, res) => {
+    try {
+      const existing = await getOwnedEstimate(req, res, req.params.id);
+      if (!existing) return;
+      if (refuseArchived(res, existing)) return;
+      const projectId = req.body?.projectId;
+      if (typeof projectId !== "string" || !projectId) {
+        return res.status(400).json({ error: "projectId is required" });
+      }
+      if (existing.isLocked) {
+        return res.status(423).json({ error: "This estimate is locked. Unlock it first.", code: "LOCKED" });
+      }
+      if (!(await enforceProjectCompany(req, res, projectId, "Project not found"))) return;
+      const { moveEstimateFamilyToProject, EstimateMoveError } = await import("./services/estimateProjectMove");
+      try {
+        const result = await moveEstimateFamilyToProject(existing, projectId);
+        if (result.moved) {
+          try {
+            const u: any = req.user ?? {};
+            const person = u.firstName || u.lastName ? u : (u.dbUser ?? u);
+            const entry = (pid: string, description: string) => storage.createActivity({
+              projectId: pid,
+              companyId: getSessionCompanyId(req),
+              userId: person.id ?? u.id ?? null,
+              userName: [person.firstName, person.lastName].filter(Boolean).join(" ") || null,
+              activityType: "estimate",
+              action: "moved",
+              description,
+              entityId: existing.id,
+              entityName: existing.name,
+              metadata: { fromProjectId: existing.projectId, toProjectId: projectId, revisions: result.moved },
+            } as any);
+            await entry(existing.projectId, `moved estimate '${existing.name}' to another job`);
+            await entry(projectId, `moved estimate '${existing.name}' here from another job`);
+          } catch (activityError) {
+            console.error("[estimate move project] Failed to log activity:", activityError);
+          }
+        }
+        res.json({ ...(await storage.getEstimate(existing.id)), moved: result.moved });
+      } catch (e: any) {
+        if (e instanceof EstimateMoveError) return res.status(e.status).json({ error: e.message, code: e.code });
+        throw e;
+      }
+    } catch (error: any) {
+      console.error("Error moving estimate to project:", error.message);
+      res.status(500).json({ error: "Failed to move estimate" });
+    }
+  });
+
+  // Round 5 §31: who locked it and when, for the lock chip's hover and the
+  // Details tab. The lock itself is a flag; the who/when is the newest
+  // "locked" entry logEstimateLockActivity wrote for this estimate. Read only.
+  app.get("/api/estimates/:id/lock-info", requireAuth, async (req: any, res) => {
+    try {
+      const existing = await getOwnedEstimate(req, res, req.params.id);
+      if (!existing) return;
+      if (!existing.isLocked) return res.json({ locked: false, by: null, at: null });
+      const [row] = await db
+        .select({ userName: schema.activities.userName, createdAt: schema.activities.createdAt })
+        .from(schema.activities)
+        .where(and(
+          eq(schema.activities.entityId, existing.id),
+          eq(schema.activities.projectId, existing.projectId),
+          eq(schema.activities.activityType, "estimate"),
+          eq(schema.activities.action, "locked"),
+        ))
+        .orderBy(desc(schema.activities.createdAt))
+        .limit(1);
+      res.json({ locked: true, by: row?.userName ?? null, at: row?.createdAt ?? null });
+    } catch (error: any) {
+      console.error("Error reading estimate lock info:", error.message);
+      res.status(500).json({ error: "Failed to read lock info" });
     }
   });
 

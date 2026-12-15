@@ -1223,6 +1223,10 @@ export const estimates = pgTable("estimates", {
   status: text("status").notNull().default("draft"), // "draft" | "approved" | "contract" | "archived"
   isLocked: boolean("is_locked").notNull().default(false),
   projectMarkupPercent: doublePrecision("project_markup_percent").default(0), // Percentage (10 = 10%, 7.5 = 7.5%)
+  // Round 5 §30 (0177): markup % a NEW line starts with (add-line row). Copied
+  // onto the line when it's made; never a fallback in pricing, so changing it
+  // moves no existing line. Null = 0.
+  defaultLineMarkupPercent: doublePrecision("default_line_markup_percent"),
   taxRate: integer("tax_rate").default(10), // GST percentage (10 = 10%). Integer is fine — Australian GST is fixed at 10%.
   // Hidden margin on allowances (0154, shared/hiddenMargin.ts). On: margin-hiding
   // lines show the client cost + GST and their margin is spread over the other

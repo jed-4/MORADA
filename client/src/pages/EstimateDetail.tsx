@@ -215,7 +215,8 @@ import { GridRow, GridCell, GridHeaderRow, GridHeaderCell } from "@/components/e
 import { EstimateGridLayoutProvider, useEstimateGridLayout } from "@/contexts/EstimateGridLayoutContext";
 import { EstimateNotesPopover } from "@/components/estimates/EstimateNotesPopover";
 import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
-import { EstimateLockToggle, EstimateReadOnlyChip, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
+import { EstimateDetailsTab } from "@/components/estimates/EstimateDetailsTab";
+import { EstimateLockToggle, EstimateReadOnlyChip, LockEstimateDialog, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
 import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
 import { ContractNote, EstimateMetaLine, RevPicker, StatusPillTooltip, revLabel } from "@/components/estimates/EstimateHeaderParts";
 import { applyEstimateUpdate } from "@/lib/estimateCache";
@@ -370,9 +371,12 @@ export default function EstimateDetail() {
   const [isEditingName, setIsEditingName] = useState(false);
   // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
   // off page links here: each estimate and revision has its own).
-  const [estimateTab, setEstimateTab] = useState<'estimate' | 'enotes' | 'labour' | 'takeoff'>(
-    () => (urlParams.get('tab') === 'takeoff' ? 'takeoff' : 'estimate'),
-  );
+  // Round 5 §30: Details = the estimate's settings; Checklist = the old
+  // Details tab (enotes). ?tab=details|checklist opens on one.
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'details' | 'enotes' | 'labour' | 'takeoff'>(() => {
+    const t = urlParams.get('tab');
+    return t === 'takeoff' ? 'takeoff' : t === 'details' ? 'details' : t === 'checklist' ? 'enotes' : 'estimate';
+  });
   // Pricing | Scope | Client (revamp §4.2) — views of the Estimate tab.
   // ?view=scope|client opens straight on one, so a link can be shared.
   const [estimateView, setEstimateViewState] = useState<EstimateViewMode>(() => {
@@ -497,13 +501,10 @@ export default function EstimateDetail() {
   const openLinePanelRef = useRef<(id: string) => void>(() => {});
   // Comments and the layout / settings popover live in ⋮ now (round 2 §4).
   const [isCommentsOpen, setIsCommentsOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAddNotesOpen, setIsAddNotesOpen] = useState(false);
   const [isAddDescOpen, setIsAddDescOpen] = useState(false);
 
   // Edit estimate dialog state
-  const [isEditEstimateDialogOpen, setIsEditEstimateDialogOpen] = useState(false);
-  const [editEstimateForm, setEditEstimateForm] = useState({ name: "", status: "" });
 
   // Column configuration state - use lazy initializer to deep clone DEFAULT_COLUMNS
   const [columns, setColumns] = useState<ColumnConfig[]>(() => 
@@ -1774,6 +1775,8 @@ export default function EstimateDetail() {
       if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "versions"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "lock-info"] });
+      setLockDialogOpen(false);
       toast({
         title: "Estimate locked",
         description: "The pricing is frozen. Unlock it if you need to make changes.",
@@ -1785,6 +1788,14 @@ export default function EstimateDetail() {
 
   // Unlock takes an admin and a reason (revamp §1.2); the server logs both.
   const [unlockDialogOpen, setUnlockDialogOpen] = useState(false);
+  // Round 5 §31: the lock chip asks first.
+  const [lockDialogOpen, setLockDialogOpen] = useState(false);
+  // Who locked it, and when (the activity log keeps it; the estimate row only
+  // has the flag). Fetched only while it's locked.
+  const { data: lockInfo } = useQuery<{ locked: boolean; by: string | null; at: string | null }>({
+    queryKey: ["/api/estimates", effectiveEstimateId, "lock-info"],
+    enabled: !!effectiveEstimateId && !isNewEstimate && !!estimate?.isLocked,
+  });
   const [isRevPickerOpen, setIsRevPickerOpen] = useState(false);
   const isAdminUser = !!(user as any)?.isAdminLike;
   const unlockMutation = useMutation({
@@ -1794,6 +1805,7 @@ export default function EstimateDetail() {
       if (data?.id) applyEstimateUpdate(queryClient, data);
       invalidateEstimateAndProject();
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "versions"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "lock-info"] });
       setUnlockDialogOpen(false);
       toast({ title: "Estimate unlocked", description: "It's editable again. The reason is in the activity log." });
     },
@@ -2102,78 +2114,8 @@ export default function EstimateDetail() {
   };
 
   // Handler to open the edit estimate dialog
-  const handleOpenEditEstimateDialog = () => {
-    if (!estimate) return;
-    setEditEstimateForm({
-      name: estimate.name,
-      // Canonical key (round 3 §5/§12) so the select's one list matches.
-      status: canonicalEstimateStatus(estimate.status)
-    });
-    setIsEditEstimateDialogOpen(true);
-  };
-
-  // Handler to save estimate changes from dialog. Note: "approved" and
-  // "archived" status changes are handled inline by the status select
-  // (they trigger the Approve / Archive confirmation flows respectively),
-  // so they should never reach this save handler — but we guard anyway.
-  const handleSaveEstimateEdit = () => {
-    if (!estimate) return;
-    const updates: { name?: string; status?: string } = {};
-
-    if (editEstimateForm.name.trim() && editEstimateForm.name !== estimate.name) {
-      updates.name = editEstimateForm.name.trim();
-    }
-    if (
-      editEstimateForm.status &&
-      editEstimateForm.status !== canonicalEstimateStatus(estimate.status) &&
-      editEstimateForm.status !== "approved" &&
-      editEstimateForm.status !== "contract" &&
-      editEstimateForm.status !== "archived"
-    ) {
-      updates.status = editEstimateForm.status;
-    }
-
-    if (Object.keys(updates).length > 0) {
-      updateEstimateMutation.mutate(updates);
-    }
-    setIsEditEstimateDialogOpen(false);
-  };
-
-  // When the user picks "approved" or "archived" inside the Edit Estimate
-  // dialog, divert into the proper Approve / Archive confirmation flow
-  // instead of saving the status change directly. This keeps the workflow
-  // (locking, contract promotion, budget recalc, audit fields) consistent
-  // with the Approve / Archive actions in the options menu.
-  //
-  // Before diverting, we persist any pending name edit so the user doesn't
-  // silently lose unsaved changes if they cancel the confirmation dialog.
-  const handleEditDialogStatusChange = (value: string) => {
-    if (!value) return; // Radix emits "" for a value it doesn't list
-    if (value !== "approved" && value !== "archived") {
-      setEditEstimateForm(prev => ({ ...prev, status: value }));
-      return;
-    }
-    // Approve is deliberate (round 3 §3): admins, from Review, via its dialog.
-    if (value === "approved" && (!isAdminUser || canonicalEstimateStatus(estimate?.status) !== "review")) {
-      toast({
-        title: "Approve from the header",
-        description: isAdminUser ? `${APPROVE_NEEDS_REVIEW_MESSAGE}, then use Approve.` : "Only an admin can approve an estimate.",
-      });
-      return;
-    }
-    if (estimate) {
-      const trimmedName = editEstimateForm.name.trim();
-      if (trimmedName && trimmedName !== estimate.name) {
-        updateEstimateMutation.mutate({ name: trimmedName });
-      }
-    }
-    setIsEditEstimateDialogOpen(false);
-    if (value === "approved") {
-      setApproveDialogRevisionId(effectiveEstimateId ?? null);
-    } else {
-      setArchiveDialogOpen(true);
-    }
-  };
+  // Round 5 §30: the Edit Estimate dialog is gone — the Details tab edits
+  // these in place, and status changes from the header pill.
 
   const handleNameKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") {
@@ -3847,7 +3789,13 @@ export default function EstimateDetail() {
         isSelection: false,
         trackLabourHours: false,
         order: maxOrder + 1 + idx,
-        ...(r.markupPercent != null ? { markupPercent: r.markupPercent } : {}),
+        // Round 5 §30: a line with no markup of its own starts with the
+        // estimate's default (copied now; pricing never falls back to it).
+        ...(r.markupPercent != null
+          ? { markupPercent: r.markupPercent }
+          : (estimate as any)?.defaultLineMarkupPercent
+          ? { markupPercent: (estimate as any).defaultLineMarkupPercent }
+          : {}),
         ...(r.priceListItemId ? { priceListItemId: r.priceListItemId } : {}),
         costCode: r.costCode || group?.defaultCostCode || undefined,
         ...(group && (group as any).defaultCostCategoryId ? { costCategoryId: (group as any).defaultCostCategoryId } : {}),
@@ -4851,126 +4799,7 @@ export default function EstimateDetail() {
                 <span className="inline-flex shrink-0 items-center">{pill}</span>
               )}
               <span className="flex-1" />
-              {/* The layout / settings popover opens from ⋮ (round 2 §4); this
-                  zero-size anchor is where it appears. */}
-              <Popover open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
-                <PopoverTrigger asChild>
-                  <span className="inline-flex" data-testid="button-estimate-options" />
-                </PopoverTrigger>
-                <PopoverContent className="w-64 p-3" align="end">
-              <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Builder Margin</p>
-              <div className="relative mb-3">
-                <Input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  defaultValue={estimate?.projectMarkupPercent || 0}
-                  onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                  onBlur={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (!Number.isNaN(v) && v !== (estimate?.projectMarkupPercent || 0)) {
-                      updateMarkupMutation.mutate({ projectMarkupPercent: v });
-                    }
-                  }}
-                  disabled={estimateReadOnly}
-                  className="h-8 text-sm pr-7"
-                  data-testid="input-builder-margin-popover"
-                />
-                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">%</span>
-              </div>
-              <button
-                className="flex items-center justify-between w-full px-2 h-8 mb-3 text-sm rounded-md border border-border hover-elevate active-elevate-2"
-                onClick={() => setIsHiddenMarginOpen(true)}
-                data-testid="button-hidden-margin"
-              >
-                <span>Hidden margin</span>
-                <span className="text-xs text-muted-foreground">{estimate?.hideAllowanceMargin ? "On" : "Off"}</span>
-              </button>
-              <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Import / Export</p>
-              <div className="flex flex-col gap-1 mb-3">
-                <button
-                  className="flex items-center gap-2 px-2 h-8 text-sm rounded-md border border-border hover-elevate active-elevate-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                  onClick={() => setIsImportOpen(true)}
-                  disabled={estimateReadOnly}
-                  data-testid="button-import-from-popover"
-                >
-                  <Upload className="w-3.5 h-3.5" /> Import from Excel
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 h-8 text-sm rounded-md border border-border hover-elevate active-elevate-2"
-                  onClick={handleExportEstimateXLSX}
-                  data-testid="button-export-xlsx"
-                >
-                  <Download className="w-3.5 h-3.5" /> Export to Excel
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 h-8 text-sm rounded-md border border-border hover-elevate active-elevate-2"
-                  onClick={handleDownloadImportTemplate}
-                  data-testid="button-download-template"
-                >
-                  <FileText className="w-3.5 h-3.5" /> Download import template
-                </button>
-              </div>
-              <p className="text-table font-medium text-muted-foreground uppercase tracking-wide mb-2">Assignees</p>
-              <MultiUserSelect
-                value={estimate?.assigneeIds || []}
-                onValueChange={(assigneeIds) => updateAssigneesMutation.mutate(assigneeIds)}
-                placeholder="Assignees"
-                disabled={estimateReadOnly}
-                className="w-full"
-                data-testid="select-estimate-assignees"
-              />
-              <Separator className="my-3" />
-              <div className="flex flex-col gap-0.5">
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left"
-                  onClick={handleOpenEditEstimateDialog}
-                  data-testid="button-edit-estimate"
-                >
-                  <Edit className="w-3.5 h-3.5 text-muted-foreground" />
-                  Edit estimate details
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                  onClick={() => setIsImportOpen(true)}
-                  disabled={estimateReadOnly}
-                  data-testid="button-import-estimate"
-                >
-                  <Upload className="w-3.5 h-3.5 text-muted-foreground" />
-                  Import items
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                  onClick={() => setIsTemplatePickerOpen(true)}
-                  disabled={estimateReadOnly}
-                  data-testid="button-load-template"
-                >
-                  <LayoutTemplate className="w-3.5 h-3.5 text-muted-foreground" />
-                  Load from template
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left disabled:opacity-40 disabled:cursor-not-allowed"
-                  onClick={() => setIsCatalogOpen(true)}
-                  disabled={estimateReadOnly}
-                  data-testid="button-open-catalog"
-                >
-                  <Package className="w-3.5 h-3.5 text-muted-foreground" />
-                  Add assembly
-                </button>
-                <button
-                  className="flex items-center gap-2 px-2 py-1.5 text-xs rounded-md hover-elevate w-full text-left"
-                  onClick={() => setHideAddLines(v => !v)}
-                  data-testid="button-toggle-add-lines"
-                >
-                  {hideAddLines
-                    ? <Eye className="w-3.5 h-3.5 text-muted-foreground" />
-                    : <EyeOff className="w-3.5 h-3.5 text-muted-foreground" />}
-                  {hideAddLines ? 'Show "Add Line" rows' : 'Hide "Add Line" rows'}
-                </button>
-              </div>
-                </PopoverContent>
-              </Popover>
+              {/* Round 5 §30: no settings popover — Details is a tab. */}
               {/* Round 5 §1/§3/§26 — the right-hand group, always in this order:
                   Saved · lock chip · Comments · ⋮. Export PDF, Approve and
                   Mark as Contract live in ⋮. */}
@@ -4993,8 +4822,10 @@ export default function EstimateDetail() {
                   locked={!!estimate.isLocked}
                   canUnlock={isAdminUser}
                   pending={lockMutation.isPending || unlockMutation.isPending}
-                  onLock={() => lockMutation.mutate(undefined)}
+                  onLock={() => setLockDialogOpen(true)}
                   onUnlockRequest={() => setUnlockDialogOpen(true)}
+                  lockedBy={lockInfo?.by}
+                  lockedAt={lockInfo?.at}
                 />
               )}
               {effectiveEstimateId && (
@@ -5080,9 +4911,9 @@ export default function EstimateDetail() {
                       <DropdownMenuSeparator />
                     </>
                   )}
-                  <DropdownMenuItem onSelect={() => setTimeout(() => setIsSettingsOpen(true), 0)} data-testid="menu-estimate-settings">
+                  <DropdownMenuItem onSelect={() => setEstimateTab('details')} data-testid="menu-estimate-details">
                     <SlidersHorizontal className="mr-2 h-3.5 w-3.5" />
-                    Layout & settings
+                    Estimate details
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => setIsHistoryOpen(true)} data-testid="menu-estimate-history">
@@ -5184,7 +5015,7 @@ export default function EstimateDetail() {
         {/* ONE 34px toolbar (round 2 §5): the tabs, the Pricing / Scope / Client
             switch, then Search, Filter, Columns, + Group, + Item. No second row. */}
         <div className="h-[34px] flex items-center gap-1 px-3 border-b border-[#E5E2DC] dark:border-[#36332F] bg-background flex-shrink-0 overflow-x-auto dt-autohide-scrollbar" data-testid="estimate-toolbar">
-          {(['estimate', 'enotes', 'labour', 'takeoff'] as const).map(tab => (
+          {(['estimate', 'details', 'enotes', 'labour', 'takeoff'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setEstimateTab(tab)}
@@ -5195,7 +5026,7 @@ export default function EstimateDetail() {
               }
               data-testid={`tab-${tab}`}
             >
-              {tab === 'estimate' ? 'Estimate' : tab === 'enotes' ? 'Details' : tab === 'labour' ? 'Labour' : 'Takeoff'}
+              {tab === 'estimate' ? 'Estimate' : tab === 'details' ? 'Details' : tab === 'enotes' ? 'Checklist' : tab === 'labour' ? 'Labour' : 'Takeoff'}
             </button>
           ))}
           {estimateTab === 'estimate' && (
@@ -5404,6 +5235,29 @@ export default function EstimateDetail() {
                 )}
 
 
+        {estimateTab === 'details' && estimate && !isNewEstimate && (
+          <EstimateDetailsTab
+            estimate={estimate as any}
+            project={project as any}
+            client={headerClient}
+            groupCount={groups.length}
+            lineCount={items.length}
+            readOnly={estimateReadOnly}
+            isAdmin={isAdminUser}
+            lockInfo={lockInfo}
+            hideAddLines={hideAddLines}
+            onToggleHideAddLines={() => setHideAddLines(v => !v)}
+            onMarginCommit={(projectMarkupPercent) => projectMarkupPercent !== (estimate?.projectMarkupPercent || 0) && updateMarkupMutation.mutate({ projectMarkupPercent })}
+            onOpenRevisions={() => setIsRevPickerOpen(true)}
+            onOpenHiddenMargin={() => setIsHiddenMarginOpen(true)}
+            onUnlock={() => setUnlockDialogOpen(true)}
+            onImport={() => setIsImportOpen(true)}
+            onExport={handleExportEstimateXLSX}
+            onDownloadTemplate={handleDownloadImportTemplate}
+            onLoadTemplate={() => setIsTemplatePickerOpen(true)}
+            onAddAssembly={() => setIsCatalogOpen(true)}
+          />
+        )}
         <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
           {/* The checklist / Details progress (was on the tab row) — round 2 §5. */}
           <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-progress">
@@ -5434,7 +5288,7 @@ export default function EstimateDetail() {
           {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
             <EstimateEnotes estimateId={effectiveEstimateId} />
           ) : (
-            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to access Details.</div>
+            <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to use the checklist.</div>
           )}
         </div>
 
@@ -6648,65 +6502,6 @@ export default function EstimateDetail() {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Estimate Dialog */}
-      <Dialog open={isEditEstimateDialogOpen} onOpenChange={setIsEditEstimateDialogOpen}>
-        <DialogContent className="rounded-xl max-w-md">
-          <DialogHeader>
-            <DialogTitle>Edit Estimate</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Name</label>
-              <Input
-                value={editEstimateForm.name}
-                onChange={(e) => setEditEstimateForm(prev => ({ ...prev, name: e.target.value }))}
-                placeholder="Estimate name"
-                data-testid="input-edit-estimate-name"
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Status</label>
-              <Select
-                value={editEstimateForm.status}
-                onValueChange={handleEditDialogStatusChange}
-              >
-                <SelectTrigger data-testid="select-edit-estimate-status">
-                  <SelectValue placeholder="Select status" />
-                </SelectTrigger>
-                <SelectContent>
-                  {/* The one status list (round 3 §12), not Field Settings' legacy
-                      stages. Approved / Contract show only when current — they
-                      have their own actions. */}
-                  {ESTIMATE_STATUSES.filter((st) =>
-                    (WORKING_ESTIMATE_STATUSES as readonly string[]).includes(st.key) ||
-                    st.key === "archived" ||
-                    st.key === canonicalEstimateStatus(estimate?.status),
-                  ).map((st) => (
-                    <SelectItem key={st.key} value={st.key} data-testid={`edit-status-option-${st.key}`}>
-                      <EstimateStatusPill status={st.key} />
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button 
-              variant="outline" 
-              onClick={() => setIsEditEstimateDialogOpen(false)}
-              data-testid="button-cancel-edit-estimate"
-            >
-              Cancel
-            </Button>
-            <Button 
-              onClick={handleSaveEstimateEdit}
-              data-testid="button-save-edit-estimate"
-            >
-              Save Changes
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Group Delete Confirmation Dialog */}
       <Dialog open={isDeleteGroupDialogOpen} onOpenChange={setIsDeleteGroupDialogOpen}>
@@ -7148,10 +6943,17 @@ export default function EstimateDetail() {
       {/* Archive confirmation dialog. Mirrors the Approve flow so changing
           status to "archived" — whether from the options menu or the Edit
           Estimate dialog — is always a deliberate, confirmed action. */}
+      <LockEstimateDialog
+        open={lockDialogOpen}
+        onOpenChange={setLockDialogOpen}
+        revLabel={revLabel(estimate?.version)}
+        pending={lockMutation.isPending}
+        onConfirm={() => lockMutation.mutate(undefined)}
+      />
       <UnlockEstimateDialog
         open={unlockDialogOpen}
         onOpenChange={setUnlockDialogOpen}
-        label={`${estimate?.name ?? "estimate"} — ${revLabel(estimate?.version)}`}
+        label={revLabel(estimate?.version)}
         pending={unlockMutation.isPending}
         onConfirm={(reason) => unlockMutation.mutate({ reason })}
       />
