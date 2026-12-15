@@ -331,3 +331,109 @@ export function PersonCell({
     </Popover>
   );
 }
+
+/** A pick list (round 7 B3): coloured pills, like Labour's Done / Revise / N/A. */
+export function SelectCell({
+  value,
+  options,
+  onSave,
+  testId,
+  disabled,
+}: {
+  value: unknown;
+  options: { label: string; color: string }[];
+  onSave: (v: string | null) => void;
+  testId: string;
+  disabled?: boolean;
+}) {
+  const current = typeof value === "string" ? value : "";
+  const opt = options.find((o) => o.label === current);
+  const [open, setOpen] = useState(false);
+  const pill = (label: string, color: string) => (
+    <span
+      className="inline-flex max-w-full items-center truncate rounded-full px-2 py-[1px] text-[11px] font-medium"
+      style={{ backgroundColor: `${color}22`, color }}
+    >
+      {label}
+    </span>
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild disabled={disabled}>
+        <button type="button" className="flex w-full items-center py-1.5 text-left text-[13px]" data-testid={testId}>
+          {/* A value saved before an option was renamed or removed stays visible. */}
+          {current ? pill(current, opt?.color ?? "#898680") : <span className="text-[#898680]/50">{disabled ? "" : "–"}</span>}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-48 p-1" align="start" onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+        {options.length === 0 && <div className="px-2 py-1.5 text-xs text-[#898680]">No options yet</div>}
+        {options.map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            className={cn("flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-muted", o.label === current && "bg-muted")}
+            onClick={() => { onSave(o.label); setOpen(false); }}
+          >
+            {pill(o.label, o.color)}
+          </button>
+        ))}
+        {current && (
+          <button type="button" className="mt-1 w-full rounded border-t border-[#EFECE7] px-2 py-1.5 text-left text-xs text-[#6B6561] hover:bg-muted dark:border-[#36332F]" onClick={() => { onSave(null); setOpen(false); }}>
+            Clear
+          </button>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A link (round 7 B3). Shown as the host; click to open, edit in place. */
+export function UrlCell({
+  value,
+  onSave,
+  testId,
+  disabled,
+}: {
+  value: unknown;
+  onSave: (v: string | null) => void;
+  testId: string;
+  disabled?: boolean;
+}) {
+  const current = typeof value === "string" ? value : "";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(current), [current]);
+  const href = /^https?:\/\//i.test(current) ? current : current ? `https://${current}` : "";
+  const host = (() => { try { return new URL(href).host.replace(/^www\./, ""); } catch { return current; } })();
+  if (editing && !disabled) {
+    return (
+      <input
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => { setEditing(false); const t = draft.trim(); if (t !== current) onSave(t || null); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") { setDraft(current); setEditing(false); }
+        }}
+        placeholder="https://"
+        className="w-full bg-transparent py-1.5 text-[13px] outline-none"
+        data-testid={testId}
+      />
+    );
+  }
+  return (
+    <div className="flex min-w-0 items-center gap-1 py-1.5 text-[13px]">
+      {current ? (
+        <a href={href} target="_blank" rel="noopener noreferrer" className="truncate text-primary underline-offset-2 hover:underline" title={current}>
+          {host}
+        </a>
+      ) : null}
+      {!disabled && (
+        <button type="button" onClick={() => setEditing(true)} className="min-w-[12px] flex-1 self-stretch text-left text-[#898680]/50" data-testid={`${testId}-edit`} aria-label="Edit link">
+          {current ? "" : "–"}
+        </button>
+      )}
+    </div>
+  );
+}

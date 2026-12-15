@@ -1222,6 +1222,8 @@ export const estimates = pgTable("estimates", {
   version: integer("version").notNull().default(1),
   status: text("status").notNull().default("draft"), // "draft" | "approved" | "contract" | "archived"
   isLocked: boolean("is_locked").notNull().default(false),
+  /** The Details template this estimate's checklist came from; its layout (if any) is used (0179). */
+  detailsTemplateSetId: varchar("details_template_set_id").references((): any => enoteTemplateSets.id, { onDelete: "set null" }),
   projectMarkupPercent: doublePrecision("project_markup_percent").default(0), // Percentage (10 = 10%, 7.5 = 7.5%)
   // Round 5 §30 (0177): markup % a NEW line starts with (add-line row). Copied
   // onto the line when it's made; never a fallback in pricing, so changing it
@@ -8762,7 +8764,23 @@ export const labourEstimateTasks = pgTable("labour_estimate_tasks", {
   hoursPerMan: doublePrecision("hours_per_man").notNull().default(0),
   totalHours: doublePrecision("total_hours").notNull().default(0), // = numMen * hoursPerMan
   sortOrder: integer("sort_order").notNull().default(0),
+  /** Values for the company's custom Labour columns, keyed by column id (0179). */
+  customFields: jsonb("custom_fields").notNull().default({}),
 });
+
+/**
+ * A company's saved layout for a screen that isn't a table of its own
+ * (layout_key "labour": column labels, status labels, custom columns) (0179).
+ */
+export const companyUiLayouts = pgTable("company_ui_layouts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  layoutKey: text("layout_key").notNull(),
+  layout: jsonb("layout").notNull().default({}),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  keyUq: uniqueIndex("company_ui_layouts_key_uq").on(table.companyId, table.layoutKey),
+}));
 
 export const insertLabourEstimateTaskSchema = createInsertSchema(labourEstimateTasks).omit({ id: true });
 export type InsertLabourEstimateTask = z.infer<typeof insertLabourEstimateTaskSchema>;
@@ -8837,16 +8855,41 @@ export type EnoteTemplate = typeof enoteTemplates.$inferSelect;
  * Deliberately NOT the existing custom_field_defs table: that one has no
  * company_id and a globally unique `key`, so every company would share one set.
  */
+/**
+ * The bands a company arranges its Details columns under ("Sweeping review",
+ * "Estimating", "Take-off review" by default). Deleting a band ungroups its
+ * columns; it never deletes them (0179).
+ */
+export const detailFieldGroups = pgTable("detail_field_groups", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  companyIdx: index("detail_field_groups_company_idx").on(table.companyId, table.sortOrder),
+}));
+export type DetailFieldGroup = typeof detailFieldGroups.$inferSelect;
+
 export const detailFieldDefs = pgTable("detail_field_defs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   label: text("label").notNull(),
-  /** "text" | "checkbox" | "date" | "select" | "number" | "person" — anything else renders as text. */
+  /** "text" | "longtext" | "checkbox" | "date" | "select" | "number" | "person" | "url" — anything else renders as text. */
   type: text("type").notNull().default("text"),
-  /** Choices for `select` only. */
+  /** Choices for `select` only: strings, or { label, color }. */
   options: jsonb("options").notNull().default([]),
   displayOrder: integer("display_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
+  /** Set on a built-in column ("required", "rfi", …): its data and logic key (0179). */
+  builtinKey: text("builtin_key"),
+  /** The band it sits under; null = ungrouped (0179). */
+  groupId: varchar("group_id").references(() => detailFieldGroups.id, { onDelete: "set null" }),
+  /** Company default width in px; null = the type's default (0179). */
+  width: integer("width"),
+  /** Hidden company-wide (built-ins can only be hidden, never deleted) (0179). */
+  hidden: boolean("hidden").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
@@ -8865,6 +8908,8 @@ export const enoteTemplateSets = pgTable("enote_template_sets", {
   name: text("name").notNull(),
   /** The one a new estimate's Details start from (0178). */
   isDefault: boolean("is_default").notNull().default(false),
+  /** This template's own Details layout (bands + columns), or null = the company's (0179). */
+  layout: jsonb("layout"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
