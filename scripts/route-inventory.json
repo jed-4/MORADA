@@ -347,6 +347,7 @@
     "server/routes.ts GET /api/enote-template-sets/:id/rows",
     "server/routes.ts GET /api/enote-templates",
     "server/routes.ts GET /api/estimate-enotes/:rowId/attachments",
+    "server/routes.ts GET /api/estimate-history/recorded-from",
     "server/routes.ts GET /api/estimate-items/:estimateItemId/allowance-items",
     "server/routes.ts GET /api/estimate-items/:id",
     "server/routes.ts GET /api/estimate-templates",

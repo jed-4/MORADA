@@ -64,7 +64,11 @@ export function EstimateSummaryBar({ money, hiddenMargin }: { money: EstimateMon
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="flex-shrink-0 flex flex-wrap items-stretch bg-[#36332F] text-white" data-testid="estimate-summary-bar">
+      {/* Round 3 §20: the bar is #36332F in both themes; on the dark page
+          (#1C1A19) a 1px #4A4641 hairline marks its top, and the Total panel
+          sits one step lighter (#4A4641). Labels: #A39E98 on the bar 4.7:1,
+          #CFCAC4 on the panel 5.8:1. */}
+      <div className="flex-shrink-0 flex flex-wrap items-stretch bg-[#36332F] text-white dark:border-t dark:border-[#4A4641]" data-testid="estimate-summary-bar">
         {/* GP — quieter, on the left */}
         <div className="flex flex-col justify-center px-4 py-2" data-testid="text-gp">
           <span className="flex items-center gap-1 text-[11px] text-[#A39E98] whitespace-nowrap">

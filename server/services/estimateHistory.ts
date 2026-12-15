@@ -203,6 +203,22 @@ export function rowChanges(before: Row[], after: Row[], parentKey = "parentItemI
 
 type Entry = typeof schema.estimateHistory.$inferSelect;
 
+let recordedFromCache: string | null = null;
+
+/** The oldest history row's time (ISO), or null when nothing has been recorded yet. */
+export async function historyRecordedFrom(): Promise<string | null> {
+  if (recordedFromCache) return recordedFromCache;
+  const [row] = await db
+    .select({ createdAt: schema.estimateHistory.createdAt })
+    .from(schema.estimateHistory)
+    .orderBy(asc(schema.estimateHistory.seq))
+    .limit(1);
+  if (!row) return null;
+  const at = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt as any);
+  recordedFromCache = at.toISOString();
+  return recordedFromCache;
+}
+
 /** Batches, newest first, as the History popover shows them. */
 export async function listHistory(estimateId: string): Promise<HistoryListEntry[]> {
   await flushHistory(estimateId);
@@ -436,7 +452,7 @@ export interface HistoryStepResult {
 function assertUnlocked(estimate: { isLocked?: boolean | null; status?: string | null }) {
   // Archived = read-only too (round 2 §9): no undo / redo into it.
   if (isArchivedEstimate(estimate.status)) {
-    throw new HistoryError(409, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
+    throw new HistoryError(423, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
   }
   if (estimate.isLocked) {
     throw new HistoryError(423, "locked", "This estimate is locked. Unlock it to make changes.");

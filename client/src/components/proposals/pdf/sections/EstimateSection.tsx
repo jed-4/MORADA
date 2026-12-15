@@ -17,6 +17,7 @@ import { PdfTotalsCard } from "@/components/pdf/shared/PdfPrimitives";
 import { PDF_ACCENTS, PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { pdfHasText, pdfPlainText } from "@/components/pdf/shared/pdfText";
+import { plainName } from "@shared/notePreview";
 import { resolveSectionTextStyle, type SectionTextStyle } from "../sectionTextStyle";
 
 /**
@@ -627,7 +628,7 @@ export function EstimateSection({
     const groupText = (group as { description?: string | null }).description;
     return {
       key: group.id,
-      label: group.name,
+      label: plainName(group.name),
       total: toggles.showSubtotals && earnsTotal ? groupTotal(group.id) : undefined,
       description:
         toggles.groupDescriptions !== false && pdfHasText(groupText)
@@ -693,7 +694,7 @@ export function EstimateSection({
     return (
       <View>
         <View style={styles.itemCell}>
-          <Text style={styles.itemName}>{item.name || "Untitled"}</Text>
+          <Text style={styles.itemName}>{plainName(item.name) || "Untitled"}</Text>
           {toggles.showAllowanceType && allowanceLabel(item) ? (
             <Text style={styles.allowanceTag}>{allowanceLabel(item)}</Text>
           ) : null}

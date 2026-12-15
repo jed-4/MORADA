@@ -17,6 +17,7 @@
  *  - Integer cents only. When per-line rounding leaves the sections a cent or
  *    two off Ex GST, the difference is shared out by largest remainder.
  */
+import { htmlToLinesText, plainName } from "./notePreview";
 import { allowanceLineAmounts, collectHiddenGroupIds, lineAppearsOnProposal } from "./proposalTotals";
 import { allocateCents, computeClientLineValues, type HiddenMarginItemInput } from "./hiddenMargin";
 import { dollarsToCents, type Cents } from "./money";
@@ -35,6 +36,8 @@ export interface ViewLine extends HiddenMarginItemInput {
   name: string;
   description?: string | null;
   unitType?: string | null;
+  /** "Labour", "Material"… — labour keeps its own unit (round 3 §19). */
+  type?: string | null;
   parentItemId?: string | null;
   position?: string | null;
   order?: number | null;
@@ -67,15 +70,25 @@ const UNIT_LABELS: Record<string, [string, string]> = {
   day: ["day", "days"],
   set: ["set", "sets"],
   lot: ["lot", "lots"],
+  week: ["week", "weeks"],
+  weeks: ["week", "weeks"],
+  month: ["month", "months"],
+  months: ["month", "months"],
 };
 
-/** "1 item", "19 m²", "2.5 hrs". */
-export function formatQty(quantity: number | null | undefined, unitType: string | null | undefined): string {
+/**
+ * "1 item", "19 m²", "2.5 hrs". Round 3 §19: no quantity reads "—", not
+ * "0 items"; a labour line keeps its own unit ("3 days", "4 ea") — "items" is
+ * only for things, never for a person's time.
+ */
+export function formatQty(quantity: number | null | undefined, unitType: string | null | undefined, lineType?: string | null): string {
   const q = Number(quantity ?? 0);
+  if (!Number.isFinite(q) || q === 0) return "—";
   const n = Number.isInteger(q) ? String(q) : String(Math.round(q * 100) / 100);
-  const key = String(unitType ?? "each").trim();
+  const key = String(unitType ?? "each").trim() || "each";
   const labels = UNIT_LABELS[key.toLowerCase()];
-  if (!labels) return `${n} ${key}`;
+  const isItem = labels?.[1] === "items";
+  if (!labels || (isItem && String(lineType ?? "").toLowerCase() === "labour")) return `${n} ${key}`;
   return `${n} ${q === 1 ? labels[0] : labels[1]}`;
 }
 
@@ -149,9 +162,9 @@ export function buildScopeRows(groups: ViewGroup[], lines: ViewLine[]): { rows: 
       kind: "line",
       id: l.id,
       number,
-      name: l.name,
-      description: l.description?.trim() || null,
-      qty: tags[0] === "excluded" ? "—" : formatQty(l.quantity, l.unitType),
+      name: plainName(l.name),
+      description: htmlToLinesText(l.description) || null,
+      qty: tags[0] === "excluded" ? "—" : formatQty(l.quantity, l.unitType, l.type),
       tags,
       depth,
     });
@@ -167,7 +180,7 @@ export function buildScopeRows(groups: ViewGroup[], lines: ViewLine[]): { rows: 
     for (const l of containerSiblings(lines, "line", groupId)) pushLine(l, `${prefix}.${++k}`, depth);
     for (const sub of containerSiblings(groups, "group", groupId)) {
       const n = `${prefix}.${++k}`;
-      rows.push({ kind: "subgroup", id: sub.id, number: n, name: (sub as ViewGroup).name, depth });
+      rows.push({ kind: "subgroup", id: sub.id, number: n, name: plainName((sub as ViewGroup).name), depth });
       walk(sub.id, n, depth + 1, seen);
     }
   };
@@ -175,7 +188,7 @@ export function buildScopeRows(groups: ViewGroup[], lines: ViewLine[]): { rows: 
   const seen = new Set<string>();
   for (const top of containerSiblings(groups, "group", null)) {
     const n = numbers.get(top.id) ?? "";
-    rows.push({ kind: "section", id: top.id, number: n, name: (top as ViewGroup).name, itemCount: countUnder(top.id) });
+    rows.push({ kind: "section", id: top.id, number: n, name: plainName((top as ViewGroup).name), itemCount: countUnder(top.id) });
     walk(top.id, n, 0, seen);
   }
 
@@ -279,8 +292,8 @@ export function buildClientDocument(groups: ViewGroup[], lines: ViewLine[], opts
         .reduce((s, c) => s + (values.lines.get(c.id)?.exTaxCents ?? 0), 0);
       arr.push({
         id: l.id,
-        name: l.name,
-        qty: formatQty(l.quantity, l.unitType),
+        name: plainName(l.name),
+        qty: formatQty(l.quantity, l.unitType, l.type),
         exTaxCents: parentIds.has(l.id) ? own : cents,
         priceLabel: l.shownAs === "included" ? "Included" : l.shownAs === "excluded" ? "Excluded" : null,
       });
@@ -294,8 +307,8 @@ export function buildClientDocument(groups: ViewGroup[], lines: ViewLine[], opts
     .map((g) => ({
       id: g.id,
       number: numbers.get(g.id) ?? "",
-      name: g.name,
-      description: g.description?.trim() || null,
+      name: plainName(g.name),
+      description: htmlToLinesText(g.description) || null,
       exTaxCents: sums.get(g.id) ?? 0,
       lines: orderLines(shown.get(g.id) ?? [], lines),
     }));

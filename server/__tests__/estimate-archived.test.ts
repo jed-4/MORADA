@@ -53,12 +53,12 @@ test("isArchivedEstimate only for archived", () => {
   }
 });
 
-test("assertEstimateNotArchived throws a 409 with the read-only message", () => {
+test("assertEstimateNotArchived throws a 423 with the read-only message", () => {
   assert.doesNotThrow(() => assertEstimateNotArchived({ status: "draft" }));
   assert.doesNotThrow(() => assertEstimateNotArchived(null as any));
   assert.throws(
     () => assertEstimateNotArchived({ status: "archived" }),
-    (e: any) => e instanceof EstimateArchivedError && e.status === 409 && e.message === ARCHIVED_READ_ONLY_MESSAGE,
+    (e: any) => e instanceof EstimateArchivedError && e.status === 423 && e.message === ARCHIVED_READ_ONLY_MESSAGE,
   );
 });
 
@@ -96,11 +96,11 @@ test("restore is admin only, and only for an archived estimate", () => {
 
 // ── services refuse before the database ──────────────────────────────────
 
-test("POST /move: moveEstimateTreeItem refuses an archived estimate with 409", async () => {
+test("POST /move: moveEstimateTreeItem refuses an archived estimate with 423", async () => {
   const { moveEstimateTreeItem } = await import("../services/estimateTreeMove");
   await assert.rejects(
     moveEstimateTreeItem({ id: "e1", isLocked: false, status: "archived" }, { id: "x", type: "line", parentId: null, index: 0 } as any),
-    (e: any) => e.status === 409 && e.code === ARCHIVED_READ_ONLY_CODE,
+    (e: any) => e.status === 423 && e.code === ARCHIVED_READ_ONLY_CODE,
   );
 });
 
@@ -112,10 +112,10 @@ test("archived is separate from the lock: a locked, unarchived move is still 423
   );
 });
 
-test("Ctrl+Z / redo: undoEstimate + redoEstimate refuse an archived estimate with 409", async () => {
+test("Ctrl+Z / redo: undoEstimate + redoEstimate refuse an archived estimate with 423", async () => {
   const h = await import("../services/estimateHistory");
-  await assert.rejects(h.undoEstimate({ id: "e1", isLocked: false, status: "archived" }), (e: any) => e.status === 409);
-  await assert.rejects(h.redoEstimate({ id: "e1", isLocked: false, status: "archived" }), (e: any) => e.status === 409);
+  await assert.rejects(h.undoEstimate({ id: "e1", isLocked: false, status: "archived" }), (e: any) => e.status === 423);
+  await assert.rejects(h.redoEstimate({ id: "e1", isLocked: false, status: "archived" }), (e: any) => e.status === 423);
 });
 
 // ── every write path keeps its guard (static) ─────────────────────────────

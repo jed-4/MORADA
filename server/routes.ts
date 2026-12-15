@@ -29,7 +29,7 @@ import { timesheetHours, timesheetTotalExGstCents, exGstFromInc, incGstFromEx, g
 import { loadCompanyMoneyRows } from "./services/businessMoneyLoader";
 import * as estimateHistorySvc from "./services/estimateHistory";
 import { diffRow as historyDiffRow } from "@shared/estimateHistory";
-import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, estimateApprovePolicy, estimateDeletePolicy, estimateLifecycle, estimateRestorePolicy, estimateStatusChangePolicy, estimateUnlockPolicy, isArchivedEstimate, isEstimateWriteRefusal, restoreTargetStatus } from "@shared/estimateStatus";
+import { ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE, ESTIMATE_READ_ONLY_STATUS, estimateApprovePolicy, estimateDeletePolicy, estimateWriteRefusalCode, estimateLifecycle, estimateRestorePolicy, estimateStatusChangePolicy, estimateUnlockPolicy, isArchivedEstimate, isEstimateWriteRefusal, restoreTargetStatus } from "@shared/estimateStatus";
 import {
   sumRows as sumMoneyRows,
   sumByMonth as sumMoneyByMonth,
@@ -9773,7 +9773,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(estimate);
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to update estimate" });
     }
@@ -9822,7 +9822,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to delete estimate" });
     }
@@ -9971,7 +9971,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(item);
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to create estimate item" });
     }
@@ -10426,7 +10426,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: error.message || "Failed to import estimate items" });
     }
@@ -10614,7 +10614,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // straight to the tables instead of through the storage guards.
   function refuseArchived(res: any, estimate: { status?: string | null } | null | undefined): boolean {
     if (!estimate || !isArchivedEstimate(estimate.status)) return false;
-    res.status(409).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
+    res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
     return true;
   }
 
@@ -10775,7 +10775,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Error in bulk-update:", error);
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to bulk-update items" });
     }
@@ -10911,7 +10911,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error('[REORDER] Error:', error.message);
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       if (error.message?.includes("Estimate item not found")) {
         return res.status(404).json({ error: error.message });
@@ -11061,7 +11061,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(item);
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to update estimate item" });
     }
@@ -11197,7 +11197,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to delete estimate item" });
     }
@@ -11230,7 +11230,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: error.message });
       }
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       console.error("Error duplicating estimate item:", error);
       res.status(500).json({ error: "Failed to duplicate estimate item" });
@@ -11274,7 +11274,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: error.message });
       }
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       console.error("Error copying estimate item:", error);
       res.status(500).json({ error: "Failed to copy estimate item" });
@@ -11328,7 +11328,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(group);
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to create estimate group" });
     }
@@ -11412,7 +11412,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error('[REORDER] Error:', error.message);
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       if (error.message?.includes("Failed to update")) {
         return res.status(404).json({ error: error.message });
@@ -11462,7 +11462,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(group);
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to update estimate group" });
     }
@@ -11490,7 +11490,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error: any) {
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       res.status(500).json({ error: "Failed to delete estimate group" });
     }
@@ -11518,7 +11518,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: error.message });
       }
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       console.error("Error duplicating estimate group:", error);
       res.status(500).json({ error: "Failed to duplicate estimate group" });
@@ -11575,7 +11575,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: error.message });
       }
       if (isEstimateWriteRefusal(error.message)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({ error: error.message, code: estimateWriteRefusalCode(error.message) });
       }
       console.error("Error copying estimate group:", error);
       res.status(500).json({ error: "Failed to copy estimate group" });
@@ -11792,8 +11792,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Allowed transitions enforced server-side. Legacy "working"/"locked"
   // statuses are treated as "draft" so older estimates can still flow
   // through the new workflow.
-  const normalizeStatus = (s?: string | null) =>
-    s === "approved" || s === "contract" || s === "archived" ? s : "draft";
+  // The shared lifecycle (canonical keys): "Archive" reads as archived
+  // (round 3 §5).
+  const normalizeStatus = (s?: string | null) => estimateLifecycle(s);
 
   // Stage 1 — "Approve". Promotes an estimate to "approved" and makes it the
   // project's selected estimate, stamping its canonical total onto
@@ -11936,6 +11937,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userCompanyId = (req.user as any)?.companyId;
       if (!userCompanyId || project.companyId !== userCompanyId) {
         return res.status(403).json({ error: "Forbidden" });
+      }
+
+      // Round 3 §3: an approval can only be reverted by an admin (the Approve
+      // dialog says so).
+      if (!(await callerIsAdmin(req))) {
+        return res.status(403).json({ error: "Only an admin can revert an approved or contract estimate.", code: "ADMIN_ONLY" });
       }
 
       const current = normalizeStatus(existing.status);
@@ -12090,6 +12097,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     triggerBudgetAutoRecalc(estimateId);
   };
+
+  // When history recording began (round 3 §9): the oldest row anywhere. An
+  // older estimate with no history says "History is recorded from …".
+  // No tenant data, so no companyId scope: one timestamp for the whole table
+  // (the day the feature shipped), never a row.
+  app.get("/api/estimate-history/recorded-from", requireAuth, async (_req, res) => {
+    // Tenancy: no companyId scope needed — one date, no tenant's rows.
+    try {
+      res.json({ from: await estimateHistorySvc.historyRecordedFrom() });
+    } catch (error) {
+      sendHistoryError(res, error, "load the history start date");
+    }
+  });
 
   app.get("/api/estimates/:id/history", requireAuth, async (req, res) => {
     try {

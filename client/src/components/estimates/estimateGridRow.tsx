@@ -12,6 +12,7 @@
  * grid container when an editor closes).
  */
 import React from "react";
+import { plainName } from "@shared/notePreview";
 import { Link } from "wouter";
 import { useTreeDraggable } from "./useEstimateTreeDnd";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,15 @@ import type {
 } from "@shared/schema";
 
 // Column configuration type - defined outside component to avoid re-creation
+
+/** Single click on a line's name opens the panel after this long, unless a double click comes. */
+const NAME_CLICK_DELAY_MS = 220;
+let nameClickTimer: ReturnType<typeof setTimeout> | null = null;
+function clearNameClick() {
+  if (nameClickTimer) clearTimeout(nameClickTimer);
+  nameClickTimer = null;
+}
+
 export type ColumnConfig = { id: string; label: string; visible: boolean; widthPx: number };
 
 export interface SortableRowProps {
@@ -593,14 +603,22 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
             role="gridcell"
             data-testid={`cell-name-${item.id}`}
             onClick={(e) => {
+              // Round 3 §17: one click on the name opens the side panel
+              // (read-only when the estimate is). Held briefly so a double
+              // click can claim it for inline editing instead.
               e.stopPropagation();
-              if (!isLocked) handleCellEdit(item, 'name');
+              if (e.detail > 1) return;
+              setActiveCell({ itemId: item.id, field: 'name' });
+              clearNameClick();
+              nameClickTimer = setTimeout(() => { nameClickTimer = null; ctx.openLinePanel(item.id); }, NAME_CLICK_DELAY_MS);
             }}
             onDoubleClick={(e) => {
-              // Double-click the title also inline-edits it (and must NOT bubble
-              // to the row's double-click, which opens the edit dialog).
+              // Double-click the name inline-edits it (and must NOT bubble to
+              // the row's double-click, which opens the panel).
               e.stopPropagation();
+              clearNameClick();
               if (!isLocked) handleCellEdit(item, 'name');
+              else ctx.openLinePanel(item.id);
             }}
           >
             <div className="flex items-center gap-2 min-w-0 w-full">
@@ -624,9 +642,9 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
               )}
               <span
                 className="font-medium truncate text-xs flex-1 min-w-0"
-                title={isLocked ? item.name : 'Click to edit'}
+                title={isLocked ? `${plainName(item.name)} — click to view` : 'Click to open · double-click to rename'}
               >
-                {item.name}
+                {plainName(item.name)}
               </span>
               {isAssemblyLine(item) && (
                 <Tooltip>
