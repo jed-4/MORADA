@@ -1288,7 +1288,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         <Button
           size="sm"
           variant="ghost"
-          className={cn("h-7 gap-1.5 px-2 text-[13px] font-normal text-[#6B6561]", propertiesOpen && "bg-[#F2EFEA] text-[#2C2825] dark:bg-[#2E2B28]")}
+          className={cn("h-7 gap-1.5 px-2 text-[13px] font-normal text-[#6B6561] dark:text-[#A39E98]", propertiesOpen && "bg-[#F2EFEA] text-[#2C2825] dark:bg-[#2E2B28] dark:text-foreground")}
           onClick={() => setPropertiesOpen(o => !o)}
           data-panel-keep-open
           data-testid="details-properties-button"
@@ -1297,7 +1297,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-[#6B6561]" aria-label="Checklist templates" data-testid="details-templates-menu">
+            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-[#6B6561] dark:text-[#A39E98]" aria-label="Checklist templates" data-testid="details-templates-menu">
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
