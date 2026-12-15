@@ -1085,6 +1085,7 @@
     "server/routes.ts POST /api/estimates/:id/approve",
     "server/routes.ts POST /api/estimates/:id/contract",
     "server/routes.ts POST /api/estimates/:id/enotes",
+    "server/routes.ts POST /api/estimates/:id/enotes/apply-default",
     "server/routes.ts POST /api/estimates/:id/enotes/bulk-action",
     "server/routes.ts POST /api/estimates/:id/enotes/rows",
     "server/routes.ts POST /api/estimates/:id/groups",

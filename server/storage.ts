@@ -127,6 +127,7 @@ import { format } from "date-fns";
 import { isTaskStatusDone, type TaskStatusOption } from "@shared/taskStatus";
 import { zonedNow } from "@shared/reminderSchedule";
 import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
+import { DEFAULT_ENOTE_GROUPS, DEFAULT_LABOUR_CATEGORIES, DEFAULT_TEMPLATE_SET_NAME } from "@shared/checklistDefaults";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
 import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
 import { isApprovedVariationStatus } from "@shared/projectMetrics";
@@ -12408,18 +12409,6 @@ export class DbStorage implements IStorage {
   }
 
   // ── E-Notes ────────────────────────────────────────────────────────────────
-  private defaultEnoteCategories = [
-    { groupName: "Preliminaries", categories: ["Preliminaries", "Project Management", "Handover Inspection", "Job Specifications", "Site Supervision", "Travel & Accommodation", "Site Services", "Crane Hire", "Aluminium Scaffolding", "Edge Protection", "Set Out", "Surveyors"] },
-    { groupName: "Demolition", categories: ["Demolition", "Entry", "Living", "Dining", "Kitchen", "Rumpus", "Bed 1", "Bed 2", "Bed 3", "Bed 4", "Bath 1", "Bath 2", "Ensuite", "Laundry", "Garage", "Outdoor Area"] },
-    { groupName: "Site & Structure", categories: ["Work to Existing", "Excavation", "Concrete Works", "Structural Steel", "Sub-Floor", "Drainage"] },
-    { groupName: "Framing & Roofing", categories: ["Framing", "L1 Floor", "L1 Frame", "L2 Floor", "L2 Frame", "Roof Framing", "Roofing", "WRB Roof & Batten", "WRB Walls & Batten"] },
-    { groupName: "External", categories: ["External Linings", "Window Installation", "Eaves & Soffits", "Ventilation Detailing", "Passivhaus & Airtightness", "Brickwork", "External Cladding", "Decking & External Balustrades", "Fencing", "Driveways & Footpaths", "External Works", "Landscaping"] },
-    { groupName: "Internal", categories: ["Internal Carpentry", "Internal Linings", "Insulation", "Waterproofing", "Tiling", "Painting", "Flooring"] },
-    { groupName: "Fitout", categories: ["Fix Out", "Joinery", "Carpentry Fit Off", "Plumbing Fixtures", "Electrical Fitout", "Appliances"] },
-    { groupName: "Services", categories: ["Plumbing Rough-In", "Electrical Rough-In", "HVAC", "Solar"] },
-    { groupName: "Allowances", categories: ["General Allowances", "Provisional Sums", "Prime Cost Items", "Contingency"] },
-  ];
-
   async getEstimateEnotes(estimateId: string): Promise<any[]> {
     try {
       const rows = await db
@@ -12427,19 +12416,9 @@ export class DbStorage implements IStorage {
         .from(schema.estimateEnotes)
         .where(eq(schema.estimateEnotes.estimateId, estimateId))
         .orderBy(schema.estimateEnotes.sortOrder);
-
-      if (rows.length === 0) {
-        // Seed defaults
-        let order = 0;
-        const toInsert: any[] = [];
-        for (const group of this.defaultEnoteCategories) {
-          for (const cat of group.categories) {
-            toInsert.push({ estimateId, groupName: group.groupName, categoryName: cat, sortOrder: order++ });
-          }
-        }
-        const seeded = await db.insert(schema.estimateEnotes).values(toInsert).returning();
-        return seeded.sort((a: any, b: any) => a.sortOrder - b.sortOrder);
-      }
+      // No seeding here (0178): a GET never writes. A new estimate is seeded
+      // from the company's Default template when it's created
+      // (seedEstimateChecklist), and an empty one offers "Apply default template".
       return rows;
     } catch (error) {
       console.error("Database error in getEstimateEnotes:", error);
@@ -12776,19 +12755,6 @@ export class DbStorage implements IStorage {
   }
 
   // ── Labour Estimates ────────────────────────────────────────────────────────
-  private defaultLabourCategories = [
-    "Preliminaries", "Project Management Off-site", "Project Management On-site",
-    "Site Establishment", "Set Out", "Demolition", "Works to Existing",
-    "Excavation", "Concrete Works", "Structural Steel", "Sub-Floor", "Framing",
-    "L1 Floor", "L1 Frame", "L2 Floor", "L2 Frame", "Roof Framing",
-    "Window Installation", "WRB Roof & Batten", "WRB Walls & Batten",
-    "Ventilation Detailing", "Passivhaus & Airtightness", "Eaves & Soffits",
-    "External Linings", "Internal Carpentry", "Internal Linings",
-    "Fix Out", "Carpentry Fit Off", "Decking & External Balustrades",
-    "Driveways & Footpaths", "Fencing", "External Works",
-    "General Allowances & Handover",
-  ];
-
   /** By id, so a route holding only the estimate id can still check ownership. */
   async getLabourEstimateById(id: string): Promise<any | undefined> {
     try {
@@ -12807,6 +12773,8 @@ export class DbStorage implements IStorage {
         .select()
         .from(schema.labourEstimates)
         .where(eq(schema.labourEstimates.projectId, projectId))
+        // The oldest, if a project ever got two (the old POST didn't check).
+        .orderBy(asc(schema.labourEstimates.createdAt))
         .limit(1);
       return row;
     } catch (error) {
@@ -12817,15 +12785,9 @@ export class DbStorage implements IStorage {
 
   async createLabourEstimate(data: any): Promise<any> {
     try {
+      // Categories come from the company's Default labour template
+      // (setupProjectLabour), not a hard-coded list (0178).
       const [row] = await db.insert(schema.labourEstimates).values(data).returning();
-      // Seed default categories
-      const cats = this.defaultLabourCategories.map((name, i) => ({
-        labourEstimateId: row.id,
-        name,
-        sortOrder: i,
-        status: "not_complete",
-      }));
-      await db.insert(schema.labourEstimateCategories).values(cats);
       return row;
     } catch (error) {
       console.error("Database error in createLabourEstimate:", error);
@@ -13175,7 +13137,13 @@ export class DbStorage implements IStorage {
       // Categories are created in the company's dragged order (migration 0084).
       // The rows were read ordered by categoryName, so with no saved order this
       // is the alphabetical order it has always been.
-      const categoryOrder = orderGroups(Array.from(grouped.keys()), await this.getTemplateGroupOrder(companyId));
+      // 0178: a template can name categories that hold no rows yet (the
+      // Default one is only categories). They come first, in its order.
+      const named = Array.isArray((set as any).categoryNames) ? ((set as any).categoryNames as string[]) : [];
+      for (const n of named) if (n && !grouped.has(n)) grouped.set(n, [] as any);
+      const categoryOrder = named.length
+        ? [...named.filter(n => grouped.has(n)), ...orderGroups(Array.from(grouped.keys()).filter(k => !named.includes(k)), await this.getTemplateGroupOrder(companyId))]
+        : orderGroups(Array.from(grouped.keys()), await this.getTemplateGroupOrder(companyId));
 
       let createdCats = 0;
       const tasks: any[] = [];
@@ -13405,9 +13373,13 @@ export class DbStorage implements IStorage {
           categoryName: e.categoryName,
           brainstormNotes: e.brainstormNotes ?? null,
           customFields: e.customFields ?? {},
-          // Kept for the record only: applying a template never marks a row
-          // required (see applyEnoteTemplateSetToEstimate).
+          // Applied back as the row's Required (0178: no longer forced off).
           isRequired: e.required === true,
+          // 0178: the flags and estimator notes travel with the template too.
+          rfiRequired: e.rfiRequired === true,
+          rfqRequired: e.rfqRequired === true,
+          labourRequired: e.labourRequired === true,
+          estimatorNotes: e.estimatorNotes ?? null,
           sortOrder: i,
           templateSetId: templateSet.id,
         }));
@@ -13460,6 +13432,12 @@ export class DbStorage implements IStorage {
       if (replaceExisting) {
         await db.delete(schema.estimateEnotes).where(eq(schema.estimateEnotes.estimateId, estimateId));
       }
+      // Merging appends after the rows already there.
+      const [{ top }] = replaceExisting ? [{ top: -1 }] : await db
+        .select({ top: sql<number>`coalesce(max(${schema.estimateEnotes.sortOrder}), -1)` })
+        .from(schema.estimateEnotes)
+        .where(eq(schema.estimateEnotes.estimateId, estimateId));
+      const base = Number(top) + 1;
       const newRows = templateRows.map((t: any, i: number) => ({
         estimateId,
         groupName: t.groupName,
@@ -13468,10 +13446,14 @@ export class DbStorage implements IStorage {
         // The company's own Details columns carry across, so a job starts with
         // whatever the template set on each row (migration 0100).
         customFields: t.customFields ?? {},
-        // Every row starts not required on the job and is clicked into it
-        // (shared/detailTick), whatever the template's old flag says.
-        required: null,
-        sortOrder: i,
+        // 0178: the template's Required is kept. A template row that isn't
+        // required starts unreviewed (null), which reads as not required.
+        required: t.isRequired === true ? true : null,
+        rfiRequired: t.rfiRequired === true,
+        rfqRequired: t.rfqRequired === true,
+        labourRequired: t.labourRequired === true,
+        estimatorNotes: t.estimatorNotes ?? null,
+        sortOrder: base + i,
         completed: false,
         status: "pending",
       }));
@@ -13481,6 +13463,66 @@ export class DbStorage implements IStorage {
       console.error("Database error in applyEnoteTemplateSetToEstimate:", error);
       throw error;
     }
+  }
+
+  /**
+   * The company's Default Details template set, created from
+   * shared/checklistDefaults when it has none (a company made after 0178).
+   * Only called from writes (estimate creation, "Apply default template").
+   */
+  async ensureDefaultEnoteTemplateSet(companyId: string): Promise<any> {
+    const [existing] = await db.select().from(schema.enoteTemplateSets)
+      .where(and(eq(schema.enoteTemplateSets.companyId, companyId), eq(schema.enoteTemplateSets.isDefault, true)))
+      .limit(1);
+    if (existing) return existing;
+    const [set] = await db.insert(schema.enoteTemplateSets)
+      .values({ companyId, name: DEFAULT_TEMPLATE_SET_NAME, isDefault: true } as any).returning();
+    let order = 0;
+    const rows = DEFAULT_ENOTE_GROUPS.flatMap(g => g.categories.map(categoryName => ({
+      companyId, templateSetId: set.id, groupName: g.groupName, categoryName, isRequired: false, sortOrder: order++,
+    })));
+    await db.insert(schema.enoteTemplates).values(rows as any);
+    return set;
+  }
+
+  /** The company's Default Labour template set, created when it has none. */
+  async ensureDefaultLabourTemplateSet(companyId: string): Promise<any> {
+    const [existing] = await db.select().from(schema.labourTemplateSets)
+      .where(and(eq(schema.labourTemplateSets.companyId, companyId), eq(schema.labourTemplateSets.isDefault, true)))
+      .limit(1);
+    if (existing) return existing;
+    const [set] = await db.insert(schema.labourTemplateSets)
+      .values({ companyId, name: DEFAULT_TEMPLATE_SET_NAME, isDefault: true, categoryNames: DEFAULT_LABOUR_CATEGORIES } as any)
+      .returning();
+    return set;
+  }
+
+  /**
+   * A new estimate's Details checklist, from the company's Default template.
+   * Does nothing when the estimate already has rows (a revision copies its
+   * own), so it is safe to call twice.
+   */
+  async seedEstimateChecklist(estimateId: string, companyId: string): Promise<any[]> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.estimateEnotes)
+      .where(eq(schema.estimateEnotes.estimateId, estimateId));
+    if (Number(n) > 0) return [];
+    const set = await this.ensureDefaultEnoteTemplateSet(companyId);
+    return this.applyEnoteTemplateSetToEstimate(set.id, estimateId, companyId, false);
+  }
+
+  /**
+   * A project's Labour estimate, made the first time it's needed by a write
+   * (estimate creation, or the Labour tab's "Set up labour" button) and set up
+   * from the company's Default labour template. Returns the existing one when
+   * there is one, so it is safe to call again.
+   */
+  async setupProjectLabour(projectId: string, companyId: string): Promise<any> {
+    const existing = await this.getLabourEstimate(projectId, companyId);
+    if (existing) return existing;
+    const row = await this.createLabourEstimate({ projectId, companyId, title: "Labour Estimate", labourRatePerHour: 0 });
+    const set = await this.ensureDefaultLabourTemplateSet(companyId);
+    await this.applyLabourTemplateSet(row.id, companyId, set.id, false);
+    return row;
   }
 
   async applyLabourTemplate(companyId: string, categoryId: string, categoryName: string): Promise<any[]> {

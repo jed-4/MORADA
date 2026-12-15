@@ -8583,10 +8583,16 @@ export const estimateEnotes = pgTable("estimate_enotes", {
   customFields: jsonb("custom_fields").notNull().default({}),
   rfiRequired: boolean("rfi_required").notNull().default(false),
   rfqRequired: boolean("rfq_required").notNull().default(false),
-  rfqDate: text("rfq_date"), // stored as ISO string
+  /** A real date since 0178 ("YYYY-MM-DD"); was free text. */
+  rfqDate: date("rfq_date", { mode: "string" }),
   labourRequired: boolean("labour_required").notNull().default(false),
   estimatorNotes: text("estimator_notes"),
   completed: boolean("completed").notNull().default(false),
+  /** Set when the Done tick goes on, cleared when it comes off (0178). */
+  completedAt: timestamp("completed_at"),
+  completedBy: varchar("completed_by").references(() => users.id, { onDelete: "set null" }),
+  /** The Estimating view's "Estimate" tick: this item is priced (0178). */
+  estimated: boolean("estimated").notNull().default(false),
   takeOffReview: boolean("take_off_review").notNull().default(false),
   revisit: boolean("revisit").notNull().default(false),
   revisitReason: text("revisit_reason"),
@@ -8771,6 +8777,10 @@ export const labourTemplateSets = pgTable("labour_template_sets", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  /** The one a project's labour starts from (0178). */
+  isDefault: boolean("is_default").notNull().default(false),
+  /** Categories this template sets up, in order — including ones with no rows. */
+  categoryNames: jsonb("category_names").$type<string[]>().notNull().default([]),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -8806,6 +8816,11 @@ export const enoteTemplates = pgTable("enote_templates", {
   templateSetId: varchar("template_set_id"),
   /** Values for this company's own Details columns, keyed by detail_field_defs.id. */
   customFields: jsonb("custom_fields").notNull().default({}),
+  /** Kept by Save as Template and applied back (0178). */
+  rfiRequired: boolean("rfi_required").notNull().default(false),
+  rfqRequired: boolean("rfq_required").notNull().default(false),
+  labourRequired: boolean("labour_required").notNull().default(false),
+  estimatorNotes: text("estimator_notes"),
 });
 
 export const insertEnoteTemplateSchema = createInsertSchema(enoteTemplates).omit({ id: true });
@@ -8848,6 +8863,8 @@ export const enoteTemplateSets = pgTable("enote_template_sets", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   companyId: varchar("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  /** The one a new estimate's Details start from (0178). */
+  isDefault: boolean("is_default").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

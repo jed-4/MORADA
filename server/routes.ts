@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from "express";
+import { enoteDoneStamp, normaliseIsoDate } from "@shared/enoteDone";
 import {
   applyXeroClientInvoiceState as applyXeroClientInvoiceStateImpl,
   type ApplyArgs as ApplyXeroClientInvoiceArgs,
@@ -9703,6 +9704,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /**
+   * A brand-new estimate (not a revision — those copy their own) starts with
+   * the company's Default Details checklist, and its project gets Labour set
+   * up if it has none (0178: neither is seeded by a GET any more). A failure
+   * here is logged, never fails the create: both have a button to do it later.
+   */
+  const seedNewEstimateExtras = async (req: any, estimate: any) => {
+    const companyId = getSessionCompanyId(req);
+    if (!companyId || !estimate?.id) return;
+    try {
+      await storage.seedEstimateChecklist(estimate.id, companyId);
+      if (estimate.projectId) await storage.setupProjectLabour(estimate.projectId, companyId);
+    } catch (e) {
+      console.error("[estimate create] default checklist / labour:", e);
+    }
+  };
+
   app.post("/api/estimates", async (req, res) => {
     try {
       const validationResult = insertEstimateSchema.safeParse(req.body);
@@ -9729,6 +9747,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const estimate = await storage.createEstimate(validationResult.data);
+      await seedNewEstimateExtras(req, estimate);
       res.status(201).json(estimate);
     } catch (error: any) {
       console.error("Error creating estimate:", error.message, error.stack);
@@ -10479,6 +10498,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const estimate = await storage.createEstimate(estimateData);
+      await seedNewEstimateExtras(req, estimate);
 
       // 2. Create groups with proper sort order, handling arbitrary nesting depth
       const createdGroups: any[] = [];
@@ -12351,8 +12371,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // E-NOTES ROUTES
   // ============================================================
 
-  // An empty Details list is reseeded with the standard checklist on read.
-  const LAST_DETAIL_ROW = "Keep at least one row: an empty Details page refills with the standard checklist.";
+  const LAST_DETAIL_ROW = "Keep at least one row. To start again, apply a template with Replace.";
+
+  /**
+   * "Apply default template" on an empty Details list (and the explicit way
+   * in for an estimate made before 0178). Merges the company's Default
+   * template, which is created first if this company has none.
+   */
+  app.post("/api/estimates/:id/enotes/apply-default", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const set = await storage.ensureDefaultEnoteTemplateSet(companyId);
+      const rows = await storage.applyEnoteTemplateSetToEstimate(set.id, req.params.id, companyId, false);
+      res.status(201).json(rows);
+    } catch (error) {
+      console.error("[enotes] apply default:", error);
+      res.status(500).json({ error: "Failed to apply the default template" });
+    }
+  });
 
   app.get("/api/estimates/:id/enotes", requireAuth, async (req, res) => {
     try {
@@ -12400,8 +12438,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const enote = await getOwnedEnote(req, res, req.params.categoryId, "Row not found");
       if (!enote) return;
       if (enote.estimateId !== req.params.id) return res.status(404).json({ error: "Row not found" });
-      // A row stays on its estimate: the body can't re-parent it.
-      const { id: _id, estimateId: _est, ...changes } = req.body ?? {};
+      // A row stays on its estimate: the body can't re-parent it. Who ticked it
+      // done, and when, is the server's to say.
+      const { id: _id, estimateId: _est, completedAt: _ca, completedBy: _cb, ...changes } = req.body ?? {};
+      if (changes.rfqDate !== undefined) {
+        const d = normaliseIsoDate(changes.rfqDate);
+        if (d === undefined) return res.status(400).json({ error: "RFQ date must be a date" });
+        changes.rfqDate = d;
+      }
+      Object.assign(changes, enoteDoneStamp(changes, enote, (req.user as any)?.id ?? null));
       const updated = await storage.updateEstimateEnote(req.params.categoryId, changes);
       res.json(updated);
     } catch (error) {
@@ -12457,6 +12502,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           set.groupName = g;
         }
         if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        // Done by / when: stamp the rows that are newly done, clear the ones
+        // that come off. Rows already done keep their original stamp.
+        if (set.completed === true) {
+          const fresh = rows.filter(r => !r.completed).map(r => r.id);
+          const already = ids.filter(id => !fresh.includes(id));
+          const stamp = enoteDoneStamp(set, { completed: false }, (req.user as any)?.id ?? null);
+          if (fresh.length) await db.update(estimateEnotes).set({ ...set, ...stamp }).where(inArray(estimateEnotes.id, fresh));
+          if (already.length) await db.update(estimateEnotes).set(set).where(inArray(estimateEnotes.id, already));
+          return res.json({ count: ids.length });
+        }
+        Object.assign(set, enoteDoneStamp(set, { completed: true }, null));
         await db.update(estimateEnotes).set(set).where(inArray(estimateEnotes.id, ids));
         return res.json({ count: ids.length });
       }
@@ -12629,35 +12685,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // LABOUR ESTIMATE ROUTES
   // ============================================================
 
-  app.get("/api/projects/:projectId/labour-estimate", requireAuth, async (req, res) => {
+  /**
+   * A project's labour estimate. Never writes (0178): a project with none
+   * answers null, and the Labour tab offers "Set up labour" (the POST below).
+   *
+   * ?include=categories,selectedTasks answers everything the tab opens on in
+   * one round trip — { estimate, categories (with totals), selectedTasks:
+   * { categoryId, tasks } for ?categoryId= or the first category } — instead
+   * of three requests one after the other.
+   */
+  app.get("/api/projects/:projectId/labour-estimate", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const user = (req as any).user;
-      let estimate = await storage.getLabourEstimate(req.params.projectId, user.companyId);
-      if (!estimate) {
-        estimate = await storage.createLabourEstimate({
-          projectId: req.params.projectId,
-          companyId: user.companyId,
-          title: "Labour Estimate",
-          labourRatePerHour: 0,
-        });
+      const estimate = await storage.getLabourEstimate(req.params.projectId, user.companyId);
+      const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      if (include.length === 0) return res.json(estimate ?? null);
+      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null });
+      const categories = include.includes("categories") || include.includes("selectedTasks")
+        ? await storage.getLabourEstimateCategories(estimate.id)
+        : [];
+      let selectedTasks: { categoryId: string; tasks: any[] } | null = null;
+      if (include.includes("selectedTasks") && categories.length) {
+        const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
+        const cat = categories.find((c: any) => c.id === wanted) ?? categories[0];
+        selectedTasks = { categoryId: cat.id, tasks: await storage.getLabourEstimateTasks(cat.id) };
       }
-      res.json(estimate);
+      res.json({ estimate, categories: include.includes("categories") ? categories : [], selectedTasks });
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch labour estimate" });
     }
   });
 
-  app.post("/api/projects/:projectId/labour-estimate", requireAuth, async (req, res) => {
+  /** Set up a project's labour from the company's Default labour template. Idempotent. */
+  app.post("/api/projects/:projectId/labour-estimate", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const user = (req as any).user;
-      const estimate = await storage.createLabourEstimate({
-        projectId: req.params.projectId,
-        companyId: user.companyId,
-        title: req.body.title || "Labour Estimate",
-        labourRatePerHour: req.body.labourRatePerHour || 0,
-      });
+      const estimate = await storage.setupProjectLabour(req.params.projectId, user.companyId);
       res.status(201).json(estimate);
     } catch (error) {
       res.status(500).json({ error: "Failed to create labour estimate" });
@@ -12715,7 +12780,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedLabourEstimate(req, res, req.params.id))) return;
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourEstimateCategories, schema.labourEstimateCategories.labourEstimateId, req.params.id);
-      await storage.reorderLabourEstimateCategories(updates);
+      // One UPDATE for the whole order, not one round trip per category.
+      await bulkSetSortOrder(schema.labourEstimateCategories, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder categories" });
