@@ -591,6 +591,22 @@ function categoryNotRequired(rows: EnoteRow[]): boolean {
 
 const isLockedError = (e: unknown) => String((e as Error)?.message ?? "").startsWith("423");
 
+/**
+ * Warm the Details tab (r7 C7): the same keys and fetchers the sheet uses, so
+ * opening it after the Estimate tab is ready costs nothing. Reads only.
+ */
+export function prefetchDetails(estimateId: string) {
+  if (!estimateId) return;
+  const warm = (queryKey: unknown[], queryFn?: () => Promise<unknown>, staleTime?: number) => {
+    if (queryClient.getQueryData(queryKey) !== undefined) return;
+    void queryClient.prefetchQuery({ queryKey, ...(queryFn ? { queryFn } : {}), ...(staleTime ? { staleTime } : {}) });
+  };
+  warm(["/api/estimates", estimateId, "enotes"], () => fetchJson<EnoteRow[]>(`/api/estimates/${estimateId}/enotes`));
+  warm(["/api/estimates", estimateId, "enotes", "attachment-counts"], () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`));
+  warm(["/api/estimates", estimateId, "details-layout"], () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`), 60_000);
+  warm(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]);
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 interface Props {

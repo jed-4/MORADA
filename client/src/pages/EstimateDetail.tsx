@@ -235,7 +235,7 @@ import {
   resolveEstimateStatusKey,
 } from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
-import EstimateEnotes from "@/components/estimates/EstimateEnotes";
+import EstimateEnotes, { prefetchDetails } from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel, prefetchLabour } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
 import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
@@ -677,17 +677,23 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
-  // Warm the Labour tab once the page is idle (one request; it never writes).
+  // Warm the Labour and Details tabs once the page is idle (reads only; never writes).
+  // r7 C7: Details too, and only after the Estimate tab's own data has landed.
+  const estimateReadyForPrefetch = !!estimate?.id;
   useEffect(() => {
     const pid = project?.id;
-    if (!pid) return;
+    if (!pid || !estimateReadyForPrefetch) return;
+    const warm = () => {
+      prefetchLabour(pid);
+      if (effectiveEstimateId && !isNewEstimate) prefetchDetails(effectiveEstimateId);
+    };
     const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
-    const handle = ric ? ric(() => prefetchLabour(pid), { timeout: 4000 }) : window.setTimeout(() => prefetchLabour(pid), 2000);
+    const handle = ric ? ric(warm, { timeout: 4000 }) : window.setTimeout(warm, 2000);
     return () => {
       const cic = (window as any).cancelIdleCallback as undefined | ((h: number) => void);
       if (ric && cic) cic(handle); else window.clearTimeout(handle);
     };
-  }, [project?.id]);
+  }, [project?.id, estimateReadyForPrefetch, effectiveEstimateId, isNewEstimate]);
 
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
