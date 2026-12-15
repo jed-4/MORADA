@@ -256,7 +256,7 @@ export function EstimateClientView({
                 <span className="w-[26px] shrink-0 pt-0.5 text-[11px] tabular-nums text-muted-foreground">{s.number}</span>
                 <div className="min-w-0 flex-1">
                   <div className="text-[14px] font-semibold text-foreground">{s.name}</div>
-                  {s.description && <div className="mt-0.5 text-xs text-muted-foreground">{s.description}</div>}
+                  {s.description && <div className="mt-0.5 text-xs text-muted-foreground whitespace-pre-line">{s.description}</div>}
                 </div>
                 {show.groupTotals && (
                   <span className="text-[14px] font-medium tabular-nums text-foreground" data-testid={`client-section-total-${s.id}`}>{money(s.exTaxCents)}</span>

@@ -77,18 +77,21 @@ const UNIT_LABELS: Record<string, [string, string]> = {
 };
 
 /**
- * "1 item", "19 m²", "2.5 hrs". Round 3 §19: no quantity reads "—", not
- * "0 items"; a labour line keeps its own unit ("3 days", "4 ea") — "items" is
- * only for things, never for a person's time.
+ * "3 each", "19 m²", "2.5 hrs". Round 3 §19: no quantity reads "—".
+ * Round 5 §23: the line's OWN unit, everywhere — "each" / "ea" stay what
+ * was typed, never rewritten to "items" (that made one labour line read
+ * "24 items" beside others reading "each"). Measurement and time units are
+ * tidied (m2 → m², 1 hr / 2 hrs). No unit → the number alone.
+ * `lineType` is kept for callers; it no longer changes the answer.
  */
-export function formatQty(quantity: number | null | undefined, unitType: string | null | undefined, lineType?: string | null): string {
+export function formatQty(quantity: number | null | undefined, unitType: string | null | undefined, _lineType?: string | null): string {
   const q = Number(quantity ?? 0);
   if (!Number.isFinite(q) || q === 0) return "—";
   const n = Number.isInteger(q) ? String(q) : String(Math.round(q * 100) / 100);
-  const key = String(unitType ?? "each").trim() || "each";
+  const key = String(unitType ?? "").trim();
+  if (!key) return n;
   const labels = UNIT_LABELS[key.toLowerCase()];
-  const isItem = labels?.[1] === "items";
-  if (!labels || (isItem && String(lineType ?? "").toLowerCase() === "labour")) return `${n} ${key}`;
+  if (!labels || labels[1] === "items") return `${n} ${key}`;
   return `${n} ${q === 1 ? labels[0] : labels[1]}`;
 }
 

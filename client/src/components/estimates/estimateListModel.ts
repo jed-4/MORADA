@@ -59,16 +59,17 @@ export const LIFECYCLE_GROUPS: { key: LifecycleGroupKey; label: string }[] = [
 ];
 
 /**
- * Which group a row sits in. An estimate whose project can't be found (none
- * set, or one the viewer can't see / that was deleted) goes first, whatever
- * its status — it has to be fixed before it can be sent.
+ * Which group a row sits in. An estimate with no project set goes first — it
+ * has to be fixed before it can be sent. Round 5 §16: that's projectId
+ * presence only (a project the viewer's list can't name is still a project),
+ * and an archived estimate never needs the warning.
  */
-export function lifecycleGroup(row: Row, projectExists: (id: string) => boolean): LifecycleGroupKey {
-  if (!row.projectId || !projectExists(row.projectId)) return "no-project";
+export function lifecycleGroup(row: Row): LifecycleGroupKey {
   const life = estimateLifecycle(row.status);
+  if (life === "archived") return "archived";
+  if (!row.projectId) return "no-project";
   if (life === "contract") return "contracted";
   if (life === "approved") return "approved";
-  if (life === "archived") return "archived";
   return "in-progress";
 }
 
@@ -112,9 +113,13 @@ export const revLetter = (version: number | null | undefined) => String.fromChar
 
 // ── Round 3 (§10–§13) ─────────────────────────────────────────────────────
 
-/** Locked or contracted (a contract is always locked) — the list's padlock. */
+/**
+ * Read-only on the list — the padlock (round 5 §17): actually locked,
+ * contracted (always locked) or archived (read-only until restored).
+ */
 export function isLockedEstimate(e: { isLocked?: boolean | null; status?: string | null }): boolean {
-  return !!e.isLocked || estimateLifecycle(e.status) === "contract";
+  const life = estimateLifecycle(e.status);
+  return !!e.isLocked || life === "contract" || life === "archived";
 }
 
 /**

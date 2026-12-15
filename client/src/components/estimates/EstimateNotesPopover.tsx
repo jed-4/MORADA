@@ -1,5 +1,5 @@
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
@@ -22,13 +22,44 @@ interface EstimateNotesPopoverProps {
   onOpenChange?: (open: boolean) => void;
   /** Replaces the icon button as the popover's anchor. */
   anchor?: React.ReactNode;
+  /**
+   * Round 5 §26: the header's one Comments entry — a quiet 28px ghost button,
+   * comment icon + "Comments", with an unread badge.
+   */
+  headerButton?: boolean;
 }
 
-export function EstimateNotesPopover({ estimateId, open, onOpenChange, anchor }: EstimateNotesPopoverProps) {
+/** When this browser last opened an estimate's comments (unread badge). */
+const seenKey = (estimateId: string) => `estimate-comments-seen:${estimateId}`;
+export function readCommentsSeen(estimateId: string): number {
+  try { return Number(localStorage.getItem(seenKey(estimateId))) || 0; } catch { return 0; }
+}
+function markCommentsSeen(estimateId: string) {
+  try { localStorage.setItem(seenKey(estimateId), String(Date.now())); } catch { /* private mode */ }
+}
+
+/** Comments someone else left since you last opened the panel. Never opened → all of theirs. */
+export function unreadCommentCount(
+  notes: { userId?: string | null; createdAt?: string | Date | null }[],
+  me: string | null | undefined,
+  seenAt: number,
+): number {
+  return notes.filter((n) => n.userId !== me && new Date(n.createdAt ?? 0).getTime() > seenAt).length;
+}
+
+export function EstimateNotesPopover({ estimateId, open, onOpenChange, anchor, headerButton }: EstimateNotesPopoverProps) {
   const { user } = useAuth();
   const [ownOpen, setOwnOpen] = useState(false);
   const isOpen = open ?? ownOpen;
   const setIsOpen = onOpenChange ?? setOwnOpen;
+  const [seenAt, setSeenAt] = useState(() => readCommentsSeen(estimateId));
+  useEffect(() => setSeenAt(readCommentsSeen(estimateId)), [estimateId]);
+  // Opening the panel reads them.
+  useEffect(() => {
+    if (!isOpen) return;
+    markCommentsSeen(estimateId);
+    setSeenAt(Date.now());
+  }, [isOpen, estimateId]);
   const [newNote, setNewNote] = useState("");
 
   const { data: notes = [], isLoading } = useQuery<EstimateNote[]>({
@@ -87,10 +118,28 @@ export function EstimateNotesPopover({ estimateId, open, onOpenChange, anchor }:
     return noteUser?.username?.[0]?.toUpperCase() || '?';
   };
 
+  const unread = unreadCommentCount(notes as any[], (user as any)?.id ?? null, seenAt);
+  const header = headerButton ? (
+    <button
+      type="button"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-[#6B6561] hover:bg-[#F1EFEA] hover:text-foreground dark:text-muted-foreground dark:hover:bg-[#36332F] data-[state=open]:bg-[#F1EFEA] dark:data-[state=open]:bg-[#36332F]"
+      aria-label={unread ? `Comments, ${unread} new` : "Comments"}
+      data-testid="button-estimate-comments"
+    >
+      <MessageSquare className="h-3.5 w-3.5" />
+      Comments
+      {unread > 0 && (
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground tabular-nums" data-testid="badge-comments-unread">
+          {unread > 9 ? "9+" : unread}
+        </span>
+      )}
+    </button>
+  ) : null;
+
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        {anchor ?? <button
+        {header ?? anchor ?? <button
           className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center relative"
           data-testid="button-estimate-notes"
         >

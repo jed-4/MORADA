@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { ESTIMATE_STATUSES, canonicalEstimateStatus, getEstimateStatus, titleCaseStatus, type EstimateStatusTone } from "@shared/estimateStatus";
+import { ESTIMATE_STATUSES, canonicalEstimateStatus, getEstimateStatus, resolveEstimateStatusKey, titleCaseStatus, type EstimateStatusTone } from "@shared/estimateStatus";
 import { resolveStatusChip, type FieldStatusOption } from "@/lib/statusChip";
 import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 
@@ -52,7 +52,12 @@ export function EstimateStatusPill({
   // Archived and Contract are lifecycle states, never a company's own name:
   // a Field Settings "Archive" reads as "Archived" (round 3 §5).
   const lifecycleKey = ["archived", "contract"].includes(canonicalEstimateStatus(status));
-  const def = exact || !configured || lifecycleKey ? getEstimateStatus(status) : null;
+  // A legacy key the company renamed to a working stage ("locked" → "Sent")
+  // reads as that stage — the same answer the board and filter use (round 5).
+  const renamed = options ? resolveEstimateStatusKey(status, options) : null;
+  const def = renamed && renamed !== canonicalEstimateStatus(status)
+    ? getEstimateStatus(renamed)
+    : exact || !configured || lifecycleKey ? getEstimateStatus(status) : null;
   const base = cn(
     chip ? HEADER_CHIP : "inline-flex h-5 items-center gap-[5px] rounded-[5px] pl-[7px] pr-2 text-[11px] font-medium leading-none whitespace-nowrap",
     className,

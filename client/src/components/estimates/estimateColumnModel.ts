@@ -21,7 +21,7 @@ export const LEGACY_ESTIMATE_COLUMNS: ColumnConfig[] = [
   { id: "type", label: "Type", visible: true, widthPx: 80 },
   { id: "description", label: "Description", visible: true, widthPx: 160 },
   { id: "status", label: "Status", visible: true, widthPx: 85 },
-  { id: "proposalVisible", label: "Proposal", visible: true, widthPx: 70 },
+  { id: "proposalVisible", label: "Proposal", visible: true, widthPx: 56 },
   { id: "shownAs", label: "Shown As", visible: true, widthPx: 85 },
   { id: "allowance", label: "Allowance", visible: true, widthPx: 70 },
   { id: "quantity", label: "Qty", visible: true, widthPx: 60 },
@@ -64,7 +64,7 @@ export const ESTIMATE_DEFAULT_COLUMNS: ColumnConfig[] = [
   { id: "type", label: "Type", visible: false, widthPx: 80 },
   { id: "description", label: "Description", visible: false, widthPx: 160 },
   { id: "status", label: "Status", visible: false, widthPx: 85 },
-  { id: "proposalVisible", label: "Proposal", visible: false, widthPx: 70 },
+  { id: "proposalVisible", label: "Proposal", visible: false, widthPx: 56 },
   { id: "shownAs", label: "Shown as", visible: false, widthPx: 85 },
   { id: "unitCostIncTax", label: "Rate inc GST", visible: false, widthPx: 104 },
   { id: "builderCost", label: "Builder cost", visible: false, widthPx: 112 },
@@ -102,6 +102,13 @@ export const TEMPLATE_DEFAULT_COLUMNS: ColumnConfig[] = LEGACY_ESTIMATE_COLUMNS.
  */
 const LEADING_COLUMNS = new Set(["outline"]);
 
+/**
+ * Icon-only columns (round 5 §13) keep one width whatever was saved: the
+ * Proposal eye is 56px, its header an eye icon, header and cells centred.
+ */
+export const FIXED_WIDTH_COLUMNS: Record<string, number> = { proposalVisible: 56 };
+export const ICON_HEADER_COLUMNS = new Set(["proposalVisible"]);
+
 export function mergeSavedColumns(saved: unknown, defaults: ColumnConfig[]): ColumnConfig[] {
   if (!Array.isArray(saved)) return defaults.map((c) => ({ ...c }));
   const byId = new Map(defaults.map((c) => [c.id, c]));
@@ -114,7 +121,7 @@ export function mergeSavedColumns(saved: unknown, defaults: ColumnConfig[]): Col
     out.push({
       ...def,
       visible: typeof s.visible === "boolean" ? s.visible : def.visible,
-      widthPx: typeof s.widthPx === "number" && s.widthPx > 0 ? s.widthPx : def.widthPx,
+      widthPx: FIXED_WIDTH_COLUMNS[def.id] ?? (typeof s.widthPx === "number" && s.widthPx > 0 ? s.widthPx : def.widthPx),
     });
   }
   for (const def of defaults) {

@@ -24,7 +24,7 @@ function Help({ label, help }: { label: string; help: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button type="button" className="text-[#A39E98]/70 hover:text-white" aria-label={`About ${label}`}>
+        <button type="button" className="text-[#A39E98] hover:text-white" aria-label={`About ${label}`}>
           <Info className="h-3 w-3" />
         </button>
       </TooltipTrigger>
@@ -66,7 +66,7 @@ export function EstimateSummaryBar({ money, hiddenMargin }: { money: EstimateMon
     <TooltipProvider delayDuration={200}>
       {/* Round 3 §20: the bar is #36332F in both themes; on the dark page
           (#1C1A19) a 1px #4A4641 hairline marks its top, and the Total panel
-          sits one step lighter (#4A4641). Labels: #A39E98 on the bar 4.7:1,
+          sits one step lighter (#4A4641; #423E3A in dark, round 5 §24). Labels: #A39E98 on the bar 4.7:1,
           #CFCAC4 on the panel 5.8:1. */}
       <div className="flex-shrink-0 flex flex-wrap items-stretch bg-[#36332F] text-white dark:border-t dark:border-[#4A4641]" data-testid="estimate-summary-bar">
         {/* GP — quieter, on the left */}
@@ -103,18 +103,18 @@ export function EstimateSummaryBar({ money, hiddenMargin }: { money: EstimateMon
           {steps.map((t) => (
             <Fragment key={t.key}>
               {t.glyph && (
-                <span className="text-[14px] text-[#A39E98]/70 select-none" aria-hidden data-testid={`summary-glyph-${t.key}`}>
+                <span className="text-[14px] text-[#A39E98] select-none" aria-hidden data-testid={`summary-glyph-${t.key}`}>
                   {t.glyph}
                 </span>
               )}
               <Term term={t} />
             </Fragment>
           ))}
-          <span className="text-[14px] text-[#A39E98]/70 select-none" aria-hidden>=</span>
+          <span className="text-[14px] text-[#A39E98] select-none" aria-hidden>=</span>
         </div>
 
         {/* Total inc GST — the lighter right panel */}
-        <div className="flex flex-col items-end justify-center bg-[#4A4641] px-5 py-2">
+        <div className="flex flex-col items-end justify-center bg-[#4A4641] dark:bg-[#423E3A] px-5 py-2" data-testid="summary-total-panel">
           <span className="flex items-center gap-1 text-[11px] text-[#CFCAC4] whitespace-nowrap">
             {total.label}
             <Help label="total" help={total.help} />

@@ -51,7 +51,8 @@ test("estimates are never sent (round 3 §2): no Send button, dialog or send lin
   for (const src of [header, detail, phone]) {
     assert.doesNotMatch(src, /button-send-to-client|dialog-send-confirm|Send to client|send=1|send: true/);
   }
-  assert.match(header, /data-testid="button-export-pdf"/);
+  // Round 5 §1: Export PDF is the first item in ⋮.
+  assert.match(detail, /data-testid="button-export-pdf"/);
 });
 
 test("labels and the Export PDF link", () => {

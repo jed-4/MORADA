@@ -42,10 +42,11 @@ test("count: subgroup part omitted at zero; a group of only subgroups says so", 
   assert.equal(groupCountLabel(0, 0), "0 items");
 });
 
-test("group card counts its OWN lines (no sub-items) and its OWN subgroups", () => {
+test("group headers carry no item count or cost-code chip (round 5 §11–12)", () => {
   const src = read("client/src/components/estimates/EstimateGroupCard.tsx");
-  assert.match(src, /groupItems\.filter\(\(i\) => !\(i as any\)\.parentItemId\)\.length/);
-  assert.match(src, /groupCountLabel\(directLineCount, childSubgroups\.length\)/);
+  assert.doesNotMatch(src, /groupCountLabel\(/);
+  assert.doesNotMatch(src, /directLineCount/);
+  assert.doesNotMatch(src, /<Badge\b/);
 });
 
 test("the zero-markup chip is gone from group rows", () => {

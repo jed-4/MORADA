@@ -39,6 +39,8 @@
 // All money values are dollars rounded to 2 decimals. Percentages are
 // percentages (10 = 10%, 7.5 = 7.5%).
 
+import { estimateLifecycle } from "./estimateStatus";
+
 export const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 /**
@@ -437,8 +439,10 @@ export type GstRule = "once" | "frozen";
  */
 export function gstRuleFor(estimate: { status?: string | null; legacyGst?: boolean | null } | null | undefined): GstRule {
   if (!estimate?.legacyGst) return "once";
-  const s = String(estimate.status ?? "").trim().toLowerCase();
-  return s === "approved" || s === "contract" ? "frozen" : "once";
+  // Round 5 §20: by lifecycle, so an older spelling ("Contracted",
+  // "contracted") is frozen too — it used to fall through to "once".
+  const life = estimateLifecycle(estimate.status);
+  return life === "approved" || life === "contract" ? "frozen" : "once";
 }
 
 

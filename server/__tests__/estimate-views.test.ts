@@ -37,7 +37,7 @@ const lines: ViewLine[] = [
 const opts = { projectMarkupPercent: 17.5, taxRate: 10 };
 
 test("formatQty", () => {
-  assert.equal(formatQty(1, "each"), "1 item");
+  assert.equal(formatQty(1, "each"), "1 each"); // round 5 §23: as typed
   assert.equal(formatQty(19, "m2"), "19 m²");
   assert.equal(formatQty(2.5, "hr"), "2.5 hrs");
   assert.equal(formatQty(1, "set"), "1 set");

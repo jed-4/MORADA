@@ -119,7 +119,9 @@ export function EstimateHistoryPopover({
               </div>
             </div>
           ))}
-          {!loading && !rows.length && (
+          {/* Round 5 §19: the milestones (approved, contracted) are events too —
+              "No changes yet" only when there are none at all. */}
+          {!loading && !rows.length && !milestones.length && (
             <p className="px-2 py-6 text-center text-[13px] text-muted-foreground" data-testid="history-empty">
               {emptyHistoryText(estimateCreatedAt, recordedFrom, formatAuDate)}
             </p>

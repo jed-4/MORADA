@@ -1,9 +1,9 @@
 /**
- * Header actions beside Approve (revamp §4.1, frame 1):
+ * Header actions (revamp §4.1, frame 1; round 5 §1):
  *  - "Saved" indicator — Saving… / Saved / Couldn't save, from the page's
  *    own mutations (every cell edit is one).
- *  - Export PDF — opens the linked proposal, whose builder shows the PDF
- *    preview first (download is there). No proposal yet: says so.
+ *  - Export PDF (⋮ menu) — opens the linked proposal, whose builder shows the
+ *    PDF preview first (download is there). No proposal yet: says so.
  * Nothing sends an estimate (round 3 §2): estimates are internal; only Proposals
  * are sent, from the proposal itself.
  */
@@ -49,16 +49,13 @@ export function EstimateSaveIndicator() {
 }
 
 /**
- * Export PDF (round 3 §2). Estimates are internal — only a Proposal goes to a
- * client — so there is no Send here. Export opens the linked proposal, whose
- * builder previews the PDF; with no proposal yet it says so and offers one.
+ * Export PDF (round 3 §2; in the ⋮ menu since round 5 §1). Estimates are
+ * internal — only a Proposal goes to a client — so there is no Send here.
+ * Export opens the linked proposal, whose builder previews the PDF; with no
+ * proposal yet it says so and offers one. A hook, because the menu item
+ * unmounts with the menu and the "No proposal yet" dialog must outlive it.
  */
-export function EstimateExportPdf({
-  projectId, proposal,
-}: {
-  projectId: string | null;
-  proposal: ProposalLike | null;
-}) {
+export function useEstimateExportPdf(projectId: string | null, proposal: ProposalLike | null) {
   const [, setLocation] = useLocation();
   const [noProposal, setNoProposal] = useState(false);
 
@@ -66,38 +63,30 @@ export function EstimateExportPdf({
     if (!projectId || !proposal) return setNoProposal(true);
     setLocation(proposalHref(projectId, proposal));
   };
+  const title = proposal ? `Preview ${proposalLabel(proposal)} as a PDF` : "No proposal yet";
 
-  return (
-    <>
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-7 gap-1.5 px-2.5 text-xs"
-        onClick={exportPdf}
-        data-testid="button-export-pdf"
-        title={proposal ? `Preview ${proposalLabel(proposal)} as a PDF` : "No proposal yet"}
-      >
-        <FileDown className="w-3.5 h-3.5" /> Export PDF
-      </Button>
-
-      <Dialog open={noProposal} onOpenChange={setNoProposal}>
-        <DialogContent className="sm:max-w-md" data-testid="dialog-no-proposal">
-          <DialogHeader>
-            <DialogTitle>No proposal yet</DialogTitle>
-            <DialogDescription>
-              The PDF a client receives is a proposal built from this estimate. Create one, pick this estimate in its pricing section, then export it from there.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setNoProposal(false)}>Cancel</Button>
-            {projectId && (
-              <Button onClick={() => { setNoProposal(false); setLocation(`/projects/${projectId}/proposals/new`); }} data-testid="button-create-proposal">
-                Create proposal
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+  const dialog = (
+    <Dialog open={noProposal} onOpenChange={setNoProposal}>
+      <DialogContent className="sm:max-w-md" data-testid="dialog-no-proposal">
+        <DialogHeader>
+          <DialogTitle>No proposal yet</DialogTitle>
+          <DialogDescription>
+            The PDF a client receives is a proposal built from this estimate. Create one, pick this estimate in its pricing section, then export it from there.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setNoProposal(false)}>Cancel</Button>
+          {projectId && (
+            <Button onClick={() => { setNoProposal(false); setLocation(`/projects/${projectId}/proposals/new`); }} data-testid="button-create-proposal">
+              Create proposal
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
+
+  return { exportPdf, title, dialog };
 }
+
+export { FileDown as ExportPdfIcon };

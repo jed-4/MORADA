@@ -71,6 +71,29 @@ export function EstimateLockToggle({
   );
 }
 
+/**
+ * The lock slot on an estimate whose lock isn't a toggle (round 5 §3): a
+ * contract ("Locked" — the lifecycle owns it) or an archived estimate
+ * ("Read-only" — never "Unlocked"; Restore is the way back). Same chip, same
+ * place: right before the Comments button and ⋮.
+ */
+export function EstimateReadOnlyChip({ label, tooltip, testId, dotClass = "bg-[#3B8160]" }: { label: string; tooltip: string; testId: string; dotClass?: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex shrink-0" data-testid={testId}>
+          <span className={HEADER_CHIP} data-locked="true">
+            <span aria-hidden className={cn(HEADER_CHIP_DOT, dotClass)} />
+            <Lock className="h-3 w-3 text-[#6B6561] dark:text-muted-foreground" />
+            {label}
+          </span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{tooltip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 /** Unlock needs a reason; it goes to the activity log with who and when. */
 export function UnlockEstimateDialog({
   open,

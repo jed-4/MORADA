@@ -4,6 +4,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
+import { TableSkeleton } from "@/components/estimates/TableSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { Input } from "@/components/ui/input";
 import {
@@ -1198,9 +1199,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
   if (estimateLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">
-        Loading Labour Estimate…
-      </div>
+      <TableSkeleton rows={6} testId="labour-estimate-skeleton" />
     );
   }
 
@@ -1573,9 +1572,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
             ) : mode === 'project' && tasksLoading ? (
               // Not "No tasks yet" while they're still on the way — that read
               // as "my tasks are gone" for the half-second a category loads.
-              <div className="flex items-center justify-center h-24 text-sm text-muted-foreground" data-testid="labour-tasks-loading">
-                Loading tasks…
-              </div>
+              <div data-testid="labour-tasks-loading"><TableSkeleton rows={3} /></div>
             ) : mode === 'project' && tasksError ? (
               <div className="flex flex-col items-center justify-center gap-2 h-24 text-sm" data-testid="labour-tasks-error">
                 <span className="text-muted-foreground">Couldn't load these tasks.</span>

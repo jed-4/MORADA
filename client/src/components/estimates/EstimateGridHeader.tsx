@@ -14,6 +14,9 @@
 import React from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { ColumnConfig } from "@/components/estimates/estimateGridRow";
+import { Eye } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { FIXED_WIDTH_COLUMNS, ICON_HEADER_COLUMNS } from "./estimateColumnModel";
 
 interface Props {
   visibleCols: ColumnConfig[];
@@ -39,7 +42,7 @@ interface Props {
   variant?: "default" | "floating";
 }
 
-const CENTRED = new Set(["status", "shownAs", "allowance", "type"]);
+const CENTRED = new Set(["status", "shownAs", "allowance", "type", "proposalVisible"]);
 /** Right-aligned over right-aligned figures (floating variant). */
 const NUMERIC = new Set([
   "quantity", "unitCostExTax", "unitCostIncTax", "builderCost", "builderCostIncTax",
@@ -97,11 +100,23 @@ export function EstimateGridHeader({
             }${floating && NUMERIC.has(column.id) ? " justify-end text-right" : ""}${extra.className ? ` ${extra.className}` : ""}`}
             data-testid={`col-header-${column.id}`}
           >
-            <span className="truncate text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-              {column.label}
-            </span>
-            {/* Resize handle — hidden only on the last column */}
-            {index < visibleCols.length - 1 && (
+            {ICON_HEADER_COLUMNS.has(column.id) ? (
+              // Round 5 §13: an icon, not a clipped "PROPOS…".
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex text-muted-foreground" aria-label="Shown on proposal" data-testid={`col-header-icon-${column.id}`}>
+                    <Eye className="h-3.5 w-3.5" />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Shown on proposal</TooltipContent>
+              </Tooltip>
+            ) : (
+              <span className="truncate text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+                {column.label}
+              </span>
+            )}
+            {/* Resize handle — hidden on the last column and on fixed-width icon columns */}
+            {index < visibleCols.length - 1 && !FIXED_WIDTH_COLUMNS[column.id] && (
               <div
                 className={`absolute right-0 top-0 h-full w-1 cursor-col-resize transition-all z-10 ${
                   resizingColumn === column.id

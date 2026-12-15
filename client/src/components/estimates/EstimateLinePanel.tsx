@@ -19,6 +19,7 @@
  * arrow (the phone view itself stays read-only — see EstimatePhoneView).
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { DescriptionEditor } from "./DescriptionEditor";
 import { Link } from "wouter";
 import { formatDistanceToNow } from "date-fns";
 import { ArrowLeft, FileText, Lock, Package, Tag, X } from "lucide-react";
@@ -84,10 +85,34 @@ export function usePanelSave(save: PanelSave) {
 
 // ───────────────────────────── shell ─────────────────────────────
 
-function PanelShell({ label, testId, kicker, onClose, saveState, readOnlyReason, head, children }: {
-  label: string; testId: string; kicker: ReactNode; onClose: () => void; saveState: PanelSaveState;
+function PanelShell({ label, testId, kicker, onClose, onClickAway, saveState, readOnlyReason, head, children }: {
+  label: string; testId: string; kicker: ReactNode; onClose: () => void;
+  /** A press outside the panel (round 5 §7). Defaults to onClose. */
+  onClickAway?: () => void;
+  saveState: PanelSaveState;
   readOnlyReason?: string; head: ReactNode; children: ReactNode;
 }) {
+  // Round 5 §7: a press anywhere outside closes it — another row, a blank
+  // area, the header, the summary bar. Not a press inside a menu, popover,
+  // dialog or list the panel opened (they're portalled outside it). A field
+  // being typed in is blurred first, so its own commit-on-blur saves the
+  // typing before the panel goes.
+  const asideRef = useRef<HTMLElement>(null);
+  const awayRef = useRef(onClickAway ?? onClose);
+  awayRef.current = onClickAway ?? onClose;
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t || !asideRef.current || asideRef.current.contains(t)) return;
+      if (t.closest?.("[data-radix-popper-content-wrapper],[role=dialog],[role=menu],[role=listbox],[data-panel-keep-open]")) return;
+      if (document.querySelector("[role=dialog][data-state=open]")) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && asideRef.current.contains(active)) active.blur();
+      awayRef.current();
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, []);
   // Esc closes it from anywhere on the page — except while typing in a field
   // (Esc there puts the field back) or with a dialog or menu open over it.
   const closeRef = useRef(onClose);
@@ -107,6 +132,7 @@ function PanelShell({ label, testId, kicker, onClose, saveState, readOnlyReason,
 
   return (
     <aside
+      ref={asideRef}
       className="w-[300px] shrink-0 border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto min-h-0 flex flex-col max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"
       aria-label={label}
       data-testid={testId}
@@ -183,6 +209,7 @@ export function EstimateLinePanel({
   onReviewDrift,
   onBlocked,
   onClose,
+  onClickAway,
 }: {
   line: LinePanelLine;
   lines: PanelLine[];
@@ -206,6 +233,7 @@ export function EstimateLinePanel({
   onReviewDrift: () => void;
   onBlocked: (reason: string) => void;
   onClose: () => void;
+  onClickAway?: () => void;
 }) {
   const { state, save } = usePanelSave(onSave);
   const money = panelMoney(line, lines, taxRate);
@@ -223,6 +251,7 @@ export function EstimateLinePanel({
       testId="estimate-line-panel"
       kicker={groupName ?? "Ungrouped"}
       onClose={onClose}
+      onClickAway={onClickAway}
       saveState={state}
       readOnlyReason={locked ? lockedReason : undefined}
       head={
@@ -351,7 +380,7 @@ export function EstimateLinePanel({
         </Field>
       </dl>
 
-      <PanelArea key={`d-${line.id}`} label="Description / scope" value={line.description ?? ""} disabled={locked} testId="input-panel-description"
+      <PanelRichArea key={`d-${line.id}`} label="Description / scope" value={line.description ?? ""} disabled={locked} testId="input-panel-description"
         onCommit={(v) => v !== (line.description ?? "") && save({ description: v })} />
       <PanelArea key={`n-${line.id}`} label="Notes" value={line.notes ?? ""} disabled={locked} testId="input-panel-notes"
         onCommit={(v) => v !== (line.notes ?? "") && save({ notes: v })} />
@@ -685,6 +714,19 @@ function PanelArea({ label, value, onCommit, disabled, testId }: {
         onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); skip.current = true; setDraft(value); (e.target as HTMLTextAreaElement).blur(); } }}
         onBlur={() => { if (skip.current) { skip.current = false; return; } void commit(onCommit(draft)); }}
       />
+    </div>
+  );
+}
+
+/** Description / scope: rich text (round 5 §8), saved on blur like the other fields. */
+function PanelRichArea({ label, value, onCommit, disabled, testId }: {
+  label: string; value: string; onCommit: Commit<string>; disabled?: boolean; testId: string;
+}) {
+  const { failed, commit } = useHeldDraft(value);
+  return (
+    <div className="px-4 py-3 border-b border-[#EFECE7] dark:border-[#36332F]">
+      <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground mb-1.5">{label}</div>
+      <DescriptionEditor value={value} disabled={disabled} failed={failed} testId={testId} onCommit={(html) => void commit(onCommit(html))} />
     </div>
   );
 }
