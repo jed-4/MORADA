@@ -972,9 +972,9 @@ export function registerAssemblyRoutes(
     try {
       const estimate = await getCompanyEstimate(req.params.id, companyId);
       if (!estimate) return res.status(404).json({ error: "Estimate not found" });
-      if (isArchivedEstimate(estimate.status)) return res.status(409).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
+      if (isArchivedEstimate(estimate.status)) return res.status(423).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
       if (estimate.isLocked) {
-        return res.status(409).json({ error: "This estimate is locked — unlock it to update prices" });
+        return res.status(423).json({ error: "This estimate is locked — unlock it to update prices" });
       }
       const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
       const result = await applyEstimateDrift(estimate, companyId, {
@@ -1005,8 +1005,8 @@ export function registerAssemblyRoutes(
       const [line] = await db.select().from(schema.estimateItems).where(eq(schema.estimateItems.id, req.params.id));
       const estimate = line ? await getCompanyEstimate(line.estimateId, companyId) : null;
       if (!line || !estimate) return res.status(404).json({ error: "Line not found" });
-      if (isArchivedEstimate(estimate.status)) return res.status(409).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
-      if (estimate.isLocked) return res.status(409).json({ error: "This estimate is locked — unlock it first" });
+      if (isArchivedEstimate(estimate.status)) return res.status(423).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
+      if (estimate.isLocked) return res.status(423).json({ error: "This estimate is locked — unlock it first" });
       if (line.parentItemId) return res.status(400).json({ error: "A sub-item can't be an assembly" });
       if (line.assemblyId) return res.status(400).json({ error: "This line is already a Library assembly" });
       if (Math.abs(Number(line.unitCostExTax) || 0) > 0.0001) {
@@ -1097,9 +1097,9 @@ export function registerAssemblyRoutes(
     try {
       const estimate = await getCompanyEstimate(req.params.id, companyId);
       if (!estimate) return res.status(404).json({ error: "Estimate not found" });
-      if (isArchivedEstimate(estimate.status)) return res.status(409).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
+      if (isArchivedEstimate(estimate.status)) return res.status(423).json({ error: ARCHIVED_READ_ONLY_MESSAGE, code: ARCHIVED_READ_ONLY_CODE });
       if (estimate.isLocked) {
-        return res.status(409).json({ error: "This estimate is locked — unlock it to add an assembly" });
+        return res.status(423).json({ error: "This estimate is locked — unlock it to add an assembly" });
       }
       const assemblyId = typeof req.body?.assemblyId === "string" ? req.body.assemblyId : "";
       const assembly = assemblyId ? await getAssembly(assemblyId, companyId) : null;

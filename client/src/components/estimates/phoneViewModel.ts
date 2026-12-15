@@ -9,6 +9,8 @@ import type { EstimateItemSummaryInput } from "@shared/pricing";
 import { compareTreeRows, containerSiblings, type TreeGroup } from "@shared/estimateTree";
 import { formatQty } from "@shared/estimateViews";
 import { formatCents } from "@shared/money";
+import { plainName } from "@shared/notePreview";
+import { groupCountLabel } from "./panelModel";
 
 export interface PhoneGroupIn extends TreeGroup { name: string }
 export interface PhoneLineIn extends EstimateItemSummaryInput {
@@ -19,6 +21,7 @@ export interface PhoneLineIn extends EstimateItemSummaryInput {
   position?: string | null;
   order?: number | null;
   unitType?: string | null;
+  type?: string | null;
   allowance?: string | null;
 }
 
@@ -38,6 +41,8 @@ export interface PhoneGroup {
   number: string;
   name: string;
   itemCount: number;
+  /** Desktop's wording (round 3 §21): "4 items · 1 subgroup" — the group's own lines and sub-groups. */
+  countLabel: string;
   cents: number;
   lines: PhoneLine[];
 }
@@ -61,13 +66,13 @@ export function buildPhoneGroups(groups: PhoneGroupIn[], lines: PhoneLineIn[], t
     else if (!m.priced) detail = "Fixed amount";
     else {
       const rate = formatCents(Math.round(Number(l.unitCostExTax ?? 0) * 100), { alwaysShowDecimals: true });
-      const parts = [`${formatQty(l.quantity, l.unitType)} × ${rate}`];
+      const parts = [`${formatQty(l.quantity, l.unitType, l.type)} × ${rate}`];
       if (Number(l.wastagePercent ?? 0)) parts.push(`${Number(l.wastagePercent)}% waste`);
       if (Number(l.markupPercent ?? 0)) parts.push(`${Number(l.markupPercent)}% markup`);
       detail = parts.join(" · ");
     }
     const tag = l.allowance === "Prime Cost" ? "PC" : l.allowance === "Provisional Sum" ? "PS" : null;
-    return { id: l.id, name: l.name, path, cents: amount(l), detail, tag };
+    return { id: l.id, name: plainName(l.name), path, cents: amount(l), detail, tag };
   };
 
   const out: PhoneGroup[] = [];
@@ -83,14 +88,18 @@ export function buildPhoneGroups(groups: PhoneGroupIn[], lines: PhoneLineIn[], t
         rows.push(card(l, path.length ? path.join(" › ") : null));
         placed.add(l.id);
       }
-      for (const sub of containerSiblings(groups, "group", groupId).sort(compareTreeRows)) walk(sub.id, [...path, (sub as PhoneGroupIn).name]);
+      for (const sub of containerSiblings(groups, "group", groupId).sort(compareTreeRows)) walk(sub.id, [...path, plainName((sub as PhoneGroupIn).name)]);
     };
     walk(g.id, []);
-    out.push({ id: g.id, number: String(i + 1), name: g.name, itemCount: rows.length, cents: rows.reduce((s, r) => s + r.cents, 0), lines: rows });
+    const countLabel = groupCountLabel(
+      containerSiblings(lines, "line", g.id).length,
+      containerSiblings(groups, "group", g.id).length,
+    );
+    out.push({ id: g.id, number: String(i + 1), name: plainName(g.name), itemCount: rows.length, countLabel, cents: rows.reduce((s, r) => s + r.cents, 0), lines: rows });
   });
   // Ungrouped lines (and any in a group the walk never reached) are in the
   // total, so they get a section too.
   const rest = lines.filter((l) => !l.parentItemId && !placed.has(l.id)).sort(compareTreeRows).map((l) => card(l, null));
-  if (rest.length) out.push({ id: "__other", number: "—", name: "Other items", itemCount: rest.length, cents: rest.reduce((s, r) => s + r.cents, 0), lines: rest });
+  if (rest.length) out.push({ id: "__other", number: "—", name: "Other items", itemCount: rest.length, countLabel: groupCountLabel(rest.length, 0), cents: rest.reduce((s, r) => s + r.cents, 0), lines: rest });
   return out;
 }

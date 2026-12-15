@@ -73,7 +73,7 @@ import {
   Archive
 } from "lucide-react";
 import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
-import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax } from "@shared/pricing";
+import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax, gstRuleFor } from "@shared/pricing";
 import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import {
@@ -128,7 +128,9 @@ import { useEstimateHistory, historyUndo, historyKey } from "@/components/estima
 import { EstimateLinePanel, EstimateGroupPanel, type LinePanelLink } from "@/components/estimates/EstimateLinePanel";
 import { groupCountLabel, groupOptionTree } from "@/components/estimates/panelModel";
 import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/EstimatePhoneView";
-import { EstimateExportSend, EstimateSaveIndicator } from "@/components/estimates/EstimateHeaderActions";
+import { EstimateExportPdf, EstimateSaveIndicator } from "@/components/estimates/EstimateHeaderActions";
+import { ApproveEstimateDialog } from "@/components/estimates/ApproveEstimateDialog";
+import { undoShortcutLabel } from "@/components/estimates/historyShortcut";
 import { pickLinkedProposal, type ProposalLike } from "@/components/estimates/headerActionsModel";
 import { buildPhoneGroups } from "@/components/estimates/phoneViewModel";
 import { lastEditFor } from "@/components/estimates/linePanelModel";
@@ -213,8 +215,12 @@ import { EstimateLockToggle, UnlockEstimateDialog } from "@/components/estimates
 import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
 import { ContractNote, EstimateMetaLine, RevPicker, StatusPillTooltip, revLabel } from "@/components/estimates/EstimateHeaderParts";
 import { applyEstimateUpdate } from "@/lib/estimateCache";
+import { usePeople } from "@/hooks/use-people";
+import { personName } from "@/lib/people";
 import {
+  APPROVE_NEEDS_REVIEW_MESSAGE,
   DELETE_BLOCKED_MESSAGE,
+  ESTIMATE_STATUSES,
   WORKING_ESTIMATE_STATUSES,
   canonicalEstimateStatus,
   estimateDeletePolicy,
@@ -589,16 +595,19 @@ export default function EstimateDetail() {
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
+  // Phone (§4.5) is a read-only viewer: the grid's badge data (take-off,
+  // selections, PO links) isn't read there at all (round 3 §16/§24).
+  const isPhone = usePhoneWidth();
   /* This estimate's own take-off measurements: each estimate and revision has
      its own (migration 0153), so a line can only follow those. Read-only here:
      the numbers are the take-off's, and this page only references them. */
   const { data: takeoffMeasurements = EMPTY_LIST } = useQuery<TakeoffMeasurement[]>({
     queryKey: takeoffMeasurementsKey(projectId ?? "", effectiveEstimateId ?? null),
-    enabled: !!projectId && !!effectiveEstimateId && !isNewEstimate,
+    enabled: !!projectId && !!effectiveEstimateId && !isNewEstimate && !isPhone,
   });
   const { data: takeoffCategories = EMPTY_LIST } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
-    enabled: !!projectId,
+    enabled: !!projectId && !isPhone,
   });
 
   /* A formula is stored by id and shown by name. These three indexes are the
@@ -653,8 +662,8 @@ export default function EstimateDetail() {
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
     queryKey: ["/api/selections", projectId],
-    queryFn: () => fetch(`/api/selections?projectId=${projectId}`, { credentials: "include" }).then(r => r.json()),
-    enabled: !!projectId && !isNewEstimate,
+    queryFn: ({ signal }) => fetch(`/api/selections?projectId=${projectId}`, { credentials: "include", signal }).then(r => r.json()),
+    enabled: !!projectId && !isNewEstimate && !isPhone,
   });
   // Map: estimateItemId -> selection (for items that have already been pushed to Selections)
   const selectionByEstimateItemId = useMemo(() => {
@@ -724,7 +733,7 @@ export default function EstimateDetail() {
   }
   const { data: poLinks = EMPTY_LIST } = useQuery<POLink[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "po-links"],
-    enabled: !!effectiveEstimateId && !isNewEstimate,
+    enabled: !!effectiveEstimateId && !isNewEstimate && !isPhone,
   });
   const poLinkMap = useMemo(() => {
     const map = new Map<string, POLink[]>();
@@ -972,6 +981,11 @@ export default function EstimateDetail() {
   // The box updates on every key; the grid filters a beat behind, so typing
   // never waits on hundreds of rows re-filtering.
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  // Round 3 §18: while searching, a group opens or closes on this screen only
+  // — never saved — and clearing the search brings back the saved view.
+  const searchActive = deferredSearchQuery.trim() !== '';
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
+  useEffect(() => { if (!searchActive) setSearchCollapsed(new Set()); }, [searchActive]);
 
   // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -1427,6 +1441,7 @@ export default function EstimateDetail() {
           projectMarkupPercent: data.projectMarkupPercent,
           taxRate: estimate?.taxRate ?? 10,
           estimateId: effectiveEstimateId,
+          gstRule: gstRuleFor(estimate),
         });
         queryClient.setQueryData(["/api/estimates", effectiveEstimateId, "summary"], s);
       }
@@ -1651,7 +1666,7 @@ export default function EstimateDetail() {
   const approveMutation = useMutation({
     mutationFn: async (estimateId?: string) => {
       const id = estimateId ?? effectiveEstimateId;
-      return apiRequest(`/api/estimates/${id}/approve`, "POST");
+      return apiRequest(`/api/estimates/${id}/approve`, "POST", { confirmed: true });
     },
     onSuccess: (data: any) => {
       if (data?.estimate?.id) applyEstimateUpdate(queryClient, data.estimate);
@@ -2061,7 +2076,8 @@ export default function EstimateDetail() {
     if (!estimate) return;
     setEditEstimateForm({
       name: estimate.name,
-      status: estimate.status || "draft"
+      // Canonical key (round 3 §5/§12) so the select's one list matches.
+      status: canonicalEstimateStatus(estimate.status)
     });
     setIsEditEstimateDialogOpen(true);
   };
@@ -2079,8 +2095,9 @@ export default function EstimateDetail() {
     }
     if (
       editEstimateForm.status &&
-      editEstimateForm.status !== estimate.status &&
+      editEstimateForm.status !== canonicalEstimateStatus(estimate.status) &&
       editEstimateForm.status !== "approved" &&
+      editEstimateForm.status !== "contract" &&
       editEstimateForm.status !== "archived"
     ) {
       updates.status = editEstimateForm.status;
@@ -2101,8 +2118,17 @@ export default function EstimateDetail() {
   // Before diverting, we persist any pending name edit so the user doesn't
   // silently lose unsaved changes if they cancel the confirmation dialog.
   const handleEditDialogStatusChange = (value: string) => {
+    if (!value) return; // Radix emits "" for a value it doesn't list
     if (value !== "approved" && value !== "archived") {
       setEditEstimateForm(prev => ({ ...prev, status: value }));
+      return;
+    }
+    // Approve is deliberate (round 3 §3): admins, from Review, via its dialog.
+    if (value === "approved" && (!isAdminUser || canonicalEstimateStatus(estimate?.status) !== "review")) {
+      toast({
+        title: "Approve from the header",
+        description: isAdminUser ? `${APPROVE_NEEDS_REVIEW_MESSAGE}, then use Approve.` : "Only an admin can approve an estimate.",
+      });
       return;
     }
     if (estimate) {
@@ -3051,6 +3077,14 @@ export default function EstimateDetail() {
 
   // Handler for toggling group collapse
   const handleToggleGroupCollapse = (groupId: string, currentIsCollapsed: boolean) => {
+    if (searchActive) {
+      setSearchCollapsed(prev => {
+        const next = new Set(prev);
+        next.has(groupId) ? next.delete(groupId) : next.add(groupId);
+        return next;
+      });
+      return;
+    }
     toggleGroupCollapseMutation.mutate({ 
       groupId, 
       isCollapsed: !currentIsCollapsed 
@@ -3306,6 +3340,7 @@ export default function EstimateDetail() {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
+      gstRule: gstRuleFor(estimate),
     });
     return v.active ? v.lines : null;
   }, [items, groups, estimate]);
@@ -3353,23 +3388,26 @@ export default function EstimateDetail() {
     hideAllowanceMargin: estimate?.hideAllowanceMargin,
     roundRedistributedGroups: estimate?.roundRedistributedGroups,
     estimateId: estimate?.id,
-  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id]);
+    gstRule: gstRuleFor(estimate),
+  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id, estimate?.status, estimate?.legacyGst]);
   // The client's name for the Client view's "Prepared for" line.
   const { data: clientContact } = useQuery<{ id: string; name: string }>({
     queryKey: ["/api/contacts", project?.clientId],
     enabled: estimateView === 'client' && !!project?.clientId,
   });
 
-  // Header Export PDF / Send to client (§4.1) hand over to the proposal
-  // quoting this estimate. Read only once the project is known.
+  // Header Export PDF (§4.1) hands over to the proposal quoting this
+  // estimate. Read only once the project is known — and never on the phone
+  // viewer, which has no Export (round 3 §24). The signal cancels it when the
+  // page goes, so it can't sit pending behind a closed estimate.
   const headerProjectId = estimate?.projectId ?? projectId ?? null;
   const { data: projectProposals } = useQuery<ProposalLike[]>({
     queryKey: ["/api/proposals", { projectId: headerProjectId }],
-    queryFn: async () => {
-      const res = await fetch(`/api/proposals?projectId=${encodeURIComponent(headerProjectId!)}`, { credentials: "include" });
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`/api/proposals?projectId=${encodeURIComponent(headerProjectId!)}`, { credentials: "include", signal });
       return res.ok ? res.json() : [];
     },
-    enabled: !!headerProjectId && !!effectiveEstimateId,
+    enabled: !!headerProjectId && !!effectiveEstimateId && !isPhone,
   });
   const linkedProposal = useMemo(
     () => (effectiveEstimateId ? pickLinkedProposal(projectProposals, effectiveEstimateId, estimateVersions.map(v => v.id)) : null),
@@ -3381,7 +3419,6 @@ export default function EstimateDetail() {
   });
 
   // Phone (§4.5): a read-only viewer at ≤640px — no grid, no editing, no drag.
-  const isPhone = usePhoneWidth();
   const phoneGroups = useMemo(
     () => (isPhone ? buildPhoneGroups(groups as any, items as any, estimate?.taxRate) : []),
     [isPhone, groups, items, estimate?.taxRate],
@@ -3455,8 +3492,27 @@ export default function EstimateDetail() {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId: estimate.id,
+      gstRule: gstRuleFor(estimate),
     });
-  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate]);
+  }, [items, estimate?.id, estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.status, estimate?.legacyGst]);
+
+  // History popover extras (round 3 §3 + §9): who approved / contracted and
+  // when, and when history recording began (for an older estimate's empty list).
+  const historyPeople = usePeople({ withArchived: true });
+  const { data: historyRecordedFrom } = useQuery<{ from: string | null }>({
+    queryKey: ["/api/estimate-history/recorded-from"],
+    enabled: isHistoryOpen,
+    staleTime: Infinity,
+  });
+  const historyMilestones = useMemo(() => {
+    if (!estimate) return [];
+    const who = (id: string | null | undefined) => (id ? personName(historyPeople.byId.get(id) ?? null) || null : null);
+    const out: { label: string; at: string | Date; by?: string | null; testId?: string }[] = [];
+    const rev = revLabel(estimate.version);
+    if (estimate.contractedAt) out.push({ label: `${rev} marked as the contract`, at: estimate.contractedAt as any, by: who(estimate.contractedById), testId: "history-contracted" });
+    if (estimate.approvedAt) out.push({ label: `${rev} approved`, at: estimate.approvedAt as any, by: who(estimate.approvedById), testId: "history-approved" });
+    return out;
+  }, [estimate?.approvedAt, estimate?.approvedById, estimate?.contractedAt, estimate?.contractedById, estimate?.version, historyPeople.byId]);
 
   // Auto-select group when adding item from group menu
   useEffect(() => {
@@ -4098,8 +4154,26 @@ export default function EstimateDetail() {
     const groupedItems: { [key: string]: EstimateItem[] } = {};
     const ungroupedItems: EstimateItem[] = [];
 
-    // Sort groups by order
-    const allSortedGroups = [...groups].sort((a, b) => (a.order || 0) - (b.order || 0));
+    // Sort groups by order. While searching (round 3 §18) only groups with a
+    // match somewhere under them show, opened for the search (client-side —
+    // the saved open/closed state is untouched).
+    let allSortedGroups = [...groups].sort((a, b) => (a.order || 0) - (b.order || 0));
+    if (searchActive) {
+      const keep = new Set<string>();
+      const byId = new Map(groups.map(g => [g.id, g]));
+      for (const it of filteredItems) {
+        let gid: string | null | undefined = it.groupId;
+        const seen = new Set<string>();
+        while (gid && !seen.has(gid)) {
+          seen.add(gid);
+          keep.add(gid);
+          gid = byId.get(gid)?.parentGroupId;
+        }
+      }
+      allSortedGroups = allSortedGroups
+        .filter(g => keep.has(g.id))
+        .map(g => ({ ...g, isCollapsed: searchCollapsed.has(g.id) }));
+    }
     
     // Separate parent groups and subgroups
     const parentGroups = allSortedGroups.filter(g => !g.parentGroupId);
@@ -4148,6 +4222,7 @@ export default function EstimateDetail() {
 
     return {
       sortedGroups: parentGroups,
+      visibleSubgroups: allSortedGroups.filter(g => g.parentGroupId),
       subgroupsByParent,
       groupedItems,
       ungroupedItems
@@ -4162,7 +4237,7 @@ export default function EstimateDetail() {
   const organizedView = useMemo(
     () => organizeItemsByGroups(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery],
+    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery, searchCollapsed],
   );
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
@@ -4709,16 +4784,6 @@ export default function EstimateDetail() {
               ) : (
                 <span className="shrink-0">{pill}</span>
               )}
-              {!isContract && (
-                <EstimateLockToggle
-                  locked={!!estimate.isLocked}
-                  canUnlock={isAdminUser}
-                  disabledReason={isArchived ? "Archived — restore it to change the lock" : undefined}
-                  pending={lockMutation.isPending || unlockMutation.isPending}
-                  onLock={() => lockMutation.mutate(undefined)}
-                  onUnlockRequest={() => setUnlockDialogOpen(true)}
-                />
-              )}
               <span className="flex-1" />
               {/* Comments and the layout / settings popover open from ⋮ (round 2 §4);
                   these zero-size anchors are where they appear. */}
@@ -4849,25 +4914,40 @@ export default function EstimateDetail() {
                 </PopoverContent>
               </Popover>
               <EstimateSaveIndicator />
-              <EstimateExportSend
-                projectId={headerProjectId}
-                proposal={linkedProposal}
-                clientName={headerClient?.name ?? null}
-                totalCents={liveMoney?.totalCents ?? null}
-                estimateName={estimate?.name ?? ''}
-              />
-              {/* Two stages (Jed's ruling): Approve, then Mark as Contract. */}
-              {life === "draft" && (
-                <Button
-                  size="sm"
-                  className="h-7 px-3 text-xs"
-                  onClick={() => setApproveDialogRevisionId(effectiveEstimateId ?? null)}
-                  disabled={approveMutation.isPending}
-                  data-testid="button-approve-estimate"
-                >
-                  Approve
-                </Button>
+              {!isContract && (
+                <EstimateLockToggle
+                  locked={!!estimate.isLocked}
+                  canUnlock={isAdminUser}
+                  disabledReason={isArchived ? "Archived — restore it to change the lock" : undefined}
+                  pending={lockMutation.isPending || unlockMutation.isPending}
+                  onLock={() => lockMutation.mutate(undefined)}
+                  onUnlockRequest={() => setUnlockDialogOpen(true)}
+                />
               )}
+              <EstimateExportPdf projectId={headerProjectId} proposal={linkedProposal} />
+              {/* Two stages (Jed's ruling): Approve, then Mark as Contract.
+                  Approve is deliberate (round 3 §3): quiet outline, admins only,
+                  enabled only from Review, then a confirm dialog with a tick. */}
+              {life === "draft" && isAdminUser && (() => {
+                const inReview = canonicalEstimateStatus(estimate.status) === "review";
+                const approveBtn = (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-3 text-xs"
+                    onClick={() => setApproveDialogRevisionId(effectiveEstimateId ?? null)}
+                    disabled={!inReview || approveMutation.isPending}
+                    data-testid="button-approve-estimate"
+                  >
+                    Approve
+                  </Button>
+                );
+                return inReview ? approveBtn : (
+                  <StatusPillTooltip text={APPROVE_NEEDS_REVIEW_MESSAGE}>
+                    <span className="inline-flex" data-testid="approve-needs-review">{approveBtn}</span>
+                  </StatusPillTooltip>
+                );
+              })()}
               {isApproved && (
                 <Button
                   size="sm"
@@ -4900,6 +4980,9 @@ export default function EstimateDetail() {
                   locked={estimateReadOnly}
                   onUndoTo={(batchId) => void estimateHistory.undoTo(batchId)}
                   anchor={<span className="inline-flex" />}
+                  milestones={historyMilestones}
+                  estimateCreatedAt={estimate.createdAt as any}
+                  recordedFrom={historyRecordedFrom?.from ?? null}
                 />
               )}
               <DropdownMenu>
@@ -4936,7 +5019,7 @@ export default function EstimateDetail() {
                   <DropdownMenuItem onSelect={() => setIsHistoryOpen(true)} data-testid="menu-estimate-history">
                     <History className="mr-2 h-3.5 w-3.5" />
                     History
-                    <span className="ml-auto text-[11px] text-muted-foreground">⌘Z</span>
+                    <span className="ml-auto text-[11px] text-muted-foreground">{undoShortcutLabel()}</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setTimeout(() => setIsRevPickerOpen(true), 0)} data-testid="menu-estimate-revisions">
                     <Layers className="mr-2 h-3.5 w-3.5" />
@@ -4950,22 +5033,32 @@ export default function EstimateDetail() {
                     <Copy className="mr-2 h-3.5 w-3.5" />
                     Duplicate as new revision
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => setLocation(`/projects/${estimate?.projectId ?? projectId}/estimates/${effectiveEstimateId}/compare`)}
-                    disabled={estimateVersions.length < 2 || !(estimate?.projectId ?? projectId)}
-                    data-testid="menu-estimate-compare"
-                  >
-                    <GitCompareArrows className="mr-2 h-3.5 w-3.5" />
-                    Compare revisions
-                  </DropdownMenuItem>
-                  {(isApproved || isContract) && <DropdownMenuSeparator />}
-                  {isApproved && (
+                  {estimateVersions.length < 2 || !(estimate?.projectId ?? projectId) ? (
+                    <StatusPillTooltip text="Needs two or more revisions" side="left">
+                      <div data-testid="menu-estimate-compare-disabled">
+                        <DropdownMenuItem disabled data-testid="menu-estimate-compare">
+                          <GitCompareArrows className="mr-2 h-3.5 w-3.5" />
+                          Compare revisions
+                        </DropdownMenuItem>
+                      </div>
+                    </StatusPillTooltip>
+                  ) : (
+                    <DropdownMenuItem
+                      onSelect={() => setLocation(`/projects/${estimate?.projectId ?? projectId}/estimates/${effectiveEstimateId}/compare`)}
+                      data-testid="menu-estimate-compare"
+                    >
+                      <GitCompareArrows className="mr-2 h-3.5 w-3.5" />
+                      Compare revisions
+                    </DropdownMenuItem>
+                  )}
+                  {(isApproved || isContract) && isAdminUser && <DropdownMenuSeparator />}
+                  {isApproved && isAdminUser && (
                     <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "draft" })} data-testid="button-revert-to-draft">
                       <Undo2 className="mr-2 h-3.5 w-3.5" />
                       Revert to Draft
                     </DropdownMenuItem>
                   )}
-                  {isContract && (
+                  {isContract && isAdminUser && (
                     <DropdownMenuItem onSelect={() => revertMutation.mutate({ target: "approved" })} data-testid="button-revert-to-approved">
                       <Undo2 className="mr-2 h-3.5 w-3.5" />
                       Revert to Approved
@@ -5003,14 +5096,6 @@ export default function EstimateDetail() {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-            </div>
-            <div className="pl-8">
-              <EstimateMetaLine
-                estimate={estimate as any}
-                project={project ?? null}
-                groupCount={groups.length}
-                lineCount={items.length}
-              />
             </div>
             {(isApproved || isContract) && project?.id && (
               <div className="pl-8">
@@ -5270,6 +5355,16 @@ export default function EstimateDetail() {
           {effectiveEstimateId && project?.id && (
             <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
           )}
+          {/* Updated / Created / counts — moved here from under the title (round 3 §7). */}
+          <span className="flex-1" />
+          {estimate && (
+            <EstimateMetaLine
+              estimate={estimate as any}
+              project={null}
+              groupCount={groups.length}
+              lineCount={items.length}
+            />
+          )}
           </div>
           {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
             <EstimateEnotes estimateId={effectiveEstimateId} />
@@ -5382,7 +5477,7 @@ export default function EstimateDetail() {
                   <>
                     <div className="space-y-4">
 {(() => {
-                      const { sortedGroups, subgroupsByParent, groupedItems, ungroupedItems } = organizedView;
+                      const { sortedGroups, visibleSubgroups, groupedItems, ungroupedItems } = organizedView;
 
                       // Floating cards (round 2 §2): Item stretches to the width, money
                       // never narrower than a $1M figure; below tableWidth the
@@ -5390,7 +5485,7 @@ export default function EstimateDetail() {
                       const { visibleCols, gridTemplate, tableWidth } = floatingGridLayout(columns);
                       
                       // Get all subgroups for passing to EstimateGroupCard
-                      const allSubgroups = groups.filter(g => g.parentGroupId);
+                      const allSubgroups = visibleSubgroups;
                       
                       return (
                         <div style={{ minWidth: `${tableWidth}px` }}>
@@ -6517,17 +6612,16 @@ export default function EstimateDetail() {
                   <SelectValue placeholder="Select status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {estimateStatuses.map((status) => (
-                    <SelectItem key={status.key} value={status.key}>
-                      <div className="flex items-center gap-2">
-                        {status.color && (
-                          <div 
-                            className="w-2 h-2 rounded-full" 
-                            style={{ backgroundColor: status.color }} 
-                          />
-                        )}
-                        {status.name}
-                      </div>
+                  {/* The one status list (round 3 §12), not Field Settings' legacy
+                      stages. Approved / Contract show only when current — they
+                      have their own actions. */}
+                  {ESTIMATE_STATUSES.filter((st) =>
+                    (WORKING_ESTIMATE_STATUSES as readonly string[]).includes(st.key) ||
+                    st.key === "archived" ||
+                    st.key === canonicalEstimateStatus(estimate?.status),
+                  ).map((st) => (
+                    <SelectItem key={st.key} value={st.key} data-testid={`edit-status-option-${st.key}`}>
+                      <EstimateStatusPill status={st.key} />
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -6861,52 +6955,25 @@ export default function EstimateDetail() {
         onConfirm={() => { confirmAction?.run(); setConfirmAction(null); }}
       />
 
-      {/* Stage 1 — Approve confirmation. Promotes the revision to the project's
-          live (still-editable) selected estimate and stamps the contract
-          price. The estimate stays unlocked so you can keep refining it. */}
-      <Dialog
+      {/* Stage 1 — Approve confirmation (round 3 §3): deliberate. The total
+          in large type, what happens, and a required tick; Cancel has focus.
+          Approve keeps the estimate editable (two-stage ruling) — Mark as
+          Contract is what locks it. */}
+      <ApproveEstimateDialog
         open={approveDialogRevisionId !== null}
         onOpenChange={(open) => { if (!open) setApproveDialogRevisionId(null); }}
-      >
-        <DialogContent data-testid="dialog-approve-estimate">
-          <DialogHeader>
-            <DialogTitle>
-              {project?.selectedEstimateId && project.selectedEstimateId !== approveDialogRevisionId
-                ? "Switch the live estimate to this revision?"
-                : "Approve this revision?"}
-            </DialogTitle>
-            <DialogDescription>
-              {project?.selectedEstimateId && project.selectedEstimateId !== approveDialogRevisionId
-                ? "This makes this revision the project's live estimate. It stays editable, and the contract price, budget and labour-hours budget update live as you change it. You can lock it later with “Mark as Contract”."
-                : "This makes the estimate the project's live estimate. It stays editable — the contract price, budget and labour-hours budget update live as you change it. When you're ready to lock it in, use “Mark as Contract”."}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => setApproveDialogRevisionId(null)}
-              disabled={approveMutation.isPending}
-              data-testid="button-approve-cancel"
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="default"
-              onClick={() => {
-                const id = approveDialogRevisionId;
-                if (!id) return;
-                approveMutation.mutate(id, {
-                  onSuccess: () => setApproveDialogRevisionId(null),
-                });
-              }}
-              disabled={approveMutation.isPending}
-              data-testid="button-approve-confirm"
-            >
-              {approveMutation.isPending ? (<><Loader2 className="w-4 h-4 mr-2 animate-spin" />Approving…</>) : "Confirm"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        revLabel={revLabel(estimate?.version)}
+        estimateName={estimate?.name ?? "Estimate"}
+        projectName={project?.name ?? null}
+        money={liveMoney}
+        switchesLive={!!project?.selectedEstimateId && project.selectedEstimateId !== approveDialogRevisionId}
+        pending={approveMutation.isPending}
+        onConfirm={() => {
+          const id = approveDialogRevisionId;
+          if (!id) return;
+          approveMutation.mutate(id, { onSuccess: () => setApproveDialogRevisionId(null) });
+        }}
+      />
 
       {/* Stage 2 — Mark as Contract confirmation. Locks the approved estimate
           as the signed contract and freezes the contract price. */}

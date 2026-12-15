@@ -416,6 +416,32 @@ export function setEstimateTotalIntegrityReporter(
   integrityReporter = reporter;
 }
 
+export type GstRule = "once" | "frozen";
+
+/**
+ * Which GST rule an estimate is totalled with (Jed 12-15, round 3 §4).
+ *
+ *  - "once"   — GST = round(Ex GST × rate), once, in cents (half up);
+ *               Total = Ex GST + GST. Every working estimate — Draft, Pricing,
+ *               Review, Sent, Archived — and anything approved from now on.
+ *  - "frozen" — the pre-round-3 rule (#189: a typed inc-GST line keeps its
+ *               typed amount in the total, and GST is what makes the parts
+ *               sum). Only for an estimate that was ALREADY Approved or
+ *               Contracted when round 3 shipped (estimates.legacy_gst, set by
+ *               migration 0174), and only while it stays approved / contract,
+ *               so a price the client has seen never moves by a cent.
+ *               Revert to Draft clears the flag; re-approving uses "once".
+ *
+ * The two rules only differ for an estimate with a typed inc-GST line.
+ * Kept import-free: status keys compared lowercase ("approved" / "contract").
+ */
+export function gstRuleFor(estimate: { status?: string | null; legacyGst?: boolean | null } | null | undefined): GstRule {
+  if (!estimate?.legacyGst) return "once";
+  const s = String(estimate.status ?? "").trim().toLowerCase();
+  return s === "approved" || s === "contract" ? "frozen" : "once";
+}
+
+
 export function computeEstimateSummary(
   items: EstimateItemSummaryInput[],
   options: {
@@ -425,6 +451,11 @@ export function computeEstimateSummary(
     estimateId?: string;
     /** Optional override for the rounding tolerance budget (defaults to line count). */
     estimateItemCountForTolerance?: number;
+    /**
+     * GST rule — gstRuleFor(estimate). Omitted = "once". Pass it from every
+     * caller that has the estimate, so a frozen approved total stays frozen.
+     */
+    gstRule?: GstRule;
   },
 ): EstimateSummary {
   const projectMarkupPercent = Number(options.projectMarkupPercent ?? 0);
@@ -496,15 +527,18 @@ export function computeEstimateSummary(
 
   let taxAmount: number;
   let total: number;
-  if (!anyTypedInc) {
-    // Every estimate with no typed inc-GST line — which is every estimate that
-    // existed before migration 0085 — is totalled EXACTLY as it always was. Not
-    // one existing total, frozen contract price or invoice claim moves.
+  if (!anyTypedInc || options.gstRule !== "frozen") {
+    // GST once on the Ex GST total, in cents, half up; Total = Ex GST + GST.
+    // (Draft → Sent always; and every estimate with no typed inc-GST line,
+    // which this has always been.)
+    // Every estimate with no typed inc-GST line is totalled EXACTLY as it
+    // always was. With one, a working estimate now does the same (round 3 §4).
     taxAmount = round2(totalExTax * (taxRate / 100));
     total = round2(totalExTax + taxAmount);
   } else {
-    // With a typed inc-GST line, grossing the ex-GST subtotal back up would
-    // re-introduce the cent it was typed to avoid (54.55 × 1.1 = 60.01). So its
+    // "frozen" only (estimates approved before round 3): with a typed inc-GST
+    // line, grossing the ex-GST subtotal back up would re-introduce the cent it
+    // was typed to avoid (54.55 × 1.1 = 60.01). So its
     // inc-GST amount goes into the total as typed, the builder's margin applied
     // to it, and GST is whatever makes the parts sum — the gstSplit rule.
     const margin = 1 + projectMarkupPercent / 100;

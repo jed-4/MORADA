@@ -3,7 +3,7 @@
  * lifecycle groups, group sums and the Total sort. No React, so it can be
  * tested with tsx.
  */
-import { estimateLifecycle } from "../../../../shared/estimateStatus";
+import { ESTIMATE_STATUSES, canonicalEstimateStatus, estimateLifecycle } from "../../../../shared/estimateStatus";
 import { dollarsToCents } from "../../../../shared/money";
 
 export type EstimateListTab = "all" | "active" | "contracted" | "archived";
@@ -109,3 +109,87 @@ export function compareByTotal(
 
 /** Rev letter: version 1 → "A". */
 export const revLetter = (version: number | null | undefined) => String.fromCharCode(64 + (version ?? 1));
+
+// ── Round 3 (§10–§13) ─────────────────────────────────────────────────────
+
+/** Locked or contracted (a contract is always locked) — the list's padlock. */
+export function isLockedEstimate(e: { isLocked?: boolean | null; status?: string | null }): boolean {
+  return !!e.isLocked || estimateLifecycle(e.status) === "contract";
+}
+
+/**
+ * The status filter (§12): the real statuses, from the same list as the chips,
+ * in their order. Legacy keys ("working", "locked", "archive") are matched by
+ * what they mean now, never offered as options of their own.
+ */
+export const STATUS_FILTER_OPTIONS: { key: string; label: string }[] = ESTIMATE_STATUSES.map((s) => ({ key: s.key, label: s.label }));
+
+export function matchesStatusFilter(filter: string, status: string | null | undefined): boolean {
+  return filter === "All" || canonicalEstimateStatus(status) === filter;
+}
+
+export interface RevisionRow {
+  id: string;
+  projectId: string;
+  rev: string;
+  version: number;
+  date: string;
+  status: string;
+  /** Cents inc GST, null while the summary loads. */
+  totalCents: number | null;
+  /** Against the revision before it; null for the first or when unknown. */
+  changeCents: number | null;
+}
+
+/**
+ * The Rev popover (§11): each revision of one estimate, oldest first, with its
+ * date, total inc GST and the change against the revision before it.
+ */
+export function revisionRows<E extends { id: string; projectId: string; version?: number | null; createdAt?: string | Date | null; status?: string | null }>(
+  family: E[],
+  totalOf: (id: string) => number | null | undefined,
+  formatDate: (d: string | Date | null | undefined) => string,
+): RevisionRow[] {
+  const ordered = [...family].sort((a, b) => (a.version ?? 1) - (b.version ?? 1));
+  let prev: number | null = null;
+  return ordered.map((e) => {
+    const t = totalOf(e.id);
+    const totalCents = typeof t === "number" && Number.isFinite(t) ? dollarsToCents(t) : null;
+    const changeCents = totalCents !== null && prev !== null ? totalCents - prev : null;
+    if (totalCents !== null) prev = totalCents;
+    else prev = null;
+    return {
+      id: e.id,
+      projectId: e.projectId,
+      rev: `Rev ${revLetter(e.version)}`,
+      version: e.version ?? 1,
+      date: formatDate(e.createdAt),
+      status: e.status ?? "draft",
+      totalCents,
+      changeCents,
+    };
+  });
+}
+
+/** "−$7,111.00" / "+$1,250.00" / "no change". */
+export function formatChangeCents(c: number | null, format: (cents: number) => string): string {
+  if (c === null) return "";
+  if (c === 0) return "no change";
+  return `${c < 0 ? "−" : "+"}${format(Math.abs(c))}`;
+}
+
+export type ListViewMode = "list" | "kanban";
+export const ALL_ESTIMATES_VIEW_PREF_KEY = "estimates_all";
+
+/**
+ * Which view opens (§13). A project's estimates always open as the list (a
+ * switch lasts the visit). All Estimates opens as the person left it: their
+ * saved preference, else this browser's, else the list.
+ */
+export function initialListView(scoped: boolean, serverPref: unknown, localPref: unknown): ListViewMode {
+  if (scoped) return "list";
+  const ok = (v: unknown): v is ListViewMode => v === "list" || v === "kanban";
+  if (ok(serverPref)) return serverPref;
+  if (ok(localPref)) return localPref;
+  return "list";
+}

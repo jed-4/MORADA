@@ -239,3 +239,31 @@ export function isBlankNote(note: {
 
 /** A note id made by the browser, so a new note opens before the server answers. */
 export const CLIENT_NOTE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * HTML → text that keeps its line breaks (estimates round 3 §6): Scope,
+ * Client and PDF show a line's description under its name, line by line.
+ * Tags stripped, entities decoded ("Bonds, Levy&#39;s &amp; Permits" →
+ * "Bonds, Levy's & Permits"), spaces collapsed within a line, blank lines dropped.
+ * Plain text without "<" or "&" comes back as it was (trimmed).
+ */
+export function htmlToLinesText(html: string | null | undefined): string {
+  if (!html) return "";
+  if (!/[<&]/.test(html)) return html.trim();
+  const text = html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|blockquote|pre|tr|summary)>/gi, "\n")
+    .replace(/<[^>]*>/g, "");
+  return decodeEntities(text)
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[ \t ]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** A one-line name: tags and entities out ("Levy&#39;s &amp; Permits" → "Levy's & Permits"). */
+export function plainName(name: string | null | undefined): string {
+  if (!name) return "";
+  return /[<&]/.test(name) ? htmlToPlainText(name) : name.trim();
+}

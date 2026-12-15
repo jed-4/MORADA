@@ -1,6 +1,6 @@
 import { Text, View, StyleSheet } from "@react-pdf/renderer";
 import type { ProposalSection, Estimate, EstimateGroup, EstimateItem } from "@shared/schema";
-import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2 } from "@shared/pricing";
+import { computeEstimateItemPrice, computeEstimateSummary, orderQuantity, round2, gstRuleFor } from "@shared/pricing";
 import {
   allowanceLineAmounts,
   clientLineAmounts,
@@ -17,6 +17,7 @@ import { PdfTotalsCard } from "@/components/pdf/shared/PdfPrimitives";
 import { PDF_ACCENTS, PDF_COLORS, PDF_TYPE, PDF_WEIGHT, PDF_SPACE, PDF_PAGE_MARGIN } from "@/components/pdf/shared/pdfTokens";
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { pdfHasText, pdfPlainText } from "@/components/pdf/shared/pdfText";
+import { plainName } from "@shared/notePreview";
 import { resolveSectionTextStyle, type SectionTextStyle } from "../sectionTextStyle";
 
 /**
@@ -323,6 +324,7 @@ export function EstimateSection({
     projectMarkupPercent: estimate?.projectMarkupPercent,
     taxRate: taxRatePct,
     estimateId: estimate?.id,
+    gstRule: gstRuleFor(estimate),
   });
   const lineIncTaxClient = (item: EstimateItem) => {
     const v = hiddenMargin.active ? hiddenMargin.lines.get(item.id) : undefined;
@@ -399,6 +401,7 @@ export function EstimateSection({
     projectMarkupPercent: estimate?.projectMarkupPercent,
     taxRate: taxRatePct,
     estimateId: estimate?.id,
+    gstRule: gstRuleFor(estimate),
   });
   const grandTotalIncTax = estimateSummary.total;
   const grandTotalExTax = estimateSummary.totalExTax;
@@ -625,7 +628,7 @@ export function EstimateSection({
     const groupText = (group as { description?: string | null }).description;
     return {
       key: group.id,
-      label: group.name,
+      label: plainName(group.name),
       total: toggles.showSubtotals && earnsTotal ? groupTotal(group.id) : undefined,
       description:
         toggles.groupDescriptions !== false && pdfHasText(groupText)
@@ -691,7 +694,7 @@ export function EstimateSection({
     return (
       <View>
         <View style={styles.itemCell}>
-          <Text style={styles.itemName}>{item.name || "Untitled"}</Text>
+          <Text style={styles.itemName}>{plainName(item.name) || "Untitled"}</Text>
           {toggles.showAllowanceType && allowanceLabel(item) ? (
             <Text style={styles.allowanceTag}>{allowanceLabel(item)}</Text>
           ) : null}

@@ -49,7 +49,7 @@ export async function moveEstimateTreeItem(
 ): Promise<TreeMoveResult> {
   // Archived = read-only (round 2 §9) — separate from the lock.
   if (isArchivedEstimate(estimate.status)) {
-    throw new TreeMoveError(409, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
+    throw new TreeMoveError(423, ARCHIVED_READ_ONLY_CODE, ARCHIVED_READ_ONLY_MESSAGE);
   }
   if (estimate.isLocked) {
     throw new TreeMoveError(423, "locked", "This estimate is locked. Unlock it to make changes.");

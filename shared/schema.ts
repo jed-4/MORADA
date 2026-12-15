@@ -1128,7 +1128,10 @@ export const projects = pgTable("projects", {
   siteSelectionFields: jsonb("site_selection_fields").$type<SiteSelectionFields>(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => ({
+  // 0175: every company-scoped list joins through projects.company_id.
+  companyIdx: index("projects_company_id_idx").on(t.companyId),
+}));
 
 export const insertProjectSchema = createInsertSchema(projects).omit({
   id: true,
@@ -1227,6 +1230,10 @@ export const estimates = pgTable("estimates", {
   hideAllowanceMargin: boolean("hide_allowance_margin").notNull().default(false),
   // Round each group that takes redistributed margin to a whole dollar.
   roundRedistributedGroups: boolean("round_redistributed_groups").notNull().default(false),
+  // Round 3 §4 (0174): true on estimates that were already Approved / Contract
+  // when GST moved to "once on Ex GST" — they keep the old rule so an approved
+  // price never moves. Cleared by Revert to Draft. See gstRuleFor.
+  legacyGst: boolean("legacy_gst").notNull().default(false),
   notes: text("notes"),
   ownerId: varchar("owner_id").references(() => users.id),
   ownerName: text("owner_name"),
@@ -1240,6 +1247,8 @@ export const estimates = pgTable("estimates", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => ({
   projectIdx: index("estimates_project_id_idx").on(t.projectId),
+  // 0175: the revisions of one estimate.
+  parentIdx: index("estimates_parent_estimate_id_idx").on(t.parentEstimateId),
 }));
 
 export const insertEstimateSchema = createInsertSchema(estimates).omit({

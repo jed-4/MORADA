@@ -135,7 +135,7 @@ import * as schema from "@shared/schema";
 import { withDerivedOrder, groupContainer, lineContainer } from "@shared/estimateTree";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { orderGroups } from "@shared/templateGroupOrder";
-import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice } from "@shared/pricing";
+import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice, gstRuleFor } from "@shared/pricing";
 import { withTakeoffType } from "@shared/takeoffTypes";
 
 /**
@@ -5892,6 +5892,7 @@ export class MemStorage implements IStorage {
       projectMarkupPercent: estimate?.projectMarkupPercent,
       taxRate: estimate?.taxRate,
       estimateId,
+      gstRule: gstRuleFor(estimate),
     });
   }
 
@@ -14742,6 +14743,7 @@ export class DbStorage implements IStorage {
         projectMarkupPercent: estimate?.projectMarkupPercent,
         taxRate: estimate?.taxRate,
         estimateId,
+        gstRule: gstRuleFor(estimate),
       });
     } catch (error) {
       console.error("Database error in getEstimateSummary:", error);
@@ -21167,6 +21169,7 @@ export class DbStorage implements IStorage {
       projectMarkupPercent: estimate.projectMarkupPercent,
       taxRate: estimate.taxRate,
       estimateId,
+      gstRule: gstRuleFor(estimate),
       groups,
     });
 

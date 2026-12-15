@@ -29,7 +29,7 @@ export const ESTIMATE_STATUSES = [
   { key: "review", label: "Review", tone: "warning" },
   { key: "sent", label: "Sent", tone: "info" },
   { key: "approved", label: "Approved", tone: "success" },
-  { key: "contract", label: "Contract", tone: "success" },
+  { key: "contract", label: "Contracted", tone: "success" },
   { key: "archived", label: "Archived", tone: "neutral" },
 ] as const satisfies readonly { key: string; label: string; tone: EstimateStatusTone }[];
 
@@ -42,6 +42,10 @@ export const WORKING_ESTIMATE_STATUSES: readonly EstimateStatusKey[] = ["draft",
 const LEGACY_STATUS: Record<string, EstimateStatusKey> = {
   working: "pricing",
   locked: "draft",
+  // Round 3 §5: some companies had an "Archive" status beside "Archived".
+  // One value now (scripts/normalise-archived-status.ts fixes the rows).
+  archive: "archived",
+  contracted: "contract",
 };
 
 /** Lowercase, trimmed; legacy keys mapped. Unknown keys come back unchanged. */
@@ -196,9 +200,21 @@ export function isArchivedEstimate(status: string | null | undefined): boolean {
   return estimateLifecycle(status) === "archived";
 }
 
-/** Thrown by storage for a write to an archived estimate; routes answer 409. */
+/**
+ * Round 3 §1: a write to a read-only estimate — archived, or locked (which a
+ * contract always is) — answers 423 Locked, with a clear message.
+ */
+export const ESTIMATE_READ_ONLY_STATUS = 423;
+export const LOCKED_READ_ONLY_CODE = "ESTIMATE_LOCKED";
+
+/** The code for a storage refusal message: archived or locked. */
+export function estimateWriteRefusalCode(message: string | null | undefined): string {
+  return message === ARCHIVED_READ_ONLY_MESSAGE ? ARCHIVED_READ_ONLY_CODE : LOCKED_READ_ONLY_CODE;
+}
+
+/** Thrown by storage for a write to an archived estimate; routes answer 423. */
 export class EstimateArchivedError extends Error {
-  readonly status = 409;
+  readonly status = 423;
   readonly code = ARCHIVED_READ_ONLY_CODE;
   constructor() {
     super(ARCHIVED_READ_ONLY_MESSAGE);
@@ -212,7 +228,7 @@ export function assertEstimateNotArchived(estimate: { status?: string | null } |
 
 /**
  * True for the errors storage throws when an estimate refuses a write —
- * locked or archived. Routes turn these into 409s instead of 500s.
+ * locked or archived. Routes turn these into 423s instead of 500s.
  */
 export function isEstimateWriteRefusal(message: string | null | undefined): boolean {
   return !!message && (message.includes("locked estimate") || message === ARCHIVED_READ_ONLY_MESSAGE);
@@ -238,6 +254,33 @@ export function estimateRestorePolicy(
   }
   if (!caller.isAdmin) {
     return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can restore an archived estimate." };
+  }
+  return { ok: true };
+}
+
+// ── Approve is deliberate (round 3 §3) ────────────────────────────────────
+// Admins only, and only from Review: the estimate has been checked before it
+// becomes the project's contract basis. The UI disables the button with the
+// same words; the route refuses with them.
+
+export const APPROVE_NEEDS_REVIEW_MESSAGE = "Move to Review to approve";
+
+export function estimateApprovePolicy(
+  estimate: { status?: string | null },
+  caller: { isAdmin: boolean },
+): PolicyResult {
+  const s = canonicalEstimateStatus(estimate.status);
+  if (s === "contract") {
+    return { ok: false, status: 409, code: "ALREADY_CONTRACT", error: "This estimate is locked as the contract. Revert it to Approved first." };
+  }
+  if (s === "archived") {
+    return { ok: false, status: 409, code: ARCHIVED_READ_ONLY_CODE, error: ARCHIVED_READ_ONLY_MESSAGE };
+  }
+  if (!caller.isAdmin) {
+    return { ok: false, status: 403, code: "ADMIN_ONLY", error: "Only an admin can approve an estimate." };
+  }
+  if (s !== "review") {
+    return { ok: false, status: 409, code: "NEEDS_REVIEW", error: `${APPROVE_NEEDS_REVIEW_MESSAGE}.` };
   }
   return { ok: true };
 }

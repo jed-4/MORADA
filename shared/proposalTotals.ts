@@ -139,6 +139,8 @@ export function computeProposalTotals(
     projectMarkupPercent: number | null | undefined;
     taxRate: number | null | undefined;
     estimateId?: string;
+    /** Decides the GST rule — see gstRuleFor in shared/pricing.ts. */
+    gstRule?: "once" | "frozen";
     /** Group tree — used only to COUNT what the client sees, never to price. */
     groups?: ProposalGroupInput[];
   },
@@ -148,6 +150,7 @@ export function computeProposalTotals(
     projectMarkupPercent: options.projectMarkupPercent,
     taxRate: options.taxRate,
     estimateId: options.estimateId,
+    gstRule: options.gstRule,
   });
 
   const hiddenGroupIds = options.groups ? collectHiddenGroupIds(options.groups) : undefined;

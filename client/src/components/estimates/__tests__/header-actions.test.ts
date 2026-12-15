@@ -3,7 +3,9 @@
  *   npx tsx client/src/components/estimates/__tests__/header-actions.test.ts
  */
 import assert from "node:assert/strict";
-import { pickLinkedProposal, proposalHref, proposalLabel, saveStatus, sendState, totalMismatch } from "../headerActionsModel";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pickLinkedProposal, proposalHref, proposalLabel, saveStatus, totalMismatch } from "../headerActionsModel";
 
 let passed = 0;
 let failed = 0;
@@ -41,18 +43,21 @@ test("newest version, then newest edit", () => {
   assert.equal(pickLinkedProposal(list, "e")?.id, "c");
 });
 
-test("send state: none / draft / already sent", () => {
-  assert.equal(sendState(null).kind, "none");
-  assert.equal(sendState(props[1]).kind, "draft");
-  for (const s of ["sent", "viewed", "accepted", "rejected", "expired"]) assert.equal(sendState({ id: "x", status: s }).kind, "sent");
-  assert.equal(sendState({ id: "x", status: "ready" }).kind, "draft");
+test("estimates are never sent (round 3 §2): no Send button, dialog or send link", () => {
+  const root = process.cwd();
+  const header = readFileSync(join(root, "client/src/components/estimates/EstimateHeaderActions.tsx"), "utf8");
+  const detail = readFileSync(join(root, "client/src/pages/EstimateDetail.tsx"), "utf8");
+  const phone = readFileSync(join(root, "client/src/components/estimates/EstimatePhoneView.tsx"), "utf8");
+  for (const src of [header, detail, phone]) {
+    assert.doesNotMatch(src, /button-send-to-client|dialog-send-confirm|Send to client|send=1|send: true/);
+  }
+  assert.match(header, /data-testid="button-export-pdf"/);
 });
 
-test("labels and links; send=1 only on the send path", () => {
+test("labels and the Export PDF link", () => {
   assert.equal(proposalLabel(props[1]), "Main build #P-001 · Rev B");
   assert.equal(proposalLabel({ id: "x" }), "Proposal");
   assert.equal(proposalHref("proj", props[1]), "/projects/proj/proposals/p2");
-  assert.equal(proposalHref("proj", props[1], { send: true }), "/projects/proj/proposals/p2?send=1");
 });
 
 test("save status", () => {

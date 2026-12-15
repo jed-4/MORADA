@@ -40,7 +40,7 @@ const member = { isAdmin: false };
 test("the brief's statuses, in order, Title Case, plus Contract (two-stage ruling)", () => {
   assert.deepEqual(
     ESTIMATE_STATUSES.map((s) => s.label),
-    ["Draft", "Pricing", "Review", "Sent", "Approved", "Contract", "Archived"],
+    ["Draft", "Pricing", "Review", "Sent", "Approved", "Contracted", "Archived"],
   );
 });
 test("the pill can pick only the working stages", () => {

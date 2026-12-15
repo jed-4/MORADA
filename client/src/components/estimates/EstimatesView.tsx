@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useMemo, useEffect } from "react";
+import { createContext, useContext, useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -87,19 +87,28 @@ import { EmptyState } from "@/components/EmptyState";
 import { PageTabs, ToolbarIconButton, ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
 import { dollarsToCents, formatCents } from "@shared/money";
 import { formatAuDate, formatAuDateTime, formatUpdated } from "@shared/estimateDates";
-import { estimateLifecycle } from "@shared/estimateStatus";
+import { ESTIMATE_STATUSES, canonicalEstimateStatus, estimateLifecycle, getEstimateStatus } from "@shared/estimateStatus";
 import {
+  ALL_ESTIMATES_VIEW_PREF_KEY,
   ESTIMATE_LIST_TABS,
   LIFECYCLE_GROUPS,
+  STATUS_FILTER_OPTIONS,
   compareByTotal,
+  formatChangeCents,
+  initialListView,
+  isLockedEstimate,
   lifecycleGroup,
+  matchesStatusFilter,
   matchesTab,
   revLetter,
+  revisionRows,
   sumTotalsCents,
   tabCounts,
   type EstimateListTab,
 } from "@/components/estimates/estimateListModel";
 import { FileText, Link2 } from "lucide-react";
+import { Link } from "wouter";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export interface EstimatesViewProps {
   /** Scope to one project. Omitted = the cross-project "All Projects" view. */
@@ -158,25 +167,46 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   const [selectedStatus, setSelectedStatus] = useState("All");
   // Remembers the last view between visits — coming back to this page should
   // land you where you left off, not reset to the list every time.
-  const [currentView, setCurrentView] = useState<ViewMode>(() => {
-    if (typeof window === "undefined") return defaultViewFor(scoped);
+  // Round 3 §13: a project's estimates always open as the list (a switch lasts
+  // the visit). All Estimates opens as you left it — saved per person on the
+  // server, with this browser's copy as the fallback.
+  const readLocalView = (): string | null => {
+    if (typeof window === "undefined") return null;
     try {
-      const saved = window.localStorage.getItem(viewKeyFor(scoped))
-        ?? window.localStorage.getItem(LEGACY_VIEW_KEY);
-      if (saved === 'kanban' || saved === 'list') return saved;
+      return window.localStorage.getItem(viewKeyFor(false)) ?? window.localStorage.getItem(LEGACY_VIEW_KEY);
     } catch {
-      /* noop — private browsing / storage disabled */
+      return null; /* private browsing / storage disabled */
     }
-    return defaultViewFor(scoped);
+  };
+  const { data: viewPref, isFetched: viewPrefFetched } = useQuery<{ preferences?: { view?: string } } | null>({
+    queryKey: ["/api/user-view-preferences", ALL_ESTIMATES_VIEW_PREF_KEY],
+    enabled: !scoped,
+    staleTime: Infinity,
   });
-
+  const [currentView, setCurrentViewState] = useState<ViewMode>(() => initialListView(scoped, undefined, scoped ? null : readLocalView()));
+  const viewChosen = useRef(false);
   useEffect(() => {
+    // The server copy wins once it arrives, unless you've already switched.
+    if (scoped || !viewPrefFetched || viewChosen.current) return;
+    setCurrentViewState(initialListView(false, viewPref?.preferences?.view, readLocalView()));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, viewPrefFetched, viewPref]);
+  const saveViewPref = useMutation({
+    mutationFn: (view: ViewMode) =>
+      apiRequest("/api/user-view-preferences", "POST", { viewKey: ALL_ESTIMATES_VIEW_PREF_KEY, preferences: { view } }),
+    onSuccess: (_d, view) => queryClient.setQueryData(["/api/user-view-preferences", ALL_ESTIMATES_VIEW_PREF_KEY], { preferences: { view } }),
+  });
+  const setCurrentView = (view: ViewMode) => {
+    viewChosen.current = true;
+    setCurrentViewState(view);
+    if (scoped) return; // session only on a project page
     try {
-      window.localStorage.setItem(viewKeyFor(scoped), currentView);
+      window.localStorage.setItem(viewKeyFor(false), view);
     } catch {
       /* noop — private browsing / storage disabled */
     }
-  }, [currentView, scoped]);
+    saveViewPref.mutate(view);
+  };
   // The archive is a separate destination rather than a filter: archived
   // estimates stay out of the normal list and board entirely, and are reached
   // from the overflow menu.
@@ -412,7 +442,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     }
 
     // Validate that newStatus is a valid estimate status key
-    const validStatusKeys = estimateStatuses.map(s => s.key);
+    const validStatusKeys = boardColumns.map(s => s.key);
     if (!validStatusKeys.includes(newStatus)) {
       console.warn('Invalid status key detected during drag:', newStatus);
       return;
@@ -420,7 +450,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
 
     // Find the estimate being dragged
     const estimate = estimates.find(e => e.id === estimateId);
-    if (!estimate || estimate.status === newStatus) return;
+    if (!estimate || canonicalEstimateStatus(estimate.status) === newStatus) return;
 
     const norm = (s?: string | null) =>
       s === "approved" || s === "contract" || s === "archived" ? s : "draft";
@@ -437,13 +467,17 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       return;
     }
 
-    // Promote to the live, editable selected estimate. Coming from a locked
-    // contract this is a revert (unlock); otherwise a plain approve.
+    // Coming back from a locked contract is a revert (admins). Approving is
+    // deliberate (round 3 §3): only from Review, through the estimate's own
+    // confirm dialog — never a drag.
     if (to === "approved") {
       if (from === "contract") {
         revertMutation.mutate({ estimateId, target: "approved" });
       } else {
-        approveMutation.mutate(estimateId);
+        toast({
+          title: "Open the estimate to approve it",
+          description: "Approving needs an admin and the estimate in Review. Open it and use Approve to confirm the total.",
+        });
       }
       return;
     }
@@ -491,7 +525,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       
       const matchesSearch = searchableContent.includes(searchTerm.toLowerCase());
       const matchesProject = scoped || selectedProject === 'All' || estimate.projectId === selectedProject;
-      const matchesStatus = selectedStatus === 'All' || estimate.status === selectedStatus;
+      // §12: canonical keys, so a legacy "working" / "Archive" row matches
+      // the status it means now.
+      const matchesStatus = matchesStatusFilter(selectedStatus, estimate.status);
       // Archived estimates were previously mixed into the "All" list; they now
       // live only behind the archive view.
       return matchesSearch && matchesProject && matchesStatus;
@@ -499,7 +535,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   }, [estimates, searchTerm, selectedProject, selectedStatus, projects, scoped]);
 
   const archivedCount = useMemo(
-    () => estimates.filter((e) => e.status === ARCHIVED_STATUS).length,
+    () => estimates.filter((e) => estimateLifecycle(e.status) === "archived").length,
     [estimates],
   );
 
@@ -520,9 +556,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     return Array.from(families.values()).map((family) => {
       const ordered = [...family].sort((a, b) => a.version - b.version);
       // An archived revision only stands for the family when every revision is.
-      const live = ordered.filter((e) => e.status !== ARCHIVED_STATUS);
+      const live = ordered.filter((e) => estimateLifecycle(e.status) !== "archived");
       const pool = live.length ? live : ordered;
-      const contract = pool.find((e) => e.status === "contract");
+      const contract = pool.find((e) => estimateLifecycle(e.status) === "contract");
       const editable = pool.find((e) => !e.isLocked);
       return contract ?? editable ?? pool[pool.length - 1];
     });
@@ -547,6 +583,19 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   const revisionCountFor = (estimate: Estimate) =>
     revisionCounts.get(estimate.parentEstimateId || estimate.id) || 1;
 
+  /** Every revision of each estimate (unfiltered), for the Rev popover (§11). */
+  const familiesByRoot = useMemo(() => {
+    const m = new Map<string, Estimate[]>();
+    for (const e of estimates) {
+      const root = e.parentEstimateId || e.id;
+      const arr = m.get(root) ?? [];
+      arr.push(e);
+      m.set(root, arr);
+    }
+    return m;
+  }, [estimates]);
+  const familyOf = (e: Estimate) => familiesByRoot.get(e.parentEstimateId || e.id) ?? [e];
+
   // The board's columns come from the configured statuses, and "archived"
   // isn't one — so the archive is always the list.
   const effectiveView: ViewMode = showArchived ? 'list' : currentView;
@@ -557,29 +606,33 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // Give every status that actually holds estimates a column, appending the
   // unconfigured ones after the configured order.
   const boardColumns = useMemo<FieldOption[]>(() => {
-    const configured = estimateStatuses
-      .filter((status) => status.isActive)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
+    // Round 3 §12: the columns are the real statuses (the chips' list), not
+    // Field Settings' legacy stages. Archived has its own tab, not a column.
+    const configured = ESTIMATE_STATUSES
+      .filter((st) => st.key !== ARCHIVED_STATUS)
+      .map((st, i) => ({ id: `status-${st.key}`, key: st.key, name: st.label, color: null, isActive: true, sortOrder: i })) as unknown as FieldOption[];
     const known = new Set(configured.map((s) => s.key));
 
     const orphanKeys = Array.from(
       new Set(
         visibleEstimates
-          .map((e) => e.status)
+          .map((e) => canonicalEstimateStatus(e.status))
           .filter((key): key is string => !!key && key !== ARCHIVED_STATUS && !known.has(key)),
       ),
     ).sort();
 
-    const orphanColumns = orphanKeys.map((key, i) => ({
-      // Enough of a FieldOption to render a column. No colour, so it picks up
-      // the neutral accent and reads as the odd one out that it is.
-      id: `unconfigured-${key}`,
-      key,
-      name: key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-      color: null,
-      isActive: true,
-      sortOrder: configured.length + i,
-    })) as unknown as FieldOption[];
+    const orphanColumns = orphanKeys.map((key, i) => {
+      // A status a company added in Field Settings: its own name and colour.
+      const opt = estimateStatuses.find((o) => o.key === key);
+      return {
+        id: `custom-${key}`,
+        key,
+        name: opt?.name || key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        color: opt?.color ?? null,
+        isActive: true,
+        sortOrder: configured.length + i,
+      };
+    }) as unknown as FieldOption[];
 
     return [...configured, ...orphanColumns];
   }, [estimateStatuses, visibleEstimates]);
@@ -605,17 +658,11 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       accessorFn: (e) => e.name || "",
       cell: ({ row }) => {
         const e = row.original;
-        const isContract = estimateLifecycle(e.status) === "contract";
         return (
           <div className="flex items-center gap-2 min-w-0" data-testid={`cell-name-${e.id}`}>
             <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="text-[13px] font-medium truncate">{e.name}</span>
-            {isContract && (
-              <span className="inline-flex h-[18px] shrink-0 items-center gap-[3px] rounded-[4px] bg-status-success-bg/60 pl-[5px] pr-1.5 text-[10.5px] font-medium text-status-success" data-testid={`badge-contract-${e.id}`}>
-                <Lock className="h-3 w-3" />
-                Contract
-              </span>
-            )}
+            {isLockedEstimate(e) && <ListLockIcon id={e.id} />}
           </div>
         );
       },
@@ -630,6 +677,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       cell: ({ row }: { row: { original: Estimate } }) => {
         const e = row.original;
         const project = projectById.get(e.projectId);
+        // §14: the project cell goes to the project; the rest of the row opens the estimate.
         if (!project) {
           // The fix chip: an estimate must belong to a project. Opens the
           // estimate, whose details dialog is where its project is set.
@@ -647,14 +695,17 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
         }
         const color = project.color || "#87749A";
         return (
-          <span
-            className="inline-flex h-5 max-w-full items-center gap-[5px] rounded-[5px] pl-1.5 pr-[7px] text-[11px] font-medium text-foreground"
+          <Link
+            href={`/projects/${project.id}`}
+            onClick={(ev: React.MouseEvent) => ev.stopPropagation()}
+            className="inline-flex h-5 max-w-full items-center gap-[5px] rounded-[5px] pl-1.5 pr-[7px] text-[11px] font-medium text-foreground hover:underline"
             style={{ backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)` }}
+            title={`Open ${project.name}`}
             data-testid={`cell-project-${e.id}`}
           >
             <span className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: color }} />
             <span className="truncate">{project.name}</span>
-          </span>
+          </Link>
         );
       },
       size: 200,
@@ -664,20 +715,16 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       id: "rev",
       header: "Rev",
       accessorFn: (e) => e.version ?? 1,
-      cell: ({ row }) => {
-        const revisions = revisionCountFor(row.original);
-        return (
-          <span
-            className="text-xs font-medium text-muted-foreground"
-            title={revisions > 1 ? `${revisions} revisions — open the estimate to switch between them` : undefined}
-            data-testid={`cell-rev-${row.original.id}`}
-          >
-            {revLetter(row.original.version)}
-          </span>
-        );
-      },
-      size: 60,
-      meta: { defaultWidth: 60, headerLabel: "Rev" } satisfies DataTableColumnMeta,
+      cell: ({ row }) => (
+        <RevCell
+          estimate={row.original}
+          family={familyOf(row.original)}
+          totalOf={totalOf}
+          onOpen={(id, pid) => setLocation(`/projects/${pid}/estimates/${id}?from=${encodeURIComponent(selfPath)}`)}
+        />
+      ),
+      size: 110,
+      meta: { defaultWidth: 110, headerLabel: "Rev" } satisfies DataTableColumnMeta,
     },
     {
       id: "status",
@@ -720,7 +767,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       meta: { defaultWidth: 130, headerLabel: "Created" } satisfies DataTableColumnMeta,
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [projects, projectById, estimateStatuses, scoped, revisionCounts, summaries]);
+  ], [projects, projectById, estimateStatuses, scoped, revisionCounts, summaries, familiesByRoot]);
 
   const isMobile = useIsMobile();
   const tableColumns = useMemo(() => fromColumnDefs(estimateColumns, { primary: "name" }).map((c) =>
@@ -728,11 +775,13 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   ), [estimateColumns]);
 
   // A status with no configured option ("contract" today) still reads as a name.
+  // One status source (§12): the shared list first, Field Settings only for a
+  // status a company added.
   const statusLabel = (k: string) =>
-    estimateStatuses.find((s) => s.key === k)?.name || (k ? k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "No status");
+    getEstimateStatus(k)?.label || estimateStatuses.find((s) => s.key === k)?.name || (k ? k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "No status");
   const statusRank = (k: string) => {
-    const opt = estimateStatuses.find((s) => s.key === k);
-    return opt ? opt.sortOrder : 999;
+    const i = ESTIMATE_STATUSES.findIndex((s) => s.key === canonicalEstimateStatus(k));
+    return i >= 0 ? i : 100 + (estimateStatuses.find((s) => s.key === k)?.sortOrder ?? 0);
   };
   const tableGroups = useMemo<MoradaGroupOption<Estimate>[]>(() => [
     {
@@ -749,10 +798,10 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       ),
     },
     {
-      id: "status", label: "Status", key: (e) => e.status || "",
+      id: "status", label: "Status", key: (e) => canonicalEstimateStatus(e.status),
       groupLabel: statusLabel,
       tone: (k) => estimateStatuses.find((s) => s.key === k)?.color || undefined,
-      allKeys: () => estimateStatuses.filter((s) => s.isActive).sort((a, b) => a.sortOrder - b.sortOrder).map((s) => s.key),
+      allKeys: () => ESTIMATE_STATUSES.map((s) => s.key),
     },
     ...(scoped ? [] : [{
       id: "project", label: "Project", key: (e: Estimate) => e.projectId || "",
@@ -838,10 +887,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                 >
                   All statuses
                 </button>
-                {estimateStatuses
-                  .filter(status => status.isActive)
-                  .sort((a, b) => a.sortOrder - b.sortOrder)
-                  .map(status => (
+                {STATUS_FILTER_OPTIONS.map(status => (
                     <button
                       key={status.key}
                       onClick={() => setSelectedStatus(status.key)}
@@ -850,7 +896,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                       }`}
                       data-testid={`filter-status-${status.key}`}
                     >
-                      {status.name}
+                      <EstimateStatusPill status={status.key} />
                     </button>
                   ))}
               </div>
@@ -960,10 +1006,28 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                         const project = projects.find((p) => p.id === e.projectId);
                         return <ProjectIcon icon={project?.icon || "Briefcase"} color={project?.color || "#3b82f6"} className="w-4 h-4" />;
                       },
-                      title: (e) => <span className="truncate">{e.name}</span>,
+                      title: (e) => (
+                        <span className="line-clamp-2 whitespace-normal break-words" data-testid={`mobile-title-${e.id}`}>
+                          {e.name}
+                          {isLockedEstimate(e) && <Lock className="ml-1 inline h-3 w-3 text-[#898680]" aria-label="Locked" />}
+                        </span>
+                      ),
                       meta: (e) => (
-                        <span className="truncate">
-                          {[statusLabel(e.status), revisionCountFor(e) > 1 ? getRevLabel(e.version) : null, scoped ? null : getProjectName(e.projectId)].filter(Boolean).join(" · ")}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate">
+                            {[statusLabel(canonicalEstimateStatus(e.status)), revisionCountFor(e) > 1 ? getRevLabel(e.version) : null, scoped || !projectExists(e.projectId) ? null : getProjectName(e.projectId)].filter(Boolean).join(" · ")}
+                          </span>
+                          {!scoped && !projectExists(e.projectId) && (
+                            <button
+                              type="button"
+                              onClick={(ev) => { ev.stopPropagation(); handleRowClick(e); }}
+                              className="inline-flex h-5 shrink-0 items-center gap-[5px] rounded-[5px] bg-status-danger-bg pl-1.5 pr-[7px] text-[11px] font-medium text-destructive"
+                              data-testid={`mobile-chip-no-project-${e.id}`}
+                            >
+                              <Link2 className="h-3 w-3" />
+                              No project <span className="font-semibold">· Link</span>
+                            </button>
+                          )}
                         </span>
                       ),
                       trailing: (e) => <EstimateTotalCell estimateId={e.id} />,
@@ -985,7 +1049,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                 <div className="flex gap-4 overflow-x-auto pb-4">
                   {boardColumns
                     .map(status => {
-                      const columnEstimates = visibleEstimates.filter(est => est.status === status.key);
+                      const columnEstimates = visibleEstimates.filter(est => canonicalEstimateStatus(est.status) === status.key);
                       
                       return (
                         <KanbanColumn
@@ -1021,7 +1085,8 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   );
 }
 
-// Kanban Column Component
+// Kanban Column Component — round 3 §13: borderless cards on the chrome,
+// one hairline under the header, status dot + name + count.
 function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, returnPath, revisionCountFor }: {
   status: FieldOption;
   estimates: Estimate[];
@@ -1043,22 +1108,20 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
       default: return 'w-80';
     }
   };
+  const def = getEstimateStatus(status.key);
+  const dot = def ? BOARD_DOT[def.tone] : undefined;
 
   return (
-    <div className={`flex-shrink-0 ${getWidthClass()}`}>
+    <div className={`flex-shrink-0 ${getWidthClass()}`} data-testid={`kanban-column-${status.key}`}>
       <div
-        className={`rounded-xl border transition-all duration-200 ${
-          isHighlighted ? 'border-2 border-primary border-dashed bg-primary/10' : 'border-border/50'
+        className={`rounded-lg transition-colors duration-150 ${
+          isHighlighted ? 'bg-primary/10 outline outline-1 outline-dashed outline-primary' : 'bg-[#F9F6F1] dark:bg-[#1C1A19]'
         }`}
       >
-        {/* The status name IS the header, as a chip in its own colour — the
-            same pill the rest of the app uses for a status. */}
-        <div className="px-3 py-2 border-b border-border/50 bg-muted/30">
-          <EstimateStatusPill
-            status={status.key}
-            options={[status]}
-            data-testid={`kanban-column-status-${status.key}`}
-          />
+        <div className="flex h-9 items-center gap-2 border-b border-[#E5E2DC] dark:border-[#36332F] px-3" data-testid={`kanban-column-status-${status.key}`}>
+          <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: dot ?? status.color ?? "#898680" }} />
+          <span className="text-[12.5px] font-semibold text-[#2C2825] dark:text-foreground">{def?.label ?? status.name}</span>
+          <span className="text-[12px] tabular-nums text-[#898680]" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
         </div>
 
         <div
@@ -1081,6 +1144,14 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
     </div>
   );
 }
+
+const BOARD_DOT: Record<string, string> = {
+  neutral: "#898680",
+  action: "#87749A",
+  warning: "#C58B2E",
+  info: "#4F7FA8",
+  success: "#3B8160",
+};
 
 // Sortable Estimate Card Component for Kanban
 function SortableEstimateCard({ estimate, projects, returnPath, revisionCount }: {
@@ -1138,7 +1209,7 @@ function SortableEstimateCard({ estimate, projects, returnPath, revisionCount }:
       style={style}
       {...attributes}
       onClick={handleEstimateClick}
-      className="bg-card border border-border/50 rounded-xl p-2 mb-2 cursor-pointer hover-elevate shadow-sm group flex items-start gap-1"
+      className="bg-card rounded-lg px-2.5 py-2 mb-2 cursor-pointer hover:bg-white/80 dark:hover:bg-[#2C2825] group flex items-start gap-1"
       data-testid={`kanban-estimate-card-${estimate.id}`}
     >
       <div
@@ -1151,27 +1222,121 @@ function SortableEstimateCard({ estimate, projects, returnPath, revisionCount }:
       <div className="flex-1 min-w-0">
         {/* Project leads the card — it's how you find the job at a glance;
             the estimate/revision name is the qualifier underneath. */}
-        <h4 className="font-medium text-sm mb-0.5 line-clamp-1">
+        <h4 className="font-medium text-[13px] text-[#2C2825] dark:text-foreground mb-0.5 line-clamp-2 break-words">
           {getProjectName(estimate.projectId)}
         </h4>
-        <p className="text-data text-muted-foreground mb-2 line-clamp-1">
+        <p className="text-[12px] text-[#6B6561] dark:text-muted-foreground mb-1.5 line-clamp-2 break-words">
           {estimate.name}
         </p>
-        {/* No status chip: the column the card sits in already says the
-            status. Lock state isn't implied by the column, so it stays. */}
+        {/* No status chip: the column says the status. The lock isn't
+            implied by the column, so it stays (§10). Total inc GST right. */}
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-xs font-semibold">
-            {summary ? formatCurrency(summary.total) : 'Loading...'}
+          <span className="text-[11px] font-medium text-[#898680]">Rev {revLetter(estimate.version)}</span>
+          {isLockedEstimate(estimate) && <ListLockIcon id={estimate.id} testId={`kanban-card-locked-${estimate.id}`} />}
+          <span className="flex-1" />
+          <span className="text-[12.5px] font-semibold tabular-nums text-[#2C2825] dark:text-foreground" data-testid={`kanban-card-total-${estimate.id}`}>
+            {summary ? formatCents(dollarsToCents(summary.total), { alwaysShowDecimals: true }) : '—'}
           </span>
-          {estimate.isLocked && (
-            <Lock
-              className="w-3 h-3 text-muted-foreground flex-shrink-0"
-              aria-label="Locked"
-              data-testid={`kanban-card-locked-${estimate.id}`}
-            />
-          )}
         </div>
       </div>
     </div>
+  );
+}
+/** The list's padlock (round 3 §10): 12px, #898680, "Locked". */
+function ListLockIcon({ id, testId }: { id: string; testId?: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex shrink-0" data-testid={testId ?? `icon-locked-${id}`}>
+          <Lock className="h-3 w-3 text-[#898680]" aria-label="Locked" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top">Locked</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * The Rev cell (round 3 §11): one chip with the current revision and a status
+ * dot (green once contracted), a faint "+3" when there are earlier ones. The
+ * "+N" opens every revision: letter · date · total inc GST · change vs the
+ * one before, each a link, and Compare when there are two or more.
+ * Revisions come from the records, never from the estimate's name.
+ */
+function RevCell({ estimate, family, totalOf, onOpen }: {
+  estimate: Estimate;
+  family: Estimate[];
+  totalOf: (id: string) => number | null | undefined;
+  onOpen: (id: string, projectId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [, setLocation] = useLocation();
+  const others = family.length - 1;
+  const life = estimateLifecycle(estimate.status);
+  const dot = life === "contract" ? "#3B8160" : life === "approved" ? "#83C9A2" : life === "archived" ? "#C9C5BF" : "#898680";
+  const chip = (
+    <span className="inline-flex h-5 items-center gap-1.5 rounded-[5px] bg-[#F1EFEA] dark:bg-[#36332F] px-1.5 text-[11px] font-medium text-[#2C2825] dark:text-foreground whitespace-nowrap" data-testid={`chip-rev-${estimate.id}`}>
+      <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: dot }} />
+      Rev {revLetter(estimate.version)}
+    </span>
+  );
+  if (others < 1) return <span data-testid={`cell-rev-${estimate.id}`}>{chip}</span>;
+  const rows = revisionRows(family, totalOf, formatAuDate);
+  const money = (c: number) => formatCents(c, { alwaysShowDecimals: true });
+  return (
+    <span className="inline-flex items-center gap-1" data-testid={`cell-rev-${estimate.id}`}>
+      {chip}
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="h-5 rounded px-1 text-[11px] font-medium text-[#898680] hover:bg-[#F1EFEA] hover:text-[#2C2825] dark:hover:bg-[#36332F]"
+            onClick={(ev) => { ev.stopPropagation(); setOpen((o) => !o); }}
+            onMouseEnter={() => setOpen(true)}
+            aria-label={`${others} earlier revision${others === 1 ? "" : "s"}`}
+            data-testid={`button-rev-more-${estimate.id}`}
+          >
+            +{others}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          className="w-[380px] p-1.5"
+          onClick={(ev) => ev.stopPropagation()}
+          onMouseLeave={() => setOpen(false)}
+          data-testid={`popover-revisions-${estimate.id}`}
+        >
+          <div className="px-2 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-[#898680]">Revisions</div>
+          {rows.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => { setOpen(false); onOpen(r.id, r.projectId); }}
+              className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] hover:bg-[#F9F6F1] dark:hover:bg-[#2C2825] ${r.id === estimate.id ? "bg-[#F9F6F1] dark:bg-[#2C2825]" : ""}`}
+              data-testid={`revision-row-${r.id}`}
+            >
+              <span className="w-12 shrink-0 font-medium text-[#2C2825] dark:text-foreground">{r.rev}</span>
+              <span className="w-[86px] shrink-0 text-[#6B6561] dark:text-muted-foreground">{r.date}</span>
+              <span className="flex-1 text-right tabular-nums text-[#2C2825] dark:text-foreground">{r.totalCents === null ? "—" : money(r.totalCents)}</span>
+              <span className={`w-[92px] shrink-0 text-right tabular-nums ${r.changeCents && r.changeCents < 0 ? "text-[#3B8160]" : "text-[#898680]"}`}>
+                {formatChangeCents(r.changeCents, money)}
+              </span>
+            </button>
+          ))}
+          {rows.length >= 2 && (
+            <div className="mt-1 border-t border-[#EFECE7] dark:border-[#36332F] px-1 pt-1.5">
+              <button
+                type="button"
+                className="h-7 w-full rounded-md text-[12.5px] font-medium text-primary hover:bg-[#F9F6F1] dark:hover:bg-[#2C2825]"
+                onClick={() => { setOpen(false); setLocation(`/projects/${estimate.projectId}/estimates/${estimate.id}/compare`); }}
+                data-testid={`button-rev-compare-${estimate.id}`}
+              >
+                Compare revisions
+              </button>
+            </div>
+          )}
+        </PopoverContent>
+      </Popover>
+    </span>
   );
 }

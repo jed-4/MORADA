@@ -1,8 +1,7 @@
 /**
- * Header actions (revamp §4.1): which proposal is "this estimate's", and what
- * Export PDF / Send to client do with it. The PDF and the send itself belong
- * to the proposal (its builder renders the document and owns the send
- * dialog), so the estimate header hands over to that — never sending itself.
+ * Header actions (revamp §4.1): which proposal is "this estimate's", and where
+ * Export PDF takes you. The PDF belongs to the proposal (its builder renders
+ * the document). Estimates are never sent (round 3 §2).
  */
 
 export interface ProposalLike {
@@ -40,27 +39,15 @@ export function pickLinkedProposal<P extends ProposalLike>(
   return newest(live.filter((p) => p.estimateId && family.has(p.estimateId)));
 }
 
-export type SendState =
-  | { kind: "none" }
-  | { kind: "draft"; proposal: ProposalLike }
-  | { kind: "sent"; proposal: ProposalLike };
-
-const SENT = new Set(["sent", "viewed", "accepted", "rejected", "expired"]);
-
-export function sendState(p: ProposalLike | null): SendState {
-  if (!p) return { kind: "none" };
-  return SENT.has(String(p.status ?? "")) ? { kind: "sent", proposal: p } : { kind: "draft", proposal: p };
-}
-
 export function proposalLabel(p: ProposalLike): string {
   const num = p.proposalNumber ? ` #${p.proposalNumber}` : "";
   const rev = (p.version ?? 1) > 1 ? ` · Rev ${String.fromCharCode(64 + (p.version ?? 1))}` : "";
   return `${p.name || "Proposal"}${num}${rev}`;
 }
 
-/** Where each action lands. `send=1` only opens the send dialog over the PDF. */
-export function proposalHref(projectId: string, p: ProposalLike, opts: { send?: boolean } = {}): string {
-  return `/projects/${projectId}/proposals/${p.id}${opts.send ? "?send=1" : ""}`;
+/** Where Export PDF lands: the proposal builder, PDF preview first. Never its send dialog. */
+export function proposalHref(projectId: string, p: ProposalLike): string {
+  return `/projects/${projectId}/proposals/${p.id}`;
 }
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";

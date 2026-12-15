@@ -4,8 +4,9 @@
  * cards, and a footer saying editing is on desktop. No editing, no drag.
  */
 import { useEffect, useState } from "react";
-import { formatDistanceToNow } from "date-fns";
-import { ChevronDown, ChevronLeft, ChevronRight, Monitor, TrendingUp } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Lock, Monitor, TrendingUp } from "lucide-react";
+import { getEstimateStatus, isArchivedEstimate } from "@shared/estimateStatus";
+import { formatAuDateTime, formatUpdated } from "@shared/estimateDates";
 import type { EstimateMoneyCents } from "@shared/estimateMoney";
 import { formatCents } from "@shared/money";
 import type { PhoneGroup } from "./phoneViewModel";
@@ -26,9 +27,6 @@ export function usePhoneWidth(): boolean {
   return phone;
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  draft: "Draft", approved: "Approved", contract: "Contract", archived: "Archived",
-};
 
 export function EstimatePhoneView({
   name, projectName, revLabel, status, money, updatedAt, groups, onBack,
@@ -44,12 +42,24 @@ export function EstimatePhoneView({
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const statusLabel = STATUS_LABEL[String(status ?? "draft")] ?? "Draft";
+  // The shared status list (round 3 §12): Pricing / Review / Sent read right too.
+  const statusLabel = getEstimateStatus(status)?.label ?? "Draft";
+  const archived = isArchivedEstimate(status);
   const fmt = (c: number) => formatCents(c, { alwaysShowDecimals: true });
 
   return (
     <div className="flex flex-col min-h-0 flex-1 bg-background" data-testid="estimate-phone-view">
       <div className="flex-1 overflow-y-auto">
+        {archived && (
+          // Same banner as desktop (round 3 §21).
+          <div className="flex items-start gap-2 border-b border-[#E5E2DC] dark:border-[#36332F] bg-[#F1EFEA] dark:bg-[#36332F] px-3 py-2 text-[13px]" role="status" data-testid="phone-banner-archived">
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6B6561] dark:text-muted-foreground" />
+            <span>
+              <span className="font-semibold text-foreground">Archived · read-only</span>
+              {updatedAt && <span className="text-[#6B6561] dark:text-muted-foreground"> — archived {formatAuDateTime(updatedAt)}.</span>}
+            </span>
+          </div>
+        )}
         <div className="px-3 pt-2 pb-3">
           <button onClick={onBack} className="flex items-center gap-0.5 text-sm text-primary py-1" data-testid="button-phone-back">
             <ChevronLeft className="w-4 h-4" /> Estimates
@@ -67,7 +77,7 @@ export function EstimatePhoneView({
               <span className={`flex items-center gap-1 tabular-nums ${money.gpCents < 0 ? "text-status-danger" : "text-status-success"}`} data-testid="text-phone-gp">
                 <TrendingUp className="w-3.5 h-3.5" /> GP {fmt(money.gpCents)} · {money.gpPercent}%
               </span>
-              {updatedAt && <span className="text-muted-foreground">Updated {formatDistanceToNow(new Date(updatedAt), { addSuffix: true })}</span>}
+              {updatedAt && <span className="text-muted-foreground" title={formatAuDateTime(updatedAt)}>Updated {formatUpdated(updatedAt)}</span>}
             </div>
           </div>
         </div>
@@ -86,8 +96,8 @@ export function EstimatePhoneView({
                 >
                   {isOpen ? <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" /> : <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
                   <span className="flex-1 min-w-0">
-                    <span className="block font-medium truncate">{g.number !== "—" ? `${g.number}  ` : ""}{g.name}</span>
-                    <span className="block text-xs text-muted-foreground">{g.itemCount} item{g.itemCount === 1 ? "" : "s"}</span>
+                    <span className="block font-medium line-clamp-2 break-words" data-testid={`phone-group-name-${g.number}`}>{g.number !== "—" ? `${g.number}  ` : ""}{g.name}</span>
+                    <span className="block text-xs text-muted-foreground" data-testid={`phone-group-count-${g.number}`}>{g.countLabel}</span>
                   </span>
                   <span className="font-semibold tabular-nums">{fmt(g.cents)}</span>
                 </button>
@@ -117,9 +127,10 @@ export function EstimatePhoneView({
             );
           })}
         </div>
-      </div>
-      <div className="shrink-0 flex items-center gap-2 border-t border-border bg-card px-4 py-3 text-xs text-muted-foreground" data-testid="text-phone-footer">
-        <Monitor className="w-3.5 h-3.5" /> View only on phone — edit on desktop
+        {/* In the flow, after the list (round 3 §22) — it never sits over a row. */}
+        <div className="flex items-center gap-2 px-4 py-4 pb-24 text-xs text-muted-foreground" data-testid="text-phone-footer">
+          <Monitor className="w-3.5 h-3.5" /> View only on phone — edit on desktop
+        </div>
       </div>
     </div>
   );

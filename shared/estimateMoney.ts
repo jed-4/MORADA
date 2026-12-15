@@ -228,7 +228,7 @@ export function showZeroMarkupHint(group: GroupMoneyCents | undefined, builderMa
 /** The header / summary-bar figures. Delegates to computeEstimateSummary. */
 export function estimateMoneyCents(
   items: EstimateItemSummaryInput[],
-  opts: { projectMarkupPercent: number | null | undefined; taxRate: number | null | undefined; estimateId?: string },
+  opts: { projectMarkupPercent: number | null | undefined; taxRate: number | null | undefined; estimateId?: string; gstRule?: "once" | "frozen" },
 ): EstimateMoneyCents {
   const s = computeEstimateSummary(items, opts);
   const costCents = toCents(s.builderCostTotal);

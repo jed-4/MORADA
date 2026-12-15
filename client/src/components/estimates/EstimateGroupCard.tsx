@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { plainName } from "@shared/notePreview";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -416,7 +417,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                       <ChevronDown className={nested ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
                     )}
                   </Button>
-                  <span className={`flex-shrink-0 ${nested ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'}`}>{group.name}</span>
+                  <span className={`flex-shrink-0 ${nested ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'}`}>{plainName(group.name)}</span>
                   {/* "4 items · 1 subgroup": its OWN lines and subgroups (round 2 §3). */}
                   {(directLineCount > 0 || childSubgroups.length > 0) && (
                     <span className="flex-shrink-0 text-[11px] font-normal text-muted-foreground whitespace-nowrap" data-testid={`group-count-${group.id}`}>

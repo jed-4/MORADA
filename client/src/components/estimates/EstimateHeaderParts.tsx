@@ -239,11 +239,11 @@ export function ContractNote({
   );
 }
 
-export function StatusPillTooltip({ children, text }: { children: React.ReactNode; text: string }) {
+export function StatusPillTooltip({ children, text, side = "bottom" }: { children: React.ReactNode; text: string; side?: "top" | "bottom" | "left" | "right" }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="bottom">{text}</TooltipContent>
+      <TooltipContent side={side}>{text}</TooltipContent>
     </Tooltip>
   );
 }

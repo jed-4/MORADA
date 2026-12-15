@@ -5,7 +5,9 @@
  * here": everything after it is undone, newest first.
  */
 import type { ReactNode } from "react";
-import { History, X, Minus, Plus, ArrowUpDown, DollarSign, Percent, Pencil, Undo2 } from "lucide-react";
+import { History, X, Minus, Plus, ArrowUpDown, DollarSign, Percent, Pencil, Undo2, Check } from "lucide-react";
+import { emptyHistoryText, undoShortcutLabel } from "./historyShortcut";
+import { formatAuDate } from "@shared/estimateDates";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { HistoryIcon, HistoryListEntry } from "@shared/estimateHistory";
@@ -56,6 +58,9 @@ export function EstimateHistoryPopover({
   loading,
   locked,
   onUndoTo,
+  milestones = [],
+  estimateCreatedAt,
+  recordedFrom,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -65,6 +70,14 @@ export function EstimateHistoryPopover({
   loading: boolean;
   locked?: boolean;
   onUndoTo: (batchId: string) => void;
+  /**
+   * Approvals and the contract (round 3 §3): who and when, pinned above the
+   * edits. They aren't undo steps — undo never reverses an approval.
+   */
+  milestones?: { label: string; at: string | Date; by?: string | null; testId?: string }[];
+  /** For the empty text: an estimate older than history recording says so. */
+  estimateCreatedAt?: string | Date | null;
+  recordedFrom?: string | null;
 }) {
   const rows = entries ?? [];
   // Undo to here needs something after it that's still in effect.
@@ -95,8 +108,21 @@ export function EstimateHistoryPopover({
 
         <div className="max-h-[420px] overflow-y-auto px-2 py-2">
           {loading && !rows.length && <p className="px-2 py-6 text-center text-[13px] text-muted-foreground">Loading…</p>}
+          {milestones.map((m) => (
+            <div key={`${m.label}-${String(m.at)}`} className="flex items-center gap-3 rounded-lg px-2 py-2" data-testid={m.testId ?? "history-milestone"}>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#E3EFE8] text-[#3B8160] dark:bg-[#3B8160]/20 dark:text-[#83C9A2]">
+                <Check className="h-3.5 w-3.5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13.5px] text-foreground">{m.label}</p>
+                <p className="truncate text-[12px] text-[#898680]">{[m.by, historyTime(new Date(m.at))].filter(Boolean).join(" · ")}</p>
+              </div>
+            </div>
+          ))}
           {!loading && !rows.length && (
-            <p className="px-2 py-6 text-center text-[13px] text-muted-foreground">No changes yet. Edits, moves and deletes show here.</p>
+            <p className="px-2 py-6 text-center text-[13px] text-muted-foreground" data-testid="history-empty">
+              {emptyHistoryText(estimateCreatedAt, recordedFrom, formatAuDate)}
+            </p>
           )}
           {rows.map((e, i) => {
             const at = new Date(e.createdAt);
@@ -144,7 +170,7 @@ export function EstimateHistoryPopover({
         </div>
 
         <div className="border-t border-[#EFECE7] bg-[#FCFBF9] px-4 py-2.5 text-[12px] text-[#898680] dark:border-white/10 dark:bg-white/5">
-          {typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Z" : "Ctrl+Z"} undoes the last change · kept for 50 changes
+          {undoShortcutLabel()} undoes the last change · kept for 50 changes
         </div>
       </PopoverContent>
     </Popover>
