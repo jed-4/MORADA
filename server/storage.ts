@@ -1,3 +1,4 @@
+import { labourRowTotal } from "@shared/labourRules";
 import { assertEstimateNotArchived } from "@shared/estimateStatus";
 import { 
   type User, type InsertUser, 
@@ -530,6 +531,7 @@ export interface IStorage {
   createLabourEstimate(data: any): Promise<any>;
   updateLabourEstimate(id: string, data: Partial<any>): Promise<any>;
   getLabourEstimateCategories(labourEstimateId: string): Promise<any[]>;
+  getLabourEstimateBundle(labourEstimateId: string, wantedCategoryId?: string | null): Promise<{ categories: any[]; selectedTasks: { categoryId: string; tasks: any[] } | null; tasksByCategory: Record<string, any[]> }>;
   createLabourEstimateCategory(labourEstimateId: string, name: string): Promise<any>;
   updateLabourEstimateCategory(id: string, data: Partial<any>): Promise<any>;
   deleteLabourEstimateCategory(id: string): Promise<boolean>;
@@ -12819,12 +12821,19 @@ export class DbStorage implements IStorage {
       if (categories.length === 0) return [];
       const catIds = categories.map(c => c.id);
       const tasks = await db
-        .select({ categoryId: schema.labourEstimateTasks.categoryId, totalHours: schema.labourEstimateTasks.totalHours })
+        .select({
+          categoryId: schema.labourEstimateTasks.categoryId,
+          description: schema.labourEstimateTasks.description,
+          numMen: schema.labourEstimateTasks.numMen,
+          hoursPerMan: schema.labourEstimateTasks.hoursPerMan,
+        })
         .from(schema.labourEstimateTasks)
         .where(inArray(schema.labourEstimateTasks.categoryId, catIds));
+      // Same rule as the table (shared/labourRules): a row counts only with
+      // an item, men and hours, so a 0-hour template prompt adds nothing.
       const hoursByCat: Record<string, number> = {};
       for (const t of tasks) {
-        hoursByCat[t.categoryId] = (hoursByCat[t.categoryId] ?? 0) + t.totalHours;
+        hoursByCat[t.categoryId] = (hoursByCat[t.categoryId] ?? 0) + labourRowTotal(t);
       }
       return categories.map(c => ({ ...c, totalHours: hoursByCat[c.id] ?? 0 }));
     } catch (error) {
@@ -12888,6 +12897,38 @@ export class DbStorage implements IStorage {
       console.error("Database error in updateLabourEstimateCategory:", error);
       throw error;
     }
+  }
+
+  /**
+   * The Labour tab's opening data in two parallel queries: categories, and
+   * every task of the estimate (which gives both the hours per category and
+   * the selected category's rows). Was categories → hours → tasks, one after
+   * the other.
+   */
+  async getLabourEstimateBundle(labourEstimateId: string, wantedCategoryId?: string | null) {
+    const [categories, tasks] = await Promise.all([
+      db.select().from(schema.labourEstimateCategories)
+        .where(eq(schema.labourEstimateCategories.labourEstimateId, labourEstimateId))
+        .orderBy(schema.labourEstimateCategories.sortOrder),
+      db.select({ task: schema.labourEstimateTasks }).from(schema.labourEstimateTasks)
+        .innerJoin(schema.labourEstimateCategories, eq(schema.labourEstimateTasks.categoryId, schema.labourEstimateCategories.id))
+        .where(eq(schema.labourEstimateCategories.labourEstimateId, labourEstimateId))
+        .orderBy(schema.labourEstimateTasks.sortOrder),
+    ]);
+    const hoursByCat: Record<string, number> = {};
+    const tasksByCategory: Record<string, any[]> = {};
+    for (const c of categories) tasksByCategory[c.id] = [];
+    for (const { task } of tasks) {
+      hoursByCat[task.categoryId] = (hoursByCat[task.categoryId] ?? 0) + labourRowTotal(task);
+      tasksByCategory[task.categoryId]?.push(task);
+    }
+    const withHours = categories.map(c => ({ ...c, totalHours: hoursByCat[c.id] ?? 0 }));
+    const cat = withHours.find(c => c.id === wantedCategoryId) ?? withHours[0];
+    return {
+      categories: withHours,
+      selectedTasks: cat ? { categoryId: cat.id, tasks: tasksByCategory[cat.id] ?? [] } : null,
+      tasksByCategory,
+    };
   }
 
   async getLabourEstimateTasks(categoryId: string): Promise<any[]> {
@@ -13145,25 +13186,31 @@ export class DbStorage implements IStorage {
         ? [...named.filter(n => grouped.has(n)), ...orderGroups(Array.from(grouped.keys()).filter(k => !named.includes(k)), await this.getTemplateGroupOrder(companyId))]
         : orderGroups(Array.from(grouped.keys()), await this.getTemplateGroupOrder(companyId));
 
-      let createdCats = 0;
+      // Merging into a job that already has a category appends to it rather
+      // than making a second one with the same name. New categories go in as
+      // ONE insert, and the existing rows' last positions come from ONE query
+      // (it was two round trips per category — ~70 for the Default set).
+      const toCreate = categoryOrder.filter(name => !byName.has(name));
+      if (toCreate.length > 0) {
+        const made = await db.insert(schema.labourEstimateCategories)
+          .values(toCreate.map(name => ({ labourEstimateId, name, sortOrder: nextOrder++ })))
+          .returning();
+        for (const c of made) byName.set(c.name, c);
+      }
+      const createdCats = toCreate.length;
+      const reused = categoryOrder.filter(n => !toCreate.includes(n)).map(n => byName.get(n)!.id);
+      const lastOrder = new Map<string, number>();
+      if (reused.length > 0) {
+        const base = await db.select({ categoryId: schema.labourEstimateTasks.categoryId, sortOrder: schema.labourEstimateTasks.sortOrder })
+          .from(schema.labourEstimateTasks)
+          .where(inArray(schema.labourEstimateTasks.categoryId, reused));
+        for (const r of base) lastOrder.set(r.categoryId, Math.max(lastOrder.get(r.categoryId) ?? 0, (r.sortOrder ?? 0) + 1));
+      }
       const tasks: any[] = [];
       for (const name of categoryOrder) {
         const list = grouped.get(name)!;
-        let cat = byName.get(name);
-        if (!cat) {
-          // Merging into a job that already has this category appends to it
-          // rather than making a second one with the same name.
-          const [made] = await db.insert(schema.labourEstimateCategories)
-            .values({ labourEstimateId, name, sortOrder: nextOrder++ })
-            .returning();
-          cat = made;
-          byName.set(name, made);
-          createdCats++;
-        }
-        const base = await db.select({ sortOrder: schema.labourEstimateTasks.sortOrder })
-          .from(schema.labourEstimateTasks)
-          .where(eq(schema.labourEstimateTasks.categoryId, cat.id));
-        let order = base.reduce((m, r) => Math.max(m, (r.sortOrder ?? 0) + 1), 0);
+        const cat = byName.get(name)!;
+        let order = lastOrder.get(cat.id) ?? 0;
         for (const r of list) {
           // A row with no description is a placeholder holding an empty
           // category open in the template; it is not a task to copy across.

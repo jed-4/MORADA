@@ -12695,26 +12695,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ?include=categories,selectedTasks answers everything the tab opens on in
    * one round trip — { estimate, categories (with totals), selectedTasks:
    * { categoryId, tasks } for ?categoryId= or the first category } — instead
-   * of three requests one after the other.
+   * of three requests one after the other. Add allTasks for tasksByCategory
+   * (every category's rows, from the same query) so switching category is
+   * instant too.
    */
   app.get("/api/projects/:projectId/labour-estimate", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const user = (req as any).user;
-      const estimate = await storage.getLabourEstimate(req.params.projectId, user.companyId);
+      // The read is company-scoped, so it can run alongside the access check;
+      // nothing is sent until the check has passed.
+      const [allowed, estimate] = await Promise.all([
+        enforceProjectCompany(req, res, req.params.projectId, "Project not found"),
+        storage.getLabourEstimate(req.params.projectId, user.companyId),
+      ]);
+      if (!allowed) return;
       const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
       if (include.length === 0) return res.json(estimate ?? null);
       if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null });
-      const categories = include.includes("categories") || include.includes("selectedTasks")
-        ? await storage.getLabourEstimateCategories(estimate.id)
-        : [];
-      let selectedTasks: { categoryId: string; tasks: any[] } | null = null;
-      if (include.includes("selectedTasks") && categories.length) {
-        const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
-        const cat = categories.find((c: any) => c.id === wanted) ?? categories[0];
-        selectedTasks = { categoryId: cat.id, tasks: await storage.getLabourEstimateTasks(cat.id) };
-      }
-      res.json({ estimate, categories: include.includes("categories") ? categories : [], selectedTasks });
+      const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
+      const bundle = await storage.getLabourEstimateBundle(estimate.id, wanted);
+      res.json({
+        estimate,
+        categories: include.includes("categories") ? bundle.categories : [],
+        selectedTasks: include.includes("selectedTasks") ? bundle.selectedTasks : null,
+        // ?include=allTasks: every category's rows (same query, no extra trip).
+        ...(include.includes("allTasks") ? { tasksByCategory: bundle.tasksByCategory } : {}),
+      });
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch labour estimate" });
     }

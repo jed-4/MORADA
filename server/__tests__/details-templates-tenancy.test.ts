@@ -249,6 +249,22 @@ async function main() {
       const got = await api("GET", `/api/projects/${projectB.id}/labour-estimate?include=categories,selectedTasks`, B.cookie);
       assert.strictEqual(got.body.categories.length, 33);
     });
+    await test("one-trip labour: hours count only full rows; allTasks returns every category's rows", async () => {
+      const first = (await api("GET", `/api/projects/${projectB.id}/labour-estimate?include=categories`, B.cookie)).body.categories[1];
+      const add = (b: any) => api("POST", `/api/labour-estimate-categories/${first.id}/tasks`, B.cookie, b);
+      assert.ok([200, 201].includes((await add({ description: "Frames", numMen: 2, hoursPerMan: 5 })).status));
+      await add({ description: "Prompt only", numMen: 1, hoursPerMan: 0 });
+      const got = await api("GET", `/api/projects/${projectB.id}/labour-estimate?include=categories,selectedTasks,allTasks&categoryId=${first.id}`, B.cookie);
+      assert.strictEqual(got.status, 200);
+      const cat = got.body.categories.find((c: any) => c.id === first.id);
+      assert.strictEqual(cat.totalHours, 10, "the 0-hour prompt adds nothing");
+      assert.strictEqual(got.body.selectedTasks.categoryId, first.id);
+      assert.strictEqual(got.body.selectedTasks.tasks.length, 2);
+      assert.strictEqual(Object.keys(got.body.tasksByCategory).length, 33);
+      assert.strictEqual(got.body.tasksByCategory[first.id].length, 2);
+      const again = await api("GET", `/api/projects/${projectB.id}/labour-estimate?include=categories`, B.cookie);
+      assert.strictEqual(again.body.categories.length, 33, "reading wrote nothing");
+    });
     await test("ticking Done stamps who and when; unticking clears it", async () => {
       const rows = await api("GET", `/api/estimates/${estimateA.id}/enotes`, A.cookie);
       const row = rows.body[0];

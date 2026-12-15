@@ -236,7 +236,7 @@ import {
 } from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
-import { LabourEstimatePanel } from "@/pages/LabourEstimate";
+import { LabourEstimatePanel, prefetchLabour } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
 import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
 
@@ -675,6 +675,17 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
+  // Warm the Labour tab once the page is idle (one request; it never writes).
+  useEffect(() => {
+    const pid = project?.id;
+    if (!pid) return;
+    const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
+    const handle = ric ? ric(() => prefetchLabour(pid), { timeout: 4000 }) : window.setTimeout(() => prefetchLabour(pid), 2000);
+    return () => {
+      const cic = (window as any).cancelIdleCallback as undefined | ((h: number) => void);
+      if (ric && cic) cic(handle); else window.clearTimeout(handle);
+    };
+  }, [project?.id]);
 
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
@@ -5053,6 +5064,9 @@ export default function EstimateDetail() {
             <button
               key={tab}
               onClick={() => setEstimateTab(tab)}
+              // Labour warms on hover, so it opens without waiting.
+              onMouseEnter={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
+              onFocus={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
               className={
                 estimateTab === tab
                   ? 'h-6 px-2.5 text-xs font-medium rounded-[5px] bg-[#F1EFEA] dark:bg-[#36332F] text-foreground transition-colors'

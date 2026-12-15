@@ -41,9 +41,11 @@ import {
   CopyPlus,
   FolderInput,
   Columns3,
+  HardHat,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -74,12 +76,9 @@ import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabo
 import { useResizableColumns, ColResizeHandle } from "@/components/useResizableColumns";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
+import { labourRowCounts, labourRowTotal, labourHours, labourStatusOf, formatHours, LABOUR_STATUS_LABEL } from "@shared/labourRules";
+import { cn } from "@/lib/utils";
 
-const STATUS_CONFIG: Record<string, { label: string; icon: typeof Circle; color: string }> = {
-  not_required: { label: "Not Required", icon: MinusCircle, color: "text-muted-foreground" },
-  not_complete: { label: "Not Complete", icon: Circle, color: "text-status-warning" },
-  complete: { label: "Complete", icon: CheckCircle2, color: "text-status-success" },
-};
 
 const STATUS_CYCLE: Record<string, string> = {
   not_required: "not_complete",
@@ -88,6 +87,48 @@ const STATUS_CYCLE: Record<string, string> = {
 };
 
 type CategoryWithHours = LabourEstimateCategory & { totalHours: number };
+
+/** Rail status dots (Figma Labour v4): grey / amber / green. */
+const STATUS_DOT: Record<string, string> = {
+  not_required: "bg-[#C9C4BD] dark:bg-[#55514C]",
+  not_complete: "bg-[#D5B772]",
+  complete: "bg-[#5FA67F]",
+};
+
+export const labourEstimateKey = (projectId: string) => ["/api/projects", projectId, "labour-estimate"] as const;
+
+/**
+ * Everything the Labour tab opens on in ONE round trip (estimate, categories
+ * with hours, and the first category's tasks). The categories and tasks land
+ * in the same cache entries their own queries use, so those queries start
+ * with data instead of waiting on the request before them.
+ */
+async function fetchLabourBundle(projectId: string): Promise<LabourEstimate | null> {
+  const b = await fetchJson<{
+    estimate: LabourEstimate | null;
+    categories: CategoryWithHours[];
+    selectedTasks: { categoryId: string; tasks: LabourEstimateTask[] } | null;
+    tasksByCategory?: Record<string, LabourEstimateTask[]>;
+  }>(`/api/projects/${projectId}/labour-estimate?include=categories,selectedTasks,allTasks`);
+  if (b.estimate) {
+    queryClient.setQueryData(["/api/labour-estimates", b.estimate.id, "categories"], b.categories);
+    // Every category's rows, so moving between categories doesn't wait either.
+    for (const [catId, rows] of Object.entries(b.tasksByCategory ?? {})) {
+      queryClient.setQueryData(["/api/labour-estimate-categories", catId, "tasks"], rows);
+    }
+    if (b.selectedTasks) {
+      queryClient.setQueryData(["/api/labour-estimate-categories", b.selectedTasks.categoryId, "tasks"], b.selectedTasks.tasks);
+    }
+  }
+  return b.estimate ?? null;
+}
+
+/** Warm the Labour tab (hover on its tab, or when the browser is idle). */
+export function prefetchLabour(projectId: string) {
+  if (!projectId) return;
+  if (queryClient.getQueryData(labourEstimateKey(projectId)) !== undefined) return;
+  void queryClient.prefetchQuery({ queryKey: labourEstimateKey(projectId), queryFn: () => fetchLabourBundle(projectId) });
+}
 
 /** GET JSON, throwing on a non-2xx so the query errors instead of handing the
  *  sheet an error object as if it were rows. */
@@ -116,46 +157,38 @@ function SortableCategoryItem({
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: cat.id });
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 };
-  const cfg = STATUS_CONFIG[cat.status] ?? STATUS_CONFIG.not_complete;
-  const StatusIcon = cfg.icon;
   const isNotRequired = cat.status === 'not_required';
 
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className={`group/cat flex items-center border-l-2 transition-colors min-h-[32px] ${
-        isSelected ? "bg-primary/10 border-primary" : "border-transparent hover-elevate"
-      }`}
+      className={cn(
+        "group/cat flex items-center rounded-md transition-colors min-h-[32px]",
+        isSelected ? "bg-[#EFEAF3] dark:bg-[#2E2A33]" : "hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]",
+      )}
+      data-testid={`labour-category-${cat.id}`}
     >
       {/* Drag handle */}
       <div
         {...attributes}
         {...listeners}
-        className="flex-shrink-0 flex items-center justify-center w-5 h-8 cursor-grab active:cursor-grabbing text-muted-foreground/40 hover:text-muted-foreground/70 opacity-0 group-hover/cat:opacity-100 focus-visible:opacity-100 transition-opacity"
+        className="flex-shrink-0 flex items-center justify-center w-4 h-8 cursor-grab active:cursor-grabbing text-muted-foreground/40 hover:text-muted-foreground/70 opacity-0 group-hover/cat:opacity-100 focus-visible:opacity-100 transition-opacity"
       >
         <GripVertical className="w-3 h-3" />
       </div>
 
-      {/* Hours tally — narrow column with right border */}
-      <div className="w-7 flex-shrink-0 border-r border-border/40 mr-2 text-right pr-1 self-stretch flex items-center justify-end">
-        {cat.totalHours > 0 && (
-          <span className="text-xs tabular-nums font-medium text-muted-foreground/70">
-            {Number.isInteger(cat.totalHours) ? cat.totalHours : cat.totalHours.toFixed(1)}
-          </span>
-        )}
-      </div>
-
-      {/* Status icon — click to cycle, stops propagation */}
+      {/* Status dot — click to cycle (Not required → Not complete → Complete). */}
       <div
         role="button"
         tabIndex={0}
         onClick={e => { e.stopPropagation(); onStatusCycle(); }}
         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); onStatusCycle(); } }}
-        className="flex-shrink-0 mr-1.5 cursor-pointer"
-        title={cfg.label}
+        className="flex-shrink-0 mr-2 flex h-5 w-4 cursor-pointer items-center justify-center"
+        title={`${LABOUR_STATUS_LABEL[labourStatusOf(cat.status)]} — click to change`}
+        data-testid={`labour-status-${cat.id}`}
       >
-        <StatusIcon className={`w-3.5 h-3.5 ${cfg.color}`} />
+        <span className={cn("h-2 w-2 rounded-full", STATUS_DOT[labourStatusOf(cat.status)])} />
       </div>
 
       {/* Name — click to select */}
@@ -164,19 +197,24 @@ function SortableCategoryItem({
         tabIndex={0}
         onClick={onSelect}
         onKeyDown={e => { if (e.key === 'Enter') onSelect(); }}
-        className="flex-1 min-w-0 py-2 pr-1 cursor-pointer"
+        className="flex-1 min-w-0 py-[7px] pr-1 cursor-pointer"
       >
-        <span className={`text-xs leading-snug truncate block ${isNotRequired ? 'line-through text-muted-foreground/50' : ''}`}>
+        <span className={cn("text-[13px] leading-snug truncate block", isNotRequired && "text-[#898680]")}>
           {cat.name}
         </span>
       </div>
+
+      {/* Hours (rows that count only) */}
+      <span className="flex-shrink-0 pr-1 text-[11px] tabular-nums text-[#898680] group-hover/cat:hidden">
+        {cat.totalHours > 0 ? formatHours(cat.totalHours) : ""}
+      </span>
 
       {/* 3-dot menu */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
             onClick={e => e.stopPropagation()}
-            className="flex-shrink-0 w-6 flex items-center justify-center opacity-0 group-hover/cat:opacity-100 transition-opacity text-muted-foreground mr-1"
+            className="flex-shrink-0 w-6 hidden group-hover/cat:flex data-[state=open]:flex items-center justify-center text-muted-foreground mr-1"
           >
             <MoreVertical className="w-3 h-3" />
           </button>
@@ -251,6 +289,9 @@ function SortableTaskRow({
   selection?: { checked: boolean; anySelected: boolean; onClick: (e: React.MouseEvent) => void };
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
+  // A row with no item, men or hours (a 0-hour template prompt) adds nothing
+  // to the totals, so it's drawn muted.
+  const counts = !!isTemplate || !!task.subHeading || labourRowCounts(task);
   const dndStyle = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 };
 
   const handleKeyDown = (field: 'description' | 'numMen' | 'hoursPerMan') => (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -374,9 +415,10 @@ function SortableTaskRow({
         );
       case "totalHours":
         return (
-    <div className="text-right pr-1">
-      <span className="text-sm tabular-nums font-medium">
-        {task.subHeading ? "" : isTemplate ? `${task.hoursPerMan}h` : task.totalHours.toFixed(2)}
+    // Computed, so tinted (men × hours; blank until the row counts).
+    <div className="self-stretch flex items-center justify-end pr-2 bg-[#F6F3EE] dark:bg-[#24221F]">
+      <span className={cn("text-sm tabular-nums", counts ? "text-[#2C2825] dark:text-foreground" : "text-[#A39E98]")}>
+        {task.subHeading ? "" : isTemplate ? `${task.hoursPerMan}h` : counts ? formatHours(labourRowTotal(task)) : "–"}
       </span>
     </div>
         );
@@ -389,9 +431,13 @@ function SortableTaskRow({
     <div
       ref={setNodeRef}
       style={{ ...dndStyle, gridTemplateColumns: `${selection ? "22px " : ""}20px ${gridTemplate}` } as React.CSSProperties}
-      className={`grid items-center border-b border-border/10 group/row min-h-[34px] ${
-        selection?.checked ? "bg-primary/[0.07]" : task.subHeading ? "bg-muted/30 font-medium" : ""
-      }`}
+      className={cn(
+        "grid items-center border-b border-[#EFECE7] dark:border-[#2E2B28] group/row min-h-[36px]",
+        selection?.checked ? "bg-primary/[0.07]" : task.subHeading ? "font-medium" : "",
+        !counts && "text-[#A39E98] [&_span]:text-[#A39E98]",
+      )}
+      data-testid={`labour-row-${task.id}`}
+      data-counts={counts ? "true" : "false"}
     >
       {selection && (
         <div className="flex items-center justify-end h-full">
@@ -481,17 +527,18 @@ const PENDING_PREFIX = "pending-";
  * after the others are resized.
  */
 const LABOUR_COLUMNS = [
-  { key: "description", defaultWidth: 260, flex: true },
-  { key: "numMen", defaultWidth: 70 },
-  { key: "hoursPerMan", defaultWidth: 80 },
-  { key: "totalHours", defaultWidth: 80 },
+  // Items takes most of the sheet at 1440 (Figma Labour v4).
+  { key: "description", defaultWidth: 560, flex: true },
+  { key: "numMen", defaultWidth: 96 },
+  { key: "hoursPerMan", defaultWidth: 96 },
+  { key: "totalHours", defaultWidth: 104 },
 ];
 
 const LABOUR_COLUMN_LABELS: Record<string, string> = {
-  description: "Description",
-  numMen: "No. Men",
-  hoursPerMan: "Hrs / Man",
-  totalHours: "Total Hrs",
+  description: "Items",
+  numMen: "No. men",
+  hoursPerMan: "Hours",
+  totalHours: "Total",
 };
 
 /**
@@ -588,11 +635,30 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-  const { data: estimate, isLoading: estimateLoading, isError: estimateError, refetch: refetchEstimate } = useQuery<LabourEstimate>({
-    queryKey: ["/api/projects", projectId, "labour-estimate"],
-    queryFn: () => fetchJson<LabourEstimate>(`/api/projects/${projectId}/labour-estimate`),
+  // One trip: the estimate plus its categories and first category's tasks.
+  // Never creates anything — a project with no labour gets "Set up labour".
+  const { data: estimate, isLoading: estimateLoading, isError: estimateError, refetch: refetchEstimate } = useQuery<LabourEstimate | null>({
+    queryKey: labourEstimateKey(projectId),
+    queryFn: () => fetchLabourBundle(projectId),
     enabled: !!projectId,
   });
+
+  const setUpLabourMutation = useMutation({
+    mutationFn: () => apiRequest(`/api/projects/${projectId}/labour-estimate`, "POST", {}),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: labourEstimateKey(projectId) }),
+    onError: () => toast({ title: "Couldn't set up labour", variant: "destructive" }),
+  });
+
+  // Sub-heading rows are hidden unless you ask for them (off by default).
+  const [showSubHeadings, setShowSubHeadings] = useState<boolean>(() => {
+    try { return localStorage.getItem("labour-show-subheadings") === "1"; } catch { return false; }
+  });
+  const toggleSubHeadings = useCallback(() => {
+    setShowSubHeadings(prev => {
+      try { localStorage.setItem("labour-show-subheadings", prev ? "0" : "1"); } catch { /* ignore */ }
+      return !prev;
+    });
+  }, []);
 
   const { data: categories = [], isError: categoriesError, refetch: refetchCategories } = useQuery<CategoryWithHours[]>({
     queryKey: ["/api/labour-estimates", estimate?.id, "categories"],
@@ -615,7 +681,8 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
     enabled: !!selectedCat?.name && mode === 'template',
   });
 
-  const activeTasks = mode === 'template' ? templateTasks : tasks;
+  const activeTasks = (mode === 'template' ? templateTasks : tasks)
+    .filter(t => showSubHeadings || !t.subHeading);
 
   // ── Mutations ──────────────────────────────────────────────────────────────
 
@@ -1195,7 +1262,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
   // ── Derived ────────────────────────────────────────────────────────────────
 
-  const totalHours = tasks.reduce((sum, t) => sum + t.totalHours, 0);
+  const totalHours = labourHours(tasks);
 
   if (estimateLoading) {
     return (
@@ -1209,6 +1276,22 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
         <span className="text-muted-foreground">Couldn't load the labour estimate.</span>
         <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { refetchEstimate(); refetchCategories(); }}>
           Try again
+        </Button>
+      </div>
+    );
+  }
+
+  if (!estimate) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-card text-center" data-testid="labour-empty">
+        <HardHat className="h-6 w-6 text-[#A39E98]" />
+        <div className="text-sm font-medium">No labour estimate yet</div>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          Set up labour from your company's Default labour template. It's shared across all revisions of this project.
+        </p>
+        <Button size="sm" className="mt-1 h-8 text-xs" onClick={() => setUpLabourMutation.mutate()}
+          disabled={setUpLabourMutation.isPending} data-testid="button-set-up-labour">
+          {setUpLabourMutation.isPending ? "Setting up…" : "Set up labour"}
         </Button>
       </div>
     );
@@ -1349,10 +1432,10 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
       <div className="flex flex-1 min-h-0 overflow-hidden">
 
         {/* Left sidebar — categories */}
-        <div className="w-60 flex-shrink-0 border-r border-border flex flex-col bg-muted/20">
+        <div className="w-[232px] flex-shrink-0 border-r border-[#EFECE7] dark:border-[#36332F] flex flex-col bg-[#FBF9F6] dark:bg-[#1F1D1B]">
           {/* Sidebar header */}
-          <div className="h-9 flex items-center justify-between pl-2 pr-1 border-b border-border/50 flex-shrink-0">
-            <span className="text-xs font-medium text-muted-foreground">Categories</span>
+          <div className="h-9 flex items-center justify-between pl-4 pr-1 flex-shrink-0">
+            <span className="text-[11px] font-medium text-[#898680]">Categories</span>
             <div className="flex items-center">
               <Button
                 size="icon"
@@ -1393,7 +1476,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
           )}
 
           {/* Category list */}
-          <div className="flex-1 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto px-2 pb-2">
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleCategoryDragEnd}>
               <SortableContext items={categories.map(c => c.id)} strategy={verticalListSortingStrategy}>
                 {categories.map(cat => (
@@ -1414,22 +1497,24 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
             </DndContext>
           </div>
 
-          {/* Status legend */}
+          {/* Job total + status counts */}
           {mode === 'project' && (
-            <div className="border-t border-border/50 px-3 py-2 space-y-1 flex-shrink-0">
-              <div className="flex items-baseline justify-between text-xs pb-1" data-testid="text-labour-job-total">
-                <span className="text-muted-foreground">Job total</span>
-                <span className="font-semibold tabular-nums">{jobTotalHours.toFixed(2)} hrs</span>
+            <div className="border-t border-[#EFECE7] dark:border-[#36332F] px-4 py-2.5 space-y-1.5 flex-shrink-0">
+              <div className="flex items-baseline justify-between text-[13px]" data-testid="text-labour-job-total">
+                <span className="text-[#6B6561] dark:text-muted-foreground">Job total</span>
+                <span className="font-semibold tabular-nums">{formatHours(jobTotalHours)} hrs</span>
               </div>
-              {Object.entries(STATUS_CONFIG).map(([status, { label, icon: Icon, color }]) => {
-                const count = categories.filter(c => c.status === status).length;
-                return count > 0 ? (
-                  <div key={status} className="flex items-center gap-1.5 text-data text-muted-foreground">
-                    <Icon className={`w-3 h-3 ${color}`} />
-                    <span>{count} {label}</span>
-                  </div>
-                ) : null;
-              })}
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                {(["not_complete", "complete", "not_required"] as const).map(status => {
+                  const count = categories.filter(c => labourStatusOf(c.status) === status).length;
+                  return count > 0 ? (
+                    <span key={status} className="flex items-center gap-1.5 text-[11px] text-[#898680]">
+                      <span className={cn("h-1.5 w-1.5 rounded-full", STATUS_DOT[status])} />
+                      {count} {LABOUR_STATUS_LABEL[status].toLowerCase()}
+                    </span>
+                  ) : null;
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -1439,9 +1524,15 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
 
           {/* Category header */}
           {selectedCat && (
-            <div className="h-9 flex items-center justify-between px-4 border-b border-border/50 bg-background flex-shrink-0 gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-semibold truncate">{selectedCat.name}</span>
+            <div className="flex items-center justify-between px-5 pt-3 pb-2 bg-card flex-shrink-0 gap-2">
+              <div className="flex items-baseline gap-3 min-w-0">
+                <span className="text-[15px] font-semibold truncate" data-testid="labour-category-title">{selectedCat.name}</span>
+                {mode === 'project' && (
+                  <span className="text-xs tabular-nums text-[#898680]" data-testid="labour-category-total">{formatHours(totalHours)} hrs</span>
+                )}
+                {mode === 'project' && (
+                  <span className="text-[11px] text-[#A39E98] truncate" data-testid="labour-shared-note">Shared across all revisions of this project</span>
+                )}
                 {mode === 'template' && (
                   <span className="text-data text-muted-foreground border border-border/50 rounded px-1.5 py-0.5">Template</span>
                 )}
@@ -1466,13 +1557,14 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
                     }}
                     className="flex items-center gap-1.5 text-xs border rounded-md px-2 h-6 hover-elevate active-elevate-2"
                   >
-                    {(() => {
-                      const cfg = STATUS_CONFIG[selectedCat.status] ?? STATUS_CONFIG.not_complete;
-                      const Icon = cfg.icon;
-                      return <><Icon className={`w-3 h-3 ${cfg.color}`} /><span>{cfg.label}</span></>;
-                    })()}
+                    <span className={cn("h-2 w-2 rounded-full", STATUS_DOT[labourStatusOf(selectedCat.status)])} />
+                    <span>{LABOUR_STATUS_LABEL[labourStatusOf(selectedCat.status)]}</span>
                   </button>
                 )}
+                <label className="flex items-center gap-1.5 text-xs text-[#6B6561] dark:text-muted-foreground cursor-pointer select-none" data-testid="toggle-labour-subheadings">
+                  <Switch checked={showSubHeadings} onCheckedChange={toggleSubHeadings} className="scale-75" />
+                  Show sub headings
+                </label>
                 {/* The last of the three estimate grids to offer this. Resize
                     and reorder were already here; showing and hiding was not. */}
                 <Popover>
@@ -1519,7 +1611,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
               sideways scroll (columns wider than the screen scroll, Sheets-style). */}
           <div ref={labourHeaderScrollRef} className="overflow-hidden flex-shrink-0">
           <div
-            className="grid text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/40 border-b border-border/50 py-1.5"
+            className="grid text-xs text-[#898680] border-b border-[#E5E2DC] dark:border-[#36332F] py-1.5"
             style={{ gridTemplateColumns: `${selectable ? "22px " : ""}20px ${taskCols.gridTemplate}`, minWidth: lead + taskCols.minWidth }}
           >
             {selectable && (
@@ -1540,7 +1632,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
                 {...taskCols.headerDragProps(c.key)}
                 style={{ opacity: taskCols.draggingKey === c.key ? 0.4 : 1 }}
                 className={`relative select-none cursor-grab active:cursor-grabbing truncate px-0.5 transition-opacity ${
-                  c.key === 'totalHours' ? 'text-right pr-1' : c.key === 'description' ? '' : 'text-center'
+                  c.key === 'totalHours' ? 'text-right pr-2' : c.key === 'description' ? '' : 'text-center'
                 }`}
                 title="Drag to move · drag the edge to resize"
                 data-testid={`labour-col-${c.key}`}
@@ -1694,13 +1786,7 @@ export function LabourEstimatePanel({ projectId }: { projectId: string }) {
             </div>
           )}
 
-          {/* Hours summary (project mode only) */}
-          {mode === 'project' && selectedCat && tasks.length > 0 && (
-            <div className="flex items-center justify-end gap-3 px-4 py-2 bg-muted/20 border-t border-border/50 text-xs flex-shrink-0">
-              <span className="text-muted-foreground">{selectedCat.name}</span>
-              <span className="font-medium tabular-nums">{totalHours.toFixed(2)} hrs</span>
-            </div>
-          )}
+          {/* The category's hours are in its header now (one figure, not two). */}
         </div>
       </div>
     </div>

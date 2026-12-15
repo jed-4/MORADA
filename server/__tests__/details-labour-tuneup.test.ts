@@ -11,7 +11,7 @@ import {
   BUILT_IN_PROPERTIES, defaultViewsPref, parseViewsPref, visibleProperties, toggleInView,
   moveProperty, reorderProperty, addView, nextCategory, formatPropertyDate,
 } from "../../client/src/components/estimates/detailsProperties";
-import { labourRowCounts, labourHours, labourStatusOf, formatHours } from "../../client/src/components/estimates/labourRules";
+import { labourRowCounts, labourHours, labourStatusOf, formatHours } from "../../shared/labourRules";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
