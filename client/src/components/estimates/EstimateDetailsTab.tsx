@@ -1,6 +1,7 @@
 /**
- * Round 5 §30: the estimate's Details tab — its settings as a calm
- * Notion-style property sheet. Replaces the ⋮ → "Layout & settings" popover
+ * The estimate's settings as a calm Notion-style property sheet, in a side
+ * panel opened from ⋮ → Estimate details (was #639's Details tab; the Details
+ * tab is the E-Notes sweep again). Replaces the ⋮ → "Layout & settings" popover
  * (which closed itself ~300ms after opening) and the "Edit estimate details"
  * dialog. Each value edits in place and saves on Enter / blur (the header's
  * "Saved" follows it); Esc puts it back. Read-only estimates show the same
@@ -9,9 +10,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  Download, Eye, EyeOff, FileText, LayoutTemplate, Lock, Package, Upload,
-} from "lucide-react";
+import { Lock } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePeople } from "@/hooks/use-people";
@@ -25,8 +24,10 @@ import { formatAuDateTime } from "@shared/estimateDates";
 import { estimateLifecycle } from "@shared/estimateStatus";
 import { parsePercent, readOnlyNote } from "./estimateDetailsModel";
 import { cleanDescriptionHtml, toEditorHtml } from "@/lib/descriptionHtml";
+import { PanelShell } from "./EstimateLinePanel";
+import type { PanelSaveState } from "./panelModel";
 
-const LABEL = "w-[168px] shrink-0 pt-[5px] text-[13px] text-[#6B6561] dark:text-[#A39E98]";
+const LABEL = "w-[120px] shrink-0 pt-[5px] text-[13px] text-[#6B6561] dark:text-[#A39E98]";
 const VALUE = "min-w-0 flex-1 text-[13px] text-foreground";
 const CELL = "min-h-[30px] rounded-[5px] px-2 py-[5px] -mx-2";
 const CELL_EDITABLE = "cursor-text hover:bg-[#F1EFEA] dark:hover:bg-[#36332F]";
@@ -58,17 +59,11 @@ export type EstimateDetailsTabProps = {
   readOnly: boolean;
   isAdmin: boolean;
   lockInfo?: { by: string | null; at: string | Date | null } | null;
-  hideAddLines: boolean;
-  onToggleHideAddLines: () => void;
   onMarginCommit: (percent: number) => void;
   onOpenRevisions: () => void;
   onOpenHiddenMargin: () => void;
   onUnlock: () => void;
-  onImport: () => void;
-  onExport: () => void;
-  onDownloadTemplate: () => void;
-  onLoadTemplate: () => void;
-  onAddAssembly: () => void;
+  onClose: () => void;
 };
 
 function Row({ label, children, testId }: { label: string; children: ReactNode; testId: string }) {
@@ -145,22 +140,7 @@ function InlineText({
   );
 }
 
-function DataButton({ icon, children, onClick, disabled, testId }: { icon: ReactNode; children: ReactNode; onClick: () => void; disabled?: boolean; testId: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 -mx-0 text-[13px] text-foreground hover:bg-[#F1EFEA] dark:hover:bg-[#36332F] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
-      data-testid={testId}
-    >
-      <span className="text-[#6B6561] dark:text-[#A39E98]">{icon}</span>
-      {children}
-    </button>
-  );
-}
-
-export function EstimateDetailsTab(p: EstimateDetailsTabProps) {
+export function EstimateDetailsPanel(p: EstimateDetailsTabProps) {
   const { estimate: e, readOnly } = p;
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -205,9 +185,18 @@ export function EstimateDetailsTab(p: EstimateDetailsTabProps) {
   const approverName = approver ? [approver.firstName, approver.lastName].filter(Boolean).join(" ") || approver.email : null;
   const notesHtml = cleanDescriptionHtml(toEditorHtml(e.notes ?? ""));
 
+  const saveState: PanelSaveState = patch.isPending || moveProject.isPending ? "saving" : patch.isError ? "error" : "idle";
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto" data-testid="estimate-details-tab">
-      <div className="mx-auto max-w-[760px] px-6 py-6">
+    <PanelShell
+      label="Estimate details"
+      testId="estimate-details-panel"
+      kicker={<span className="text-[13px] font-medium text-foreground">Estimate details</span>}
+      onClose={p.onClose}
+      saveState={saveState}
+      head={null}
+      className="absolute right-0 top-0 bottom-0 z-30 w-[380px] max-w-full border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto flex flex-col shadow-[-8px_0_24px_-12px_rgba(44,40,37,0.18)] max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"
+    >
+      <div className="px-4 py-3" data-testid="estimate-details-tab">
         {note && (
           <div className="mb-4 flex items-center gap-2 text-[13px] text-[#6B6561] dark:text-[#A39E98]" data-testid="details-readonly-note">
             <Lock className="h-3.5 w-3.5" />
@@ -357,22 +346,7 @@ export function EstimateDetailsTab(p: EstimateDetailsTabProps) {
           </div>
         </Row>
 
-        <div className="mt-8 mb-2 text-[11px] font-medium uppercase tracking-wide text-[#6B6561] dark:text-[#A39E98]">Data</div>
-        <div className="flex flex-col items-start gap-0.5" data-testid="details-data">
-          <DataButton icon={<Upload className="h-3.5 w-3.5" />} onClick={p.onImport} disabled={readOnly} testId="button-import-from-details">Import from Excel</DataButton>
-          <DataButton icon={<Download className="h-3.5 w-3.5" />} onClick={p.onExport} testId="button-export-xlsx">Export to Excel</DataButton>
-          <DataButton icon={<FileText className="h-3.5 w-3.5" />} onClick={p.onDownloadTemplate} testId="button-download-template">Download import template</DataButton>
-          <DataButton icon={<LayoutTemplate className="h-3.5 w-3.5" />} onClick={p.onLoadTemplate} disabled={readOnly} testId="button-load-template">Load from template</DataButton>
-          <DataButton icon={<Package className="h-3.5 w-3.5" />} onClick={p.onAddAssembly} disabled={readOnly} testId="button-open-catalog">Add assembly</DataButton>
-          <DataButton
-            icon={p.hideAddLines ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            onClick={p.onToggleHideAddLines}
-            testId="button-toggle-add-lines"
-          >
-            {p.hideAddLines ? 'Show "Add line" rows' : 'Hide "Add line" rows'}
-          </DataButton>
-        </div>
       </div>
-    </div>
+    </PanelShell>
   );
 }

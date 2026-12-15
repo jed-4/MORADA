@@ -85,8 +85,10 @@ export function usePanelSave(save: PanelSave) {
 
 // ───────────────────────────── shell ─────────────────────────────
 
-function PanelShell({ label, testId, kicker, onClose, onClickAway, saveState, readOnlyReason, head, children }: {
+export function PanelShell({ label, testId, kicker, onClose, onClickAway, saveState, readOnlyReason, head, children, className }: {
   label: string; testId: string; kicker: ReactNode; onClose: () => void;
+  /** Replaces the default docked 300px layout (the estimate details panel floats). */
+  className?: string;
   /** A press outside the panel (round 5 §7). Defaults to onClose. */
   onClickAway?: () => void;
   saveState: PanelSaveState;
@@ -133,7 +135,7 @@ function PanelShell({ label, testId, kicker, onClose, onClickAway, saveState, re
   return (
     <aside
       ref={asideRef}
-      className="w-[300px] shrink-0 border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto min-h-0 flex flex-col max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"
+      className={className ?? "w-[300px] shrink-0 border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto min-h-0 flex flex-col max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"}
       aria-label={label}
       data-testid={testId}
     >

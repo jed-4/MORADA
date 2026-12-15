@@ -2047,6 +2047,9 @@ export class MemStorage implements IStorage {
 
       // Financial category
       { key: "financial.estimate", name: "Estimate", description: "Manage estimates", category: "financial", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Company-wide checklist (Details) and labour templates, and the Details
+      // properties (detail_field_defs). Reading them only needs team membership.
+      { key: "estimates.templates.manage", name: "Checklist & Labour Templates", description: "Edit the company's checklist and labour templates and the checklist properties", category: "financial", actions: ["edit"], isBuiltIn: true },
       { key: "financial.purchase_orders", name: "Purchase Orders", description: "Manage purchase orders", category: "financial", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
       { key: "financial.bills", name: "Bills", description: "Manage bills", category: "financial", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "financial.budget_labour", name: "Labour Hours Budget", description: "View labour hours tracker (hours worked vs budgeted per cost code)", category: "financial", actions: ["view"], isBuiltIn: true },
@@ -7325,6 +7328,9 @@ export class DbStorage implements IStorage {
 
       // Financial category
       { key: "financial.estimate", name: "Estimate", description: "Manage estimates", category: "financial", actions: ["view", "add", "edit", "delete"], isBuiltIn: true },
+      // Company-wide checklist (Details) and labour templates, and the Details
+      // properties (detail_field_defs). Reading them only needs team membership.
+      { key: "estimates.templates.manage", name: "Checklist & Labour Templates", description: "Edit the company's checklist and labour templates and the checklist properties", category: "financial", actions: ["edit"], isBuiltIn: true },
       { key: "financial.purchase_orders", name: "Purchase Orders", description: "Manage purchase orders", category: "financial", actions: ["view", "add", "edit", "delete", "approve", "send"], isBuiltIn: true },
       { key: "financial.bills", name: "Bills", description: "Manage bills", category: "financial", actions: ["view", "add", "edit", "delete", "approve"], isBuiltIn: true },
       { key: "financial.budget_labour", name: "Labour Hours Budget", description: "View labour hours tracker (hours worked vs budgeted per cost code)", category: "financial", actions: ["view"], isBuiltIn: true },
