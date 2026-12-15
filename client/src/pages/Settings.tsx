@@ -1,6 +1,7 @@
 import { MORADA_PALETTE_HEXES } from '@/lib/colors';
 import { LibraryPropertiesManager } from "@/components/library/LibraryProperties";
-import { BookOpen, Calculator } from "lucide-react";
+import { BookOpen, Calculator, ListChecks } from "lucide-react";
+import { usePermission } from "@/hooks/use-permission";
 import { VariationRemindersSettings } from "@/components/variations/VariationRemindersSettings";
 import { NotificationSettings } from "@/components/NotificationSettings";
 import { ArrivingOnSiteSettings } from "@/components/settings/ArrivingOnSiteSettings";
@@ -192,6 +193,17 @@ const SETTINGS_CATEGORIES = [
     group: "templates"
   },
   {
+    // Estimates tune-up §14a: the Details checklist + Labour template sets,
+    // their properties and the Status options. Admin-like only (see filter).
+    id: "checklist-labour-templates",
+    label: "Checklist & labour templates",
+    icon: ListChecks,
+    description: "Default Details checklist and labour hours, properties, status options",
+    group: "templates",
+    navigateTo: "/estimate-templates?tab=details",
+    permission: "estimates.templates.manage",
+  },
+  {
     id: "layout-templates",
     label: "Layout Templates",
     icon: Layout,
@@ -294,6 +306,7 @@ const companyInfoSchema = z.object({
 });
 
 export default function Settings() {
+  const canManageEstimateTemplates = usePermission("estimates.templates.manage", "edit");
   const [, navigate] = useLocation();
   const urlParams = new URLSearchParams(window.location.search);
   const tabParam = urlParams.get("tab");
@@ -1931,7 +1944,8 @@ export default function Settings() {
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto p-3">
           {categoryGroups.map((group) => {
-            const groupCategories = SETTINGS_CATEGORIES.filter(cat => cat.group === group.key);
+            const groupCategories = SETTINGS_CATEGORIES.filter(cat => cat.group === group.key)
+              .filter(cat => !(cat as any).permission || canManageEstimateTemplates);
             if (groupCategories.length === 0) return null;
             
             return (

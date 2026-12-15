@@ -310,7 +310,11 @@ interface EnoteTemplate {
 
 export default function EstimateTemplates() {
   const [, navigate] = useLocation();
-  const [activeTab, setActiveTab] = useState<'items' | 'labour' | 'enotes'>('items');
+  // ?tab=details | labour opens that tab (Settings → Checklist & labour templates).
+  const [activeTab, setActiveTab] = useState<'items' | 'labour' | 'enotes'>(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    return t === "details" || t === "enotes" ? "enotes" : t === "labour" ? "labour" : "items";
+  });
   const [isAddingTemplate, setIsAddingTemplate] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<EstimateTemplate | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -2486,6 +2490,12 @@ export default function EstimateTemplates() {
                       </div>
                     </PopoverContent>
                   </Popover>
+                  {/* The Details Status pill's options live in Field Settings. */}
+                  <Button size="sm" variant="outline" className="h-7 px-3 text-xs"
+                    onClick={() => navigate("/field-settings?category=enote.status")}
+                    data-testid="button-details-status-options">
+                    Status options
+                  </Button>
                 </div>
                 )}
               </>
