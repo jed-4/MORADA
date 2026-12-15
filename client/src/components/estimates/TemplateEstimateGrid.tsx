@@ -964,6 +964,16 @@ export function TemplateEstimateGrid({
     [items],
   );
 
+  // Round 6 §4: the Description cell saves straight from its own editor.
+  const saveGroupDescription = useCallback(
+    (groupName: string, html: string) => {
+      const row = items.find((i) => i.isGroup && (i.name || UNGROUPED) === groupName);
+      if ((row?.description ?? "") === html) return;
+      updateGroup(groupName, { name: groupName, description: html, costCodeId: row?.costCodeId || undefined });
+    },
+    [items, updateGroup],
+  );
+
   const groupEditorIsDirty = () => {
     if (!editingGroup) return false;
     const row = items.find((i) => i.isGroup && (i.name || UNGROUPED) === editingGroup.groupName);
@@ -1431,7 +1441,7 @@ export function TemplateEstimateGrid({
                   renderItemRow={renderItemRow}
                   onDeleteGroup={setGroupToDelete}
                   onEditGroup={openGroupEditor}
-                  onEditGroupDescription={openGroupEditor}
+                  onSaveGroupDescription={saveGroupDescription}
                   onDuplicateGroup={() => {}}
                   onCopyGroup={() => {}}
                   onAddSubgroup={addSubgroup}

@@ -12,8 +12,14 @@ import DOMPurify from "dompurify";
 
 export const DESCRIPTION_TAGS = ["p", "br", "strong", "b", "em", "i", "ul", "li"];
 
+// Round 6 §5: Buildern-imported plain text often already holds entities
+// ("Supply &amp; install", "&nbsp;"). An "&" that starts one is left alone —
+// escaping it again showed a literal "&amp;" in the side panel.
 const escapeHtml = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  s
+    .replace(/&(?!(?:[a-z][a-z0-9]{1,31}|#\d{1,7}|#x[0-9a-f]{1,6});)/gi, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 
 /** Plain text (no tags) → paragraphs and <br>, so its line breaks survive. */
 export function toEditorHtml(stored: string | null | undefined): string {

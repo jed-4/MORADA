@@ -493,7 +493,6 @@ export function EstimateGroupPanel({
   statusOptions,
   onSave,
   onMoveToParent,
-  onEditDescription,
   onClose,
 }: {
   group: GroupPanelGroup;
@@ -507,7 +506,6 @@ export function EstimateGroupPanel({
   statusOptions: PanelStatusOption[];
   onSave: PanelSave;
   onMoveToParent: (parentId: string | null) => void;
-  onEditDescription: () => void;
   onClose: () => void;
 }) {
   const { state, save } = usePanelSave(onSave);
@@ -571,20 +569,17 @@ export function EstimateGroupPanel({
           />
         </Field>
       </dl>
+      {/* Round 6 §4–5: the same rich-text editor as a line's description and
+          the group Description cell — formatted text, never raw HTML. */}
       <div className="px-4 py-3 border-b border-[#EFECE7] dark:border-[#36332F]">
-        <div className="flex items-center mb-1.5">
-          <span className="flex-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Description / scope</span>
-          {!locked && (
-            <button type="button" className="text-[11px] text-primary hover:underline" onClick={onEditDescription} data-testid="button-panel-group-description">
-              Edit
-            </button>
-          )}
-        </div>
-        {group.description ? (
-          <div className="prose prose-sm max-w-none text-[13px]" dangerouslySetInnerHTML={{ __html: group.description }} />
-        ) : (
-          <p className="text-[13px] text-muted-foreground">No description.</p>
-        )}
+        <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Description / scope</div>
+        <DescriptionEditor
+          key={group.id}
+          value={group.description ?? ""}
+          disabled={locked}
+          onCommit={(html) => void save({ description: html || null })}
+          testId="panel-group-description"
+        />
       </div>
     </PanelShell>
   );

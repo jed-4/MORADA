@@ -3,7 +3,7 @@
  * lifecycle groups, group sums and the Total sort. No React, so it can be
  * tested with tsx.
  */
-import { ESTIMATE_STATUSES, canonicalEstimateStatus, estimateLifecycle } from "../../../../shared/estimateStatus";
+import { ESTIMATE_STATUSES, canonicalEstimateStatus, estimateLifecycle, estimateLockState } from "../../../../shared/estimateStatus";
 import { dollarsToCents } from "../../../../shared/money";
 
 export type EstimateListTab = "all" | "active" | "contracted" | "archived";
@@ -118,8 +118,8 @@ export const revLetter = (version: number | null | undefined) => String.fromChar
  * contracted (always locked) or archived (read-only until restored).
  */
 export function isLockedEstimate(e: { isLocked?: boolean | null; status?: string | null }): boolean {
-  const life = estimateLifecycle(e.status);
-  return !!e.isLocked || life === "contract" || life === "archived";
+  // Round 6 §8: the header chip's own answer (shared/estimateStatus.ts).
+  return estimateLockState(e) !== "unlocked";
 }
 
 /**

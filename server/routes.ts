@@ -8767,7 +8767,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // No projectId: return only estimates belonging to the caller's company
       // (workspace widgets rely on this company-wide list).
       const estimates = await storage.getEstimatesByCompany(companyId);
-      res.json(estimates);
+      // Round 6 §10: each row carries its project's name. The list used to
+      // look names up in GET /api/projects, which leaves out the business
+      // project and, for anyone not matched as admin, every job they aren't
+      // on — so those estimates showed "Unknown Project". Same company only.
+      const names = await db
+        .select({ id: projectsTable.id, name: projectsTable.name })
+        .from(projectsTable)
+        .where(eq(projectsTable.companyId, companyId));
+      const nameOf = new Map(names.map((p) => [p.id, p.name]));
+      res.json(estimates.map((e: any) => ({ ...e, projectName: nameOf.get(e.projectId) ?? null })));
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch estimates" });
     }

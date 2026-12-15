@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useMemo, useEffect, useRef } from "react";
+import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -306,6 +307,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // Round 5 §15: one status answer for chip, board column, filter and group —
   // a legacy "locked" the company calls "Sent" is Sent everywhere.
   const statusKeyOf = (status: string | null | undefined) => resolveEstimateStatusKey(status, estimateStatuses);
+  const boardFade = useScrollFade<HTMLDivElement>(32);
 
   // Drag and drop sensors - require 8px movement before drag starts to prevent accidental drags on click
   const sensors = useSensors(
@@ -503,13 +505,21 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   };
 
 
-  // Get project name helper
+  // Round 6 §10: the name comes with each estimate (GET /api/estimates adds
+  // projectName for every job in the company). /api/projects only lists the
+  // jobs you're on, so it can't be the only source. Blank while loading.
+  const projectNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of estimates as (Estimate & { projectName?: string | null })[]) {
+      if (e.projectId && e.projectName) m.set(e.projectId, e.projectName);
+    }
+    for (const p of projects) if (p.name) m.set(p.id, p.name);
+    return m;
+  }, [estimates, projects]);
   const getProjectName = (projectId: string) => {
-    // Blank until the projects arrive (round 5 QA): rows render first, and
-    // "Unknown Project" flashed on every row for that moment.
-    if (!projectsFetched) return '';
-    const project = projects.find(p => p.id === projectId);
-    return project?.name || 'Unknown Project';
+    const name = projectNameById.get(projectId);
+    if (name) return name;
+    return projectsFetched ? 'Unknown Project' : '';
   };
 
   const formatCurrency = (amount: number) => {
@@ -736,7 +746,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
           );
         }
         const color = project?.color || "#87749A";
-        const projectName = project?.name || (projectsFetched ? "Open project" : "");
+        const projectName = project?.name || getProjectName(e.projectId);
         return (
           <Link
             href={`/projects/${e.projectId}`}
@@ -1061,7 +1071,9 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                 onDragOver={handleDragOver}
                 onDragEnd={handleDragEnd}
               >
-                <div className="flex w-full min-w-0 max-w-full gap-3 overflow-x-auto pb-4" data-testid="estimates-board">
+                {/* Round 6 §12: sideways scroll, columns ≥260px, the edge
+                    with more columns past it fades. */}
+                <div ref={boardFade.ref} style={boardFade.style} className="flex w-full min-w-0 max-w-full gap-3 overflow-x-auto overscroll-x-contain pb-4" data-testid="estimates-board">
                   {boardColumns
                     .filter(status => isStatusShown(statusHidden, status.key))
                     .map(status => {
@@ -1228,9 +1240,10 @@ function SortableEstimateCard({ estimate, projects, returnPath, revisionCount }:
     setLocation(`/projects/${estimate.projectId}/estimates/${estimate.id}?from=${encodeURIComponent(returnPath)}`);
   };
 
+  // Round 6 §10: the estimate carries its project's name (see the list).
   const getProjectName = (projectId: string) => {
     const project = projects.find(p => p.id === projectId);
-    return project?.name || 'Unknown Project';
+    return project?.name || (estimate as Estimate & { projectName?: string | null }).projectName || 'Unknown Project';
   };
 
   const formatCurrency = (amount: number) => {
