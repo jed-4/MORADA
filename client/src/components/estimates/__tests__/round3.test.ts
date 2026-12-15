@@ -185,7 +185,9 @@ test("All Estimates: the project cell links to the project and doesn't open the 
 
 test("search hides groups without matches and never saves open/closed", () => {
   const d = read("client/src/pages/EstimateDetail.tsx");
-  assert.match(d, /if \(searchActive\) \{\s*setSearchCollapsed/);
+  // Round 5 §28: search and the status filter share one "narrowed" path.
+  assert.match(d, /const narrowed = searchActive \|\| lineStatusFiltered;/);
+  assert.match(d, /if \(narrowed\) \{\s*setSearchCollapsed/);
   assert.match(d, /\.filter\(g => keep\.has\(g\.id\)\)/);
 });
 

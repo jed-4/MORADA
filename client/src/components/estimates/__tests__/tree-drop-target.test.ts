@@ -3,7 +3,9 @@
  *   npx tsx client/src/components/estimates/__tests__/tree-drop-target.test.ts
  */
 import assert from "node:assert/strict";
-import { pickTreeDrop, type MeasuredRow } from "../treeDropTarget";
+import { cardGapLineY, pickTreeDrop, rowBoundaryLineY, type MeasuredRow } from "../treeDropTarget";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 let passed = 0;
 let failed = 0;
@@ -102,6 +104,42 @@ test("line sideways off the end of a subgroup → into its parent; off a top gro
   // L1 isn't free to leave: Plumbing has a subgroup after it.
   const held = at(75, "line", -30)!;
   assert.ok(held.kind === "between" && held.target?.id === "L1");
+});
+
+// ── Round 5 §29: where the indicator is drawn ────────────────────────────
+
+const A = { top: 100, bottom: 300, left: 10, right: 810 };
+const B = { top: 308, bottom: 500, left: 10, right: 810 };
+const C = { top: 508, bottom: 700, left: 10, right: 810 };
+
+test("§29 group line: centred in the 8px gap between cards", () => {
+  assert.equal(cardGapLineY(B, [A, C], "above"), 304);
+  assert.equal(cardGapLineY(B, [A, C], "below"), 504);
+});
+
+test("§29 group line: before the first / after the last sits half a gap outside", () => {
+  assert.equal(cardGapLineY(A, [B, C], "above"), 96);
+  assert.equal(cardGapLineY(C, [A, B], "below"), 704);
+});
+
+test("§29 group line: a containing card is not a neighbour", () => {
+  const parent = { top: 100, bottom: 700, left: 10, right: 810 };
+  const child = { top: 200, bottom: 300, left: 30, right: 790 };
+  assert.equal(cardGapLineY(child, [parent], "above"), 196);
+  assert.equal(cardGapLineY(child, [parent], "below"), 304);
+});
+
+test("§29 row line: centred on the hairline (the row's own 1px bottom border)", () => {
+  assert.equal(rowBoundaryLineY(400), 399.5);
+});
+
+test("§29 drawing: 2px plum line + 6px dot, #A08DB3 dark; into = tint + 1px outline, fixed (no layout shift)", () => {
+  const src = readFileSync(join(process.cwd(), "client/src/components/estimates/useEstimateTreeDnd.tsx"), "utf8");
+  assert.match(src, /height: 2 \}\}/);
+  assert.match(src, /h-1\.5 w-1\.5 rounded-full bg-\[#87749A\] dark:bg-\[#A08DB3\]/);
+  assert.match(src, /bg-\[rgba\(135,95,165,0\.1\)\] shadow-\[inset_0_0_0_1px_#87749A\]/);
+  assert.match(src, /pointer-events-none fixed z-\[60\]/);
+  assert.match(src, /cardGapLineY\(card, others, drop\.edge\)/);
 });
 
 console.log(`tree drop target: ${passed} passed, ${failed} failed`);

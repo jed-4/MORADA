@@ -3,7 +3,7 @@ import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useCallback, useDeferredValue, useState, useEffect, useMemo, useRef } from "react";
-import { defaultStatusKey } from "@/lib/statusChip";
+import { defaultStatusKey, effectiveStatusKey } from "@/lib/statusChip";
 import { useCommitOnDismiss } from "@/hooks/useCommitOnDismiss";
 
 /**
@@ -131,6 +131,8 @@ import { EstimatePhoneView, usePhoneWidth } from "@/components/estimates/Estimat
 import { ExportPdfIcon, EstimateSaveIndicator, useEstimateExportPdf } from "@/components/estimates/EstimateHeaderActions";
 import { HEADER_CHIP_SKELETON } from "@/components/estimates/HeaderChip";
 import { TableSkeleton } from "@/components/estimates/TableSkeleton";
+import { FilterDot, StatusFilter, StatusFilterChip, useStatusFilterPref } from "@/components/estimates/StatusFilter";
+import { STATUS_FILTER_PREF_KEYS, isStatusFiltered, isStatusShown, type StatusFilterOption } from "@/components/estimates/statusFilterModel";
 import { ApproveEstimateDialog } from "@/components/estimates/ApproveEstimateDialog";
 import { undoShortcutLabel } from "@/components/estimates/historyShortcut";
 import { pickLinkedProposal, type ProposalLike } from "@/components/estimates/headerActionsModel";
@@ -560,7 +562,8 @@ export default function EstimateDetail() {
         setColumns(mergeSavedColumns(prefs.columns, DEFAULT_COLUMNS));
       }
       if (prefs.filterType) setFilterType(prefs.filterType);
-      if (prefs.filterStatus) setFilterStatus(prefs.filterStatus);
+      // prefs.filterStatus (one status) is retired: round 5 §28's checklist
+      // is saved under its own key (STATUS_FILTER_PREF_KEYS.estimateDetail).
       if (prefs.filterGroup) setFilterGroup(prefs.filterGroup);
     } else {
       lastAppliedPreferencesRef.current = 'none';
@@ -968,7 +971,7 @@ export default function EstimateDetail() {
 
   // Save view preferences mutation
   const saveViewPreferencesMutation = useMutation({
-    mutationFn: async (preferences: { columns: ColumnConfig[]; filterType: string; filterStatus: string; filterGroup: string }) => {
+    mutationFn: async (preferences: { columns: ColumnConfig[]; filterType: string; filterGroup: string }) => {
       return await apiRequest("/api/user-view-preferences", "POST", {
         viewKey: "estimate_detail",
         preferences,
@@ -978,7 +981,30 @@ export default function EstimateDetail() {
 
   // Filter state (declared here so preferences can set them)
   const [filterType, setFilterType] = useState<string>('all');
-  const [filterStatus, setFilterStatus] = useState<string>('all');
+  // Round 5 §28: line statuses as a checklist — all ticked to start; the
+  // unticked ones are saved per person for this page. Hiding is client-side
+  // only: lines and empty groups drop out of view, nothing is written.
+  const [lineStatusHidden, setLineStatusHidden] = useStatusFilterPref(STATUS_FILTER_PREF_KEYS.estimateDetail);
+  const lineStatusOptions = useMemo<StatusFilterOption[]>(() => {
+    const opts = ((estimateItemStatusCategory?.options ?? []) as any[]).filter((o) => o.isActive !== false);
+    const counts = new Map<string, number>();
+    for (const it of items) {
+      const k = effectiveStatusKey(it.status, estimateItemStatusCategory?.options);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const known = opts.map((o) => ({ key: o.key as string, label: (o.name as string) || o.key, count: counts.get(o.key) ?? 0, dotColor: (o.color as string) || null }));
+    const knownKeys = new Set(known.map((o) => o.key));
+    // A status removed from Field Settings that lines still carry: listed too,
+    // so it can be filtered like the rest.
+    const orphans = Array.from(counts.keys()).filter((k) => !knownKeys.has(k)).sort().map((k) => ({
+      key: k,
+      label: k ? k.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "No status",
+      count: counts.get(k) ?? 0,
+      dotColor: null,
+    }));
+    return [...known, ...orphans];
+  }, [items, estimateItemStatusCategory]);
+  const lineStatusFiltered = isStatusFiltered(lineStatusHidden, lineStatusOptions.map((o) => o.key));
   const [searchQuery, setSearchQuery] = useState<string>('');
   // The box updates on every key; the grid filters a beat behind, so typing
   // never waits on hundreds of rows re-filtering.
@@ -987,7 +1013,10 @@ export default function EstimateDetail() {
   // — never saved — and clearing the search brings back the saved view.
   const searchActive = deferredSearchQuery.trim() !== '';
   const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
-  useEffect(() => { if (!searchActive) setSearchCollapsed(new Set()); }, [searchActive]);
+  // Round 5 §28: a status filter narrows the grid the same way a search does
+  // — only groups with a visible line show, opened on this screen only.
+  const narrowed = searchActive || lineStatusFiltered;
+  useEffect(() => { if (!narrowed) setSearchCollapsed(new Set()); }, [narrowed]);
 
   // Assembly picker (AssemblyPickerDialog)
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -1205,13 +1234,12 @@ export default function EstimateDetail() {
         saveViewPreferencesMutation.mutate({
           columns,
           filterType,
-          filterStatus,
           filterGroup,
         });
       }, 1000); // Debounce for 1 second
       return () => clearTimeout(timer);
     }
-  }, [columns, filterType, filterStatus, filterGroup, effectiveEstimateId, preferencesLoaded, isNewEstimate, resizingColumn]);
+  }, [columns, filterType, filterGroup, effectiveEstimateId, preferencesLoaded, isNewEstimate, resizingColumn]);
 
   // Early validation - show error if invalid ID for non-new estimates
   if (!effectiveEstimateId && !isNewEstimate) {
@@ -3079,7 +3107,7 @@ export default function EstimateDetail() {
 
   // Handler for toggling group collapse
   const handleToggleGroupCollapse = (groupId: string, currentIsCollapsed: boolean) => {
-    if (searchActive) {
+    if (narrowed) {
       setSearchCollapsed(prev => {
         const next = new Set(prev);
         next.has(groupId) ? next.delete(groupId) : next.add(groupId);
@@ -3303,7 +3331,7 @@ export default function EstimateDetail() {
       if (filterType !== 'all' && item.type !== filterType) return false;
       
       // Status filter
-      if (filterStatus !== 'all' && item.status !== filterStatus) return false;
+      if (lineStatusFiltered && !isStatusShown(lineStatusHidden, effectiveStatusKey(item.status, estimateItemStatusCategory?.options))) return false;
       
       // Group filter
       if (filterGroup !== 'all') {
@@ -4182,7 +4210,8 @@ export default function EstimateDetail() {
     // match somewhere under them show, opened for the search (client-side —
     // the saved open/closed state is untouched).
     let allSortedGroups = [...groups].sort((a, b) => (a.order || 0) - (b.order || 0));
-    if (searchActive) {
+    // Round 5 §28: the status filter narrows the same way (no group PATCH).
+    if (narrowed) {
       const keep = new Set<string>();
       const byId = new Map(groups.map(g => [g.id, g]));
       for (const it of filteredItems) {
@@ -4261,7 +4290,7 @@ export default function EstimateDetail() {
   const organizedView = useMemo(
     () => organizeItemsByGroups(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, groups, filterType, filterStatus, filterGroup, deferredSearchQuery, searchCollapsed],
+    [items, groups, filterType, lineStatusHidden, lineStatusFiltered, estimateItemStatusCategory, filterGroup, deferredSearchQuery, searchCollapsed],
   );
 
   // Auto-hide scrollbars on the grid scroll container (macOS overlay style):
@@ -5234,81 +5263,77 @@ export default function EstimateDetail() {
                   )}
                 </div>
                 
-                {/* Filters — one button + popover (Type / Status / Group) */}
+                {/* Filters (round 5 §28): the status checklist, with Type and
+                    Group underneath. A plum dot on the icon while anything
+                    is filtered; "3 of 7 statuses ×" beside it. */}
                 {(() => {
-                  const activeFilterCount =
-                    (filterType !== 'all' ? 1 : 0) +
-                    (filterStatus !== 'all' ? 1 : 0) +
-                    (filterGroup !== 'all' ? 1 : 0);
-                  const hasActiveFilters = activeFilterCount > 0;
+                  const otherFiltersActive = filterType !== 'all' || filterGroup !== 'all';
                   return (
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button
-                          className={`relative h-6 w-6 text-xs border rounded-md flex items-center justify-center hover-elevate active-elevate-2 transition-colors ${
-                            hasActiveFilters ? 'bg-primary/10 text-primary border-primary/20' : 'border-border text-foreground'
-                          }`}
-                          data-testid="button-filter"
-                          title={hasActiveFilters ? `Filter (${activeFilterCount})` : 'Filter'}
-                          aria-label="Filter"
-                        >
-                          <Filter className="w-3 h-3" />
-                          {hasActiveFilters && (
-                            <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] leading-[14px] font-semibold text-center" data-testid="badge-filter-count">
-                              {activeFilterCount}
-                            </span>
-                          )}
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-64 p-3 space-y-3" data-testid="popover-estimate-filters">
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Type</p>
-                          <Select value={filterType} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterType(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-type"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Types</SelectItem>
-                              {Array.from(new Set(items.map(item => item.type))).map(type => (
-                                <SelectItem key={type} value={type}>{type}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Status</p>
-                          <Select value={filterStatus} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterStatus(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-status"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Status</SelectItem>
-                              {estimateItemStatusCategory?.options?.filter((opt: any) => opt.isActive).map((option: any) => (
-                                <SelectItem key={option.key} value={option.key}>{option.name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-xs text-muted-foreground">Group</p>
-                          <Select value={filterGroup} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterGroup(v); }}>
-                            <SelectTrigger className="h-8 text-xs" data-testid="filter-group"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">All Groups</SelectItem>
-                              <SelectItem value="ungrouped">Ungrouped</SelectItem>
-                              {groups.filter(g => !g.parentGroupId).map(g => (
-                                <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        {hasActiveFilters && (
+                    <>
+                      <StatusFilter
+                        options={lineStatusOptions}
+                        hidden={lineStatusHidden}
+                        onChange={setLineStatusHidden}
+                        testId="button-filter"
+                        extraActive={otherFiltersActive}
+                        trigger={({ active }) => (
                           <button
-                            className="w-full h-7 text-xs rounded-md border border-border hover-elevate active-elevate-2"
-                            onClick={() => { hasUserModifiedRef.current = true; setFilterType('all'); setFilterStatus('all'); setFilterGroup('all'); }}
-                            data-testid="button-clear-filters"
+                            className={`relative h-6 w-6 text-xs border rounded-md flex items-center justify-center hover-elevate active-elevate-2 transition-colors ${
+                              active ? 'text-foreground border-[#E5E2DC] dark:border-[#4A4641]' : 'border-border text-foreground'
+                            }`}
+                            title="Filter"
+                            aria-label="Filter"
                           >
-                            Clear filters
+                            <Filter className="w-3 h-3" />
+                            {active && <FilterDot />}
                           </button>
                         )}
-                      </PopoverContent>
-                    </Popover>
+                        extra={
+                          <div className="space-y-2 px-2 pb-1">
+                            <div className="space-y-1">
+                              <p className="text-xs text-muted-foreground">Type</p>
+                              <Select value={filterType} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterType(v); }}>
+                                <SelectTrigger className="h-8 text-xs" data-testid="filter-type"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="all">All Types</SelectItem>
+                                  {Array.from(new Set(items.map(item => item.type))).map(type => (
+                                    <SelectItem key={type} value={type}>{type}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-xs text-muted-foreground">Group</p>
+                              <Select value={filterGroup} onValueChange={(v) => { hasUserModifiedRef.current = true; setFilterGroup(v); }}>
+                                <SelectTrigger className="h-8 text-xs" data-testid="filter-group"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="all">All Groups</SelectItem>
+                                  <SelectItem value="ungrouped">Ungrouped</SelectItem>
+                                  {groups.filter(g => !g.parentGroupId).map(g => (
+                                    <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            {otherFiltersActive && (
+                              <button
+                                className="w-full h-7 text-xs rounded-md border border-border hover-elevate active-elevate-2"
+                                onClick={() => { hasUserModifiedRef.current = true; setFilterType('all'); setFilterGroup('all'); }}
+                                data-testid="button-clear-filters"
+                              >
+                                Clear type & group
+                              </button>
+                            )}
+                          </div>
+                        }
+                      />
+                      <StatusFilterChip
+                        options={lineStatusOptions}
+                        hidden={lineStatusHidden}
+                        onReset={() => setLineStatusHidden([])}
+                        testId="line-status-filter-chip"
+                      />
+                    </>
                   );
                 })()}
                 <EstimateColumnsPicker

@@ -19,7 +19,7 @@ const TONE_CLASS: Record<EstimateStatusTone, string> = {
   success: "bg-status-success-bg text-status-success",
 };
 /** The chip variant keeps the grey ground; only the dot carries the tone. */
-const DOT_CLASS: Record<EstimateStatusTone, string> = {
+export const ESTIMATE_STATUS_DOT_CLASS: Record<EstimateStatusTone, string> = {
   neutral: "bg-[#898680]",
   action: "bg-status-action",
   warning: "bg-status-warning",
@@ -66,7 +66,7 @@ export function EstimateStatusPill({
   const dotFor = (tone: EstimateStatusTone, color?: string) => (
     <span
       aria-hidden
-      className={cn(HEADER_CHIP_DOT, chip ? (color ? "" : DOT_CLASS[tone]) : "bg-current")}
+      className={cn(HEADER_CHIP_DOT, chip ? (color ? "" : ESTIMATE_STATUS_DOT_CLASS[tone]) : "bg-current")}
       style={chip && color ? { backgroundColor: color } : undefined}
     />
   );

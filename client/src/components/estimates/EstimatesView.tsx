@@ -60,7 +60,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { type Estimate, type EstimateSummary, type Project, type FieldCategoryWithOptions, type FieldOption } from "@shared/schema";
-import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
+import { ESTIMATE_STATUS_DOT_CLASS, EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
 import { applyEstimateUpdate } from "@/lib/estimateCache";
 import { getRevLabel } from "@/lib/estimateRevisions";
 
@@ -98,7 +98,6 @@ import {
   initialListView,
   isLockedEstimate,
   lifecycleGroup,
-  matchesStatusFilter,
   matchesTab,
   revLetter,
   revisionRows,
@@ -110,6 +109,8 @@ import { FileText, Link2 } from "lucide-react";
 import { Link } from "wouter";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { TableSkeleton } from "@/components/estimates/TableSkeleton";
+import { StatusFilter, StatusFilterChip, useStatusFilterPref } from "@/components/estimates/StatusFilter";
+import { STATUS_FILTER_PREF_KEYS, isStatusFiltered, isStatusShown, type StatusFilterOption } from "@/components/estimates/statusFilterModel";
 
 export interface EstimatesViewProps {
   /** Scope to one project. Omitted = the cross-project "All Projects" view. */
@@ -165,7 +166,11 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   }, [tableStorageKey]);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedProject, setSelectedProject] = useState("All");
-  const [selectedStatus, setSelectedStatus] = useState("All");
+  // Round 5 §28: a checklist of statuses, every one ticked to start; the
+  // unticked ones are remembered per person, per page.
+  const [statusHidden, setStatusHidden] = useStatusFilterPref(
+    scoped ? STATUS_FILTER_PREF_KEYS.projectEstimates : STATUS_FILTER_PREF_KEYS.allEstimates,
+  );
   // Remembers the last view between visits — coming back to this page should
   // land you where you left off, not reset to the list every time.
   // Round 3 §13: a project's estimates always open as the list (a switch lasts
@@ -532,14 +537,11 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
       
       const matchesSearch = searchableContent.includes(searchTerm.toLowerCase());
       const matchesProject = scoped || selectedProject === 'All' || estimate.projectId === selectedProject;
-      // §12: canonical keys, so a legacy "working" / "Archive" row matches
-      // the status it means now.
-      const matchesStatus = matchesStatusFilter(selectedStatus, statusKeyOf(estimate.status));
-      // Archived estimates were previously mixed into the "All" list; they now
-      // live only behind the archive view.
-      return matchesSearch && matchesProject && matchesStatus;
+      // The status filter applies to the row you see (each family's primary
+      // revision), further down — see visibleEstimates.
+      return matchesSearch && matchesProject;
     });
-  }, [estimates, searchTerm, selectedProject, selectedStatus, projects, scoped]);
+  }, [estimates, searchTerm, selectedProject, projects, scoped]);
 
   const archivedCount = useMemo(
     () => estimates.filter((e) => estimateLifecycle(e.status) === "archived").length,
@@ -572,9 +574,37 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   }, [filteredEstimates]);
 
   const counts = useMemo(() => tabCounts(familyPrimaries), [familyPrimaries]);
-  const visibleEstimates = useMemo(
+  const tabEstimates = useMemo(
     () => familyPrimaries.filter((e) => matchesTab(tab, e)),
     [familyPrimaries, tab],
+  );
+  // §12: canonical keys, so a legacy "working" / "Archive" row matches the
+  // status it means now. Counts are this tab's rows before the status filter.
+  const statusFilterOptions = useMemo<StatusFilterOption[]>(() => {
+    const counts = new Map<string, number>();
+    for (const e of tabEstimates) {
+      const k = statusKeyOf(e.status);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const known = STATUS_FILTER_OPTIONS.map((o) => ({
+      key: o.key,
+      label: o.label,
+      count: counts.get(o.key) ?? 0,
+      dotClass: ESTIMATE_STATUS_DOT_CLASS[getEstimateStatus(o.key)?.tone ?? "neutral"],
+    }));
+    const knownKeys = new Set(known.map((o) => o.key));
+    const extra = Array.from(counts.keys()).filter((k) => k && !knownKeys.has(k)).sort().map((k) => {
+      const opt = estimateStatuses.find((o) => o.key === k);
+      return { key: k, label: opt?.name ?? k, count: counts.get(k) ?? 0, dotColor: opt?.color ?? null };
+    });
+    return [...known, ...extra];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabEstimates, estimateStatuses]);
+  const statusFiltered = isStatusFiltered(statusHidden, statusFilterOptions.map((o) => o.key));
+  const visibleEstimates = useMemo(
+    () => tabEstimates.filter((e) => isStatusShown(statusHidden, statusKeyOf(e.status))),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tabEstimates, statusHidden, estimateStatuses],
   );
 
   /** How many revisions sit behind each visible entry. */
@@ -880,41 +910,15 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
           />
         }
         filters={
-          <Popover>
-            <PopoverTrigger asChild>
-              <ToolbarIconButton
-                icon={Filter}
-                label={selectedStatus === "All" ? "Filter by status" : "Filtered by status"}
-                active={selectedStatus !== "All"}
-                data-testid="filter-status-popover"
-              />
-            </PopoverTrigger>
-            <PopoverContent className="w-48 p-2" align="start">
-              <div className="space-y-1">
-                <button
-                  onClick={() => setSelectedStatus("All")}
-                  className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors ${
-                    selectedStatus === "All" ? "bg-primary/10 text-primary font-medium" : ""
-                  }`}
-                  data-testid="filter-status-all"
-                >
-                  All statuses
-                </button>
-                {STATUS_FILTER_OPTIONS.map(status => (
-                    <button
-                      key={status.key}
-                      onClick={() => setSelectedStatus(status.key)}
-                      className={`w-full text-left px-2 py-1.5 text-sm rounded hover:bg-muted transition-colors ${
-                        selectedStatus === status.key ? "bg-primary/10 text-primary font-medium" : ""
-                      }`}
-                      data-testid={`filter-status-${status.key}`}
-                    >
-                      <EstimateStatusPill status={status.key} />
-                    </button>
-                  ))}
-              </div>
-            </PopoverContent>
-          </Popover>
+          <>
+            <StatusFilter
+              options={statusFilterOptions}
+              hidden={statusHidden}
+              onChange={setStatusHidden}
+              testId="filter-status-popover"
+            />
+            <StatusFilterChip options={statusFilterOptions} hidden={statusHidden} onReset={() => setStatusHidden([])} />
+          </>
         }
         actions={<>
           {/* Board view stays a choice; the archive has no board columns. */}
@@ -961,14 +965,14 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
             title={
               showArchived
                 ? "Nothing archived"
-                : searchTerm || selectedProject !== "All" || selectedStatus !== "All"
+                : searchTerm || selectedProject !== "All" || statusFiltered
                   ? "No estimates found"
                   : "No estimates yet"
             }
             description={
               showArchived
                 ? "Estimates you archive are kept here, out of the main list."
-                : searchTerm || selectedProject !== "All" || selectedStatus !== "All"
+                : searchTerm || selectedProject !== "All" || statusFiltered
                   ? "Try adjusting your search or filter criteria"
                   : "Start by creating your first estimate for a project"
             }
@@ -980,7 +984,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                     icon: ArrowLeft,
                     "data-testid": "button-empty-back-to-active",
                   }
-                : !searchTerm && selectedProject === "All" && selectedStatus === "All"
+                : !searchTerm && selectedProject === "All" && !statusFiltered
                   ? {
                       label: "Create Your First Estimate",
                       onClick: handleNewEstimate,
@@ -1059,6 +1063,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
               >
                 <div className="flex w-full min-w-0 max-w-full gap-3 overflow-x-auto pb-4" data-testid="estimates-board">
                   {boardColumns
+                    .filter(status => isStatusShown(statusHidden, status.key))
                     .map(status => {
                       const columnEstimates = visibleEstimates.filter(est => statusKeyOf(est.status) === status.key);
                       
