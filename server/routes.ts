@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from "express";
+import { enoteDoneStamp, normaliseIsoDate } from "@shared/enoteDone";
 import {
   applyXeroClientInvoiceState as applyXeroClientInvoiceStateImpl,
   type ApplyArgs as ApplyXeroClientInvoiceArgs,
@@ -9703,6 +9704,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  /**
+   * A brand-new estimate (not a revision — those copy their own) starts with
+   * the company's Default Details checklist, and its project gets Labour set
+   * up if it has none (0178: neither is seeded by a GET any more). A failure
+   * here is logged, never fails the create: both have a button to do it later.
+   */
+  const seedNewEstimateExtras = async (req: any, estimate: any) => {
+    const companyId = getSessionCompanyId(req);
+    if (!companyId || !estimate?.id) return;
+    try {
+      await storage.seedEstimateChecklist(estimate.id, companyId);
+      if (estimate.projectId) await storage.setupProjectLabour(estimate.projectId, companyId);
+    } catch (e) {
+      console.error("[estimate create] default checklist / labour:", e);
+    }
+  };
+
   app.post("/api/estimates", async (req, res) => {
     try {
       const validationResult = insertEstimateSchema.safeParse(req.body);
@@ -9729,6 +9747,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const estimate = await storage.createEstimate(validationResult.data);
+      await seedNewEstimateExtras(req, estimate);
       res.status(201).json(estimate);
     } catch (error: any) {
       console.error("Error creating estimate:", error.message, error.stack);
@@ -10479,6 +10498,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const estimate = await storage.createEstimate(estimateData);
+      await seedNewEstimateExtras(req, estimate);
 
       // 2. Create groups with proper sort order, handling arbitrary nesting depth
       const createdGroups: any[] = [];
@@ -12351,8 +12371,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // E-NOTES ROUTES
   // ============================================================
 
-  // An empty Details list is reseeded with the standard checklist on read.
-  const LAST_DETAIL_ROW = "Keep at least one row: an empty Details page refills with the standard checklist.";
+  const LAST_DETAIL_ROW = "Keep at least one row. To start again, apply a template with Replace.";
+
+  /**
+   * "Apply default template" on an empty Details list (and the explicit way
+   * in for an estimate made before 0178). Merges the company's Default
+   * template, which is created first if this company has none.
+   */
+  app.post("/api/estimates/:id/enotes/apply-default", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const set = await storage.ensureDefaultEnoteTemplateSet(companyId);
+      const rows = await storage.applyEnoteTemplateSetToEstimate(set.id, req.params.id, companyId, false);
+      res.status(201).json(rows);
+    } catch (error) {
+      console.error("[enotes] apply default:", error);
+      res.status(500).json({ error: "Failed to apply the default template" });
+    }
+  });
 
   app.get("/api/estimates/:id/enotes", requireAuth, async (req, res) => {
     try {
@@ -12400,8 +12438,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const enote = await getOwnedEnote(req, res, req.params.categoryId, "Row not found");
       if (!enote) return;
       if (enote.estimateId !== req.params.id) return res.status(404).json({ error: "Row not found" });
-      // A row stays on its estimate: the body can't re-parent it.
-      const { id: _id, estimateId: _est, ...changes } = req.body ?? {};
+      // A row stays on its estimate: the body can't re-parent it. Who ticked it
+      // done, and when, is the server's to say.
+      const { id: _id, estimateId: _est, completedAt: _ca, completedBy: _cb, ...changes } = req.body ?? {};
+      if (changes.rfqDate !== undefined) {
+        const d = normaliseIsoDate(changes.rfqDate);
+        if (d === undefined) return res.status(400).json({ error: "RFQ date must be a date" });
+        changes.rfqDate = d;
+      }
+      Object.assign(changes, enoteDoneStamp(changes, enote, (req.user as any)?.id ?? null));
+      // Nothing left to write (only server-owned fields were sent): no-op.
+      if (Object.keys(changes).length === 0) return res.json(enote);
       const updated = await storage.updateEstimateEnote(req.params.categoryId, changes);
       res.json(updated);
     } catch (error) {
@@ -12414,7 +12461,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
    *
    * body: { action: "update" | "delete" | "duplicate", ids: string[],
    *         changes?: { required?, rfiRequired?, rfqRequired?, labourRequired?,
-   *                     completed?, status?, groupName? } }
+   *                     completed?, estimated?, takeOffReview?, revisit?,
+   *                     status?, groupName? } }
    *
    * Ids are filtered to rows on THIS estimate. Delete takes any row, but
    * never every row on the estimate — the same rule as the single delete.
@@ -12441,7 +12489,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (c.required !== null && typeof c.required !== "boolean") return res.status(400).json({ error: "Bad required value" });
           set.required = c.required;
         }
-        for (const k of ["rfiRequired", "rfqRequired", "labourRequired", "completed"] as const) {
+        for (const k of ["rfiRequired", "rfqRequired", "labourRequired", "completed", "estimated", "takeOffReview", "revisit"] as const) {
           if (c[k] !== undefined) {
             if (typeof c[k] !== "boolean") return res.status(400).json({ error: `Bad ${k} value` });
             set[k] = c[k];
@@ -12457,6 +12505,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           set.groupName = g;
         }
         if (Object.keys(set).length === 0) return res.status(400).json({ error: "Nothing to change" });
+        // Done by / when: stamp the rows that are newly done, clear the ones
+        // that come off. Rows already done keep their original stamp.
+        if (set.completed === true) {
+          const fresh = rows.filter(r => !r.completed).map(r => r.id);
+          const already = ids.filter(id => !fresh.includes(id));
+          const stamp = enoteDoneStamp(set, { completed: false }, (req.user as any)?.id ?? null);
+          if (fresh.length) await db.update(estimateEnotes).set({ ...set, ...stamp }).where(inArray(estimateEnotes.id, fresh));
+          if (already.length) await db.update(estimateEnotes).set(set).where(inArray(estimateEnotes.id, already));
+          return res.json({ count: ids.length });
+        }
+        Object.assign(set, enoteDoneStamp(set, { completed: true }, null));
         await db.update(estimateEnotes).set(set).where(inArray(estimateEnotes.id, ids));
         return res.json({ count: ids.length });
       }
@@ -12629,35 +12688,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // LABOUR ESTIMATE ROUTES
   // ============================================================
 
-  app.get("/api/projects/:projectId/labour-estimate", requireAuth, async (req, res) => {
+  /**
+   * A project's labour estimate. Never writes (0178): a project with none
+   * answers null, and the Labour tab offers "Set up labour" (the POST below).
+   *
+   * ?include=categories,selectedTasks answers everything the tab opens on in
+   * one round trip — { estimate, categories (with totals), selectedTasks:
+   * { categoryId, tasks } for ?categoryId= or the first category } — instead
+   * of three requests one after the other. Add allTasks for tasksByCategory
+   * (every category's rows, from the same query) so switching category is
+   * instant too.
+   */
+  app.get("/api/projects/:projectId/labour-estimate", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const user = (req as any).user;
-      let estimate = await storage.getLabourEstimate(req.params.projectId, user.companyId);
-      if (!estimate) {
-        estimate = await storage.createLabourEstimate({
-          projectId: req.params.projectId,
-          companyId: user.companyId,
-          title: "Labour Estimate",
-          labourRatePerHour: 0,
-        });
-      }
-      res.json(estimate);
+      // The read is company-scoped, so it can run alongside the access check;
+      // nothing is sent until the check has passed.
+      const [allowed, estimate] = await Promise.all([
+        enforceProjectCompany(req, res, req.params.projectId, "Project not found"),
+        storage.getLabourEstimate(req.params.projectId, user.companyId),
+      ]);
+      if (!allowed) return;
+      const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      if (include.length === 0) return res.json(estimate ?? null);
+      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null });
+      const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
+      const bundle = await storage.getLabourEstimateBundle(estimate.id, wanted);
+      res.json({
+        estimate,
+        categories: include.includes("categories") ? bundle.categories : [],
+        selectedTasks: include.includes("selectedTasks") ? bundle.selectedTasks : null,
+        // ?include=allTasks: every category's rows (same query, no extra trip).
+        ...(include.includes("allTasks") ? { tasksByCategory: bundle.tasksByCategory } : {}),
+      });
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch labour estimate" });
     }
   });
 
-  app.post("/api/projects/:projectId/labour-estimate", requireAuth, async (req, res) => {
+  /** Set up a project's labour from the company's Default labour template. Idempotent. */
+  app.post("/api/projects/:projectId/labour-estimate", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const user = (req as any).user;
-      const estimate = await storage.createLabourEstimate({
-        projectId: req.params.projectId,
-        companyId: user.companyId,
-        title: req.body.title || "Labour Estimate",
-        labourRatePerHour: req.body.labourRatePerHour || 0,
-      });
+      const estimate = await storage.setupProjectLabour(req.params.projectId, user.companyId);
       res.status(201).json(estimate);
     } catch (error) {
       res.status(500).json({ error: "Failed to create labour estimate" });
@@ -12715,7 +12789,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedLabourEstimate(req, res, req.params.id))) return;
       const updates = await ownedSortUpdates(
         req.body?.updates, schema.labourEstimateCategories, schema.labourEstimateCategories.labourEstimateId, req.params.id);
-      await storage.reorderLabourEstimateCategories(updates);
+      // One UPDATE for the whole order, not one round trip per category.
+      await bulkSetSortOrder(schema.labourEstimateCategories, updates);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to reorder categories" });
@@ -12734,12 +12809,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/labour-estimate-categories/:catId/apply-template", requireAuth, async (req, res) => {
+  app.post("/api/labour-estimate-categories/:catId/apply-template", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
-      const [cat] = await storage.getLabourEstimateCategories(req.body.labourEstimateId).then(cats => cats.filter(c => c.id === req.params.catId));
-      if (!cat) return res.status(404).json({ error: "Category not found" });
+      // Owned through its labour estimate. The old lookup trusted a
+      // labourEstimateId from the body, so a foreign category could be filled.
+      const cat = await getOwnedLabourEstimateCategory(req, res, req.params.catId);
+      if (!cat) return;
       const tasks = await storage.applyLabourTemplate(companyId, req.params.catId, cat.name);
       res.json(tasks);
     } catch (error) {
@@ -12762,11 +12839,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   /**
+   * Writes to the company's checklist & labour templates and its Details
+   * properties (detail_field_defs). Reads only need team membership; these are
+   * company-wide definitions, so changing them is its own permission.
+   */
+  const requireTemplateManage = requirePermission("estimates.templates.manage", "edit");
+
+  /**
+   * A row may name the template set it belongs to. That id comes from the body,
+   * so it must be one of the caller's own sets — otherwise the row is filed
+   * inside another company's template. Absent / null is the unnamed list.
+   */
+  const ownTemplateSetIdOr404 = async (req: any, res: any, kind: "labour" | "enote"): Promise<boolean> => {
+    const setId = req.body?.templateSetId;
+    if (setId === undefined || setId === null || setId === "") return true;
+    const companyId = req.user?.companyId;
+    const table = kind === "labour" ? schema.labourTemplateSets : schema.enoteTemplateSets;
+    const [own] = typeof setId === "string" && companyId
+      ? await db.select({ id: table.id }).from(table)
+          .where(and(eq(table.id, setId), eq(table.companyId, companyId))).limit(1)
+      : [];
+    if (!own) {
+      res.status(404).json({ error: "Template not found" });
+      return false;
+    }
+    return true;
+  };
+
+  /**
    * Import a whole named labour template into a project's labour estimate.
    * Companion to the Details tab's apply-a-set, so a new job can be set up from
    * templates: estimate lines, then Details, then Labour.
    */
-  app.post("/api/labour-estimates/:id/apply-template/:setId", requireAuth, async (req, res) => {
+  app.post("/api/labour-estimates/:id/apply-template/:setId", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12790,7 +12895,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/labour-template-sets", requireAuth, async (req, res) => {
+  app.get("/api/labour-template-sets", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12800,7 +12905,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/labour-template-sets", requireAuth, async (req, res) => {
+  app.post("/api/labour-template-sets", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12812,7 +12917,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/labour-template-sets/:id", requireAuth, async (req, res) => {
+  app.patch("/api/labour-template-sets/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       if (!(await getOwnedLabourTemplateSet(req, res, req.params.id))) return;
       const { name } = req.body;
@@ -12823,7 +12928,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/labour-template-sets/:id", requireAuth, async (req, res) => {
+  app.delete("/api/labour-template-sets/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       // Takes its rows with it via ON DELETE CASCADE, so an unguarded id would
       // destroy another company's template outright.
@@ -12835,7 +12940,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/labour-template-sets/:id/rows", requireAuth, async (req, res) => {
+  app.get("/api/labour-template-sets/:id/rows", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await getOwnedLabourTemplateSet(req, res, req.params.id))) return;
       res.json(await storage.getLabourTemplateSetRows(req.params.id));
@@ -12844,7 +12949,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/labour-task-templates", requireAuth, async (req, res) => {
+  app.get("/api/labour-task-templates", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12856,11 +12961,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/labour-task-templates", requireAuth, async (req, res) => {
+  app.post("/api/labour-task-templates", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
-      const template = await storage.createLabourTaskTemplate({ ...req.body, companyId });
+      // A foreign set id would file this row inside another company's template.
+      if (!(await ownTemplateSetIdOr404(req, res, "labour"))) return;
+      const { id: _id, ...body } = req.body ?? {};
+      const template = await storage.createLabourTaskTemplate({ ...body, companyId });
       res.status(201).json(template);
     } catch (error) {
       res.status(500).json({ error: "Failed to create template" });
@@ -12873,10 +12981,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * (/api/labour-estimate-categories/:catId/tasks/bulk) so both read the
    * clipboard with the one parser.
    */
-  app.post("/api/labour-task-templates/bulk", requireAuth, async (req, res) => {
+  app.post("/api/labour-task-templates/bulk", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
+      if (!(await ownTemplateSetIdOr404(req, res, "labour"))) return;
 
       const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
       if (!rows) return res.status(400).json({ error: "rows must be an array" });
@@ -12910,7 +13019,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Registered before /:id: Express serves the first match, and "reorder"
   // used to be swallowed as an id, so reordering templates never worked.
-  app.patch("/api/labour-task-templates/reorder", requireAuth, async (req, res) => {
+  app.patch("/api/labour-task-templates/reorder", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12924,7 +13033,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   /** Drag-to-reorder of Details template categories. Same shape as labour's. */
-  app.patch("/api/enote-templates/reorder", requireAuth, async (req, res) => {
+  app.patch("/api/enote-templates/reorder", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -12961,7 +13070,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   // body: { action: "delete" | "duplicate" | "move", ids, groupName? }
-  app.post("/api/enote-templates/bulk-action", requireAuth, async (req, res) => {
+  app.post("/api/enote-templates/bulk-action", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13026,7 +13135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // body: { action: "update" | "delete" | "duplicate" | "move", ids,
   //         changes?: { numMen?, hoursPerMan?, subHeading? }, categoryName? }
-  app.post("/api/labour-task-templates/bulk-action", requireAuth, async (req, res) => {
+  app.post("/api/labour-task-templates/bulk-action", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13093,9 +13202,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/labour-task-templates/:id", requireAuth, async (req, res) => {
+  app.patch("/api/labour-task-templates/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       if (!(await getOwnedLabourTaskTemplate(req, res, req.params.id))) return;
+      if (!(await ownTemplateSetIdOr404(req, res, "labour"))) return;
       const { id: _id, companyId: _co, ...changes } = req.body ?? {};
       const updated = await storage.updateLabourTaskTemplate(req.params.id, changes);
       res.json(updated);
@@ -13104,7 +13214,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/labour-task-templates/:id", requireAuth, async (req, res) => {
+  app.delete("/api/labour-task-templates/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       if (!(await getOwnedLabourTaskTemplate(req, res, req.params.id))) return;
       await storage.deleteLabourTaskTemplate(req.params.id);
@@ -13114,10 +13224,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/labour-estimate-categories/:catId/copy-to-template", requireAuth, async (req, res) => {
+  app.post("/api/labour-estimate-categories/:catId/copy-to-template", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
+      // Copies the category's tasks — unguarded, any category id read
+      // another company's labour rows into the caller's templates.
+      if (!(await getOwnedLabourEstimateCategory(req, res, req.params.catId))) return;
       const { categoryName } = req.body;
       if (!categoryName) return res.status(400).json({ error: "categoryName required" });
       const items = await storage.copyCategoryToTemplate(companyId, req.params.catId, categoryName);
@@ -13127,7 +13240,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/enote-templates", requireAuth, async (req, res) => {
+  app.get("/api/enote-templates", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13138,11 +13251,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/enote-templates", requireAuth, async (req, res) => {
+  app.post("/api/enote-templates", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
-      const template = await storage.createEnoteTemplate({ ...req.body, companyId });
+      if (!(await ownTemplateSetIdOr404(req, res, "enote"))) return;
+      const { id: _id, ...body } = req.body ?? {};
+      const template = await storage.createEnoteTemplate({ ...body, companyId });
       res.status(201).json(template);
     } catch (error) {
       res.status(500).json({ error: "Failed to create enote template" });
@@ -13163,7 +13278,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * templates it is built from. Values live on each row in `customFields`,
    * keyed by the id returned here.
    */
-  app.get("/api/detail-field-defs", requireAuth, async (req, res) => {
+  /** Property types a company can add (number + person since the tune-up §14). */
+  const DETAIL_FIELD_TYPES = ["text", "checkbox", "date", "select", "number", "person"];
+
+  app.get("/api/detail-field-defs", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13178,13 +13296,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/detail-field-defs", requireAuth, async (req, res) => {
+  app.post("/api/detail-field-defs", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
       const label = String(req.body?.label ?? "").trim().slice(0, 60);
       if (!label) return res.status(400).json({ error: "A column needs a name" });
-      const type = ["text", "checkbox", "date", "select"].includes(req.body?.type) ? req.body.type : "text";
+      const type = DETAIL_FIELD_TYPES.includes(req.body?.type) ? req.body.type : "text";
       const options = Array.isArray(req.body?.options)
         ? req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50)
         : [];
@@ -13205,7 +13323,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/detail-field-defs/:id", requireAuth, async (req, res) => {
+  app.patch("/api/detail-field-defs/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13216,7 +13334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!label) return res.status(400).json({ error: "A column needs a name" });
         patch.label = label;
       }
-      if (["text", "checkbox", "date", "select"].includes(req.body?.type)) patch.type = req.body.type;
+      if (DETAIL_FIELD_TYPES.includes(req.body?.type)) patch.type = req.body.type;
       if (Array.isArray(req.body?.options)) {
         patch.options = req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50);
       }
@@ -13238,7 +13356,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * each row's customFields, so turning a column back on brings the data back
    * rather than finding it gone.
    */
-  app.delete("/api/detail-field-defs/:id", requireAuth, async (req, res) => {
+  app.delete("/api/detail-field-defs/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13255,10 +13373,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/enote-templates/bulk", requireAuth, async (req, res) => {
+  app.post("/api/enote-templates/bulk", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
+      if (!(await ownTemplateSetIdOr404(req, res, "enote"))) return;
 
       const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
       if (!rows) return res.status(400).json({ error: "rows must be an array" });
@@ -13300,9 +13419,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/enote-templates/:id", requireAuth, async (req, res) => {
+  app.patch("/api/enote-templates/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       if (!(await getOwnedEnoteTemplate(req, res, req.params.id))) return;
+      if (!(await ownTemplateSetIdOr404(req, res, "enote"))) return;
       const { id: _id, companyId: _co, ...changes } = req.body ?? {};
       const updated = await storage.updateEnoteTemplate(req.params.id, changes);
       res.json(updated);
@@ -13311,7 +13431,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/enote-templates/:id", requireAuth, async (req, res) => {
+  app.delete("/api/enote-templates/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       if (!(await getOwnedEnoteTemplate(req, res, req.params.id))) return;
       await storage.deleteEnoteTemplate(req.params.id);
@@ -13321,7 +13441,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/enote-template-sets", requireAuth, async (req, res) => {
+  app.get("/api/enote-template-sets", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13332,7 +13452,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/enote-template-sets", requireAuth, async (req, res) => {
+  app.post("/api/enote-template-sets", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
@@ -13345,7 +13465,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/enote-template-sets/:id", requireAuth, async (req, res) => {
+  app.patch("/api/enote-template-sets/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const { name } = req.body;
       if (!name?.trim()) return res.status(400).json({ error: "Name required" });
@@ -13357,7 +13477,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/enote-template-sets/:id", requireAuth, async (req, res) => {
+  app.delete("/api/enote-template-sets/:id", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       // Ownership: template sets carry companyId. This deletes every
       // enote_templates row in the set, so an unguarded id destroyed another
@@ -13370,7 +13490,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/enote-template-sets/:id/rows", requireAuth, async (req, res) => {
+  app.get("/api/enote-template-sets/:id/rows", requireAuth, requireTeamMember, async (req, res) => {
     try {
       // Ownership, matching the DELETE below. The id comes from the URL and
       // nothing downstream re-checks it, so without this any signed-in user
@@ -13383,10 +13503,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/estimates/:id/save-as-enote-template", requireAuth, async (req, res) => {
+  app.post("/api/estimates/:id/save-as-enote-template", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });
+      // Same check as apply: unguarded, any estimate id copied another
+      // company's Details rows into the caller's template.
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
       const { name } = req.body;
       if (!name?.trim()) return res.status(400).json({ error: "Template name required" });
       const templateSet = await storage.saveEstimateAsEnoteTemplate(req.params.id, companyId, name.trim());
@@ -13396,7 +13519,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/estimates/:id/apply-enote-template/:templateSetId", requireAuth, async (req, res) => {
+  app.post("/api/estimates/:id/apply-enote-template/:templateSetId", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = (req.user as any)?.companyId;
       if (!companyId) return res.status(401).json({ error: "No company" });

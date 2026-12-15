@@ -69,6 +69,8 @@ export function DetailColumnsForm({
         <option value="checkbox">Tick box</option>
         <option value="date">Date</option>
         <option value="select">Pick list</option>
+        <option value="number">Number</option>
+        <option value="person">Person</option>
       </select>
       {type === "select" && (
         <input

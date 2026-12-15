@@ -269,10 +269,13 @@ export default function FieldSettings() {
     enabled: showScopeItemTypes,
   });
 
-  // Auto-select first category if none selected
+  // Auto-select a category: ?category=<key> (e.g. enote.status, linked from
+  // Checklist & labour templates), else the first.
   useEffect(() => {
     if (fieldCategories.length > 0 && !selectedCategoryId) {
-      setSelectedCategoryId(fieldCategories[0].id);
+      const wanted = new URLSearchParams(window.location.search).get("category");
+      const hit = wanted ? fieldCategories.find((c: any) => c.key === wanted) : undefined;
+      setSelectedCategoryId((hit ?? fieldCategories[0]).id);
     }
   }, [fieldCategories, selectedCategoryId]);
 

@@ -100,7 +100,6 @@ import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
 import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
 import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
-import { detailProgress } from "@shared/detailTick";
 import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
 import { formatInputs, formatQtyRule } from "@shared/assemblySheet";
@@ -148,7 +147,7 @@ import { EstimateHistoryPopover } from "@/components/estimates/EstimateHistoryPo
 import { CreateRFQDialog } from "@/components/rfq/CreateRFQDialog";
 import { CreatePOFromEstimateDialog } from "@/components/estimates/CreatePOFromEstimateDialog";
 import type { ContractPreflight } from "@shared/contractPreflight";
-import { History, Package, Undo2, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
+import { History, Package, Undo2, FileSpreadsheet, ChevronsUpDown, Search, ShoppingCart, Tag, Pencil, X, SlidersHorizontal, LayoutTemplate, Briefcase, RefreshCw } from "lucide-react";
 import { PriceListItemPicker, priceListItemToLineFields, priceListSelectToast, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { dollarsToCents, formatCents } from "@shared/money";
 import { formatAuDateTime } from "@shared/estimateDates";
@@ -215,7 +214,7 @@ import { GridRow, GridCell, GridHeaderRow, GridHeaderCell } from "@/components/e
 import { EstimateGridLayoutProvider, useEstimateGridLayout } from "@/contexts/EstimateGridLayoutContext";
 import { EstimateNotesPopover } from "@/components/estimates/EstimateNotesPopover";
 import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
-import { EstimateDetailsTab } from "@/components/estimates/EstimateDetailsTab";
+import { EstimateDetailsPanel } from "@/components/estimates/EstimateDetailsTab";
 import { afterMenu, keepFocusOff } from "@/components/estimates/menuPanel";
 import { EstimateLockToggle, EstimateReadOnlyChip, LockEstimateDialog, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
 import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
@@ -237,7 +236,7 @@ import {
 } from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
-import { LabourEstimatePanel } from "@/pages/LabourEstimate";
+import { LabourEstimatePanel, prefetchLabour } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
 import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
 
@@ -374,12 +373,23 @@ export default function EstimateDetail() {
   const [isEditingName, setIsEditingName] = useState(false);
   // ?tab=takeoff opens straight on this estimate's take-off (the job's Take
   // off page links here: each estimate and revision has its own).
-  // Round 5 §30: Details = the estimate's settings; Checklist = the old
-  // Details tab (enotes). ?tab=details|checklist opens on one.
-  const [estimateTab, setEstimateTab] = useState<'estimate' | 'details' | 'enotes' | 'labour' | 'takeoff'>(() => {
+  // Details = the E-Notes sweep (#639's split reversed). The estimate's own
+  // settings live in the ⋮ → Estimate details side panel. ?tab=checklist was
+  // #639's name for the sweep; it now lands on Details and the URL is fixed.
+  const [estimateTab, setEstimateTab] = useState<'estimate' | 'details' | 'labour' | 'takeoff'>(() => {
     const t = urlParams.get('tab');
-    return t === 'takeoff' ? 'takeoff' : t === 'details' ? 'details' : t === 'checklist' ? 'enotes' : 'estimate';
+    if (t === 'checklist' || t === 'enotes') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('tab', 'details');
+        window.history.replaceState(window.history.state, '', url.toString());
+      } catch { /* noop */ }
+      return 'details';
+    }
+    return t === 'takeoff' ? 'takeoff' : t === 'details' ? 'details' : t === 'labour' ? 'labour' : 'estimate';
   });
+  /** ⋮ → Estimate details: the estimate's settings, in a side panel over any tab. */
+  const [detailsPanelOpen, setDetailsPanelOpen] = useState(false);
   // Pricing | Scope | Client (revamp §4.2) — views of the Estimate tab.
   // ?view=scope|client opens straight on one, so a link can be shared.
   const [estimateView, setEstimateViewState] = useState<EstimateViewMode>(() => {
@@ -665,6 +675,17 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
+  // Warm the Labour tab once the page is idle (one request; it never writes).
+  useEffect(() => {
+    const pid = project?.id;
+    if (!pid) return;
+    const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
+    const handle = ric ? ric(() => prefetchLabour(pid), { timeout: 4000 }) : window.setTimeout(() => prefetchLabour(pid), 2000);
+    return () => {
+      const cic = (window as any).cancelIdleCallback as undefined | ((h: number) => void);
+      if (ric && cic) cic(handle); else window.clearTimeout(handle);
+    };
+  }, [project?.id]);
 
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
@@ -715,14 +736,6 @@ export default function EstimateDetail() {
     enabled: !!effectiveEstimateId && !isNewEstimate,
   });
 
-  // E-Notes stats for the compact progress bar in the tab bar
-  const { data: enotesStats = [] } = useQuery<any[]>({
-    queryKey: ["/api/estimates", effectiveEstimateId, "enotes"],
-    queryFn: () => fetch(`/api/estimates/${effectiveEstimateId}/enotes`, { credentials: "include" }).then(r => r.json()),
-    enabled: estimateTab === 'enotes' && !!effectiveEstimateId && !isNewEstimate,
-  });
-  /** Not-required rows are in neither number. */
-  const detailStats = useMemo(() => detailProgress(Array.isArray(enotesStats) ? enotesStats : []), [enotesStats]);
 
   const getRevLabel = (v: number) => "Rev " + String.fromCharCode(64 + v);
   const latestRevisionNumber = estimateVersions.reduce(
@@ -4837,6 +4850,7 @@ export default function EstimateDetail() {
                   <button
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
                     aria-label="More"
+                    data-panel-keep-open
                     data-testid="button-estimate-more"
                   >
                     <MoreVertical className="h-3.5 w-3.5" />
@@ -4895,10 +4909,40 @@ export default function EstimateDetail() {
                       <DropdownMenuSeparator />
                     </>
                   )}
-                  <DropdownMenuItem onSelect={() => setEstimateTab('details')} data-testid="menu-estimate-details">
+                  <DropdownMenuItem onSelect={() => afterMenu(() => setDetailsPanelOpen(o => !o))} data-testid="menu-estimate-details">
                     <SlidersHorizontal className="mr-2 h-3.5 w-3.5" />
                     Estimate details
+                    {detailsPanelOpen && <Check className="ml-auto h-3.5 w-3.5 text-muted-foreground" />}
                   </DropdownMenuItem>
+                  {/* The data actions that sat on #639's Details tab. */}
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger data-testid="menu-estimate-data">
+                      <FileSpreadsheet className="mr-2 h-3.5 w-3.5" />
+                      Import &amp; export
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-56">
+                      <DropdownMenuItem disabled={estimateReadOnly} onSelect={() => afterMenu(() => setIsImportOpen(true))} data-testid="button-import-from-details">
+                        <Upload className="mr-2 h-3.5 w-3.5" /> Import from Excel
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => afterMenu(() => void handleExportEstimateXLSX())} data-testid="button-export-xlsx">
+                        <Download className="mr-2 h-3.5 w-3.5" /> Export to Excel
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => afterMenu(() => void handleDownloadImportTemplate())} data-testid="button-download-template">
+                        <FileText className="mr-2 h-3.5 w-3.5" /> Download import template
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem disabled={estimateReadOnly} onSelect={() => afterMenu(() => setIsTemplatePickerOpen(true))} data-testid="button-load-template">
+                        <LayoutTemplate className="mr-2 h-3.5 w-3.5" /> Load from template
+                      </DropdownMenuItem>
+                      <DropdownMenuItem disabled={estimateReadOnly} onSelect={() => afterMenu(() => setIsCatalogOpen(true))} data-testid="button-open-catalog">
+                        <Package className="mr-2 h-3.5 w-3.5" /> Add assembly
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setHideAddLines(v => !v)} data-testid="button-toggle-add-lines">
+                        {hideAddLines ? <Eye className="mr-2 h-3.5 w-3.5" /> : <EyeOff className="mr-2 h-3.5 w-3.5" />}
+                        {hideAddLines ? 'Show "Add line" rows' : 'Hide "Add line" rows'}
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => afterMenu(() => setIsHistoryOpen(true))} data-testid="menu-estimate-history">
                     <History className="mr-2 h-3.5 w-3.5" />
@@ -4994,15 +5038,35 @@ export default function EstimateDetail() {
       </div>{/* end header card */}
 
       {/* Main Content — floating card on the deep page canvas; only table content scrolls horizontally */}
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      <div className="relative flex-1 min-h-0 overflow-hidden flex flex-col">
+        {detailsPanelOpen && estimate && !isNewEstimate && (
+          <EstimateDetailsPanel
+            estimate={estimate as any}
+            project={project as any}
+            client={headerClient}
+            groupCount={groups.length}
+            lineCount={items.length}
+            readOnly={estimateReadOnly}
+            isAdmin={isAdminUser}
+            lockInfo={lockInfo}
+            onMarginCommit={(projectMarkupPercent) => projectMarkupPercent !== (estimate?.projectMarkupPercent || 0) && updateMarkupMutation.mutate({ projectMarkupPercent })}
+            onOpenRevisions={() => setIsRevPickerOpen(true)}
+            onOpenHiddenMargin={() => setIsHiddenMarginOpen(true)}
+            onUnlock={() => setUnlockDialogOpen(true)}
+            onClose={() => setDetailsPanelOpen(false)}
+          />
+        )}
 
         {/* ONE 34px toolbar (round 2 §5): the tabs, the Pricing / Scope / Client
             switch, then Search, Filter, Columns, + Group, + Item. No second row. */}
         <div className="h-[34px] flex items-center gap-1 px-3 border-b border-[#E5E2DC] dark:border-[#36332F] bg-background flex-shrink-0 overflow-x-auto dt-autohide-scrollbar" data-testid="estimate-toolbar">
-          {(['estimate', 'details', 'enotes', 'labour', 'takeoff'] as const).map(tab => (
+          {(['estimate', 'details', 'labour', 'takeoff'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setEstimateTab(tab)}
+              // Labour warms on hover, so it opens without waiting.
+              onMouseEnter={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
+              onFocus={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
               className={
                 estimateTab === tab
                   ? 'h-6 px-2.5 text-xs font-medium rounded-[5px] bg-[#F1EFEA] dark:bg-[#36332F] text-foreground transition-colors'
@@ -5010,7 +5074,7 @@ export default function EstimateDetail() {
               }
               data-testid={`tab-${tab}`}
             >
-              {tab === 'estimate' ? 'Estimate' : tab === 'details' ? 'Details' : tab === 'enotes' ? 'Checklist' : tab === 'labour' ? 'Labour' : 'Takeoff'}
+              {tab === 'estimate' ? 'Estimate' : tab === 'details' ? 'Details' : tab === 'labour' ? 'Labour' : 'Takeoff'}
             </button>
           ))}
           {estimateTab === 'estimate' && (
@@ -5219,42 +5283,11 @@ export default function EstimateDetail() {
                 )}
 
 
-        {estimateTab === 'details' && estimate && !isNewEstimate && (
-          <EstimateDetailsTab
-            estimate={estimate as any}
-            project={project as any}
-            client={headerClient}
-            groupCount={groups.length}
-            lineCount={items.length}
-            readOnly={estimateReadOnly}
-            isAdmin={isAdminUser}
-            lockInfo={lockInfo}
-            hideAddLines={hideAddLines}
-            onToggleHideAddLines={() => setHideAddLines(v => !v)}
-            onMarginCommit={(projectMarkupPercent) => projectMarkupPercent !== (estimate?.projectMarkupPercent || 0) && updateMarkupMutation.mutate({ projectMarkupPercent })}
-            onOpenRevisions={() => setIsRevPickerOpen(true)}
-            onOpenHiddenMargin={() => setIsHiddenMarginOpen(true)}
-            onUnlock={() => setUnlockDialogOpen(true)}
-            onImport={() => setIsImportOpen(true)}
-            onExport={handleExportEstimateXLSX}
-            onDownloadTemplate={handleDownloadImportTemplate}
-            onLoadTemplate={() => setIsTemplatePickerOpen(true)}
-            onAddAssembly={() => setIsCatalogOpen(true)}
-          />
-        )}
-        <div className={estimateTab !== 'enotes' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
+        <div className={estimateTab !== 'details' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
           {/* The checklist / Details progress (was on the tab row) — round 2 §5. */}
-          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-progress">
-          {enotesStats.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-2">
-              <span className="tabular-nums">{detailStats.done}/{detailStats.total}</span>
-              <div className="w-20 bg-muted rounded-full h-1.5 overflow-hidden">
-                <div className="bg-primary h-full rounded-full transition-all"
-                  style={{ width: `${detailStats.total > 0 ? (detailStats.done / detailStats.total) * 100 : 0}%` }} />
-              </div>
-              <span className="text-data">done</span>
-            </div>
-          )}
+          {/* The checklist's own progress ("Estimate checklist x/y done") is
+              in the Details toolbar now — one label, not two. */}
+          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-meta-strip">
           {effectiveEstimateId && project?.id && (
             <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
           )}
@@ -5269,7 +5302,7 @@ export default function EstimateDetail() {
             />
           )}
           </div>
-          {!visitedTabsRef.current.has('enotes') ? null : effectiveEstimateId && !isNewEstimate ? (
+          {!visitedTabsRef.current.has('details') ? null : effectiveEstimateId && !isNewEstimate ? (
             <EstimateEnotes estimateId={effectiveEstimateId} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to use the checklist.</div>
