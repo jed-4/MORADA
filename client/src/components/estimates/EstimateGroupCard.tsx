@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { GroupDescriptionCell } from "./GroupDescriptionCell";
 import { plainName } from "@shared/notePreview";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -81,8 +82,8 @@ interface EstimateGroupCardProps {
   renderItemRow: (item: EstimateItem, groupContext?: { isInGroup?: boolean; isLastInGroup?: boolean }, gridTemplate?: string, visibleCols?: ColumnConfig[], rowIndex?: number) => React.ReactNode;
   onDeleteGroup: (groupId: string) => void;
   onEditGroup: (groupId: string) => void;
-  /** Open the group's description in the rich-text editor. */
-  onEditGroupDescription?: (groupId: string) => void;
+  /** Save a group's description (sanitised HTML, "" = none). Round 6 §4. */
+  onSaveGroupDescription?: (groupId: string, html: string) => void;
   onDuplicateGroup: (groupId: string) => void;
   onCopyGroup: (groupId: string) => void;
   onAddSubgroup: (parentGroupId: string) => void;
@@ -137,7 +138,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   renderItemRow,
   onDeleteGroup,
   onEditGroup,
-  onEditGroupDescription,
+  onSaveGroupDescription,
   onDuplicateGroup,
   onCopyGroup,
   onAddSubgroup,
@@ -480,34 +481,17 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
           // rich-text editor (#19). It used to sit truncated inside the name cell,
           // leaving this column empty on every group row. It is the text the
           // proposal prints under the group, so it is rich text like the lines.
+          // Round 6 §4: select, then open — one anchored rich-text editor.
           if (column.id === 'description') {
-            const canEdit = !isLocked && !!onEditGroupDescription;
             return (
-              <div key={column.id} className={columnCellClass(column.id)} role="gridcell" data-testid={`group-description-${group.id}`}>
-                <HoverCard openDelay={200}>
-                  <HoverCardTrigger asChild>
-                    <div
-                      className={`truncate w-full min-w-0 text-xs text-muted-foreground font-normal ${canEdit ? 'cursor-pointer border-b border-transparent hover:border-primary/30 transition-colors' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (canEdit) onEditGroupDescription!(group.id);
-                      }}
-                      // A click opens the editor; don't let the second click of a
-                      // double-click reach the row and open something else too.
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      dangerouslySetInnerHTML={{ __html: group.description || '' }}
-                    />
-                  </HoverCardTrigger>
-                  {group.description && (
-                    <HoverCardContent className="w-96" align="start">
-                      <div
-                        className="prose prose-sm max-w-none"
-                        dangerouslySetInnerHTML={{ __html: group.description }}
-                      />
-                    </HoverCardContent>
-                  )}
-                </HoverCard>
-              </div>
+              <GroupDescriptionCell
+                key={column.id}
+                groupId={group.id}
+                html={group.description}
+                canEdit={!isLocked && !!onSaveGroupDescription}
+                className={columnCellClass(column.id)}
+                onSave={(html) => onSaveGroupDescription?.(group.id, html)}
+              />
             );
           }
 
@@ -785,7 +769,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 renderItemRow={renderItemRow}
                 onDeleteGroup={onDeleteGroup}
                 onEditGroup={onEditGroup}
-                onEditGroupDescription={onEditGroupDescription}
+                onSaveGroupDescription={onSaveGroupDescription}
                 onDuplicateGroup={onDuplicateGroup}
                 onCopyGroup={onCopyGroup}
                 onAddSubgroup={onAddSubgroup}

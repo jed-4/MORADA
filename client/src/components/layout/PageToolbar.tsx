@@ -10,6 +10,7 @@
  * Phone: the same pieces; the tabs drop to a second 34px row.
  */
 import { forwardRef } from "react";
+import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { Search, X, type LucideIcon } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -139,10 +140,13 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
   onChange: (id: Id) => void;
   className?: string;
 }) {
+  const fade = useScrollFade<HTMLDivElement>(20);
   return (
     // Scrolls sideways when it can't fit (a 390px phone), so no label is ever
-    // clipped (estimates round 5 §21) — full labels, no scrollbar drawn.
-    <div className={cn("flex min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} role="tablist">
+    // clipped (estimates round 5 §21) — full labels, no scrollbar drawn. Round
+    // 6 §14: the edge with more to scroll to fades, so "Archived" past the edge
+    // reads as more, not cut off; the picked tab scrolls into view.
+    <div ref={fade.ref} style={fade.style} className={cn("flex min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} role="tablist" data-testid="page-tabs">
       {tabs.map((t) => {
         const on = t.id === active;
         return (
@@ -151,7 +155,10 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
             type="button"
             role="tab"
             aria-selected={on}
-            onClick={() => onChange(t.id)}
+            onClick={(e) => {
+              e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+              onChange(t.id);
+            }}
             className={cn(
               "relative flex shrink-0 items-center gap-1 text-[13px] whitespace-nowrap bg-transparent transition-colors",
               on ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground",

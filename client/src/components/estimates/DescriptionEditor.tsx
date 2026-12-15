@@ -31,6 +31,11 @@ export function DescriptionEditor({
   failed,
   onCommit,
   testId,
+  autoFocus,
+  sheet,
+  onUpdate,
+  onSubmit,
+  onCancel,
 }: {
   value: string;
   disabled?: boolean;
@@ -38,8 +43,20 @@ export function DescriptionEditor({
   /** Sanitised HTML ("" when empty), on blur, only when it changed. */
   onCommit: (html: string) => void;
   testId: string;
+  /** Round 6 §4: the group description editor opens focused, caret at the end. */
+  autoFocus?: boolean;
+  /** Round 6 §4: drawn on a white sheet (no own border / tint). */
+  sheet?: boolean;
+  /** Every change, sanitised — for a caller that saves on its own close. */
+  onUpdate?: (html: string) => void;
+  /** ⌘/Ctrl+Enter. */
+  onSubmit?: () => void;
+  /** Esc (after the text is put back). */
+  onCancel?: () => void;
 }) {
   const saved = useRef(cleanDescriptionHtml(toEditorHtml(value)));
+  const cbRef = useRef({ onSubmit, onCancel, onUpdate, autoFocus });
+  cbRef.current = { onSubmit, onCancel, onUpdate, autoFocus };
   const editor = useEditor({
     extensions,
     content: toEditorHtml(value),
@@ -55,6 +72,11 @@ export function DescriptionEditor({
         if (e.key === "Escape") {
           editorRef.current?.commands.setContent(toEditorHtml(value));
           (editorRef.current?.view.dom as HTMLElement | undefined)?.blur();
+          cbRef.current.onCancel?.();
+          return true;
+        }
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && cbRef.current.onSubmit) {
+          cbRef.current.onSubmit();
           return true;
         }
         return false;
@@ -63,7 +85,11 @@ export function DescriptionEditor({
     // The baseline is what the editor itself makes of the stored value, so
     // focusing and leaving without typing never writes (TipTap turns <b> into
     // <strong>, drops spans…).
-    onCreate: ({ editor: ed }) => { saved.current = cleanDescriptionHtml(ed.getHTML()); },
+    onCreate: ({ editor: ed }) => {
+      saved.current = cleanDescriptionHtml(ed.getHTML());
+      if (cbRef.current.autoFocus) ed.commands.focus("end");
+    },
+    onUpdate: ({ editor: ed }) => { cbRef.current.onUpdate?.(cleanDescriptionHtml(ed.getHTML())); },
     onBlur: ({ editor: ed }) => {
       const html = cleanDescriptionHtml(ed.getHTML());
       if (html !== saved.current) {
@@ -90,7 +116,9 @@ export function DescriptionEditor({
   return (
     <div
       className={cn(
-        "rounded border border-[#E5E2DC] dark:border-[#36332F] bg-muted/30 focus-within:ring-1 focus-within:ring-primary/40",
+        sheet
+          ? "bg-transparent"
+          : "rounded border border-[#E5E2DC] dark:border-[#36332F] bg-muted/30 focus-within:ring-1 focus-within:ring-primary/40",
         disabled && "cursor-not-allowed opacity-80",
         failed && "ring-1 ring-destructive",
       )}

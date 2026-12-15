@@ -29,12 +29,15 @@ export function usePhoneWidth(): boolean {
 
 
 export function EstimatePhoneView({
-  name, projectName, revLabel, status, money, updatedAt, groups, onBack,
+  name, projectName, revLabel, status, statusReady = true, money, updatedAt, groups, onBack,
 }: {
   name: string;
   projectName: string | null;
   revLabel: string;
+  /** The resolved status key (resolveEstimateStatusKey with the company's names). */
   status: string | null | undefined;
+  /** Round 6 §13: false until the status names are in — no chip, a skeleton. */
+  statusReady?: boolean;
   money: EstimateMoneyCents;
   updatedAt: string | Date | null | undefined;
   groups: PhoneGroup[];
@@ -68,7 +71,11 @@ export function EstimatePhoneView({
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {projectName && <span className="rounded bg-muted px-1.5 py-0.5 font-medium">{projectName}</span>}
               <span className="rounded bg-muted px-1.5 py-0.5 font-semibold">{revLabel}</span>
-              <span className="rounded bg-[hsl(var(--primary-light))] text-primary px-1.5 py-0.5">● {statusLabel}</span>
+              {statusReady ? (
+                <span className="rounded bg-[hsl(var(--primary-light))] text-primary px-1.5 py-0.5" data-testid="phone-status-chip">● {statusLabel}</span>
+              ) : (
+                <span className="inline-block h-[18px] w-14 animate-pulse rounded bg-muted" aria-label="Loading status" data-testid="phone-status-loading" />
+              )}
             </div>
             <h1 className="mt-2 text-lg font-semibold leading-tight">{name}</h1>
             <div className="mt-1 text-3xl font-semibold tabular-nums tracking-tight" data-testid="text-phone-total">{fmt(money.totalCents)}</div>

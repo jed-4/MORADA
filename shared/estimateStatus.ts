@@ -48,9 +48,21 @@ const LEGACY_STATUS: Record<string, EstimateStatusKey> = {
   contracted: "contract",
 };
 
+/**
+ * Case, spaces and invisible characters never make a different status
+ * (round 6 §9: "REVIEW", " Review", "Review\u200b" are all "review").
+ */
+export function normaliseStatusText(status: string | null | undefined): string {
+  return (status ?? "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 /** Lowercase, trimmed; legacy keys mapped. Unknown keys come back unchanged. */
 export function canonicalEstimateStatus(status: string | null | undefined): string {
-  const s = (status ?? "").trim().toLowerCase();
+  const s = normaliseStatusText(status);
   if (!s) return "draft";
   return LEGACY_STATUS[s] ?? s;
 }
@@ -69,11 +81,15 @@ export function resolveEstimateStatusKey(
   status: string | null | undefined,
   options?: readonly { key: string; name?: string | null }[] | null,
 ): string {
-  const raw = (status ?? "").trim().toLowerCase();
+  const raw = normaliseStatusText(status);
   const canonical = canonicalEstimateStatus(status);
-  if (options && raw in LEGACY_STATUS && estimateLifecycle(canonical) === "draft") {
-    const opt = options.find((o) => (o.key ?? "").trim().toLowerCase() === raw);
-    const name = (opt?.name ?? "").trim().toLowerCase();
+  // Round 6 §9: not only legacy keys — any key that isn't one of the statuses
+  // but whose Field Settings option is NAMED like a working stage ("REVIEW")
+  // is that stage, so it never gets its own filter option or board column.
+  const unknown = !ESTIMATE_STATUSES.some((st) => st.key === canonical);
+  if (options && (raw in LEGACY_STATUS || unknown) && estimateLifecycle(canonical) === "draft") {
+    const opt = options.find((o) => normaliseStatusText(o.key) === raw);
+    const name = normaliseStatusText(opt?.name);
     const stage = name
       ? WORKING_ESTIMATE_STATUSES.find((k) => k === name || getEstimateStatus(k)?.label.toLowerCase() === name)
       : undefined;
@@ -310,4 +326,18 @@ export function estimateApprovePolicy(
     return { ok: false, status: 409, code: "NEEDS_REVIEW", error: `${APPROVE_NEEDS_REVIEW_MESSAGE}.` };
   }
   return { ok: true };
+}
+
+/**
+ * Round 6 §8: the one answer for "is this estimate's lock shut" — the header's
+ * lock chip and the list / board padlock both read it, so they can't disagree.
+ * contract: the signed contract (Locked); archived: Read-only; locked: the
+ * padlock is shut; unlocked: open.
+ */
+export type EstimateLockState = "contract" | "archived" | "locked" | "unlocked";
+export function estimateLockState(e: { isLocked?: boolean | null; status?: string | null }): EstimateLockState {
+  const life = estimateLifecycle(e.status);
+  if (life === "contract") return "contract";
+  if (life === "archived") return "archived";
+  return e.isLocked === true ? "locked" : "unlocked";
 }

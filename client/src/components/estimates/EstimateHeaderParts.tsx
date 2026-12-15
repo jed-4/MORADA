@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ignoreMenuHandoff } from "./menuPanel";
 import { HEADER_CHIP, HEADER_CHIP_DOT } from "./HeaderChip";
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -67,7 +68,7 @@ export function RevPicker({
           <ChevronDown className="h-3 w-3 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
+      <DropdownMenuContent align="start" className="w-72" onFocusOutside={ignoreMenuHandoff} onInteractOutside={ignoreMenuHandoff}>
         <DropdownMenuLabel className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
           Revisions
         </DropdownMenuLabel>

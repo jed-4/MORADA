@@ -216,6 +216,7 @@ import { EstimateGridLayoutProvider, useEstimateGridLayout } from "@/contexts/Es
 import { EstimateNotesPopover } from "@/components/estimates/EstimateNotesPopover";
 import { EstimateStatusPill } from "@/components/estimates/EstimateStatusPill";
 import { EstimateDetailsTab } from "@/components/estimates/EstimateDetailsTab";
+import { afterMenu, keepFocusOff } from "@/components/estimates/menuPanel";
 import { EstimateLockToggle, EstimateReadOnlyChip, LockEstimateDialog, UnlockEstimateDialog } from "@/components/estimates/EstimateLockToggle";
 import { DeleteEstimateDialog } from "@/components/estimates/DeleteEstimateDialog";
 import { ContractNote, EstimateMetaLine, RevPicker, StatusPillTooltip, revLabel } from "@/components/estimates/EstimateHeaderParts";
@@ -230,7 +231,9 @@ import {
   canonicalEstimateStatus,
   estimateDeletePolicy,
   estimateLifecycle,
+  estimateLockState,
   getEstimateStatus,
+  resolveEstimateStatusKey,
 } from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
 import EstimateEnotes from "@/components/estimates/EstimateEnotes";
@@ -491,8 +494,6 @@ export default function EstimateDetail() {
   
   // Group action handlers
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
-  /** The group whose description is open in the rich-text editor, and the draft. */
-  const [editingGroupDescription, setEditingGroupDescription] = useState<{ groupId: string; value: string } | null>(null);
   const [parentGroupForNewSubgroup, setParentGroupForNewSubgroup] = useState<string | null>(null);
   const [preselectedGroupId, setPreselectedGroupId] = useState<string | null>(null);
 
@@ -3139,26 +3140,6 @@ export default function EstimateDetail() {
     discard: handleCloseAddGroup,
   });
 
-  const saveGroupDescription = () => {
-    if (!editingGroupDescription) return;
-    const { groupId, value } = editingGroupDescription;
-    const group = groups.find(g => g.id === groupId);
-    // Optimistic, so the dialog can close straight away.
-    if (group && (group.description ?? "") !== value) {
-      updateGroupMutation.mutate({ groupId, updates: { description: value } });
-    }
-    setEditingGroupDescription(null);
-  };
-  const groupDescriptionDialogDismiss = useCommitOnDismiss({
-    isDirty: () => {
-      if (!editingGroupDescription) return false;
-      const group = groups.find(g => g.id === editingGroupDescription.groupId);
-      return !!group && (group.description ?? "") !== editingGroupDescription.value;
-    },
-    commit: saveGroupDescription,
-    discard: () => setEditingGroupDescription(null),
-  });
-
   const descriptionDialogDismiss = useCommitOnDismiss({
     isDirty: () => {
       if (editingCell?.field !== 'description') return false;
@@ -4321,11 +4302,8 @@ export default function EstimateDetail() {
     // Seeded by a keystroke: leave the caret where the browser put it, after
     // the character we just wrote. Selecting here is what ate it.
     if (editorEntryRef.current === "append") return;
-    // Round 5 §6: caret at the end, never select-all — clicking in to fix one
-    // digit shouldn't wipe the number on the next keystroke.
-    const el = e.target;
-    const end = el.value.length;
-    try { el.setSelectionRange(end, end); } catch { /* inputs without a text selection */ }
+    // Round 6 §3: back to how cells edited before round 5 — select the value.
+    e.target.select();
   };
 
   /**
@@ -4664,7 +4642,8 @@ export default function EstimateDetail() {
         name={estimate.name}
         projectName={project?.name ?? null}
         revLabel={getRevLabel(estimate.version ?? 1)}
-        status={estimate.status}
+        status={resolveEstimateStatusKey(estimate.status, estimateStatuses)}
+        statusReady={estimateStatusesFetched}
         money={liveMoney}
         updatedAt={estimate.updatedAt as any}
         groups={phoneGroups}
@@ -4683,9 +4662,11 @@ export default function EstimateDetail() {
           picker, status pill and padlock; meta line; contract note. */}
       {estimate && (() => {
         const life = estimateLifecycle(estimate.status);
-        const isContract = life === "contract";
+        // Round 6 §8: the list padlock reads the same estimateLockState.
+        const lockState = estimateLockState(estimate);
+        const isContract = lockState === "contract";
         const isApproved = life === "approved";
-        const isArchived = life === "archived";
+        const isArchived = lockState === "archived";
         const deleteBlocked = !estimateDeletePolicy(estimate, { isAdmin: true }).ok;
         const canDelete = !deleteBlocked && isAdminUser;
         const extraStatuses = estimateStatuses.filter(
@@ -4819,7 +4800,7 @@ export default function EstimateDetail() {
                 />
               ) : (
                 <EstimateLockToggle
-                  locked={!!estimate.isLocked}
+                  locked={lockState === "locked"}
                   canUnlock={isAdminUser}
                   pending={lockMutation.isPending || unlockMutation.isPending}
                   onLock={() => setLockDialogOpen(true)}
@@ -4861,8 +4842,11 @@ export default function EstimateDetail() {
                     <MoreVertical className="h-3.5 w-3.5" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-60">
-                  <DropdownMenuItem onSelect={() => setTimeout(exportPdf.exportPdf, 0)} title={exportPdf.title} data-testid="button-export-pdf">
+                {/* Round 6 §1: everything this menu opens waits for it to close
+                    (afterMenu) and focus isn't handed back to ⋮ — that hand-back
+                    closed History / Revisions / settings in <150ms. */}
+                <DropdownMenuContent align="end" className="w-60" onCloseAutoFocus={keepFocusOff}>
+                  <DropdownMenuItem onSelect={() => afterMenu(exportPdf.exportPdf)} title={exportPdf.title} data-testid="button-export-pdf">
                     <ExportPdfIcon className="mr-2 h-3.5 w-3.5" />
                     Export PDF
                   </DropdownMenuItem>
@@ -4873,7 +4857,7 @@ export default function EstimateDetail() {
                     const inReview = canonicalEstimateStatus(estimate.status) === "review";
                     return inReview ? (
                       <DropdownMenuItem
-                        onSelect={() => setTimeout(() => setApproveDialogRevisionId(effectiveEstimateId ?? null), 0)}
+                        onSelect={() => afterMenu(() => setApproveDialogRevisionId(effectiveEstimateId ?? null))}
                         disabled={approveMutation.isPending}
                         data-testid="button-approve-estimate"
                       >
@@ -4893,7 +4877,7 @@ export default function EstimateDetail() {
                   })()}
                   {isApproved && (
                     <DropdownMenuItem
-                      onSelect={() => setTimeout(() => setContractDialogRevisionId(effectiveEstimateId ?? null), 0)}
+                      onSelect={() => afterMenu(() => setContractDialogRevisionId(effectiveEstimateId ?? null))}
                       disabled={contractMutation.isPending}
                       data-testid="button-mark-contract"
                     >
@@ -4916,12 +4900,12 @@ export default function EstimateDetail() {
                     Estimate details
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => setIsHistoryOpen(true)} data-testid="menu-estimate-history">
+                  <DropdownMenuItem onSelect={() => afterMenu(() => setIsHistoryOpen(true))} data-testid="menu-estimate-history">
                     <History className="mr-2 h-3.5 w-3.5" />
                     History
                     <span className="ml-auto text-[11px] text-muted-foreground">{undoShortcutLabel()}</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => setTimeout(() => setIsRevPickerOpen(true), 0)} data-testid="menu-estimate-revisions">
+                  <DropdownMenuItem onSelect={() => afterMenu(() => setIsRevPickerOpen(true))} data-testid="menu-estimate-revisions">
                     <Layers className="mr-2 h-3.5 w-3.5" />
                     Revisions
                   </DropdownMenuItem>
@@ -4967,7 +4951,7 @@ export default function EstimateDetail() {
                   <DropdownMenuSeparator />
                   {!isArchived && (
                     <DropdownMenuItem
-                      onSelect={() => setArchiveDialogOpen(true)}
+                      onSelect={() => afterMenu(() => setArchiveDialogOpen(true))}
                       disabled={archiveMutation.isPending}
                       data-testid="button-archive-estimate"
                     >
@@ -4977,7 +4961,7 @@ export default function EstimateDetail() {
                   )}
                   {canDelete ? (
                     <DropdownMenuItem
-                      onSelect={() => setDeleteDialogOpen(true)}
+                      onSelect={() => afterMenu(() => setDeleteDialogOpen(true))}
                       className="text-destructive focus:text-destructive"
                       data-testid="menu-estimate-delete"
                     >
@@ -5446,9 +5430,11 @@ export default function EstimateDetail() {
                                     setIsDeleteGroupDialogOpen(true);
                                   }}
                                   onEditGroup={handleEditGroup}
-                                  onEditGroupDescription={(groupId) => {
+                                  onSaveGroupDescription={(groupId, html) => {
                                     const group = groups.find(g => g.id === groupId);
-                                    setEditingGroupDescription({ groupId, value: group?.description ?? "" });
+                                    if (group && (group.description ?? "") !== html) {
+                                      updateGroupMutation.mutate({ groupId, updates: { description: html || null } });
+                                    }
                                   }}
                                   onDuplicateGroup={handleDuplicateGroup}
                                   onCopyGroup={handleCopyGroup}
@@ -5567,7 +5553,6 @@ export default function EstimateDetail() {
               statusOptions={panelStatusOptions}
               onSave={(data) => updateGroupMutation.mutateAsync({ groupId: panelGroup.id, updates: data as any }).then(() => true, () => false)}
               onMoveToParent={(parentId) => treeMove.moveToParent({ id: panelGroup.id, type: 'group' }, parentId)}
-              onEditDescription={() => setEditingGroupDescription({ groupId: panelGroup.id, value: panelGroup.description ?? "" })}
               onClose={() => setPanelGroupId(null)}
             />
           );
@@ -6294,45 +6279,6 @@ export default function EstimateDetail() {
         </DialogContent>
       </Dialog>
 
-      {/* Group Description Editor Dialog — the text the proposal prints under
-          the group, so it is edited as rich text like line descriptions. */}
-      <Dialog
-        open={!!editingGroupDescription}
-        onOpenChange={groupDescriptionDialogDismiss.onOpenChange}
-      >
-        <DialogContent className="max-w-2xl rounded-xl" {...groupDescriptionDialogDismiss.contentProps}>
-          <DialogHeader>
-            <DialogTitle>
-              {(() => {
-                const group = groups.find(g => g.id === editingGroupDescription?.groupId);
-                return group ? `${group.name} — Description` : "Group Description";
-              })()}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="py-4">
-            <RichTextEditor
-              content={editingGroupDescription?.value ?? ""}
-              onChange={(html) =>
-                setEditingGroupDescription(prev => (prev ? { ...prev, value: html } : prev))
-              }
-              placeholder="Describe this stage of the work — this appears on the proposal..."
-              data-testid="richtext-edit-group-description"
-            />
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setEditingGroupDescription(null)}
-              data-testid="button-cancel-group-description"
-            >
-              Cancel
-            </Button>
-            <Button onClick={saveGroupDescription} data-testid="button-save-group-description">
-              Save
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Description Editor Dialog */}
       <Dialog 

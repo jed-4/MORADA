@@ -9,6 +9,7 @@ import { History, X, Minus, Plus, ArrowUpDown, DollarSign, Percent, Pencil, Undo
 import { emptyHistoryText, undoShortcutLabel } from "./historyShortcut";
 import { formatAuDate } from "@shared/estimateDates";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { ignoreMenuHandoff } from "./menuPanel";
 import { cn } from "@/lib/utils";
 import type { HistoryIcon, HistoryListEntry } from "@shared/estimateHistory";
 
@@ -92,6 +93,8 @@ export function EstimateHistoryPopover({
         sideOffset={6}
         className="w-[400px] p-0 overflow-hidden rounded-xl"
         data-testid="estimate-history-popover"
+        onFocusOutside={ignoreMenuHandoff}
+        onInteractOutside={ignoreMenuHandoff}
       >
         <div className="flex items-center gap-2 border-b border-[#EFECE7] px-4 py-3 dark:border-white/10">
           <History className="h-4 w-4 text-[#6B6561]" />
