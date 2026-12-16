@@ -54,6 +54,12 @@ type ForecastMeta = {
   possibleDoubleCounts: { billId: string; billNumber: string; billTotalIncCents: number; poId: string; poLabel: string }[];
   /** Rows with any PO, open or closed (older servers omit it). */
   purchaseOrderRowKeys?: string[];
+  /** Draft POs — not in any figure, shown as a muted note (older servers omit it). */
+  draftPurchaseOrders?: {
+    totalExCents: number;
+    byRowKey: Record<string, number>;
+    list: { id: string; label: string; totalExCents: number }[];
+  };
 };
 
 const CHANGE_SOURCE_LABEL = { bill: "A bill", po: "A purchase order", timesheet: "An approved timesheet" } as const;
@@ -876,6 +882,31 @@ export default function BudgetPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [collapsedCategories, completeMutation.isPending, activeTab]);
 
+  // Draft POs are never committed, but a muted "Draft POs $x (not in
+  // forecast)" under the Committed figure means nothing raised gets missed.
+  const draftPoByKey = forecastMeta?.draftPurchaseOrders?.byRowKey;
+  const withDraftPoNote = (col: ColumnDef<CostRow, unknown>): ColumnDef<CostRow, unknown> => ({
+    ...col,
+    cell: (ctx: any) => {
+      const base = (col.cell as any)(ctx);
+      const r = ctx.row.original as CostRow;
+      const draft = r.kind === "item" ? draftPoByKey?.[r.item.key] ?? 0 : 0;
+      if (!draft) return base;
+      return (
+        <span className="flex flex-col items-end leading-tight">
+          {base}
+          <span
+            className="text-[10px] text-muted-foreground/80 whitespace-nowrap"
+            title="Draft POs aren't approved yet, so they're not in Committed or the forecast"
+            data-testid={`text-draft-pos-${r.id}`}
+          >
+            Draft POs {formatCurrency(draft)} (not in forecast)
+          </span>
+        </span>
+      );
+    },
+  });
+
   // ── Forecast table ─────────────────────────────────────────────────────────
   // Same rows, read forward: what each code is expected to cost in the end.
   // Not complete → the larger of budget and spent + committed (work to come
@@ -885,7 +916,7 @@ export default function BudgetPage() {
     moneyColumn("f-revised", "Budget", "revisedBudgetCents", { strong: true }),
     moneyColumn("f-spent", "Spent", "spentCents", { width: 120 }),
     // Open POs not yet billed + subbie hours waiting for a PO.
-    moneyColumn("f-committed", "Committed (POs)", "committedCents", {
+    withDraftPoNote(moneyColumn("f-committed", "Committed (POs)", "committedCents", {
       width: 120,
       tone: "text-[hsl(var(--amber))] font-medium",
       // POs sit on a cost code, or on Uncategorized (no code / no lines).
@@ -894,7 +925,7 @@ export default function BudgetPage() {
         setPoDrill({ key: item.key, title: item.label }),
       // Closed POs commit $0 — still openable, so they can be reopened.
       drillWhenZero: (item) => poRowKeys.has(item.key),
-    }),
+    })),
     // Labour codes only: role (project override), hours, and the linked
     // % done ⇄ hours-to-go inputs that drive their Forecast cost.
     ...(hasLabour ? ([
@@ -959,7 +990,7 @@ export default function BudgetPage() {
     },
     completeColumn,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [costColumns, completeMutation.isPending, poRowKeys, hasLabour, labourRoles, projectId]);
+  ], [costColumns, completeMutation.isPending, poRowKeys, draftPoByKey, hasLabour, labourRoles, projectId]);
 
   const filteredLabourHours = hideEmptyCostCodes
     ? labourHours.filter(item => {
@@ -1909,7 +1940,15 @@ export default function BudgetPage() {
                     note: `Bills ${formatCurrency(costTotals.billsCents)} · Labour ${formatCurrency(costTotals.labourCents)}`,
                     testid: "stat-spent",
                   },
-                  { op: "+", label: "Committed", value: formatCurrency(costTotals.committedCents), testid: "stat-committed" },
+                  {
+                    op: "+",
+                    label: "Committed",
+                    value: formatCurrency(costTotals.committedCents),
+                    note: forecastMeta?.draftPurchaseOrders?.totalExCents
+                      ? `Draft POs ${formatCurrency(forecastMeta.draftPurchaseOrders.totalExCents)} (not in forecast)`
+                      : undefined,
+                    testid: "stat-committed",
+                  },
                   {
                     op: "→",
                     label: "Forecast cost",
@@ -2164,6 +2203,7 @@ export default function BudgetPage() {
                       labourCodes: costItems.filter((r) => r.labour).length,
                       labourCodesCosted: costItems.filter((r) => r.labour?.rateCents != null).length,
                       hasPurchaseOrders: poRowKeys.size > 0,
+                      draftPurchaseOrders: forecastMeta?.draftPurchaseOrders?.list ?? [],
                       hasFixedPrice: costItems.some((r) => r.fixedPriceCents > 0),
                       reviewed: !!lastReview,
                     }}
@@ -2251,6 +2291,9 @@ export default function BudgetPage() {
                       { label: "Budget", value: formatCurrency(costTotals.revisedBudgetCents) },
                       { label: "Spent", value: formatCurrency(costTotals.spentCents) },
                       { label: "Committed", value: formatCurrency(costTotals.committedCents) },
+                      ...(forecastMeta?.draftPurchaseOrders?.totalExCents
+                        ? [{ label: "Draft POs (not in forecast)", value: formatCurrency(forecastMeta.draftPurchaseOrders.totalExCents), color: "text-muted-foreground" }]
+                        : []),
                       { label: "Forecast cost", value: formatCurrency(costTotals.forecastFinalCents) },
                       {
                         label: "Over / under",

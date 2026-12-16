@@ -8,13 +8,16 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { Check, ListChecks } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatCents } from "@shared/money";
 
 export interface ForecastSetupState {
   /** Labour codes on this job, and how many have a role with a rate. */
   labourCodes: number;
   labourCodesCosted: number;
-  /** Any PO raised on this job (open or closed). */
+  /** Any PO on this job that is Approved or later (open or closed). Drafts don't count. */
   hasPurchaseOrders: boolean;
+  /** Draft POs still waiting to be approved — listed under the PO step. */
+  draftPurchaseOrders?: { id: string; label: string; totalExCents: number }[];
   /** Any accepted fixed-price PO counted in the forecast. */
   hasFixedPrice: boolean;
   /** The forecast has been marked reviewed at least once. */
@@ -42,12 +45,35 @@ export function ForecastSetupPopover({ state }: { state: ForecastSetupState }) {
     {
       title: "Raise trade & major material POs from the Contract Estimate",
       done: state.hasPurchaseOrders,
-      how: <>On the Contract estimate, tick the lines and choose Create PO. They carry builder cost and the exact cost codes, and show here as Committed.</>,
+      how: (
+        <>
+          On the Contract estimate, tick the lines and choose Create PO. They carry builder cost and the exact cost codes, and show here as Committed once approved.
+          {(state.draftPurchaseOrders?.length ?? 0) > 0 && (
+            <span className="mt-1 block" data-testid="setup-draft-pos">
+              <span className="block text-muted-foreground">
+                {state.draftPurchaseOrders!.length} draft{state.draftPurchaseOrders!.length === 1 ? "" : "s"} waiting to be approved (not in the forecast):
+              </span>
+              {state.draftPurchaseOrders!.slice(0, 6).map((d) => (
+                <Link
+                  key={d.id}
+                  href={`/purchase-orders/${d.id}`}
+                  className="block truncate text-[hsl(var(--bp-purple))] underline-offset-2 hover:underline"
+                >
+                  {d.label} · {formatCents(d.totalExCents)} ex GST
+                </Link>
+              ))}
+              {state.draftPurchaseOrders!.length > 6 && (
+                <span className="block text-muted-foreground">and {state.draftPurchaseOrders!.length - 6} more</span>
+              )}
+            </span>
+          )}
+        </>
+      ),
     },
     {
       title: "Mark accepted fixed-price trade POs",
       done: state.hasFixedPrice,
-      how: <>On the PO, turn on Fixed-price quote. Once accepted, a quote under budget becomes that code's forecast, so the Day-1 saving shows.</>,
+      how: <>On the PO, turn on Fixed-price quote. Once the supplier has accepted it (status Accepted or later), a quote under budget becomes that code's forecast, so the Day-1 saving shows.</>,
     },
     {
       title: "Review starting cost codes and click “Mark reviewed”",

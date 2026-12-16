@@ -50,7 +50,13 @@ import { timesheetLabourCents } from "@shared/projectCost";
 import { COST_CATEGORY_SCOPE, filterLabourHoursRows, labourHoursCategoryScope } from "@shared/labourHoursScope";
 import { computePOTotalsCents, hasPricedLine, poLineCents } from "@shared/poTotals";
 import { subPoLineParts } from "@shared/subPoLines";
-import { canMovePOStatus, poStatusMoveError } from "@shared/poStatus";
+import {
+  canMovePOStatus, poStatusMoveError, poMoveNeedsApprove, PO_STATUSES, PO_APPROVE_REQUIRED_MESSAGE,
+} from "@shared/poStatus";
+import {
+  checkPOStatusMove, checkPOContentEdit, statusMoveStamps, logPOStatusChange,
+  revertApprovedPOToDraft, canApprovePOs,
+} from "./services/poLifecycle";
 import { poAcceptUrl, readPoAcceptToken } from "./utils/poAcceptToken";
 import { optionClientPriceCents, costIncGstCents, solvePricing } from "@shared/selectionPricing";
 import {
@@ -28383,16 +28389,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!Array.isArray(ids) || ids.length === 0) {
         return res.status(400).json({ error: "ids must be a non-empty array" });
       }
-      const validStatuses = [
-        "draft",
-        "sent",
-        "accepted",
-        "invoiced",
-        "partially_paid",
-        "paid",
-        "cancelled",
-      ];
-      if (!status || !validStatuses.includes(status)) {
+      if (!status || !(PO_STATUSES as readonly string[]).includes(status)) {
         return res.status(400).json({ error: "Invalid status" });
       }
 
@@ -28407,12 +28404,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // POs that would go backwards are left as they are and reported back.
+      // Approving, or sending an approved PO, needs "approve" — refused
+      // outright rather than skipped, so it's never mistaken for "nothing to do".
+      if (found.some((po) => po && poMoveNeedsApprove(po.status, status)) && !(await canApprovePOs(req.user))) {
+        return res.status(403).json({ error: PO_APPROVE_REQUIRED_MESSAGE, code: "PO_APPROVE_REQUIRED" });
+      }
+
+      // POs that would go backwards or skip a step are left as they are and reported back.
       const existing = found.filter((po) => po && canMovePOStatus(po.status, status) && po.status !== status);
       const skipped = found.length - existing.length;
 
       await Promise.all(
-        existing.map((po) => storage.updatePurchaseOrder(po!.id, { status })),
+        existing.map((po) => storage.updatePurchaseOrder(po!.id, statusMoveStamps(po!.status, status, (req.user as any)?.id) as any)),
+      );
+      await Promise.all(
+        existing.map((po) => logPOStatusChange({ po: po!, from: po!.status, to: status, user: req.user })),
       );
 
       // Mirror the single-PATCH side-effect: when transitioning into "paid",
@@ -30430,9 +30436,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // the supplier, so it is issued (Sent) the moment it exists — no
       // approval step. Only open POs are matched to incoming bills, so a draft
       // one could never find its bill.
+      //
+      // The exception: someone who holds PO permission but NOT approve (an
+      // "AI Agent" role, say) can't issue a PO, so theirs starts as a Draft
+      // for someone to approve. Site crew with no PO permission at all keep
+      // the counter flow above — that is the whole point of a site PO.
+      const siteIssuesNow = poType === "site" && (
+        (await canApprovePOs(req.user)) ||
+        !(await userHasPermission(req.user, "financial.purchase_orders", "add"))
+      );
       if (poType === "site") {
-        poData.status = "sent";
-        poData.sentAt = new Date();
+        poData.status = siteIssuesNow ? "sent" : "draft";
+        if (siteIssuesNow) poData.sentAt = new Date();
         poData.gstMode = "inclusive"; // the amount the crew enters is inc GST
         // Keep the supplier's name on the PO for display (cards, PDF) when it
         // was picked from the contacts list.
@@ -30533,6 +30548,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return null;
   };
 
+  /**
+   * Every route that adds, changes or removes a PO's lines asks this first:
+   * the status/bill content lock, then the approval rule (an Approved-or-later
+   * PO only changes in the hands of someone who can approve). null = go ahead.
+   * After the change, call revertApprovedPOToDraft — new lines on an Approved
+   * PO mean it has to be approved again.
+   */
+  const poLineEditRefusal = async (
+    user: any,
+    poId: string,
+  ): Promise<{ status: number; body: { error: string; code: string } } | null> => {
+    const po = await storage.getPurchaseOrder(poId);
+    if (!po) return null; // ownership was checked by the caller; a vanished PO 404s there
+    const locked = await poContentLockReason(po);
+    if (locked) return { status: 409, body: { error: locked, code: "PO_LOCKED" } };
+    const refusal = await checkPOContentEdit(user, po);
+    if (refusal) return { status: refusal.status, body: { error: refusal.error, code: refusal.code } };
+    return null;
+  };
+
   app.patch("/api/purchase-orders/:id", async (req, res) => {
     try {
       if (!req.user?.companyId) {
@@ -30555,27 +30590,48 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const badRef = await firstForeignPOReference(validationResult.data, req.user.companyId);
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
+      const changesContent = Object.keys(validationResult.data as any)
+        .some((k) => k !== "status" && (validationResult.data as any)[k] !== undefined);
       if (PO_CONTENT_FIELDS.some((k) => k in (validationResult.data as any))) {
         const locked = await poContentLockReason(existingPo);
         if (locked) return res.status(409).json({ error: locked, code: "PO_LOCKED" });
       }
+      if (changesContent) {
+        const refusal = await checkPOContentEdit(req.user, existingPo);
+        if (refusal) return res.status(refusal.status).json({ error: refusal.error, code: refusal.code });
+      }
 
       const nextStatus = validationResult.data.status;
-      if (nextStatus && !canMovePOStatus(existingPo.status, nextStatus)) {
-        return res.status(409).json({ error: poStatusMoveError(existingPo.status, nextStatus) });
+      const movingStatus = !!nextStatus && nextStatus !== existingPo.status;
+      if (movingStatus) {
+        const refusal = await checkPOStatusMove(req.user, existingPo, nextStatus!);
+        if (refusal) return res.status(refusal.status).json({ error: refusal.error, code: refusal.code });
       }
 
       // Mutual exclusivity: when one supplier ref is being set, clear the other so a PO never points at both.
       const patch: any = { ...validationResult.data };
       if (patch.supplierUserId) patch.supplierId = null;
       else if (patch.supplierId) patch.supplierUserId = null;
+      if (movingStatus) {
+        Object.assign(patch, statusMoveStamps(existingPo.status, nextStatus!, (req.user as any)?.id));
+        if (nextStatus === "cancelled" && typeof req.body?.cancelReason === "string") {
+          patch.cancelReason = req.body.cancelReason.trim().slice(0, 500) || null;
+        }
+      }
 
       let po = await storage.updatePurchaseOrder(req.params.id, patch);
       if (!po) {
         return res.status(404).json({ error: "Purchase order not found" });
       }
+      if (movingStatus) {
+        await logPOStatusChange({ po, from: existingPo.status, to: po.status, user: req.user, reason: patch.cancelReason });
+      }
       if (patch.gstMode && patch.gstMode !== existingPo.gstMode) {
         po = (await syncPOTotals(po.id)) ?? po;
+        // The amount changed: an Approved PO has to be approved again.
+        if (!movingStatus && await revertApprovedPOToDraft(po.id, req.user)) {
+          po = (await storage.getPurchaseOrder(po.id)) ?? po;
+        }
       }
 
       if (po.status === "paid" && existingPo.status !== "paid") {
@@ -30607,6 +30663,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // A PO's status changes, newest first: who, when, from, to, and any reason
+  // (written by server/services/poLifecycle.ts logPOStatusChange).
+  app.get("/api/purchase-orders/:id/activity", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId as string | undefined;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      const rows = await db
+        .select({
+          id: schema.activities.id,
+          userName: schema.activities.userName,
+          createdAt: schema.activities.createdAt,
+          metadata: schema.activities.metadata,
+          description: schema.activities.description,
+        })
+        .from(schema.activities)
+        .where(and(
+          eq(schema.activities.entityId, po.id),
+          eq(schema.activities.activityType, "purchase_order"),
+          eq(schema.activities.action, "status_changed"),
+        ))
+        .orderBy(desc(schema.activities.createdAt))
+        .limit(200);
+      res.json(rows);
+    } catch (error) {
+      console.error("Failed to load purchase order activity:", error);
+      res.status(500).json({ error: "Failed to load purchase order activity" });
+    }
+  });
+
   // Stamp a sent PO as amended — once per edit session, when the editor is
   // closed with changes, not on every line PATCH.
   app.post("/api/purchase-orders/:id/amended", async (req, res) => {
@@ -30615,7 +30702,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "Not authenticated" });
       const po = await storage.getPurchaseOrder(req.params.id);
       if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
-      if (po.status === "draft") return res.json(po); // a draft isn't "amended", it's just being written
+      // A draft isn't "amended", it's just being written; an approved PO whose
+      // lines changed has already gone back to Draft (revertApprovedPOToDraft).
+      if (po.status === "draft" || po.status === "approved") return res.json(po);
       const updated = await storage.updatePurchaseOrder(po.id, {
         amendedAt: new Date(),
         amendmentCount: ((po as any).amendmentCount ?? 0) + 1,
@@ -30813,12 +30902,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         pdfFilename?: string;
       };
 
+      // Sending (or re-sending) needs "approve", and only an approved PO can
+      // go out: a Draft has to be approved first, nothing leaves Cancelled.
+      if (!(await canApprovePOs(req.user))) {
+        return res.status(403).json({ error: PO_APPROVE_REQUIRED_MESSAGE, code: "PO_APPROVE_REQUIRED" });
+      }
+      if (po.status === "draft" || po.status === "pending_approval" || po.status === "cancelled") {
+        return res.status(409).json({ error: poStatusMoveError(po.status, "sent"), code: "PO_STATUS_STEP" });
+      }
+
       if (to) {
         const settings = await storage.getCompanySettings(req.user.companyId);
         const fromName = settings?.companyName || "Morada";
         let html = body ? escapeHtml(body).replace(/\n/g, "<br>") : `<p>Please find attached Purchase Order ${(po as any).poNumber}.</p>`;
         // Trades accept main POs from this link; sub POs (from timesheets) don't.
-        if (po.poType === "main" && (po.status === "draft" || po.status === "sent") && !(await poIsFromTimesheets(po.id))) {
+        if (po.poType === "main" && (po.status === "approved" || po.status === "sent") && !(await poIsFromTimesheets(po.id))) {
           const url = poAcceptUrl(requestBaseUrl(req), po.id);
           html += `<p style="margin:24px 0"><a href="${url}" style="background:#87749A;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Accept this purchase order</a></p>`
             + `<p style="color:#6B6561;font-size:13px">Or open: ${escapeHtml(url)}</p>`;
@@ -30842,10 +30940,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Re-sending only re-sends: a PO that's further along keeps its status.
       const updatedPo = await storage.updatePurchaseOrder(req.params.id, {
-        ...(po.status === "draft" ? { status: "sent" } : {}),
+        ...(po.status === "approved" ? { status: "sent" } : {}),
         sentAt: new Date(),
         sentToEmail: to || undefined,
       } as any);
+      if (po.status === "approved" && updatedPo) {
+        await logPOStatusChange({ po: updatedPo, from: "approved", to: "sent", user: req.user, reason: to ? `emailed to ${to}` : null });
+      }
 
       res.json(updatedPo);
     } catch (error) {
@@ -30939,12 +31040,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const badRef = await firstForeignPOReference(validationResult.data, req.user.companyId);
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
-      const parentPo = await storage.getPurchaseOrder(req.params.poId);
-      const lockedCreate = parentPo ? await poContentLockReason(parentPo) : null;
-      if (lockedCreate) return res.status(409).json({ error: lockedCreate, code: "PO_LOCKED" });
+      const refusedCreate = await poLineEditRefusal(req.user, req.params.poId);
+      if (refusedCreate) return res.status(refusedCreate.status).json(refusedCreate.body);
 
       const item = await storage.createPurchaseOrderItem(validationResult.data);
       await syncPOTotals(req.params.poId);
+      await revertApprovedPOToDraft(req.params.poId, req.user);
       res.status(201).json(item);
     } catch (error) {
       console.error("Failed to create purchase order item:", error);
@@ -30986,11 +31087,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         validItems.push(validationResult.data);
       }
 
+      // This route used to skip the content lock entirely.
+      const refusedBulk = await poLineEditRefusal(req.user, req.params.poId);
+      if (refusedBulk) return res.status(refusedBulk.status).json(refusedBulk.body);
+
       const createdItems = [];
       for (const item of validItems) {
         createdItems.push(await storage.createPurchaseOrderItem(item));
       }
       await syncPOTotals(req.params.poId);
+      if (createdItems.length) await revertApprovedPOToDraft(req.params.poId, req.user);
 
       res.status(201).json(createdItems);
     } catch (error) {
@@ -31028,14 +31134,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
       const before = await storage.getPurchaseOrderItem(req.params.id);
-      const itemPo = before ? await storage.getPurchaseOrder(before.purchaseOrderId) : undefined;
-      const lockedUpdate = itemPo ? await poContentLockReason(itemPo) : null;
-      if (lockedUpdate) return res.status(409).json({ error: lockedUpdate, code: "PO_LOCKED" });
+      const refusedUpdate = before ? await poLineEditRefusal(req.user, before.purchaseOrderId) : null;
+      if (refusedUpdate) return res.status(refusedUpdate.status).json(refusedUpdate.body);
       const item = await storage.updatePurchaseOrderItem(req.params.id, validationResult.data);
       if (!item) {
         return res.status(404).json({ error: "Purchase order item not found" });
       }
       await syncPOTotals(item.purchaseOrderId, !!before && poLineCents(before) !== 0);
+      await revertApprovedPOToDraft(item.purchaseOrderId, req.user);
       res.json(item);
     } catch (error) {
       console.error("Failed to update purchase order item:", error);
@@ -31054,14 +31160,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const before = await storage.getPurchaseOrderItem(req.params.id);
-      const delPo = before ? await storage.getPurchaseOrder(before.purchaseOrderId) : undefined;
-      const lockedDelete = delPo ? await poContentLockReason(delPo) : null;
-      if (lockedDelete) return res.status(409).json({ error: lockedDelete, code: "PO_LOCKED" });
+      const refusedDelete = before ? await poLineEditRefusal(req.user, before.purchaseOrderId) : null;
+      if (refusedDelete) return res.status(refusedDelete.status).json(refusedDelete.body);
       const deleted = await storage.deletePurchaseOrderItem(req.params.id);
       if (!deleted) {
         return res.status(404).json({ error: "Purchase order item not found" });
       }
-      if (before) await syncPOTotals(before.purchaseOrderId, poLineCents(before) !== 0);
+      if (before) {
+        await syncPOTotals(before.purchaseOrderId, poLineCents(before) !== 0);
+        await revertApprovedPOToDraft(before.purchaseOrderId, req.user);
+      }
       res.status(204).send();
     } catch (error) {
       console.error("Failed to delete purchase order item:", error);
@@ -31084,6 +31192,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!Array.isArray(itemIds)) {
         return res.status(400).json({ error: "itemIds must be an array" });
       }
+
+      // Order only — no amount changes, so no revert to Draft — but it is
+      // still an edit, so the approval rule applies.
+      const reorderPo = await storage.getPurchaseOrder(req.params.poId);
+      const reorderRefusal = reorderPo ? await checkPOContentEdit(req.user, reorderPo) : null;
+      if (reorderRefusal) return res.status(reorderRefusal.status).json({ error: reorderRefusal.error, code: reorderRefusal.code });
 
       const ownIds = new Set((await storage.getPurchaseOrderItems(req.params.poId)).map((i) => i.id));
       if (!itemIds.every((id: string) => ownIds.has(id))) {
@@ -31130,11 +31244,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const badRef = await firstForeignPOReference(validationResult.data, req.user.companyId);
       if (badRef) return res.status(400).json({ error: `Invalid ${badRef}` });
 
+      // This route used to skip the content lock entirely.
+      const refusedNested = await poLineEditRefusal(req.user, req.params.poId);
+      if (refusedNested) return res.status(refusedNested.status).json(refusedNested.body);
+
       const item = await storage.updatePurchaseOrderItem(req.params.itemId, validationResult.data);
       if (!item) {
         return res.status(404).json({ error: "Purchase order item not found" });
       }
       await syncPOTotals(req.params.poId, poLineCents(existingItem) !== 0);
+      await revertApprovedPOToDraft(req.params.poId, req.user);
       res.json(item);
     } catch (error) {
       console.error("Failed to update purchase order item:", error);
@@ -31158,11 +31277,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Purchase order item not found" });
       }
 
+      // This route used to skip the content lock entirely.
+      const refusedNestedDelete = await poLineEditRefusal(req.user, req.params.poId);
+      if (refusedNestedDelete) return res.status(refusedNestedDelete.status).json(refusedNestedDelete.body);
+
       const deleted = await storage.deletePurchaseOrderItem(req.params.itemId);
       if (!deleted) {
         return res.status(404).json({ error: "Purchase order item not found" });
       }
       await syncPOTotals(req.params.poId, poLineCents(existingItem) !== 0);
+      await revertApprovedPOToDraft(req.params.poId, req.user);
 
       // Pulling a timesheet line off a PO releases that timesheet back to the
       // queue, same as deleting the whole PO. Scoped to this PO so a timesheet

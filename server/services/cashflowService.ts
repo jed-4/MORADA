@@ -197,8 +197,14 @@ function stageRowsQuery(where: SQL | undefined) {
 
 // ── Job costs inputs ────────────────────────────────────────────────────────
 
-/** PO statuses whose unbilled value is committed (COMMITTED_COST_PLAN.md §4a). */
-const NOT_COMMITTED_PO_STATUSES = ["draft", "pending_approval", "cancelled", "paid"] as const;
+// Which POs are committed lives in shared/poStatus.ts (COMMITTED_PO_STATUSES):
+// Approved, Sent, Accepted, Invoiced, Partially Paid, Paid. Draft POs are
+// loaded too, but assembleJobCostInputs keeps them out of every figure and
+// only reports them as draftPos. Cancelled never loads. (Paid used to be
+// excluded here; a Paid PO's committed share is its value less its linked
+// bills, which is 0 when the bills cover it — and real money when it was
+// marked paid without one.)
+const NEVER_LOADED_PO_STATUSES = ["cancelled"] as const;
 
 /**
  * Everything planJobCosts needs, per project, in one round of parallel
@@ -232,11 +238,12 @@ export async function loadJobCostInputs(companyId: string, projectId?: string): 
         requiredByDate: purchaseOrders.requiredByDate,
         total: purchaseOrders.total,
         gstAmount: purchaseOrders.gstAmount,
+        status: purchaseOrders.status,
       })
       .from(purchaseOrders)
       .where(and(
         eq(purchaseOrders.companyId, companyId),
-        notInArray(purchaseOrders.status, [...NOT_COMMITTED_PO_STATUSES]),
+        notInArray(purchaseOrders.status, [...NEVER_LOADED_PO_STATUSES]),
         // A closed (finalised) PO commits nothing more, even under-billed.
         isNull(purchaseOrders.closedAt),
         projectId ? eq(purchaseOrders.projectId, projectId) : undefined,
@@ -255,7 +262,7 @@ export async function loadJobCostInputs(companyId: string, projectId?: string): 
       .innerJoin(purchaseOrders, eq(purchaseOrderItems.purchaseOrderId, purchaseOrders.id))
       .where(and(
         eq(purchaseOrders.companyId, companyId),
-        notInArray(purchaseOrders.status, [...NOT_COMMITTED_PO_STATUSES]),
+        notInArray(purchaseOrders.status, [...NEVER_LOADED_PO_STATUSES]),
         // A closed (finalised) PO commits nothing more, even under-billed.
         isNull(purchaseOrders.closedAt),
         projectId ? eq(purchaseOrders.projectId, projectId) : undefined,

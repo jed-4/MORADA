@@ -22,6 +22,7 @@ import { gstOfInc } from "./gst";
 import { dollarsToCents, incGstFromEx } from "../money";
 import { monthlyClaimDates, splitEvenly } from "./spread";
 import { poLineExCents } from "../poTotals";
+import { isCommittedPOStatus, isDraftPOStatus } from "../poStatus";
 
 export interface CostBudgetLine {
   key: string;
@@ -223,10 +224,23 @@ export function poUnbilled(
 /** Budget rows without a cost code (Variations, Uncategorized, a category) key by title. */
 export const costKey = (costCodeId: string | null, title?: string | null) => costCodeId ?? `other:${title ?? "Uncategorized"}`;
 
+export interface DraftPo {
+  id: string;
+  label: string;
+  totalExCents: number;
+  byKey: { key: string; exCents: number }[];
+}
+
 export interface JobCostData {
   budgetLines: CostBudgetLine[];
   labourExByKey: Record<string, number>;
   committedPos: CommittedPo[];
+  /**
+   * Draft POs: NOT committed and NOT in any forecast figure. Carried only so
+   * the Budget / Forecast can show "Draft POs $x (not in forecast)" — their
+   * full value ex GST, split across codes like committed POs are.
+   */
+  draftPos: DraftPo[];
   awaitingPoLabourExCents: number;
   /** The same awaiting-PO hours, by the timesheet's cost code. */
   awaitingPoLabourExByKey: Record<string, number>;
@@ -244,6 +258,8 @@ export interface JobCostRows {
     requiredByDate: Date | string | null;
     total: number;
     gstAmount: number;
+    /** Committed statuses and drafts arrive together; drafts go to draftPos. Absent = committed. */
+    status?: string | null;
   }[];
   poItemRows: {
     purchaseOrderId: string;
@@ -269,7 +285,7 @@ export function assembleJobCostInputs(rows: JobCostRows): Map<string, JobCostDat
   const get = (projectId: string) => {
     let d = out.get(projectId);
     if (!d) {
-      d = { budgetLines: [], labourExByKey: {}, committedPos: [], awaitingPoLabourExCents: 0, awaitingPoLabourExByKey: {}, scheduleItems: [] };
+      d = { budgetLines: [], labourExByKey: {}, committedPos: [], draftPos: [], awaitingPoLabourExCents: 0, awaitingPoLabourExByKey: {}, scheduleItems: [] };
       out.set(projectId, d);
     }
     return d;
@@ -322,7 +338,36 @@ export function assembleJobCostInputs(rows: JobCostRows): Map<string, JobCostDat
     list.push({ key: costKey(it.costCodeId), exCents: ex });
     itemsByPo.set(it.purchaseOrderId, list);
   }
+  const splitByKey = (items: { key: string; exCents: number }[], exCents: number) => {
+    const itemsEx = items.reduce((s, i) => s + i.exCents, 0);
+    const byKey = new Map<string, number>();
+    if (itemsEx > 0) {
+      let assigned = 0;
+      items.forEach((i, idx) => {
+        const share = idx === items.length - 1 ? exCents - assigned : Math.round((exCents * i.exCents) / itemsEx);
+        assigned += share;
+        byKey.set(i.key, (byKey.get(i.key) ?? 0) + share);
+      });
+    } else {
+      byKey.set(costKey(null), exCents);
+    }
+    return Array.from(byKey.entries()).map(([key, ex]) => ({ key, exCents: ex }));
+  };
   for (const po of poRows) {
+    if (po.status != null && !isCommittedPOStatus(po.status)) {
+      if (isDraftPOStatus(po.status)) {
+        const exCents = Math.max(0, (po.total || 0) - (po.gstAmount || 0));
+        if (exCents > 0) {
+          get(po.projectId).draftPos.push({
+            id: po.id,
+            label: `${po.supplierName ?? "Supplier"} — ${po.poNumber}`,
+            totalExCents: exCents,
+            byKey: splitByKey(itemsByPo.get(po.id) ?? [], exCents),
+          });
+        }
+      }
+      continue; // cancelled (or anything unknown) never counts
+    }
     const unbilled = poUnbilled(po, billsByPo.get(po.id) ?? []);
     if (unbilled.incCents <= 0) continue;
     const items = itemsByPo.get(po.id) ?? [];

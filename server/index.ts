@@ -624,7 +624,10 @@ app.use(requestLogger(log));
       await pool.query(`ALTER TYPE purchase_order_status ADD VALUE IF NOT EXISTS 'partially_paid'`);
       await pool.query(`ALTER TYPE purchase_order_status ADD VALUE IF NOT EXISTS 'paid'`);
       const r1 = await pool.query(`UPDATE purchase_orders SET status='draft' WHERE status='pending_approval'`);
-      const r2 = await pool.query(`UPDATE purchase_orders SET status='sent' WHERE status IN ('acknowledged','accepted')`);
+      // 'accepted' is NOT legacy: since #358 (Nov 2026) it's the trade-accepted
+      // step. This line used to fold it into 'sent' too, which undid every
+      // acceptance on each server start. Only 'acknowledged' is collapsed now.
+      const r2 = await pool.query(`UPDATE purchase_orders SET status='sent' WHERE status = 'acknowledged'`);
       const r3 = await pool.query(`UPDATE purchase_orders SET status='invoiced' WHERE status IN ('partially_received','completed') AND matched_bill_id IS NOT NULL`);
       const r4 = await pool.query(`UPDATE purchase_orders SET status='sent' WHERE status IN ('partially_received','completed')`);
       const r5 = await pool.query(`UPDATE purchase_orders SET status='invoiced' WHERE status='billed'`);
