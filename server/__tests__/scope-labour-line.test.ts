@@ -138,5 +138,25 @@ test("team role limited to on-site labour: sees 126's hours, not 110, never $", 
   assert.equal(summariseScopeLabour(sent)!.budgetedHours, 337);
 });
 
+test("team role WITHOUT budget_labour (hours for all, 12-16): gets every code's hours, no $", () => {
+  // A site role with scope access but no Labour Hours / budget / cost ticks.
+  const teamRole = [
+    { key: "projects.view", allowedActions: ["view"] },
+    { key: "financial.budget_actuals", allowedActions: [] },
+  ];
+  const categories = labourHoursCategoryScope(teamRole);
+  assert.equal(categories, null); // no category limit to apply
+  const categoryOf = new Map<string, string | null>([["cc-126", "cat-onsite"], ["cc-110", "cat-mgmt"]]);
+  const sent = filterLabourHoursRows(toScopeLabourCodes(cost.rows), categories, categoryOf);
+  assert.deepEqual(sent.map((c) => c.costCodeId).sort(), ["cc-110", "cc-126"]);
+  const c126 = sent.find((c) => c.costCodeId === "cc-126")!;
+  assert.deepEqual([c126.hoursSpent, c126.budgetedHours, c126.percentComplete], [96.5, 337, 30]);
+  // Hours only: the shape has no money field for anyone, so no role can get $.
+  for (const c of sent) {
+    assert.deepEqual(Object.keys(c).sort(), ["budgetedHours", "categoryId", "costCodeId", "hoursSpent", "label", "percentComplete"]);
+  }
+  assert.ok(!/cents|amount|cost"|price|rate|\$/i.test(JSON.stringify(sent)));
+});
+
 console.log(`\n${passed} passed${failed ? `, ${failed} failed` : ""}`);
 if (failed) process.exit(1);

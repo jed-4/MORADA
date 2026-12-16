@@ -1,5 +1,4 @@
 import { useState, useRef } from "react";
-import { usePermission } from "@/hooks/use-permission";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -188,7 +187,6 @@ export function StageCard({
   canTrackLabour = false,
 }: StageCardProps) {
   const [showLabourPicker, setShowLabourPicker] = useState(false);
-  const canViewLabourBudget = usePermission("financial.budget_labour", "view");
   const stageAttachments = (Array.isArray((stageData as any).attachments) ? (stageData as any).attachments : []) as Array<{
     id: string; name: string; objectPath: string; size: number; uploadedAt: string;
   }>;
@@ -423,7 +421,7 @@ export function StageCard({
                     <Plus className="h-4 w-4 mr-2" />
                     Add Stage Below
                   </DropdownMenuItem>
-                  {canViewLabourBudget && canTrackLabour && (
+                  {canTrackLabour && (
                     <DropdownMenuItem
                       onClick={(e) => {
                         e.stopPropagation();

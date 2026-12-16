@@ -5,7 +5,6 @@ import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
-import { usePermission } from "@/hooks/use-permission";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -103,7 +102,6 @@ export default function ProjectScope() {
   const { projectId } = useParams<{ projectId: string }>();
   const [, navigate] = useLocation();
   const { user } = useAuth();
-  const canViewLabourBudget = usePermission("financial.budget_labour", "view");
   const { toast } = useToast();
   const pageTitle = usePageTitle({ pageName: "Scope" });
 
@@ -231,11 +229,11 @@ export default function ProjectScope() {
 
 
   // Labour line under each linked scope group: the project's labour codes with
-  // the Budget → Forecast hours (hours only — the API sends no $). Same
-  // permission as every other labour-hours read.
+  // the Budget → Forecast hours (hours only — the API sends no $). Anyone who
+  // can open the scope page sees the hours (Jed, 12-16: "hours for all").
   const { data: scopeLabour } = useQuery<{ codes: ScopeLabourCode[] }>({
     queryKey: [`/api/projects/${projectId}/scope-labour`],
-    enabled: !!projectId && canViewLabourBudget,
+    enabled: !!projectId,
   });
   const scopeLabourCodes = scopeLabour?.codes ?? [];
   // Archived = read-only: the line still shows, "Track labour…" doesn't.

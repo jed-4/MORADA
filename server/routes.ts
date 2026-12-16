@@ -40475,9 +40475,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Scope page labour line. The project's labour cost codes with the SAME
   // hours and % complete the Budget → Forecast tab shows (loadProjectCost →
   // ProjectCostRow.labour), mapped to hours only: no cents leave the server,
-  // whatever the caller's budget access. Same gate as every other labour-hours
-  // read (financial.budget_labour view, limited to the role's cost categories).
-  app.get("/api/projects/:projectId/scope-labour", requireAuth, requirePermission("financial.budget_labour", "view"), async (req, res) => {
+  // whatever the caller's budget access. Hours are for every team member on
+  // the project (Jed, 12-16: "hours for all"), NOT only financial.budget_labour
+  // holders; clients and suppliers stay out, and a role limited to some cost
+  // categories still only sees those codes.
+  app.get("/api/projects/:projectId/scope-labour", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const { loadProjectCost } = await import("./services/projectCostService");
