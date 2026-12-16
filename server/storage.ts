@@ -136,6 +136,7 @@ import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
 import { withDerivedOrder, groupContainer, lineContainer } from "@shared/estimateTree";
 import { priceListSearchTokens } from "@shared/priceListSearch";
+import { normName, parseScopeTemplateData, planScopeTemplateLoad, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { orderGroups } from "@shared/templateGroupOrder";
 import { computeEstimateItemPrice, computeEstimateSummary, estimateItemBuilderCostExTax, resolveEstimateStoredPrice, gstRuleFor } from "@shared/pricing";
 import { withTakeoffType } from "@shared/takeoffTypes";
@@ -700,6 +701,7 @@ export interface IStorage {
   updateScopeTemplate(id: string, template: Partial<InsertScopeTemplate>, companyId: string): Promise<ScopeTemplate | undefined>;
   deleteScopeTemplate(id: string, companyId: string): Promise<boolean>;
   applyScopeTemplate(templateId: string, projectId: string, companyId: string): Promise<ScopeItem[]>;
+  loadScopeTemplate(templateId: string, projectId: string, companyId: string, opts?: { stageName?: string; itemIds?: string[] }): Promise<{ items: ScopeItem[] } & ScopeLoadResult>;
   addItemToScopeTemplate(templateId: string, scopeItem: any, companyId: string): Promise<ScopeTemplate | undefined>;
   
   // Scope Gear Photos CRUD
@@ -15412,159 +15414,7 @@ export class DbStorage implements IStorage {
   }
 
   async applyScopeTemplate(templateId: string, projectId: string, companyId: string): Promise<ScopeItem[]> {
-    try {
-      // Scope template lookup to caller's company — prevents cross-tenant template reads
-      const [template] = await db.select().from(schema.scopeTemplates)
-        .where(and(
-          eq(schema.scopeTemplates.id, templateId),
-          eq(schema.scopeTemplates.companyId, companyId),
-        ))
-        .limit(1);
-
-      if (!template) {
-        throw new Error("Template not found");
-      }
-
-      // Scope project lookup to caller's company — prevents cross-tenant writes.
-      // companyId used to be read off the project itself, so applying a template
-      // to another tenant's project stamped the new items with THEIR company.
-      const project = await this.getProject(projectId);
-      if (!project) {
-        throw new Error("Project not found");
-      }
-      if (project.companyId !== companyId) {
-        throw new Error("Access denied");
-      }
-
-      // Get existing stages for this project. Track them in a name-keyed
-      // map so collisions during template apply re-use the existing row
-      // instead of trying (and failing) to insert a duplicate.
-      let existingStages = await this.getScopeStages(projectId);
-      const stagesByNormalizedName = new Map<string, ScopeStage>();
-      for (const s of existingStages) {
-        stagesByNormalizedName.set(s.name.toLowerCase().trim(), s);
-      }
-      const existingStageNames = new Set(stagesByNormalizedName.keys());
-
-      // Determine template format and extract stages/items
-      const rawData = template.templateData as any;
-      let templateStages: Array<{ name: string; sortOrder: number }> = [];
-      let templateItems: any[] = [];
-
-      if (Array.isArray(rawData)) {
-        // Legacy format: array of items - extract unique stages from items
-        templateItems = rawData;
-        const stageNames = new Set<string>();
-        rawData.forEach((item: any) => {
-          if (item.stage) stageNames.add(item.stage);
-        });
-        templateStages = Array.from(stageNames).map((name, index) => ({
-          name,
-          sortOrder: index,
-        }));
-      } else if (rawData && typeof rawData === 'object') {
-        // New format: object with stages and items
-        templateStages = rawData.stages || [];
-        templateItems = rawData.items || [];
-      }
-
-      // Create stages that don't already exist
-      const maxExistingOrder = existingStages.length > 0 
-        ? Math.max(...existingStages.map(s => s.displayOrder)) + 1 
-        : 0;
-
-      const createdStageMap: Record<string, string> = {}; // templateStageName -> actualStageName
-      
-      for (let i = 0; i < templateStages.length; i++) {
-        const stageData = templateStages[i];
-        const normalizedName = stageData.name.toLowerCase().trim();
-
-        if (!existingStageNames.has(normalizedName)) {
-          // Try to create the new stage. If the unique index trips
-          // (concurrent template apply, or a duplicate within the
-          // template payload itself), fall back to the existing row.
-          try {
-            const newStage = await this.createScopeStage({
-              projectId,
-              companyId,
-              name: stageData.name,
-              displayOrder: maxExistingOrder + i,
-            });
-            createdStageMap[stageData.name] = newStage.name;
-            existingStageNames.add(normalizedName);
-            stagesByNormalizedName.set(normalizedName, newStage);
-          } catch (insertError: any) {
-            const code = insertError?.code || insertError?.cause?.code;
-            const constraint = insertError?.constraint || insertError?.cause?.constraint;
-            const isUniqueViolation =
-              code === '23505' ||
-              (typeof constraint === 'string' && constraint.includes('scope_stages_project_normalized_name_unique'));
-            if (!isUniqueViolation) throw insertError;
-
-            // Refresh from DB once and re-resolve via the survivor
-            existingStages = await this.getScopeStages(projectId);
-            stagesByNormalizedName.clear();
-            for (const s of existingStages) {
-              stagesByNormalizedName.set(s.name.toLowerCase().trim(), s);
-              existingStageNames.add(s.name.toLowerCase().trim());
-            }
-            const survivor = stagesByNormalizedName.get(normalizedName);
-            if (survivor) {
-              createdStageMap[stageData.name] = survivor.name;
-            }
-          }
-        } else {
-          // Stage already exists - map to existing name
-          const existing = stagesByNormalizedName.get(normalizedName);
-          if (existing) {
-            createdStageMap[stageData.name] = existing.name;
-          }
-        }
-      }
-
-      // Build a stageId → stage name lookup for the new template format
-      // (items carry stageId referencing a stage's local id; legacy items carry data.stage directly)
-      const stageIdToName = new Map<string, string>();
-      for (const ts of templateStages as any[]) {
-        if (ts.id) stageIdToName.set(ts.id, ts.name);
-      }
-
-      // Create scope items
-      const itemsToCreate = templateItems.map((data: any, index: number) => {
-        // New format: resolve stageId → template stage name → actual stage name
-        // Legacy format: data.stage already carries the plain stage name
-        const templateStageName = data.stageId
-          ? stageIdToName.get(data.stageId)
-          : data.stage;
-        const stageName = (templateStageName && createdStageMap[templateStageName])
-          || templateStageName
-          || data.stage;
-        
-        return {
-          companyId,
-          projectId,
-          title: data.title || 'Untitled',
-          description: data.description || null,
-          stage: stageName,
-          itemType: data.itemType || 'scope',
-          contentType: data.contentType || 'text',
-          quantity: data.quantity || null,
-          rate: data.rate || null,
-          gearList: data.gearList || data.gearChecklist || [],
-          checklistItems: data.checklistItems || [],
-          displayOrder: index,
-        };
-      });
-
-      if (itemsToCreate.length === 0) {
-        return [];
-      }
-
-      return await this.bulkCreateScopeItems(itemsToCreate);
-    } catch (error) {
-      console.error("Database error in applyScopeTemplate:", error);
-      throw error;
-    }
+    return (await this.loadScopeTemplate(templateId, projectId, companyId)).items;
   }
 
   async applyScopeTemplateStage(
@@ -15573,7 +15423,23 @@ export class DbStorage implements IStorage {
     stageName: string,
     companyId: string,
   ): Promise<ScopeItem[]> {
-    // Scope template lookup to caller's company — prevents cross-tenant template reads
+    return (await this.loadScopeTemplate(templateId, projectId, companyId, { stageName })).items;
+  }
+
+  /**
+   * Load Template → project scope. Adds only: never replaces, overwrites or
+   * deletes a project group or item. Groups match by name (case and spaces
+   * ignored), missing ones are created; an item whose title is already in its
+   * group is skipped. One transaction, batched inserts — all or nothing.
+   * The plan itself is shared/scopeTemplateLoad.ts (unit-tested).
+   */
+  async loadScopeTemplate(
+    templateId: string,
+    projectId: string,
+    companyId: string,
+    opts: { stageName?: string; itemIds?: string[] } = {},
+  ): Promise<{ items: ScopeItem[] } & ScopeLoadResult> {
+    // Template read scoped to the caller's company — no cross-tenant reads.
     const [template] = await db.select().from(schema.scopeTemplates)
       .where(and(
         eq(schema.scopeTemplates.id, templateId),
@@ -15582,89 +15448,66 @@ export class DbStorage implements IStorage {
       .limit(1);
     if (!template) throw new Error("Template not found");
 
-    // Scope project lookup to caller's company — prevents cross-tenant writes
+    // Project write scoped to the caller's company — no cross-tenant writes.
     const project = await this.getProject(projectId);
     if (!project) throw new Error("Project not found");
     if (project.companyId !== companyId) throw new Error("Access denied");
 
-    const rawData = template.templateData as any;
-    let templateStages: Array<{ id?: string; name: string; sortOrder: number }> = [];
-    let templateItems: any[] = [];
-    if (Array.isArray(rawData)) {
-      templateItems = rawData;
-      const stageNamesSet = new Set<string>();
-      rawData.forEach((item: any) => { if (item.stage) stageNamesSet.add(item.stage); });
-      templateStages = Array.from(stageNamesSet).map((n, i) => ({ name: n, sortOrder: i }));
-    } else if (rawData && typeof rawData === 'object') {
-      templateStages = rawData.stages || [];
-      templateItems = rawData.items || [];
+    const parsed = parseScopeTemplateData(template.templateData);
+    if (opts.stageName != null && !parsed.stages.some((s) => normName(s.name) === normName(opts.stageName))) {
+      throw new Error(`Stage "${opts.stageName}" not found in template`);
     }
 
-    const stageIdToName = new Map<string, string>();
-    for (const ts of templateStages) {
-      if (ts.id) stageIdToName.set(ts.id, ts.name);
-    }
+    return await db.transaction(async (tx) => {
+      const [existingStages, existingItems] = await Promise.all([
+        tx.select({ name: schema.scopeStages.name, displayOrder: schema.scopeStages.displayOrder })
+          .from(schema.scopeStages)
+          .where(eq(schema.scopeStages.projectId, projectId)),
+        tx.select({
+          stage: schema.scopeItems.stage,
+          title: schema.scopeItems.title,
+          displayOrder: schema.scopeItems.displayOrder,
+        })
+          .from(schema.scopeItems)
+          .where(eq(schema.scopeItems.projectId, projectId)),
+      ]);
 
-    const normalizedTarget = stageName.toLowerCase().trim();
-    const targetStage = templateStages.find(
-      (s) => s.name.toLowerCase().trim() === normalizedTarget,
-    );
-    if (!targetStage) throw new Error(`Stage "${stageName}" not found in template`);
+      const plan = planScopeTemplateLoad(parsed, existingStages, existingItems, opts);
 
-    const stageItems = templateItems
-      .filter((item: any) => {
-        const n = item.stageId ? stageIdToName.get(item.stageId) : item.stage;
-        return (n || '').toLowerCase().trim() === normalizedTarget;
-      })
-      .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      let groupsCreated = 0;
+      if (plan.stagesToCreate.length > 0) {
+        // Another load landing at the same moment can win a name; the unique
+        // (project, normalised name) index then skips ours and the items still
+        // go into that group by name.
+        const created = await tx.insert(schema.scopeStages)
+          .values(plan.stagesToCreate.map((s) => ({ projectId, companyId, name: s.name, displayOrder: s.displayOrder })))
+          .onConflictDoNothing()
+          .returning({ id: schema.scopeStages.id });
+        groupsCreated = created.length;
+        if (created.length < plan.stagesToCreate.length) {
+          // Spell the stage as the surviving row does, so the items show under it.
+          const now = await tx.select({ name: schema.scopeStages.name })
+            .from(schema.scopeStages)
+            .where(eq(schema.scopeStages.projectId, projectId));
+          const byKey = new Map(now.map((s) => [normName(s.name), s.name]));
+          for (const i of plan.itemsToCreate) i.stage = byKey.get(normName(i.stage)) ?? i.stage;
+        }
+      }
 
-    const existingStages = await this.getScopeStages(projectId);
-    let projectStage = existingStages.find(
-      (s) => s.name.toLowerCase().trim() === normalizedTarget,
-    );
-    if (!projectStage) {
-      const maxOrder = existingStages.length > 0
-        ? Math.max(...existingStages.map((s) => s.displayOrder)) + 1
-        : 0;
-      projectStage = await this.createScopeStage({
-        projectId,
-        companyId,
-        name: targetStage.name,
-        displayOrder: maxOrder,
-      });
-    }
+      const items = plan.itemsToCreate.length === 0
+        ? []
+        : await tx.insert(schema.scopeItems)
+          .values(plan.itemsToCreate.map((i) => ({ ...i, companyId, projectId })) as any)
+          .returning();
 
-    const existingInStage = await db
-      .select({ displayOrder: schema.scopeItems.displayOrder })
-      .from(schema.scopeItems)
-      .where(
-        and(
-          eq(schema.scopeItems.projectId, projectId),
-          eq(schema.scopeItems.stage, projectStage.name),
-        ),
-      );
-    const maxDisplayOrder = existingInStage.length > 0
-      ? Math.max(...existingInStage.map((i) => i.displayOrder ?? 0))
-      : -1;
-
-    if (stageItems.length === 0) return [];
-
-    const itemsToCreate = stageItems.map((data: any, index: number) => ({
-      companyId,
-      projectId,
-      title: data.title || 'Untitled',
-      description: data.description || null,
-      stage: projectStage!.name,
-      itemType: data.itemType || 'scope',
-      contentType: data.contentType || 'text',
-      quantity: data.quantity || null,
-      rate: data.rate || null,
-      gearList: data.gearList || data.gearChecklist || [],
-      checklistItems: data.checklistItems || [],
-      displayOrder: maxDisplayOrder + 1 + index,
-    }));
-
-    return await this.bulkCreateScopeItems(itemsToCreate);
+      return {
+        items,
+        added: items.length,
+        groups: plan.groupsTouched,
+        groupsCreated,
+        skipped: plan.skipped,
+      };
+    });
   }
 
   async addItemToScopeTemplate(templateId: string, scopeItem: any, companyId: string): Promise<ScopeTemplate | undefined> {

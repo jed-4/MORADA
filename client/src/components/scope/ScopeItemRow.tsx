@@ -36,7 +36,7 @@ import { Badge } from "@/components/ui/badge";
 import { useSortable } from '@dnd-kit/sortable';
 import type { ScopeItem } from "@shared/schema";
 import { AddToTemplateDialog } from "./AddToTemplateDialog";
-import { ChecklistLines } from "./ChecklistLines";
+import { ChecklistEditor } from "./ChecklistEditor";
 import type { ChecklistItem } from "./types";
 import { checklistProgress, isChecklistItem } from "./checklistCollapse";
 import { useScopeChecklist } from "./ScopeChecklistContext";
@@ -67,7 +67,6 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
   const [showAddToTemplate, setShowAddToTemplate] = useState(false);
   const [isExpanded, setIsExpanded] = useState(true);
   const [uploadingGearIndex, setUploadingGearIndex] = useState<number | null>(null);
-  const [newChecklistItemText, setNewChecklistItemText] = useState("");
   const [localTitle, setLocalTitle] = useState(item.title);
   const { toast } = useToast();
 
@@ -112,33 +111,6 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
             </span>
           </button>
   );
-
-  const handleAddChecklistItem = () => {
-    if (!newChecklistItemText.trim()) return;
-    const newItem: ChecklistItem = {
-      id: crypto.randomUUID(),
-      text: newChecklistItemText.trim(),
-      completed: false,
-    };
-    onUpdate(item.id, { checklistItems: [...checklistItems, newItem] as any });
-    setNewChecklistItemText("");
-  };
-
-  const handleToggleChecklistItem = (itemId: string) => {
-    const updated = checklistItems.map(ci =>
-      ci.id === itemId ? { ...ci, completed: !ci.completed } : ci
-    );
-    onUpdate(item.id, { checklistItems: updated as any });
-  };
-
-  const handleReorderChecklistItems = (lines: ChecklistItem[]) => {
-    onUpdate(item.id, { checklistItems: lines as any });
-  };
-
-  const handleDeleteChecklistItem = (itemId: string) => {
-    const updated = checklistItems.filter(ci => ci.id !== itemId);
-    onUpdate(item.id, { checklistItems: updated as any });
-  };
 
   const {
     attributes,
@@ -454,36 +426,12 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
       {/* Checklist Items - for itemType="checklist" */}
       {checklistOpen && (
         <div id={`scope-checklist-lines-${item.id}`} className="ml-16 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20">
-          <ChecklistLines
-            scopeItemId={item.id}
+          <ChecklistEditor
+            itemId={item.id}
             lines={checklistItems}
-            onToggle={handleToggleChecklistItem}
-            onDelete={handleDeleteChecklistItem}
-            onReorder={handleReorderChecklistItems}
+            scope="project"
+            onChange={(lines) => onUpdate(item.id, { checklistItems: lines as any })}
           />
-          {/* Add new checklist item */}
-          <div className="flex items-center gap-2 mt-2">
-            <Plus className="h-4 w-4 text-muted-foreground" />
-            <input
-              type="text"
-              value={newChecklistItemText}
-              onChange={(e) => setNewChecklistItemText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddChecklistItem()}
-              placeholder="Add checklist item..."
-              className="flex-1 h-7 text-sm bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2"
-              data-testid={`input-new-checklist-item-${item.id}`}
-            />
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={handleAddChecklistItem}
-              disabled={!newChecklistItemText.trim()}
-              className="h-6"
-              data-testid={`button-add-checklist-item-${item.id}`}
-            >
-              Add
-            </Button>
-          </div>
         </div>
       )}
 

@@ -160,8 +160,20 @@ test("drag reorder: one PATCH of the scope item's checklistItems, own DndContext
   const comp = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistLines.tsx"), "utf8");
   assert.ok(comp.includes("<DndContext")); // separate from the page's item/group drag
   assert.ok(comp.includes("if (next !== lines) onReorder("));
+  // The shared editor hands the reordered list straight back; the project row
+  // saves it as one PATCH of checklistItems.
+  const editor = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistEditor.tsx"), "utf8");
+  assert.ok(editor.includes("onReorder={onChange}"));
   const row = readFileSync(join(process.cwd(), "client/src/components/scope/ScopeItemRow.tsx"), "utf8");
-  assert.ok(/handleReorderChecklistItems = \(lines: ChecklistItem\[\]\) => \{\s*onUpdate\(item\.id, \{ checklistItems: lines as any \}\);/.test(row));
+  assert.ok(/<ChecklistEditor[\s\S]*?scope="project"[\s\S]*?onChange=\{\(lines\) => onUpdate\(item\.id, \{ checklistItems: lines as any \}\)\}/.test(row));
+});
+
+test("template checklists: same component, no tick box", () => {
+  const comp = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistLines.tsx"), "utf8");
+  assert.ok(/scope === "project" \? \(\s*<Checkbox/.test(comp));
+  const tpl = readFileSync(join(process.cwd(), "client/src/pages/ScopeTemplateDetail.tsx"), "utf8");
+  assert.ok(tpl.includes('scope="template"'));
+  assert.ok(!tpl.includes("ChecklistLines")); // uses the shared editor, not a fork
 });
 
 console.log(`\n${passed} passed`);

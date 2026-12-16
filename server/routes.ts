@@ -14630,15 +14630,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/scope-templates/:id/apply", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = req.user!.companyId!;
-      const { projectId } = req.body;
-      if (!projectId) {
+      const { projectId, itemIds } = req.body ?? {};
+      if (!projectId || typeof projectId !== "string") {
         return res.status(400).json({ error: "Project ID is required" });
       }
+      if (itemIds != null && (!Array.isArray(itemIds) || itemIds.some((x: unknown) => typeof x !== "string"))) {
+        return res.status(400).json({ error: "itemIds must be a list of ids" });
+      }
 
-      // Both the template read and the project write are scoped to the caller's
-      // company inside applyScopeTemplate — same contract as apply-stage below.
-      const items = await storage.applyScopeTemplate(req.params.id, projectId, companyId);
-      res.status(201).json(items);
+      // Adds only — never replaces or deletes — and skips items already in
+      // their group. Returns the new rows plus the counts the toast shows.
+      // Both the template read and the project write are scoped to the
+      // caller's company inside loadScopeTemplate.
+      const result = await storage.loadScopeTemplate(req.params.id, projectId, companyId, {
+        itemIds: itemIds ?? undefined,
+      });
+      res.status(201).json(result);
     } catch (error: any) {
       console.error("Error applying scope template:", error);
       if (error.message?.includes("not found") || error.message?.includes("Access denied")) {
@@ -14656,8 +14663,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!projectId || !stageName) {
         return res.status(400).json({ error: "projectId and stageName are required" });
       }
-      const items = await storage.applyScopeTemplateStage(req.params.id, projectId, stageName, companyId);
-      res.status(201).json(items);
+      const result = await storage.loadScopeTemplate(req.params.id, projectId, companyId, { stageName: String(stageName) });
+      res.status(201).json(result);
     } catch (error: any) {
       console.error("Error applying template stage:", error);
       if (error.message?.includes("not found") || error.message?.includes("Access denied")) {

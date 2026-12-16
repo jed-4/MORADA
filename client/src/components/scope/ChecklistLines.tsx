@@ -20,10 +20,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { ChecklistItem } from "./types";
 import { reorderChecklistLines } from "./checklistCollapse";
 
+/** "project" lines can be ticked; "template" lines have no done state. */
+export type ChecklistScope = "project" | "template";
+
 interface ChecklistLinesProps {
   scopeItemId: string;
   lines: ChecklistItem[];
-  onToggle: (lineId: string) => void;
+  scope?: ChecklistScope;
+  onToggle?: (lineId: string) => void;
   onDelete: (lineId: string) => void;
   /** Saves the whole list in its new order (one PATCH per drop). */
   onReorder: (lines: ChecklistItem[]) => void;
@@ -34,7 +38,7 @@ interface ChecklistLinesProps {
  * line can only move within its checklist and never sets off the page's
  * item / group drag.
  */
-export function ChecklistLines({ scopeItemId, lines, onToggle, onDelete, onReorder }: ChecklistLinesProps) {
+export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle, onDelete, onReorder }: ChecklistLinesProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     // Phone: press and hold the grip, so a swipe still scrolls the page.
@@ -55,6 +59,7 @@ export function ChecklistLines({ scopeItemId, lines, onToggle, onDelete, onReord
             key={ci.id}
             scopeItemId={scopeItemId}
             line={ci}
+            scope={scope}
             onToggle={onToggle}
             onDelete={onDelete}
           />
@@ -66,12 +71,14 @@ export function ChecklistLines({ scopeItemId, lines, onToggle, onDelete, onReord
 
 function ChecklistLine({
   line,
+  scope,
   onToggle,
   onDelete,
 }: {
   scopeItemId: string;
   line: ChecklistItem;
-  onToggle: (lineId: string) => void;
+  scope: ChecklistScope;
+  onToggle?: (lineId: string) => void;
   onDelete: (lineId: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
@@ -95,20 +102,24 @@ function ChecklistLine({
       >
         <GripVertical className="h-3.5 w-3.5" />
       </button>
-      <Checkbox
-        checked={line.completed}
-        onCheckedChange={() => onToggle(line.id)}
-        className="h-4 w-4"
-        data-testid={`checkbox-checklist-item-${line.id}`}
-      />
-      <span className={`text-sm flex-1 ${line.completed ? "line-through text-muted-foreground" : ""}`}>
+      {scope === "project" ? (
+        <Checkbox
+          checked={line.completed}
+          onCheckedChange={() => onToggle?.(line.id)}
+          className="h-4 w-4"
+          data-testid={`checkbox-checklist-item-${line.id}`}
+        />
+      ) : (
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+      )}
+      <span className={`text-sm flex-1 ${scope === "project" && line.completed ? "line-through text-muted-foreground" : ""}`}>
         {line.text}
       </span>
       <button
         type="button"
         onClick={() => onDelete(line.id)}
         aria-label={`Delete "${line.text}"`}
-        className="h-5 w-5 rounded opacity-0 group-hover/ci:opacity-100 transition-opacity hover:bg-destructive/10 flex items-center justify-center"
+        className="h-5 w-5 rounded opacity-100 sm:opacity-0 sm:group-hover/ci:opacity-100 focus-visible:opacity-100 transition-opacity hover:bg-destructive/10 flex items-center justify-center"
         data-testid={`button-delete-checklist-item-${line.id}`}
       >
         <X className="h-3 w-3 text-destructive" />

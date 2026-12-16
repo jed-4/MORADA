@@ -49,8 +49,15 @@ import {
   Check,
 } from "lucide-react";
 import type { ScopeTemplate, Project } from "@shared/schema";
+import { SCOPE_TYPES, type ChecklistItem } from "@/components/scope/types";
+import { ChecklistEditor } from "@/components/scope/ChecklistEditor";
+import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
+import { visibleTypeDefsFor, isItemVisibleToRole } from "@/components/scope/checklistCollapse";
+import { useAuth } from "@/hooks/use-auth";
+import type { ScopeItemTypeDefinition } from "@shared/schema";
 
-const ITEM_TYPES = ['e-note', 'scope', 'note', 'tool', 'material'] as const;
+// Same item types as the project Scope page (one list, client/src/components/scope/types.ts).
+const ITEM_TYPES = SCOPE_TYPES;
 type ItemType = typeof ITEM_TYPES[number];
 
 const getTypeLabel = (type: string | null | undefined): string => {
@@ -60,6 +67,8 @@ const getTypeLabel = (type: string | null | undefined): string => {
     'note': 'NOTE',
     'tool': 'TOOL',
     'material': 'MATERIAL',
+    'proposal': 'PROPOSAL',
+    'checklist': 'CHECKLIST',
     // Legacy types - map to closest equivalent
     'Labour': 'SCOPE',
     'Material': 'MATERIAL',
@@ -103,7 +112,14 @@ interface TemplateItem {
   rate?: number;
   stageId?: string;
   sortOrder: number;
+  /** Checklist items only: the lines, in order. Templates have no ticks. */
+  checklistItems?: Array<{ id: string; text: string }>;
 }
+
+/** Template lines ⇄ the shared editor's shape (always unticked). */
+const toEditorLines = (lines?: Array<{ id: string; text: string }>): ChecklistItem[] =>
+  (lines || []).map((l) => ({ id: l.id, text: l.text, completed: false }));
+const fromEditorLines = (lines: ChecklistItem[]) => lines.map((l) => ({ id: l.id, text: l.text }));
 
 interface TemplateData {
   stages: TemplateStage[];
@@ -116,6 +132,7 @@ interface SortableItemProps {
   onDelete: (id: string) => void;
   isSelected: boolean;
   onToggleSelect: (id: string) => void;
+  onChangeLines: (id: string, lines: Array<{ id: string; text: string }>) => void;
 }
 
 function stripHtml(html: string): string {
@@ -130,7 +147,10 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect }: SortableItemProps) {
+function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect, onChangeLines }: SortableItemProps) {
+  const isChecklist = item.itemType === 'checklist';
+  const [linesOpen, setLinesOpen] = useState(false);
+  const lineCount = item.checklistItems?.length ?? 0;
   const {
     attributes,
     listeners,
@@ -155,8 +175,10 @@ function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect }: So
     <div
       ref={setNodeRef}
       style={combinedStyle}
-      className={`flex items-center gap-2 p-2 border rounded-lg bg-card hover-elevate group ${isSelected ? 'ring-2' : ''}`}
+      className={`border rounded-lg bg-card ${isSelected ? 'ring-2' : ''}`}
+      data-testid={`template-item-${item.id}`}
     >
+    <div className="flex items-center gap-2 p-2 hover-elevate group rounded-lg">
       <Checkbox
         checked={isSelected}
         onCheckedChange={() => onToggleSelect(item.id)}
@@ -172,13 +194,35 @@ function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect }: So
         <GripVertical className="h-4 w-4 text-muted-foreground" />
       </div>
       
+      {isChecklist && (
+        <button
+          type="button"
+          onClick={() => setLinesOpen((o) => !o)}
+          className="h-5 w-5 -mx-1 shrink-0 flex items-center justify-center rounded hover-elevate text-muted-foreground"
+          aria-expanded={linesOpen}
+          aria-label={linesOpen ? `Hide lines of ${item.title}` : `Show lines of ${item.title}`}
+          data-testid={`button-toggle-lines-${item.id}`}
+        >
+          {linesOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        </button>
+      )}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-sm">{item.title}</span>
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-0.5">
+          <span className="font-medium text-sm min-w-0 break-words sm:truncate">{item.title}</span>
           {item.itemType && (
-            <Badge variant="outline" className="h-4 text-data">
+            <Badge variant="outline" className="h-4 text-data shrink-0">
               {getTypeLabel(item.itemType)}
             </Badge>
+          )}
+          {isChecklist && (
+            <button
+              type="button"
+              onClick={() => setLinesOpen((o) => !o)}
+              className="text-xs text-muted-foreground tabular-nums whitespace-nowrap hover:text-foreground"
+              data-testid={`text-line-count-${item.id}`}
+            >
+              {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+            </button>
           )}
         </div>
         {stripHtml(item.description || '') && (
@@ -197,7 +241,7 @@ function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect }: So
           <Button
             variant="ghost"
             size="icon"
-            className="h-6 w-6 opacity-0 group-hover:opacity-100"
+            className="h-6 w-6 opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             data-testid={`button-menu-item-${item.id}`}
           >
             <MoreVertical className="h-3 w-3" />
@@ -218,6 +262,17 @@ function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect }: So
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+    {isChecklist && linesOpen && (
+      <div className="ml-10 mr-2 mb-2 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20 rounded-r" data-testid={`template-lines-${item.id}`}>
+        <ChecklistEditor
+          itemId={item.id}
+          lines={toEditorLines(item.checklistItems)}
+          scope="template"
+          onChange={(lines) => onChangeLines(item.id, fromEditorLines(lines))}
+        />
+      </div>
+    )}
     </div>
   );
 }
@@ -274,6 +329,18 @@ export default function ScopeTemplateDetail() {
     },
     enabled: !!params.templateId,
   });
+
+  // Same role rule as the project Scope page: a type the company has limited
+  // to some roles (e.g. Proposal) is hidden from everyone else unless admin.
+  const { user } = useAuth();
+  const { data: scopeItemTypeDefs = [] } = useQuery<ScopeItemTypeDefinition[]>({
+    queryKey: ['/api/scope-item-types'],
+  });
+  const roleName = (user as any)?.roleName ?? '';
+  const isAdmin = /admin|owner|general manager/i.test(roleName);
+  const visibleTypeDefs = visibleTypeDefsFor(scopeItemTypeDefs, (user as any)?.roleId ?? null);
+  const canSeeItem = (item: TemplateItem) =>
+    isItemVisibleToRole({ itemType: normalizeItemType(item.itemType) }, scopeItemTypeDefs, visibleTypeDefs, isAdmin);
 
   // Fetch projects for bulk add
   const { data: projects = [] } = useQuery<Project[]>({
@@ -480,6 +547,7 @@ export default function ScopeTemplateDetail() {
       itemType: newItem.itemType,
       stageId: targetStageId,
       sortOrder: stageItems.length,
+      ...(newItem.itemType === 'checklist' ? { checklistItems: newItem.checklistItems || [] } : {}),
     };
 
     saveTemplateData({ stages, items: [...items, newItemData] });
@@ -490,6 +558,7 @@ export default function ScopeTemplateDetail() {
       description: "",
       itemType: "scope",
       stageId: undefined,
+      checklistItems: [],
     });
     toast({ title: "Item added" });
   };
@@ -514,6 +583,11 @@ export default function ScopeTemplateDetail() {
     toast({ title: "Item updated" });
   };
 
+  const handleChangeLines = (itemId: string, lines: Array<{ id: string; text: string }>) => {
+    const updatedItems = items.map(item => (item.id === itemId ? { ...item, checklistItems: lines } : item));
+    saveTemplateData({ stages, items: updatedItems });
+  };
+
   const handleDeleteItem = (itemId: string) => {
     const updatedItems = items.filter(item => item.id !== itemId);
     saveTemplateData({ stages, items: updatedItems });
@@ -534,7 +608,7 @@ export default function ScopeTemplateDetail() {
 
   const toggleSelectAll = () => {
     const filteredItemIds = items
-      .filter(item => !item.itemType || activeTypeFilters.has(normalizeItemType(item.itemType)))
+      .filter(passesFilter)
       .map(item => item.id);
     
     const allSelected = filteredItemIds.every(id => selectedItems.has(id));
@@ -560,29 +634,19 @@ export default function ScopeTemplateDetail() {
   // Add selected items to project mutation
   const addToProjectMutation = useMutation({
     mutationFn: async ({ projectId, itemIds }: { projectId: string; itemIds: string[] }) => {
-      const selectedItemsData = items.filter(item => itemIds.includes(item.id));
-      
-      // Create scope items for each selected template item
-      const promises = selectedItemsData.map(item => 
-        apiRequest(`/api/projects/${projectId}/scope`, 'POST', {
-          title: item.title,
-          description: item.description,
-          stage: stages.find(s => s.id === item.stageId)?.name || 'General',
-          itemType: item.itemType || 'scope',
-          displayOrder: 0,
-        })
-      );
-      
-      return Promise.all(promises);
+      // Same safe load as Scope > Load Template: adds only, skips duplicates,
+      // one transaction.
+      return await apiRequest(`/api/scope-templates/${params.templateId}/apply`, 'POST', { projectId, itemIds });
     },
-    onSuccess: (_, { projectId }) => {
+    onSuccess: (result: ScopeLoadResult, { projectId }) => {
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
       setAddToProjectDialogOpen(false);
       setSelectedItems(new Set());
       setSelectedProjectId("");
-      toast({ 
-        title: "Items added to project",
-        description: `${selectedItems.size} items have been added to the project scope.`
+      toast({
+        title: `Added to ${projects.find(p => p.id === projectId)?.name ?? 'project'}`,
+        description: scopeLoadSummary(result),
       });
     },
     onError: () => {
@@ -611,7 +675,7 @@ export default function ScopeTemplateDetail() {
         { projectId, stageName },
       );
     },
-    onSuccess: (data: any[], { projectId }) => {
+    onSuccess: (data: ScopeLoadResult, { projectId }) => {
       const project = projects.find(p => p.id === projectId);
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
@@ -619,8 +683,8 @@ export default function ScopeTemplateDetail() {
       setStageForProject(null);
       setStageProjectId("");
       toast({
-        title: "Stage added to project",
-        description: `${Array.isArray(data) ? data.length : 0} item${Array.isArray(data) && data.length !== 1 ? 's' : ''} added to ${project?.name ?? 'project'}.`,
+        title: `Stage added to ${project?.name ?? 'project'}`,
+        description: scopeLoadSummary(data),
       });
     },
     onError: () => {
@@ -633,11 +697,12 @@ export default function ScopeTemplateDetail() {
   });
 
   // Check if item passes current filters
-  const passesFilter = (item: TemplateItem) => {
+  function passesFilter(item: TemplateItem) {
+    if (!canSeeItem(item)) return false;
     if (!item.itemType) return true; // Items without type always show
     const normalizedType = normalizeItemType(item.itemType);
     return activeTypeFilters.has(normalizedType);
-  };
+  }
 
   const toggleStage = (stageId: string) => {
     setExpandedStages(prev => {
@@ -998,6 +1063,7 @@ export default function ScopeTemplateDetail() {
                                   onDelete={handleDeleteItem}
                                   isSelected={selectedItems.has(item.id)}
                                   onToggleSelect={toggleItemSelect}
+                                  onChangeLines={handleChangeLines}
                                 />
                               ))}
                             </div>
@@ -1081,10 +1147,23 @@ export default function ScopeTemplateDetail() {
                 <NotionEditor
                   content={newItem.description || ""}
                   onChange={(html) => setNewItem({ ...newItem, description: html })}
-                  placeholder="Describe this scope item..."
+                  placeholder={newItem.itemType === 'proposal' ? "Proposal text (optional — can stay empty)" : "Describe this scope item..."}
                 />
               </div>
             </div>
+            {newItem.itemType === 'checklist' && (
+              <div className="space-y-2">
+                <Label>Checklist lines</Label>
+                <div className="border rounded-md px-3 py-2 space-y-1" data-testid="add-item-lines">
+                  <ChecklistEditor
+                    itemId="new"
+                    lines={toEditorLines(newItem.checklistItems)}
+                    scope="template"
+                    onChange={(lines) => setNewItem({ ...newItem, checklistItems: fromEditorLines(lines) })}
+                  />
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Type</Label>
@@ -1167,10 +1246,23 @@ export default function ScopeTemplateDetail() {
                     key={editingItem.id}
                     content={editingItem.description || ""}
                     onChange={(html) => setEditingItem({ ...editingItem, description: html })}
-                    placeholder="Describe this scope item..."
+                    placeholder={editingItem.itemType === 'proposal' ? "Proposal text (optional — can stay empty)" : "Describe this scope item..."}
                   />
                 </div>
               </div>
+              {editingItem.itemType === 'checklist' && (
+                <div className="space-y-2">
+                  <Label>Checklist lines</Label>
+                  <div className="border rounded-md px-3 py-2 space-y-1" data-testid="edit-item-lines">
+                    <ChecklistEditor
+                      itemId={editingItem.id}
+                      lines={toEditorLines(editingItem.checklistItems)}
+                      scope="template"
+                      onChange={(lines) => setEditingItem({ ...editingItem, checklistItems: fromEditorLines(lines) })}
+                    />
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Type</Label>

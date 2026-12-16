@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { ScopeItem, ScopeStage } from "@shared/schema";
@@ -342,8 +343,11 @@ export function useScopeMutations({
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
       onTemplateApplied();
-      const itemCount = Array.isArray(result) ? result.length : 0;
-      toast({ title: `Template applied successfully${itemCount > 0 ? ` - ${itemCount} items added!` : ''}` });
+      toast({ title: "Template loaded", description: scopeLoadSummary(result as ScopeLoadResult) });
+    },
+    onError: (err: any) => {
+      // The load is all-or-nothing, so nothing was added.
+      toast({ title: "Template not loaded", description: err?.message || "Nothing was added. Try again.", variant: "destructive" });
     },
   });
 
