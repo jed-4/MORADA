@@ -67,6 +67,8 @@ export async function loadProjectCost(
           categoryId: schema.costCodes.categoryId,
           isLabour: schema.costCodes.isLabour,
           labourRoleId: schema.costCodes.labourRoleId,
+          // Archive sets is_active=false (and is_archived=true); either means archived.
+          isArchived: sql<boolean>`(${schema.costCodes.isArchived} OR NOT ${schema.costCodes.isActive})`,
         })
         .from(schema.costCodes)
         .where(eq(schema.costCodes.companyId, companyId)),

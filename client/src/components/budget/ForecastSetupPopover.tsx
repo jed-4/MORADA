@@ -3,17 +3,19 @@
  * starting a job's forecast. Each step ticks itself off from what the page
  * already knows; nothing here blocks anything.
  */
+import { useState } from "react";
 import { Link } from "wouter";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Check, ListChecks } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatCents } from "@shared/money";
+import type { LabourCostingStatus } from "@shared/projectCost";
 
 export interface ForecastSetupState {
-  /** Labour codes on this job, and how many have a role with a rate. */
-  labourCodes: number;
-  labourCodesCosted: number;
+  /** Labour codes on this job and which have a role with a rate — from
+   *  labourCostingStatus (shared/projectCost.ts), the one place that counts. */
+  labour: LabourCostingStatus;
   /** Any PO on this job that is Approved or later (open or closed). Drafts don't count. */
   hasPurchaseOrders: boolean;
   /** Draft POs still waiting to be approved — listed under the PO step. */
@@ -24,8 +26,20 @@ export interface ForecastSetupState {
   reviewed: boolean;
 }
 
-export function ForecastSetupPopover({ state }: { state: ForecastSetupState }) {
-  const labourDone = state.labourCodes === 0 || state.labourCodesCosted === state.labourCodes;
+/** "127 - Labour - Work to Existing" → "127 · Labour - Work to Existing". */
+const codeLabel = (label: string) => label.replace(" - ", " · ");
+
+export function ForecastSetupPopover({
+  state,
+  onGoToCode,
+}: {
+  state: ForecastSetupState;
+  /** Jump to a code's row on the Forecast tab. */
+  onGoToCode?: (costCodeId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { labour } = state;
+  const labourDone = labour.total === 0 || labour.costed === labour.total;
   const steps = [
     {
       title: "Confirm labour cost role rates",
@@ -34,9 +48,27 @@ export function ForecastSetupPopover({ state }: { state: ForecastSetupState }) {
         <>
           Set what each role costs per hour in <Link href="/settings?tab=budget" className="text-[hsl(var(--bp-purple))] underline-offset-2 hover:underline">Settings → Budget</Link>{" "}
           and give each labour code a role. Override a role for this job in the Role column below.
-          {state.labourCodes > 0 && (
-            <span className="block text-muted-foreground">
-              {state.labourCodesCosted} of {state.labourCodes} labour code{state.labourCodes === 1 ? "" : "s"} costed.
+          {labour.total > 0 && (
+            <span className="block text-muted-foreground" data-testid="text-labour-costed">
+              {labour.costed} of {labour.total} labour code{labour.total === 1 ? "" : "s"} costed.
+            </span>
+          )}
+          {labour.missing.length > 0 && (
+            <span className="mt-1 block space-y-0.5" data-testid="list-labour-missing-role">
+              {labour.missing.map((m) => (
+                <button
+                  key={m.costCodeId}
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onGoToCode?.(m.costCodeId);
+                  }}
+                  className="block text-left text-[hsl(var(--bp-purple))] underline-offset-2 hover:underline"
+                  data-testid={`link-missing-role-${m.costCodeId}`}
+                >
+                  {codeLabel(m.label)} has no role
+                </button>
+              ))}
             </span>
           )}
         </>
@@ -84,7 +116,7 @@ export function ForecastSetupPopover({ state }: { state: ForecastSetupState }) {
   const doneCount = steps.filter((s) => s.done).length;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" data-testid="button-forecast-setup">
           <ListChecks className="h-3.5 w-3.5" />
