@@ -49,7 +49,7 @@ export async function historyUndo(queryClient: QueryClient, estimateId: string, 
 
 export function useEstimateHistory(
   estimateId: string | undefined,
-  opts: { locked?: boolean; listOpen?: boolean } = {},
+  opts: { locked?: boolean; archived?: boolean; listOpen?: boolean } = {},
 ) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -65,7 +65,9 @@ export function useEstimateHistory(
     async (what: "undo" | "redo", fn: () => Promise<{ label?: string; undone?: number }>) => {
       if (!estimateId || busy.current) return;
       if (opts.locked) {
-        toast({ title: "Estimate is locked", description: "Unlock it to undo changes." });
+        toast(opts.archived
+          ? { title: "Archived · read-only", description: "Restore it to make changes." }
+          : { title: "Estimate is locked", description: "Unlock it to undo changes." });
         return;
       }
       busy.current = true;
@@ -92,7 +94,7 @@ export function useEstimateHistory(
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [estimateId, opts.locked],
+    [estimateId, opts.locked, opts.archived],
   );
 
   const undo = useCallback(

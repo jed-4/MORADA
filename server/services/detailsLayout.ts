@@ -181,9 +181,23 @@ export function estimateTakesNoWrites(e: { isLocked?: boolean | null; status?: s
  * read-only. A project with no estimates keeps its labour editable.
  */
 export async function projectLabourReadOnly(projectId: string): Promise<boolean> {
+  return (await projectLabourLockState(projectId)).readOnly;
+}
+
+/**
+ * Round 8 (E1/E3): the same rule, with the reason. "archived" only when every
+ * estimate is archived; otherwise a read-only Labour is "locked".
+ */
+export async function projectLabourLockState(projectId: string): Promise<{ readOnly: boolean; reason: "locked" | "archived" | null }> {
   const rows = await db.select({ isLocked: schema.estimates.isLocked, status: schema.estimates.status })
     .from(schema.estimates).where(eq(schema.estimates.projectId, projectId));
-  return rows.length > 0 && rows.every(estimateTakesNoWrites);
+  return labourLockStateOf(rows);
+}
+
+export function labourLockStateOf(rows: { isLocked?: boolean | null; status?: string | null }[]): { readOnly: boolean; reason: "locked" | "archived" | null } {
+  const readOnly = rows.length > 0 && rows.every(estimateTakesNoWrites);
+  if (!readOnly) return { readOnly, reason: null };
+  return { readOnly, reason: rows.every(r => isArchivedEstimate(r.status)) ? "archived" : "locked" };
 }
 
 /**

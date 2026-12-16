@@ -1,14 +1,15 @@
 /**
  * The one tick on a Details row. It is two stored columns read together:
  *
- *   not_required  not in the job   (empty circle)   required false, or null
- *   required      still to do      (soft tick)      required true
+ *   not_required  not in the job   (empty circle)   required false
+ *   required      still to do      (soft tick)      required true, or null
  *   completed     done             (green tick)     completed
  *
- * `null` (never touched — seeded rows, template rows, rows added by hand) reads
- * as NOT required: every row starts out of the job and is clicked into it. A row
- * ticked done before anyone set `required` is still done; an explicit false wins
- * over done, so a row can't be both.
+ * Round 8 (E2): `null` (never touched — seeded rows, template rows, rows added
+ * by hand) now reads as REQUIRED, the same as the rail always did. On prod 43 of
+ * 47 estimates with Details had only null rows, so they counted 0/0. Only an
+ * explicit false takes a row out of the job; it wins over done, so a row can't
+ * be both.
  */
 export type DetailTick = "required" | "completed" | "not_required";
 type TickRow = { required?: boolean | null; completed?: boolean | null };
@@ -16,7 +17,7 @@ type TickRow = { required?: boolean | null; completed?: boolean | null };
 export function detailTickOf(r: TickRow): DetailTick {
   if (r.required === false) return "not_required";
   if (r.completed) return "completed";
-  return r.required ? "required" : "not_required";
+  return "required";
 }
 
 /** What to store for a tick. Always both columns, so no stale half survives. */

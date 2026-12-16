@@ -999,9 +999,20 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <ToolbarPrimaryButton icon={Plus} onClick={handleNewEstimate} data-testid="button-new-estimate">
-            New estimate
-          </ToolbarPrimaryButton>
+          {isMobile ? (
+            // r8 E4: on a phone, New estimate is an icon in the toolbar so nothing runs past 390px.
+            <ToolbarIconButton
+              icon={Plus}
+              label="New estimate"
+              onClick={handleNewEstimate}
+              className="bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+              data-testid="button-new-estimate"
+            />
+          ) : (
+            <ToolbarPrimaryButton icon={Plus} onClick={handleNewEstimate} data-testid="button-new-estimate">
+              New estimate
+            </ToolbarPrimaryButton>
+          )}
         </>}
       />
 

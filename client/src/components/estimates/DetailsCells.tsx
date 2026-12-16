@@ -63,6 +63,8 @@ export function NoteCell({
   disabled,
   editing,
   onEditingChange,
+  onEnter,
+  onTab,
 }: {
   value: string | null;
   placeholder: string;
@@ -72,12 +74,16 @@ export function NoteCell({
   /** Controlled by the grid so keyboard Enter can open it. */
   editing: boolean;
   onEditingChange: (on: boolean) => void;
+  /** Round 8: Enter saves and moves on (the sheet decides where). */
+  onEnter?: () => void;
+  onTab?: (back: boolean) => void;
 }) {
   const html = useMemo(() => cleanDescriptionHtml(toEditorHtml(value ?? "")), [value]);
   if (editing && !disabled) {
     return (
       <div
-        className="w-full py-1"
+        // Round 8: same padding as at rest, so the text doesn't move.
+        className="w-full py-1.5"
         // The editor owns its keys and clicks; the grid mustn't steal focus.
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
@@ -94,6 +100,8 @@ export function NoteCell({
           }}
           onSubmit={() => (document.activeElement as HTMLElement | null)?.blur()}
           onCancel={() => onEditingChange(false)}
+          onEnter={onEnter ? () => { (document.activeElement as HTMLElement | null)?.blur(); onEnter(); } : undefined}
+          onTab={onTab ? (back) => { (document.activeElement as HTMLElement | null)?.blur(); onTab(back); } : undefined}
         />
         {/* Blur saves (onCommit) and closes. */}
         <BlurCloser onBlur={() => onEditingChange(false)} />

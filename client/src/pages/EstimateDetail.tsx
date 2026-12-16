@@ -1224,8 +1224,8 @@ export default function EstimateDetail() {
 
   // Handle drag end for reordering items, groups, and cross-group moves
   // One way to move anything in the tree: drag, Move to…, keyboard.
-  const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: estimateReadOnly });
-  const estimateHistory = useEstimateHistory(effectiveEstimateId, { locked: estimateReadOnly, listOpen: isHistoryOpen });
+  const treeMove = useEstimateTreeMove(effectiveEstimateId, { locked: estimateReadOnly, archived: isArchivedEstimate });
+  const estimateHistory = useEstimateHistory(effectiveEstimateId, { locked: estimateReadOnly, archived: isArchivedEstimate, listOpen: isHistoryOpen });
   const outlineMap = useMemo(() => treeOutlineNumbers(groups as any), [groups]);
   const [moveToSubject, setMoveToSubject] = useState<{ id: string; type: 'group' | 'line'; name: string } | null>(null);
   const openMoveGroupTo = (groupId: string) => {
@@ -5296,7 +5296,7 @@ export default function EstimateDetail() {
           {/* Round 7: one sheet — the old meta strip (checklist popover + counts) is gone;
               the Details toolbar sits on the tab row. */}
           {!visitedTabsRef.current.has('details') ? null : effectiveEstimateId && !isNewEstimate ? (
-            <EstimateEnotes estimateId={effectiveEstimateId} readOnly={estimateReadOnly} toolbarSlot={detailsToolbarSlot} />
+            <EstimateEnotes estimateId={effectiveEstimateId} readOnly={estimateReadOnly} readOnlyReason={isArchivedEstimate ? "archived" : estimateReadOnly ? "locked" : null} toolbarSlot={detailsToolbarSlot} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to use the checklist.</div>
           )}
@@ -5304,7 +5304,7 @@ export default function EstimateDetail() {
 
         <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
           {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
-            <LabourEstimatePanel projectId={project.id} />
+            <LabourEstimatePanel projectId={project.id} currentEstimateReadOnly={estimateReadOnly} />
           ) : (
             <TableSkeleton rows={6} testId="labour-skeleton" />
           )}

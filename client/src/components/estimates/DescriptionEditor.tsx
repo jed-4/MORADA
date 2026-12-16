@@ -39,6 +39,8 @@ export function DescriptionEditor({
   bare,
   ariaLabel,
   placeholder,
+  onEnter,
+  onTab,
 }: {
   value: string;
   disabled?: boolean;
@@ -60,10 +62,14 @@ export function DescriptionEditor({
   bare?: boolean;
   ariaLabel?: string;
   placeholder?: string;
+  /** Round 8 fast entry: plain Enter (Shift+Enter still makes a new line). */
+  onEnter?: () => void;
+  /** Round 8 fast entry: Tab / Shift+Tab. */
+  onTab?: (back: boolean) => void;
 }) {
   const saved = useRef(cleanDescriptionHtml(toEditorHtml(value)));
-  const cbRef = useRef({ onSubmit, onCancel, onUpdate, autoFocus });
-  cbRef.current = { onSubmit, onCancel, onUpdate, autoFocus };
+  const cbRef = useRef({ onSubmit, onCancel, onUpdate, autoFocus, onEnter, onTab });
+  cbRef.current = { onSubmit, onCancel, onUpdate, autoFocus, onEnter, onTab };
   const editor = useEditor({
     extensions,
     content: toEditorHtml(value),
@@ -83,6 +89,16 @@ export function DescriptionEditor({
           editorRef.current?.commands.setContent(toEditorHtml(value));
           (editorRef.current?.view.dom as HTMLElement | undefined)?.blur();
           cbRef.current.onCancel?.();
+          return true;
+        }
+        if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && cbRef.current.onEnter) {
+          e.preventDefault();
+          cbRef.current.onEnter();
+          return true;
+        }
+        if (e.key === "Tab" && cbRef.current.onTab) {
+          e.preventDefault();
+          cbRef.current.onTab(e.shiftKey);
           return true;
         }
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && cbRef.current.onSubmit) {

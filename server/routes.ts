@@ -12439,6 +12439,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/estimates/:id/enotes", requireAuth, async (req, res) => {
     try {
       if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      // Round 8: blank rows are never saved (a new category is a category-state row).
+      if (!String(req.body?.categoryName ?? "").trim() || !String(req.body?.groupName ?? "").trim()) {
+        return res.status(400).json({ error: "An item needs a name" });
+      }
       const existing = await storage.getEstimateEnotes(req.params.id);
       const row = await storage.createEstimateEnote({
         ...req.body,
@@ -12473,6 +12477,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // A row stays on its estimate: the body can't re-parent it. Who ticked it
       // done, and when, is the server's to say.
       const { id: _id, estimateId: _est, completedAt: _ca, completedBy: _cb, ...changes } = req.body ?? {};
+      if (changes.categoryName !== undefined && !String(changes.categoryName ?? "").trim()) {
+        return res.status(400).json({ error: "An item needs a name" });
+      }
       if (changes.rfqDate !== undefined) {
         const d = normaliseIsoDate(changes.rfqDate);
         if (d === undefined) return res.status(400).json({ error: "RFQ date must be a date" });
@@ -12646,6 +12653,74 @@ export async function registerRoutes(app: Express): Promise<Server> {
     limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB
   });
 
+  /**
+   * Round 8: each Details category's Required chip on this estimate. Only the
+   * categories someone has set come back; the rest are inferred from their
+   * items (shared/detailCategory.ts). Reads only.
+   */
+  app.get("/api/estimates/:id/enotes/category-state", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const rows = await db.select({ groupName: schema.estimateDetailCategories.groupName, isRequired: schema.estimateDetailCategories.isRequired })
+        .from(schema.estimateDetailCategories)
+        .where(eq(schema.estimateDetailCategories.estimateId, req.params.id));
+      res.json(rows);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch categories" });
+    }
+  });
+
+  /** Set one category's Required chip (also how an empty new category is made). The 423 gate covers locked/archived. */
+  app.put("/api/estimates/:id/enotes/category-state", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const groupName = String(req.body?.groupName ?? "").trim().slice(0, 200);
+      if (!groupName) return res.status(400).json({ error: "groupName is required" });
+      if (typeof req.body?.isRequired !== "boolean") return res.status(400).json({ error: "isRequired must be true or false" });
+      const [row] = await db.insert(schema.estimateDetailCategories)
+        .values({ estimateId: req.params.id, groupName, isRequired: req.body.isRequired })
+        .onConflictDoUpdate({
+          target: [schema.estimateDetailCategories.estimateId, schema.estimateDetailCategories.groupName],
+          set: { isRequired: req.body.isRequired, updatedAt: new Date() },
+        })
+        .returning({ groupName: schema.estimateDetailCategories.groupName, isRequired: schema.estimateDetailCategories.isRequired });
+      res.json(row);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to save the category" });
+    }
+  });
+
+  /**
+   * Round 8 fast entry: several items into one category in ONE request (a
+   * paste of many lines). Blank names are dropped; nothing is created for them.
+   */
+  app.post("/api/estimates/:id/enotes/batch", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      const groupName = String(req.body?.groupName ?? "").trim();
+      const names: string[] = (Array.isArray(req.body?.names) ? req.body.names : [])
+        .map((n: unknown) => String(n ?? "").trim().slice(0, 500))
+        .filter(Boolean);
+      if (!groupName) return res.status(400).json({ error: "groupName is required" });
+      if (names.length === 0) return res.status(400).json({ error: "Nothing to add" });
+      if (names.length > 500) return res.status(400).json({ error: "Too many items in one paste (limit 500)" });
+      const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.estimateEnotes)
+        .where(eq(schema.estimateEnotes.estimateId, req.params.id));
+      const created = await db.insert(schema.estimateEnotes).values(names.map((categoryName, i) => ({
+        estimateId: req.params.id,
+        groupName,
+        categoryName,
+        sortOrder: Number(n) + i,
+        isCustom: true,
+        // Typed into the sweep = in the job (the same as the single add).
+        required: true,
+      }))).returning();
+      res.status(201).json(created);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to add the items" });
+    }
+  });
+
   app.get("/api/estimates/:id/enotes/attachment-counts", requireAuth, async (req, res) => {
     try {
       if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
@@ -12737,21 +12812,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The read is company-scoped, so it can run alongside the access check;
       // nothing is sent until the check has passed.
       const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
-      const { projectLabourReadOnly, loadLabourLayout } = await import("./services/detailsLayout");
+      const { projectLabourLockState, loadLabourLayout } = await import("./services/detailsLayout");
       // Round 7: the lock and the company's Labour layout come in the same trip.
-      const [allowed, estimate, readOnly, layout] = await Promise.all([
+      const [allowed, estimate, lock, layout] = await Promise.all([
         enforceProjectCompany(req, res, req.params.projectId, "Project not found"),
         storage.getLabourEstimate(req.params.projectId, user.companyId),
-        include.length ? projectLabourReadOnly(req.params.projectId) : Promise.resolve(false),
+        include.length ? projectLabourLockState(req.params.projectId) : Promise.resolve({ readOnly: false, reason: null }),
         include.includes("layout") ? loadLabourLayout(user.companyId) : Promise.resolve(undefined),
       ]);
       if (!allowed) return;
       if (include.length === 0) return res.json(estimate ?? null);
-      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null, readOnly, layout });
+      // Round 8 E1/E3: why it's read-only ("locked" | "archived"), for the label.
+      const { readOnly, reason: readOnlyReason } = lock;
+      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null, readOnly, readOnlyReason, layout });
       const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
       const bundle = await storage.getLabourEstimateBundle(estimate.id, wanted);
       res.json({
         readOnly,
+        readOnlyReason,
         layout,
         estimate,
         categories: include.includes("categories") ? bundle.categories : [],
@@ -13756,9 +13834,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // The categoryId written below comes straight from the URL — guard it,
       // or a row lands in another company's labour estimate.
       if (!(await getOwnedLabourEstimateCategory(req, res, req.params.catId))) return;
+      // Round 8: blank rows are never saved.
+      const description = String(req.body?.description ?? "").trim();
+      if (!description) return res.status(400).json({ error: "An item needs a name" });
       const task = await storage.createLabourEstimateTask({
         categoryId: req.params.catId,
-        description: req.body.description || "",
+        description,
         numMen: req.body.numMen ?? 1,
         hoursPerMan: req.body.hoursPerMan ?? 0,
         sortOrder: req.body.sortOrder ?? 0,
