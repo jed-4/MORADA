@@ -52,6 +52,7 @@ import { LinkedSchedulePanel } from "./panels/LinkedSchedulePanel";
 import { LinkedChecklistsPanel } from "./panels/LinkedChecklistsPanel";
 import { LinkedTasksPanel } from "./panels/LinkedTasksPanel";
 import { StageLabourLine } from "./StageLabourLine";
+import { matchLabourCodeForGroup } from "@shared/scopeLabour";
 import type { ScopeLabourCode } from "@shared/scopeLabour";
 import type {
   LinkedPOForStage,
@@ -187,6 +188,8 @@ export function StageCard({
   canTrackLabour = false,
 }: StageCardProps) {
   const [showLabourPicker, setShowLabourPicker] = useState(false);
+  /** r8b: the picker's ticks before Done — nothing is linked until then. */
+  const [labourDraft, setLabourDraft] = useState<Set<string>>(new Set());
   const stageAttachments = (Array.isArray((stageData as any).attachments) ? (stageData as any).attachments : []) as Array<{
     id: string; name: string; objectPath: string; size: number; uploadedAt: string;
   }>;
@@ -264,6 +267,29 @@ export function StageCard({
   const linkedLabourCodes = stageLabourTrackers
     .map(t => scopeLabourCodes.find(c => c.costCodeId === t.costCodeId))
     .filter((c): c is ScopeLabourCode => !!c);
+
+  // r8b: open the picker with the current links ticked or, for a group with none,
+  // the code whose name matches the group pre-ticked ("Demolition" → "126
+  // Demolition") so it's one click to confirm. Never linked until Done.
+  const openLabourPicker = () => {
+    const linkedIds = stageLabourTrackers.map(t => t.costCodeId);
+    const suggested = linkedIds.length === 0 ? matchLabourCodeForGroup(stageData.name, scopeLabourCodes) : null;
+    setLabourDraft(new Set(suggested ? [suggested.costCodeId] : linkedIds));
+    setShowLabourPicker(true);
+  };
+  const saveLabourPicker = () => {
+    const visible = new Set(scopeLabourCodes.map(c => c.costCodeId));
+    // Links to codes this user can't see are kept as they are.
+    const kept = stageLabourTrackers.filter(t => !visible.has(t.costCodeId) || labourDraft.has(t.costCodeId));
+    const added = Array.from(labourDraft)
+      .filter(id => !stageLabourTrackers.some(t => t.costCodeId === id))
+      .map(costCodeId => ({ costCodeId }));
+    const next = [...kept, ...added];
+    const same = next.length === stageLabourTrackers.length && next.every(t => stageLabourTrackers.some(o => o.costCodeId === t.costCodeId));
+    if (!same) onUpdateLabourTrackers?.(stageData.id, next);
+    setShowLabourPicker(false);
+  };
+  const canPickLabour = !!canTrackLabour && !!onUpdateLabourTrackers;
 
   return (
     <>
@@ -421,11 +447,11 @@ export function StageCard({
                     <Plus className="h-4 w-4 mr-2" />
                     Add Stage Below
                   </DropdownMenuItem>
-                  {canTrackLabour && (
+                  {canPickLabour && (
                     <DropdownMenuItem
                       onClick={(e) => {
                         e.stopPropagation();
-                        setShowLabourPicker(true);
+                        openLabourPicker();
                       }}
                       data-testid={`menu-track-labour-${stageData.id}`}
                     >
@@ -450,8 +476,19 @@ export function StageCard({
           </div>
 
           {/* Labour line — only when the group is linked to labour codes */}
-          {linkedLabourCodes.length > 0 && (
+          {linkedLabourCodes.length > 0 ? (
             <StageLabourLine stageId={stageData.id} projectId={stageData.projectId} codes={linkedLabourCodes} />
+          ) : canPickLabour && scopeLabourCodes.length > 0 && stageLabourTrackers.length === 0 && (
+            // r8b: opt-in stays, but say it exists — a quiet link for people who can edit.
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); openLabourPicker(); }}
+              className="w-full flex items-center gap-1.5 px-3 py-1 text-left text-xs text-[#898680] hover:text-[#6B6561] dark:text-[#A39E98] dark:hover:text-foreground border-b border-border/60"
+              data-testid={`stage-track-labour-hint-${stageData.id}`}
+            >
+              <Clock className="h-3 w-3" />
+              Track labour…
+            </button>
           )}
 
           {/* Items Container - collapsible */}
@@ -705,7 +742,7 @@ export function StageCard({
       </AlertDialog>
 
       {/* Track labour… — link this group to the project's labour cost codes */}
-      <Dialog open={showLabourPicker} onOpenChange={setShowLabourPicker}>
+      <Dialog open={showLabourPicker} onOpenChange={(o) => { if (!o) setShowLabourPicker(false); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Track labour</DialogTitle>
@@ -722,18 +759,18 @@ export function StageCard({
                 className="py-8"
               />
             ) : (() => {
-              const linked = new Set(stageLabourTrackers.map(t => t.costCodeId));
               return scopeLabourCodes.map((code) => {
-                const isLinked = linked.has(code.costCodeId);
+                const isLinked = labourDraft.has(code.costCodeId);
                 return (
                   <button
                     key={code.costCodeId}
                     className="w-full text-left px-3 py-2 rounded-md flex items-center gap-3 hover-elevate active-elevate-2"
                     onClick={() => {
-                      const updated = isLinked
-                        ? stageLabourTrackers.filter(t => t.costCodeId !== code.costCodeId)
-                        : [...stageLabourTrackers, { costCodeId: code.costCodeId }];
-                      onUpdateLabourTrackers?.(stageData.id, updated);
+                      setLabourDraft(prev => {
+                        const next = new Set(prev);
+                        if (next.has(code.costCodeId)) next.delete(code.costCodeId); else next.add(code.costCodeId);
+                        return next;
+                      });
                     }}
                     aria-pressed={isLinked}
                     data-testid={`labour-picker-${code.costCodeId}`}
@@ -751,7 +788,10 @@ export function StageCard({
             })()}
           </div>
           <DialogFooter>
-            <Button onClick={() => setShowLabourPicker(false)} data-testid={`button-track-labour-done-${stageData.id}`}>
+            <Button variant="outline" onClick={() => setShowLabourPicker(false)} data-testid={`button-track-labour-cancel-${stageData.id}`}>
+              Cancel
+            </Button>
+            <Button onClick={saveLabourPicker} data-testid={`button-track-labour-done-${stageData.id}`}>
               Done
             </Button>
           </DialogFooter>

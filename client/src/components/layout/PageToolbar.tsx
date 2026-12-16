@@ -39,7 +39,10 @@ export function PageToolbar({ search, filter, tabs, right, action, className, te
           {right && <div className="flex items-center gap-0.5">{right}</div>}
           {action && <div className="flex items-center gap-1.5">{action}</div>}
         </div>
-        {tabs && <div className="h-[34px] flex items-stretch px-2 overflow-x-auto">{tabs}</div>}
+        {/* r8b: only the tab strip scrolls (never this row), so its edge fade
+            tracks the real scroll and the last tab ("Archived 1") can always be
+            scrolled fully into view. */}
+        {tabs && <div className="h-[34px] flex items-stretch pl-2 overflow-hidden [&>[role=tablist]]:flex-1">{tabs}</div>}
       </div>
     );
   }
@@ -146,7 +149,7 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
     // clipped (estimates round 5 §21) — full labels, no scrollbar drawn. Round
     // 6 §14: the edge with more to scroll to fades, so "Archived" past the edge
     // reads as more, not cut off; the picked tab scrolls into view.
-    <div ref={fade.ref} style={fade.style} className={cn("flex min-w-0 items-stretch gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} role="tablist" data-testid="page-tabs">
+    <div ref={fade.ref} style={fade.style} className={cn("flex min-w-0 items-stretch gap-4 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} role="tablist" data-testid="page-tabs">
       {tabs.map((t) => {
         const on = t.id === active;
         return (
@@ -171,6 +174,8 @@ export function PageTabs<Id extends string>({ tabs, active, onChange, className 
           </button>
         );
       })}
+      {/* r8b: room past the last tab, so scrolled to the end it sits clear of the fade. */}
+      <span aria-hidden className="w-2 shrink-0" />
     </div>
   );
 }

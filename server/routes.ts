@@ -12820,11 +12820,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
       const { projectLabourLockState, loadLabourLayout } = await import("./services/detailsLayout");
       // Round 7: the lock and the company's Labour layout come in the same trip.
-      const [allowed, estimate, lock, layout] = await Promise.all([
+      // r8b: so do the categories and tasks (keyed by project, not by the
+      // estimate id we don't have yet) — was a second trip after this one.
+      const [allowed, estimate, lock, layout, rows] = await Promise.all([
         enforceProjectCompany(req, res, req.params.projectId, "Project not found"),
         storage.getLabourEstimate(req.params.projectId, user.companyId),
         include.length ? projectLabourLockState(req.params.projectId) : Promise.resolve({ readOnly: false, reason: null }),
         include.includes("layout") ? loadLabourLayout(user.companyId) : Promise.resolve(undefined),
+        include.length ? storage.getLabourEstimateBundleRowsByProject(req.params.projectId) : Promise.resolve(null),
       ]);
       if (!allowed) return;
       if (include.length === 0) return res.json(estimate ?? null);
@@ -12832,7 +12835,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { readOnly, reason: readOnlyReason } = lock;
       if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null, readOnly, readOnlyReason, layout });
       const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
-      const bundle = await storage.getLabourEstimateBundle(estimate.id, wanted);
+      const bundle = rows ? rows.bundleFor(estimate.id, wanted) : await storage.getLabourEstimateBundle(estimate.id, wanted);
       res.json({
         readOnly,
         readOnlyReason,

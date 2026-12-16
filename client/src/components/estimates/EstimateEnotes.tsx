@@ -468,10 +468,10 @@ function SortableDetailRow({ id, className, style, children }: {
           {...listeners}
           aria-label="Drag to reorder"
           title="Drag to reorder"
-          className="mt-[3px] flex h-5 w-2.5 flex-shrink-0 items-center justify-center text-[#898680] opacity-0 transition-opacity hover:text-[#2C2825] focus-visible:opacity-100 group-hover/erow:opacity-100 group-focus-within/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none dark:hover:text-foreground"
+          className="mt-[3px] flex h-5 w-2.5 flex-shrink-0 items-center justify-center text-[#898680] opacity-0 transition-opacity hover:text-[#6B6561] focus-visible:opacity-100 group-hover/erow:opacity-100 group-focus-within/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none dark:text-[#A39E98] dark:hover:text-[#D9D4CE]"
           data-testid={`details-drag-${id}`}
         >
-          <GripVertical className="h-3 w-3" />
+          <GripVertical className="h-3.5 w-3.5" strokeWidth={2.25} />
         </button>,
       )}
     </div>

@@ -50,6 +50,7 @@ import { CategoryRequiredChip, CategoryStatusChip } from "@/components/estimates
 import { COMPUTED_COL, InlineText } from "@/components/estimates/InlineCells";
 import { labourCategoryRequired, labourCategoryStatus, labourJobTotal } from "@shared/detailCategory";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { ToastAction } from "@/components/ui/toast";
 import { usePermission } from "@/hooks/use-permission";
 import { LabourLayoutDialog } from "@/components/estimates/LabourLayoutDialog";
@@ -294,6 +295,7 @@ function SortableTaskRow({
   readOnly = false,
   customCols = [],
   onCustomChange,
+  onInsertBelow,
 }: {
   task: TaskLike;
   editingCell: { taskId: string; field: string } | null;
@@ -319,6 +321,8 @@ function SortableTaskRow({
   readOnly?: boolean;
   customCols?: LabourCustomColumn[];
   onCustomChange?: (columnId: string, value: unknown) => void;
+  /** r8b: open a blank row directly under this one (hover + or Cmd/Ctrl+Enter). */
+  onInsertBelow?: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, disabled: readOnly });
   // A row with no item, men or hours (a 0-hour template prompt) adds nothing
@@ -328,9 +332,20 @@ function SortableTaskRow({
 
   const handleKeyDown = (field: 'description' | 'numMen' | 'hoursPerMan') => (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.key === 'Escape') { setEditingCell(null); return; }
-    // Description is multi-line: Shift+Enter (or Alt/Cmd+Enter, Google
-    // Sheets' keys) adds a line; plain Enter saves and moves down.
-    if (e.key === 'Enter' && field === 'description' && (e.shiftKey || e.altKey || e.metaKey || e.ctrlKey)) {
+    // r8b: Cmd/Ctrl+Enter saves this cell and opens a blank row underneath.
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onInsertBelow) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressBlurRef.current = true;
+      commitEdit(task, field);
+      setEditingCell(null);
+      onInsertBelow();
+      setTimeout(() => { suppressBlurRef.current = false; }, 0);
+      return;
+    }
+    // Description is multi-line: Shift+Enter (or Alt+Enter, Google Sheets'
+    // key) adds a line; plain Enter saves and moves down.
+    if (e.key === 'Enter' && field === 'description' && (e.shiftKey || e.altKey)) {
       if (!e.shiftKey) {
         e.preventDefault();
         const el = e.currentTarget;
@@ -506,9 +521,9 @@ function SortableTaskRow({
         <div
           {...attributes}
           {...listeners}
-          className={cn("flex h-4 w-2.5 items-center justify-center text-[#898680] transition-opacity", readOnly ? "invisible" : "cursor-grab active:cursor-grabbing hover:text-[#2C2825] dark:hover:text-foreground opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100")}
+          className={cn("flex h-4 w-2.5 items-center justify-center text-[#898680] transition-opacity", readOnly ? "invisible" : "cursor-grab active:cursor-grabbing hover:text-[#6B6561] dark:text-[#A39E98] dark:hover:text-[#D9D4CE] opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100")}
         >
-          <GripVertical className="w-3 h-3" />
+          <GripVertical className="w-3.5 h-3.5" strokeWidth={2.25} />
         </div>
         {selection && (
           <Checkbox
@@ -524,7 +539,23 @@ function SortableTaskRow({
 
       {cols.map(c => <React.Fragment key={c.key}>{renderCell(c.key)}</React.Fragment>)}
       {/* 3-dot menu */}
-      {readOnly ? <div /> : <div className="flex items-center justify-center opacity-0 group-hover/row:opacity-100 transition-opacity">
+      {readOnly ? <div /> : <div className="flex items-center justify-end gap-0.5 pr-1 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 transition-opacity">
+        {onInsertBelow && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={onInsertBelow}
+                className="h-5 w-5 flex items-center justify-center rounded text-[#6B6561] hover:text-[#87749A] dark:text-[#A39E98] dark:hover:text-[#B7A6CA]"
+                aria-label="Insert row below"
+                data-testid={`labour-insert-below-${task.id}`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Insert row below</TooltipContent>
+          </Tooltip>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="h-5 w-5 flex items-center justify-center text-muted-foreground rounded">
@@ -598,28 +629,36 @@ function LabourCustomCell({ column, value, readOnly, onSave, testId }: {
       if (column.type === "number" && next !== null && !Number.isFinite(next as number)) return;
       if ((next ?? "") !== (value ?? "")) onSave(next);
     };
+    // r8b C: edit in place like every other cell — no boxed input, the cell
+    // gets the 1.5px plum ring and the text doesn't move.
     return (
-      <Input
-        autoFocus
-        value={draft}
-        inputMode={column.type === "number" ? "decimal" : undefined}
-        onChange={e => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(false); }}
-        className="h-6 text-sm focus-visible:ring-0 border-primary"
-        data-testid={testId}
-      />
+      <div className="self-stretch flex items-center px-2 shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]">
+        <input
+          autoFocus
+          value={draft}
+          inputMode={column.type === "number" ? "decimal" : undefined}
+          onFocus={e => e.currentTarget.select()}
+          onChange={e => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(false); }}
+          className={cn("block w-full min-w-0 border-0 bg-transparent p-0 text-sm leading-5 outline-none focus:outline-none focus:ring-0", column.type === "number" && "text-center tabular-nums")}
+          aria-label={column.label}
+          data-testid={testId}
+        />
+      </div>
     );
   }
   return (
-    <span
-      className={cn("block truncate px-1 text-sm", column.type === "number" && "text-center tabular-nums", !readOnly && "cursor-pointer")}
-      title={shown || undefined}
-      onClick={() => { if (!readOnly) { setDraft(shown); setEditing(true); } }}
-      data-testid={`${testId}-view`}
-    >
-      {shown || (readOnly ? "" : <span className="text-muted-foreground/50">–</span>)}
-    </span>
+    <div className="self-stretch flex items-center px-2 min-w-0">
+      <span
+        className={cn("block w-full truncate text-sm leading-5", column.type === "number" && "text-center tabular-nums", !readOnly && "cursor-text")}
+        title={shown || undefined}
+        onClick={() => { if (!readOnly) { setDraft(shown); setEditing(true); } }}
+        data-testid={`${testId}-view`}
+      >
+        {shown || (readOnly ? "" : <span className="text-muted-foreground/50">–</span>)}
+      </span>
+    </div>
   );
 }
 
@@ -693,6 +732,9 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
   const [editingCell, setEditingCell] = useState<{ taskId: string; field: string } | null>(null);
   const [editValue, setEditValue] = useState("");
   const [newRowDesc, setNewRowDesc] = useState("");
+  /** r8b: the row a blank "insert below" draft sits under (null = none open). */
+  const [insertAfterId, setInsertAfterId] = useState<string | null>(null);
+  const isMobile = useIsMobile();
   const [addingCategory, setAddingCategory] = useState(false);
   const [newCatName, setNewCatName] = useState("");
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
@@ -773,7 +815,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
       ],
       [columnVisibility, labourLayout],
     ),
-    32,
+    52, // r8b: the hover + (insert row below) sits beside the ⋮ menu
     { reorderable: true },
   );
 
@@ -946,6 +988,56 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
       queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
     },
   });
+
+  /**
+   * r8b: insert typed (or pasted) rows directly under a row. Two requests
+   * whatever the count — one bulk insert, then ONE batched reorder — never a
+   * request per row. The rows show in place straight away.
+   */
+  const insertBelowMutation = useMutation({
+    mutationFn: async ({ anchorId, names }: { anchorId: string; names: string[]; pendingIds: string[] }) => {
+      const key = ["/api/labour-estimate-categories", effectiveCatId, "tasks"];
+      const created = await apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks/bulk`, "POST", {
+        rows: names.map(description => ({ description, numMen: 1, hoursPerMan: 0 })),
+      }) as LabourEstimateTask[];
+      const current = (queryClient.getQueryData<LabourEstimateTask[]>(key) ?? [])
+        .filter(t => !String(t.id).startsWith(PENDING_PREFIX));
+      const at = current.findIndex(t => t.id === anchorId);
+      const order = at < 0 ? [...current, ...created] : [...current.slice(0, at + 1), ...created, ...current.slice(at + 1)];
+      await apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks/reorder`, "PATCH", {
+        updates: order.map((t, i) => ({ id: t.id, sortOrder: i })),
+      });
+      return order.map((t, i) => ({ ...t, sortOrder: i }));
+    },
+    onMutate: ({ anchorId, names, pendingIds }) => {
+      const key = ["/api/labour-estimate-categories", effectiveCatId, "tasks"];
+      const prev = queryClient.getQueryData<LabourEstimateTask[]>(key);
+      const optimistic = names.map((description, i) => ({
+        id: pendingIds[i], categoryId: effectiveCatId, description, subHeading: null,
+        numMen: 1, hoursPerMan: 0, totalHours: 0, sortOrder: 0,
+      })) as unknown as LabourEstimateTask[];
+      const list = prev ?? [];
+      const at = list.findIndex(t => t.id === anchorId);
+      queryClient.setQueryData<LabourEstimateTask[]>(key, at < 0 ? [...list, ...optimistic] : [...list.slice(0, at + 1), ...optimistic, ...list.slice(at + 1)]);
+      queryClient.cancelQueries({ queryKey: key });
+      return { prev, key };
+    },
+    onSuccess: (order, _v, ctx: any) => {
+      if (ctx?.key) queryClient.setQueryData(ctx.key, order);
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] });
+    },
+    onError: (_e, _v, ctx: any) => {
+      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-estimate-categories", effectiveCatId, "tasks"] });
+      toast({ title: "Couldn't insert the row", variant: "destructive" });
+    },
+  });
+  const insertBelow = (anchorId: string, names: string[]) => {
+    const clean = names.map(n => n.trim()).filter(Boolean);
+    setInsertAfterId(null);
+    if (!clean.length || rowReadOnly) return; // r8 D6: blanks are never saved
+    insertBelowMutation.mutate({ anchorId, names: clean, pendingIds: clean.map(() => `${PENDING_PREFIX}${crypto.randomUUID()}`) });
+  };
 
   const pasteTasksMutation = useMutation({
     mutationFn: (rows: { description: string; numMen: number; hoursPerMan: number }[]) =>
@@ -1765,8 +1857,12 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
             <div className="flex items-center justify-between px-5 pt-3 pb-2 bg-card flex-shrink-0 gap-2">
               <div className="flex items-baseline gap-3 min-w-0">
                 <span className={cn("text-[15px] font-semibold truncate", catOff && "text-[#898680]")} data-testid="labour-category-title">{selectedCat.name}</span>
-                {mode === 'project' && !catOff && (
-                  <span className="text-xs tabular-nums text-[#898680]" data-testid="labour-category-total">{formatHours(totalHours)} hrs</span>
+                {mode === 'project' && (
+                  <span className={cn("text-xs tabular-nums text-[#898680]", catOff && "line-through decoration-[#C9C4BD]")} data-testid="labour-category-total">{formatHours(totalHours)} hrs</span>
+                )}
+                {mode === 'project' && catOff && (
+                  // r8b: say plainly that these hours aren't in the job total.
+                  <span className="rounded-full bg-[#F1EEE9] px-1.5 py-px text-[11px] text-[#898680] dark:bg-[#2E2B28] dark:text-[#A39E98]" data-testid="labour-not-counted">not counted</span>
                 )}
                 {mode === 'project' && catOff && !labourReadOnly && (
                   <button type="button" className="text-[12px] text-primary underline-offset-2 hover:underline" onClick={() => setCategoryRequired(selectedCat, true)} data-testid="labour-mark-required-link">
@@ -1950,8 +2046,8 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
               >
                 <SortableContext items={activeTasks.map(t => t.id)} strategy={verticalListSortingStrategy}>
                   {activeTasks.map((task, taskIdx) => (
+                    <React.Fragment key={task.id}>
                     <SortableTaskRow
-                      key={task.id}
                       selection={selectable ? {
                         checked: selectedTasks.has(task.id),
                         anySelected: selectedTasks.size > 0,
@@ -1977,7 +2073,33 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                       readOnly={rowReadOnly}
                       customCols={labourLayout.custom}
                       onCustomChange={mode === 'project' ? (id, v) => updateTaskMutation.mutate({ taskId: task.id, data: { customFields: { ...(((task as TaskLike).customFields ?? {}) as Record<string, unknown>), [id]: v } } as Partial<LabourEstimateTask> }) : undefined}
+                      onInsertBelow={mode === 'project' && !rowReadOnly && !isMobile && !String(task.id).startsWith(PENDING_PREFIX) ? () => setInsertAfterId(task.id) : undefined}
                     />
+                    {insertAfterId === task.id && (
+                      // r8b: a blank row straight under the one it was asked for. Nothing
+                      // is saved unless something is typed; leaving it empty drops it.
+                      <div className="grid items-stretch border-b border-[#EFECE7] bg-[#F6F3EE] dark:border-[#2E2B28] dark:bg-[#24221F] min-h-[36px]" style={{ gridTemplateColumns: `24px ${taskCols.gridTemplate}` }} data-testid="labour-insert-row">
+                        <div />
+                        {taskCols.cols.map(c => c.key === 'description' ? (
+                          <div key={c.key} className="self-stretch px-2 py-[7px] shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]">
+                            <InlineText
+                              value=""
+                              autoFocus
+                              placeholder="Type an item and press Enter"
+                              keepAfterCommit={false}
+                              onCommit={t => insertBelow(task.id, [t])}
+                              onPasteLines={lines => insertBelow(task.id, lines)}
+                              onLeave={() => setInsertAfterId(id => (id === task.id ? null : id))}
+                              ariaLabel="New item below"
+                              className="text-sm leading-5"
+                              testId="labour-insert-input"
+                            />
+                          </div>
+                        ) : <div key={c.key} className={c.key === 'totalHours' ? COMPUTED_COL : undefined} />)}
+                        <div />
+                      </div>
+                    )}
+                    </React.Fragment>
                   ))}
                 </SortableContext>
               </DndContext>
