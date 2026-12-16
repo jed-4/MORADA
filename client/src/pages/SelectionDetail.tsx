@@ -134,6 +134,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
+import { ToastAction } from "@/components/ui/toast";
 import { DetailFrame } from "@/components/detail/DetailFrame";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSection";
@@ -587,30 +588,44 @@ export default function SelectionDetail() {
     },
   });
 
+  // Goes through the server's save-to-library route, which copies the option's
+  // images into the library's own storage. This used to POST /api/products
+  // from here, which carried no images (nor category, specs or notes) and
+  // never linked the option to the product.
+  const [libraryDuplicate, setLibraryDuplicate] = useState<{
+    option: SelectionOption;
+    product: { id: number; name: string; brand?: string | null; sku?: string | null };
+  } | null>(null);
   const saveToLibraryMutation = useMutation({
-    mutationFn: async (option: SelectionOption) => {
-      const productName = option.name?.trim() || selection?.name?.trim() || "Unnamed Product";
-      return await apiRequest("/api/products", "POST", {
-        name: productName,
-        brand: option.brand ?? null,
-        sku: option.sku ?? null,
-        description: option.description ?? null,
-        defaultUnitCost: option.unitCost ?? null,
-        gstInclusive: option.gstInclusive === true,
-        defaultMarkupPercent: option.markupPercent ?? null,
-        defaultUnitCharge: (option as any).unitCharge ?? null,
-        unitType: option.unitType ?? "ea",
-        url: option.url ?? null,
-        isActive: true,
+    mutationFn: async (vars: { option: SelectionOption; mode?: "new" | "update"; productId?: number }) =>
+      await apiRequest(`/api/selection-options/${vars.option.id}/save-to-library`, "POST", {
+        ...(vars.mode ? { mode: vars.mode } : {}),
+        ...(vars.productId != null ? { productId: vars.productId } : {}),
+      }),
+    onSuccess: (product: any) => {
+      setLibraryDuplicate(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/products"] });
+      if (product?.id != null) queryClient.invalidateQueries({ queryKey: ["/api/products", String(product.id)] });
+      invalidateSelection();
+      const skipped = Number(product?.imagesSkipped ?? 0);
+      toast({
+        title: product?.updated ? "Product Library updated" : "Saved to Product Library",
+        // Long enough to reach the Open link (the default 5s wasn't).
+        duration: 10_000,
+        description: `"${product?.name ?? "Product"}"${skipped > 0 ? ` — ${skipped} image${skipped === 1 ? "" : "s"} couldn't be copied.` : ""}`,
+        action: product?.id != null ? (
+          <ToastAction altText="Open product" onClick={() => setLocation(`/product-library/${product.id}`)} data-testid="toast-open-library-product">
+            Open
+          </ToastAction>
+        ) : undefined,
       });
     },
-    onSuccess: (product: any, option) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/products"] });
-      const displayName = option.name?.trim() || selection?.name?.trim() || "Product";
-      toast({ title: "Saved to Product Library", description: `"${displayName}" is now in your library.` });
-    },
-    onError: (err: any) => {
-      toast({ title: "Failed to save", description: err?.message ?? "Could not save to Product Library.", variant: "destructive" });
+    onError: (err: any, vars) => {
+      if (err?.status === 409 && err?.payload?.error === "duplicate" && err.payload.product) {
+        setLibraryDuplicate({ option: vars.option, product: err.payload.product });
+        return;
+      }
+      toast({ title: "Failed to save", description: err?.message?.replace(/^\d+:\s*/, "") ?? "Could not save to Product Library.", variant: "destructive" });
     },
   });
 
@@ -2094,7 +2109,7 @@ export default function SelectionDetail() {
                           and now separately grantable. */}
                       {canSaveToLibrary && (
                         <DropdownMenuItem
-                          onClick={(e) => { e.stopPropagation(); saveToLibraryMutation.mutate(option); }}
+                          onClick={(e) => { e.stopPropagation(); saveToLibraryMutation.mutate({ option }); }}
                           disabled={saveToLibraryMutation.isPending}
                         >
                           <BookMarked className="w-4 h-4 mr-2" />
@@ -2276,6 +2291,45 @@ export default function SelectionDetail() {
         hidePricing={!canSeeSelectionPricing}
         mediaPane={optionMediaPane}
       />
+
+      {/* Save to Product Library: the library already has this product */}
+      <AlertDialog open={!!libraryDuplicate} onOpenChange={(open) => { if (!open && !saveToLibraryMutation.isPending) setLibraryDuplicate(null); }}>
+        <AlertDialogContent data-testid="dialog-library-duplicate">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Already in the Product Library</AlertDialogTitle>
+            <AlertDialogDescription>
+              {libraryDuplicate ? (
+                <>
+                  "{libraryDuplicate.product.name}"
+                  {[libraryDuplicate.product.brand, libraryDuplicate.product.sku].filter(Boolean).length > 0
+                    ? ` (${[libraryDuplicate.product.brand, libraryDuplicate.product.sku].filter(Boolean).join(" · ")})`
+                    : ""}
+                  {" "}is already in your library. Update it with this option's details and images, or save this as a new product?
+                </>
+              ) : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saveToLibraryMutation.isPending}>Cancel</AlertDialogCancel>
+            <Button
+              variant="outline"
+              disabled={saveToLibraryMutation.isPending}
+              onClick={() => libraryDuplicate && saveToLibraryMutation.mutate({ option: libraryDuplicate.option, mode: "new" })}
+              data-testid="button-library-save-new"
+            >
+              Save as new
+            </Button>
+            <Button
+              disabled={saveToLibraryMutation.isPending}
+              onClick={() => libraryDuplicate && saveToLibraryMutation.mutate({ option: libraryDuplicate.option, mode: "update", productId: libraryDuplicate.product.id })}
+              data-testid="button-library-update-existing"
+            >
+              {saveToLibraryMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+              Update existing
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Product Library Picker */}
       <Dialog open={productLibraryOpen} onOpenChange={setProductLibraryOpen}>

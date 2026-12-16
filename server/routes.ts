@@ -22491,49 +22491,111 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Save a selection option to the product library
+  // Save a selection option to the product library.
+  //
+  // Body: { mode?: "new" | "update", productId?: number }
+  //   no mode   → if the library already has this product (linked, or same
+  //               name + SKU/brand) answer 409 { error: "duplicate", product }
+  //               so the user can pick; otherwise create.
+  //   "new"     → create regardless.
+  //   "update"  → update `productId` (or the duplicate found) from the option.
+  //
+  // Images are COPIED into the library's own storage (productLibraryCopy.ts),
+  // so deleting the option, selection or project never breaks them. The
+  // option's order is kept, so its first image stays the library's first.
+  //
+  // Same gate as POST /api/products, which the button used to call: any team
+  // member, cost fields stripped for a viewer who can't see pricing.
   app.post("/api/selection-options/:id/save-to-library", requireAuth, requireTeamMember, async (req: any, res) => {
     try {
       const companyId = req.user!.companyId!;
       const option = await assertOptionAccess(req, res, req.params.id);
       if (!option) return;
       if (!option.name?.trim()) return res.status(400).json({ error: "Option must have a name before saving to the library" });
-      const product = await storage.createProduct({
-        companyId,
-        name: option.name,
-        brand: option.brand ?? undefined,
-        sku: option.sku ?? undefined,
-        description: option.description ?? undefined,
-        category: option.category ?? undefined,
-        subcategory: option.subcategory ?? undefined,
-        defaultUnitCost: option.unitCost ?? undefined,
-        // Cost keeps the option's GST basis, and the markup and charge come too.
-        gstInclusive: option.gstInclusive,
-        defaultMarkupPercent: option.markupPercent ?? undefined,
-        defaultUnitCharge: option.unitCharge ?? undefined,
-        unitType: option.unitType,
-        url: option.url ?? undefined,
-        isActive: true,
-      } as any);
-      // Copy option attachments as product images
-      const attachments = await storage.getOptionAttachments(req.params.id);
-      for (const att of attachments) {
-        await storage.createProductImage({
-          productId: product.id,
-          filePath: att.filePath,
-          fileName: att.fileName,
-          mimeType: att.mimeType ?? undefined,
-          fileSize: att.fileSize ?? undefined,
-          sortOrder: att.sortOrder,
-          thumbnailX: att.thumbnailX,
-          thumbnailY: att.thumbnailY,
-          thumbnailZoom: att.thumbnailZoom,
-        });
+      const mode = req.body?.mode;
+      if (mode !== undefined && mode !== "new" && mode !== "update") {
+        return res.status(400).json({ error: "mode must be \"new\" or \"update\"" });
+      }
+      const {
+        productFieldsFromOption, findDuplicateProduct, matchGroupId, copyStoredImage, objectImageStore,
+      } = await import("./services/productLibraryCopy");
+      const viewer = await resolveSelectionViewer(req);
+
+      const [library, groups] = await Promise.all([
+        storage.getProducts(companyId, { isActive: true }),
+        storage.getProductGroups(companyId),
+      ]);
+      let target: any = null;
+      if (mode === "update") {
+        target = req.body?.productId != null
+          ? library.find((p) => p.id === Number(req.body.productId)) ?? null
+          : findDuplicateProduct(option as any, library);
+        if (!target) return res.status(404).json({ error: "Product not found" });
+      } else if (mode !== "new") {
+        const dup = findDuplicateProduct(option as any, library);
+        if (dup) {
+          return res.status(409).json({
+            error: "duplicate",
+            message: `"${dup.name}" is already in the Product Library.`,
+            product: { id: dup.id, name: dup.name, brand: dup.brand, sku: dup.sku },
+          });
+        }
+      }
+
+      const fields = stripProductMoneyForWrite(
+        productFieldsFromOption(option, matchGroupId(option.category, groups)),
+        viewer,
+      );
+      const product = target
+        ? await storage.updateProduct(target.id, fields as any)
+        : await storage.createProduct({ ...fields, companyId, isActive: true, source: "library" } as any);
+      if (!product) return res.status(404).json({ error: "Product not found" });
+
+      // Images only — spec sheets and other documents have no home in the library.
+      const images = (await storage.getOptionAttachments(req.params.id))
+        .filter((a) => a.fileType === "image" || (a.mimeType ?? "").startsWith("image/"))
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      let imagesCopied = 0;
+      let imagesSkipped = 0;
+      if (images.length > 0) {
+        const store = await objectImageStore();
+        const copies: Array<{ att: typeof images[number]; filePath: string }> = [];
+        for (const att of images) {
+          const copy = await copyStoredImage(att.filePath, companyId, "product-library", store);
+          if (copy) copies.push({ att, filePath: copy.filePath });
+          else imagesSkipped++;
+        }
+        // Updating: the option's images replace the library's, so the two
+        // match — but only once there is something to replace them with.
+        if (target && copies.length > 0) {
+          for (const old of await storage.getProductImages(product.id)) await storage.deleteProductImage(old.id);
+        }
+        let sortOrder = 0;
+        for (const { att, filePath } of copies) {
+          await storage.createProductImage({
+            productId: product.id,
+            filePath,
+            fileName: att.fileName,
+            mimeType: att.mimeType ?? undefined,
+            fileSize: att.fileSize ?? undefined,
+            sortOrder: sortOrder++,
+            thumbnailX: att.thumbnailX,
+            thumbnailY: att.thumbnailY,
+            thumbnailZoom: att.thumbnailZoom,
+          });
+          imagesCopied++;
+        }
       }
       // Link the option back to the product
       await storage.updateSelectionOption(req.params.id, { productId: product.id } as any);
-      res.status(201).json(redactProductForViewer(product, await resolveSelectionViewer(req)));
+      res.status(target ? 200 : 201).json({
+        ...redactProductForViewer(product, viewer),
+        updated: !!target,
+        imagesCopied,
+        imagesSkipped,
+      });
     } catch (error) {
+      console.error("[save-to-library]", error);
       res.status(500).json({ error: "Failed to save to library" });
     }
   });
@@ -22572,31 +22634,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const product = await getOwnedProduct(req, res, Number(productId));
       if (!product) return;
       const allOptions = await storage.getSelectionOptions(req.params.id);
+      const { optionFieldsFromProduct, copyStoredImage, objectImageStore } = await import("./services/productLibraryCopy");
       const newOption = await storage.createSelectionOption({
         selectionId: req.params.id,
-        name: product.name,
-        brand: product.brand ?? undefined,
-        sku: product.sku ?? undefined,
-        description: product.description ?? undefined,
-        category: product.category ?? undefined,
-        subcategory: product.subcategory ?? undefined,
+        ...optionFieldsFromProduct(product),
         unitCost: product.defaultUnitCost ?? undefined,
         gstInclusive: (product as any).gstInclusive === true,
         quantity: quantity ?? 1,
-        unitType: product.unitType ?? "ea",
-        url: product.url ?? undefined,
         ...fromProductPricing(product, quantity ?? 1, markupPercent),
         visibleToClient: visibleToClient !== false,
         sortOrder: allOptions.length,
         productId: product.id,
       } as any);
-      // Copy product images as option attachments
+      // Copy product images as option attachments — the FILES, not just the
+      // path. A shared path meant deleting the image on the option (which
+      // removes the stored object) broke the library product's image.
       const images = await storage.getProductImages(product.id);
+      const store = images.length > 0 ? await objectImageStore() : null;
+      const companyId = req.user?.companyId ?? req.user?.dbUser?.companyId;
+      const attachments: any[] = [];
       for (const img of images) {
-        await storage.createOptionAttachment({
+        const copy = await copyStoredImage(img.filePath, companyId, "selection-options", store!);
+        if (!copy) continue;
+        attachments.push(await storage.createOptionAttachment({
           optionId: newOption.id,
           fileName: img.fileName ?? "image",
-          filePath: img.filePath,
+          filePath: copy.filePath,
           fileType: "image",
           fileSize: img.fileSize ?? undefined,
           mimeType: img.mimeType ?? undefined,
@@ -22604,9 +22667,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           thumbnailX: (img as any).thumbnailX ?? 50,
           thumbnailY: (img as any).thumbnailY ?? 50,
           thumbnailZoom: (img as any).thumbnailZoom ?? 100,
-        });
+        }));
       }
-      res.status(201).json(redactOptionForViewer(newOption, await resolveSelectionViewer(req)));
+      res.status(201).json(redactOptionForViewer({ ...newOption, attachments } as any, await resolveSelectionViewer(req)));
     } catch (error) {
       res.status(500).json({ error: "Failed to add from library" });
     }
