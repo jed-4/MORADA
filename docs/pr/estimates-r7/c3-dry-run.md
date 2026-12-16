@@ -26,3 +26,8 @@ UPDATE detail_field_defs SET is_active = false, updated_at = now()
 ```
 
 (Run after 0179. `npx tsx scripts/merge-duplicate-detail-columns.ts --apply` does the same.)
+
+## Applied 2026-12-16 (Jed approved)
+Run in the Replit Production Database console. Editing was switched on only for this one statement, then back to read-only:
+`UPDATE detail_field_defs d SET is_active = false, updated_at = now() WHERE d.id IN (<the six ids>) AND d.is_active = true AND (to_jsonb(d) ->> 'builtin_key') IS NULL` → **6 rows**.
+Re-checked read-only: all six `is_active = FALSE`. Nothing deleted, no Details row touched. Nothing is left to do for C3.
