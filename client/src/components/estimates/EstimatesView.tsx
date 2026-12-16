@@ -104,6 +104,10 @@ import {
   revisionRows,
   sumTotalsCents,
   tabCounts,
+  archivedInline,
+  archivedOpenPrefKey,
+  archivedSectionOpen,
+  splitArchived,
   type EstimateListTab,
 } from "@/components/estimates/estimateListModel";
 import { FileText, Link2 } from "lucide-react";
@@ -172,6 +176,24 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   const [statusHidden, setStatusHidden] = useStatusFilterPref(
     scoped ? STATUS_FILTER_PREF_KEYS.projectEstimates : STATUS_FILTER_PREF_KEYS.allEstimates,
   );
+  // Archived section (r7): closed until you open it; remembered per person,
+  // per scope (project lists share one key, All Estimates another). Opening
+  // it saves only this view preference — nothing about the estimates.
+  const archivedPrefKey = archivedOpenPrefKey(scoped);
+  const { data: archivedPref } = useQuery<{ preferences?: { open?: boolean } } | null>({
+    queryKey: ["/api/user-view-preferences", archivedPrefKey],
+    staleTime: Infinity,
+  });
+  const archivedPrefOpen = !!archivedPref?.preferences?.open;
+  const saveArchivedOpen = useMutation({
+    mutationFn: (open: boolean) =>
+      apiRequest("/api/user-view-preferences", "POST", { viewKey: archivedPrefKey, preferences: { open } }),
+  });
+  const toggleArchivedOpen = () => {
+    const next = !archivedPrefOpen;
+    queryClient.setQueryData(["/api/user-view-preferences", archivedPrefKey], { preferences: { open: next } });
+    saveArchivedOpen.mutate(next);
+  };
   // Remembers the last view between visits — coming back to this page should
   // land you where you left off, not reset to the list every time.
   // Round 3 §13: a project's estimates always open as the list (a switch lasts
@@ -592,7 +614,8 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // status it means now. Counts are this tab's rows before the status filter.
   const statusFilterOptions = useMemo<StatusFilterOption[]>(() => {
     const counts = new Map<string, number>();
-    for (const e of tabEstimates) {
+    // On All, archived rows sit in the bottom section, but they're still a status you can pick.
+    for (const e of tab === "all" ? familyPrimaries : tabEstimates) {
       const k = statusKeyOf(e.status);
       counts.set(k, (counts.get(k) ?? 0) + 1);
     }
@@ -609,13 +632,31 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     });
     return [...known, ...extra];
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabEstimates, estimateStatuses]);
+  }, [tabEstimates, familyPrimaries, tab, estimateStatuses]);
   const statusFiltered = isStatusFiltered(statusHidden, statusFilterOptions.map((o) => o.key));
   const visibleEstimates = useMemo(
     () => tabEstimates.filter((e) => isStatusShown(statusHidden, statusKeyOf(e.status))),
   // eslint-disable-next-line react-hooks/exhaustive-deps
     [tabEstimates, statusHidden, estimateStatuses],
   );
+
+  // Archived (r7): on All they leave the list for one collapsed section at the
+  // bottom — unless Archived is picked in the status filter, or it's the Archived tab.
+  const showsArchivedInline = archivedInline(tab, statusFiltered, isStatusShown(statusHidden, ARCHIVED_STATUS));
+  const archivedShown = useMemo(
+    () => familyPrimaries.filter((e) => estimateLifecycle(e.status) === "archived" && isStatusShown(statusHidden, statusKeyOf(e.status))),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+    [familyPrimaries, statusHidden, estimateStatuses],
+  );
+  const listRows = useMemo(
+    () => (showsArchivedInline && tab !== "archived" ? [...visibleEstimates, ...archivedShown] : visibleEstimates),
+    [showsArchivedInline, tab, visibleEstimates, archivedShown],
+  );
+  const archivedRows = useMemo(
+    () => (tab === "all" && !showsArchivedInline ? splitArchived(archivedShown).archived : []),
+    [tab, showsArchivedInline, archivedShown],
+  );
+  const archivedOpen = archivedSectionOpen(archivedPrefOpen, searchTerm.trim().length > 0, archivedRows.length);
 
   /** How many revisions sit behind each visible entry. */
   const revisionCounts = useMemo(() => {
@@ -969,7 +1010,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
         {/* Estimates Display */}
         {estimatesLoading ? (
           <TableSkeleton rows={8} testId="estimates-skeleton" />
-        ) : visibleEstimates.length === 0 ? (
+        ) : listRows.length === 0 && archivedRows.length === 0 ? (
           <EmptyState
             icon={showArchived ? Archive : DollarSign}
             title={
@@ -1013,7 +1054,8 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
               <div className="mdt-scope h-full flex flex-col min-h-0" data-testid="estimates-list">
                 <div className={isMobile ? "pb-24" : "flex-1 min-h-0 flex flex-col"}>
                   <MoradaDataTable
-                    rows={visibleEstimates}
+                    rows={listRows}
+                    tailSection={{ key: "archived", label: "Archived", rows: archivedRows, open: archivedOpen, onToggle: toggleArchivedOpen }}
                     rowKey={(e) => e.id}
                     columns={tableColumns}
                     state={tableState}
@@ -1077,13 +1119,20 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
                   {boardColumns
                     .filter(status => isStatusShown(statusHidden, status.key))
                     .map(status => {
-                      const columnEstimates = visibleEstimates.filter(est => statusKeyOf(est.status) === status.key);
+                      const isArchivedCol = status.key === ARCHIVED_STATUS;
+                      const columnEstimates = isArchivedCol
+                        ? (showsArchivedInline ? archivedShown : archivedRows)
+                        : listRows.filter(est => statusKeyOf(est.status) === status.key);
+                      // No archived estimates: no Archived column at all.
+                      if (isArchivedCol && columnEstimates.length === 0) return null;
                       
                       return (
                         <KanbanColumn
                           key={status.key}
                           status={status}
                           estimates={columnEstimates}
+                          collapsed={isArchivedCol ? !(showsArchivedInline || archivedOpen) : false}
+                          onToggleCollapsed={isArchivedCol && !showsArchivedInline ? toggleArchivedOpen : undefined}
                           projects={projects}
                           returnPath={selfPath}
                           revisionCountFor={revisionCountFor}
@@ -1115,8 +1164,11 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
 
 // Kanban Column Component — round 3 §13: borderless cards on the chrome,
 // one hairline under the header, status dot + name + count.
-function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, returnPath, revisionCountFor }: {
+function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, returnPath, revisionCountFor, collapsed = false, onToggleCollapsed }: {
   status: FieldOption;
+  /** Archived: a 40px strip until opened — the same per-user preference as the list's section. */
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   estimates: Estimate[];
   projects: Project[];
   returnPath: string;
@@ -1126,7 +1178,6 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
 }) {
   // Archived is a column you open, not a drop target (Restore lives on the estimate).
   const isArchivedColumn = status.key === "archived";
-  const [collapsed, setCollapsed] = useState(isArchivedColumn);
   const { setNodeRef } = useDroppable({
     id: status.key,
     disabled: isArchivedColumn,
@@ -1147,15 +1198,17 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
     return (
       <button
         type="button"
-        onClick={() => setCollapsed(false)}
-        className="flex w-10 flex-shrink-0 flex-col items-center gap-2 rounded-lg bg-[#F9F6F1] py-3 text-[12px] text-[#6B6561] hover:bg-[#F1EFEA] dark:bg-[#1C1A19] dark:text-muted-foreground dark:hover:bg-[#2C2825]"
+        onClick={onToggleCollapsed}
+        aria-expanded={false}
+        className="flex w-10 flex-shrink-0 flex-col items-center gap-2 rounded-lg py-3 text-[12px] text-[#898680] hover:bg-[#F1EFEA] dark:text-[#A39E98] dark:hover:bg-[#2C2825]"
         title={`Show ${def?.label ?? status.name}`}
         data-testid={`kanban-column-${status.key}`}
         data-collapsed="true"
       >
-        <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: dot ?? "#898680" }} />
-        <span className="font-semibold [writing-mode:vertical-rl]">{def?.label ?? status.name}</span>
-        <span className="tabular-nums text-[#898680]" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span className="[writing-mode:vertical-rl]">
+          {def?.label ?? status.name} · <span className="tabular-nums" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
+        </span>
       </button>
     );
   }
@@ -1171,8 +1224,8 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
           <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: dot ?? status.color ?? "#898680" }} />
           <span className="text-[12.5px] font-semibold text-[#2C2825] dark:text-foreground">{def?.label ?? status.name}</span>
           <span className="text-[12px] tabular-nums text-[#898680]" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
-          {isArchivedColumn && (
-            <button type="button" onClick={() => setCollapsed(true)} className="ml-auto text-[11px] text-[#898680] hover:text-foreground" data-testid="kanban-archived-collapse">
+          {isArchivedColumn && onToggleCollapsed && (
+            <button type="button" onClick={onToggleCollapsed} className="ml-auto text-[11px] text-[#898680] hover:text-foreground" data-testid="kanban-archived-collapse">
               Hide
             </button>
           )}

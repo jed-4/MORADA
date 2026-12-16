@@ -13554,7 +13554,11 @@ export class DbStorage implements IStorage {
       .where(eq(schema.estimateEnotes.estimateId, estimateId));
     if (Number(n) > 0) return [];
     const set = await this.ensureDefaultEnoteTemplateSet(companyId);
-    return this.applyEnoteTemplateSetToEstimate(set.id, estimateId, companyId, false);
+    const rows = await this.applyEnoteTemplateSetToEstimate(set.id, estimateId, companyId, false);
+    // Round 7: the estimate uses its template's layout (if the template has one).
+    await db.update(schema.estimates).set({ detailsTemplateSetId: set.id } as any)
+      .where(eq(schema.estimates.id, estimateId));
+    return rows;
   }
 
   /**

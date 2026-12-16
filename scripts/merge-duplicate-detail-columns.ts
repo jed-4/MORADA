@@ -27,7 +27,7 @@ import pg from "pg";
 
 const APPLY = process.argv.includes("--apply");
 
-export type Target = "rfiRequired" | "rfqRequired" | "rfqDate" | "labourRequired";
+export type Target = "rfiRequired" | "rfqRequired" | "rfqDate" | "labourRequired" | "required" | "estimated";
 
 /** Which built-in a custom column's label duplicates, if any. */
 export function targetForLabel(label: string, type: string): Target | null {
@@ -36,6 +36,9 @@ export function targetForLabel(label: string, type: string): Target | null {
   if (k === "RFQ" || k === "RFQ REQUIRED") return type === "date" ? "rfqDate" : "rfqRequired";
   if (k === "RFQ SENT" || k === "RFQ DATE" || k === "RFQ SENT DATE") return type === "checkbox" ? "rfqRequired" : "rfqDate";
   if (k === "LABOUR" || k === "LABOR" || k === "LABOUR REQUIRED") return "labourRequired";
+  // Round 7 C3: live also has custom REQUIRED and ESTIMATE columns.
+  if (k === "REQUIRED" || k === "REQ") return "required";
+  if (k === "ESTIMATE" || k === "ESTIMATED") return "estimated";
   return null;
 }
 
@@ -72,6 +75,9 @@ export interface EnoteBuiltIns {
   rfqRequired: boolean;
   rfqDate: string | null;
   labourRequired: boolean;
+  /** null = not reviewed yet (the only "empty" for Required). */
+  required?: boolean | null;
+  estimated?: boolean;
 }
 
 export type Move =
@@ -92,9 +98,15 @@ export function planMove(target: Target, label: string, value: unknown, row: Eno
     return { kind: "note", text: `${label.trim()}: ${String(value).trim()}` };
   }
   const tick = asTick(value);
+  if (target === "required") {
+    // Required is three-way: a "no" is a real answer, so it fills an unreviewed row too.
+    if (row.required != null) return { kind: "skip-has-value" };
+    if (tick === null) return { kind: "note", text: `${label.trim()}: ${String(value).trim()}` };
+    return { kind: "set", field: "required", value: tick };
+  }
   if (tick === false) return { kind: "skip-empty" };
   if (tick === null) return { kind: "note", text: `${label.trim()}: ${String(value).trim()}` };
-  return row[target] ? { kind: "skip-has-value" } : { kind: "set", field: target, value: true };
+  return (row as any)[target] ? { kind: "skip-has-value" } : { kind: "set", field: target, value: true };
 }
 
 const COLUMN: Record<Target, string> = {
@@ -102,6 +114,8 @@ const COLUMN: Record<Target, string> = {
   rfqRequired: "rfq_required",
   rfqDate: "rfq_date",
   labourRequired: "labour_required",
+  required: "required",
+  estimated: "estimated",
 };
 
 async function main() {
@@ -114,6 +128,8 @@ async function main() {
         FROM detail_field_defs d
         LEFT JOIN companies c ON c.id = d.company_id
        WHERE d.is_active = true
+         -- Never the built-in rows themselves (0179). Written so it also runs before 0179.
+         AND (to_jsonb(d) ->> 'builtin_key') IS NULL
        ORDER BY c.name, d.display_order`);
     const defs = defsAll
       .map((d) => ({ ...d, target: targetForLabel(d.label, d.type) }))
@@ -134,7 +150,7 @@ async function main() {
     for (const d of defs) {
       const { rows } = await client.query(`
         SELECT n.id, n.category_name, n.group_name, n.rfi_required, n.rfq_required, n.rfq_date::text AS rfq_date,
-               n.labour_required, n.custom_fields -> $2::text AS value, e.name AS estimate, e.version, p.name AS project
+               n.labour_required, n.required, n.estimated, n.custom_fields -> $2::text AS value, e.name AS estimate, e.version, p.name AS project
           FROM estimate_enotes n
           JOIN estimates e ON e.id = n.estimate_id
           JOIN projects p ON p.id = e.project_id
@@ -143,6 +159,7 @@ async function main() {
       for (const r of rows) {
         const move = planMove(d.target!, d.label, r.value, {
           rfiRequired: r.rfi_required, rfqRequired: r.rfq_required, rfqDate: r.rfq_date, labourRequired: r.labour_required,
+          required: r.required, estimated: r.estimated,
         });
         const rev = `Rev ${String.fromCharCode(64 + (r.version ?? 1))}`;
         const where = `${r.project ?? "(no project)"} · ${r.estimate} ${rev} · ${r.group_name} / ${r.category_name || "(blank)"}`;
@@ -170,7 +187,7 @@ async function main() {
       if (c.field) {
         // Only while the built-in is still empty — never overwrite a value set since.
         const col = COLUMN[c.field];
-        const empty = c.field === "rfqDate" ? `${col} IS NULL` : `${col} = false`;
+        const empty = c.field === "rfqDate" || c.field === "required" ? `${col} IS NULL` : `${col} = false`;
         await client.query(`UPDATE estimate_enotes SET ${col} = $2 WHERE id = $1 AND ${empty}`, [c.enoteId, c.value]);
       } else if (c.note) {
         await client.query(

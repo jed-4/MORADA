@@ -235,7 +235,7 @@ import {
   resolveEstimateStatusKey,
 } from "@shared/estimateStatus";
 import { EstimateChecklistPopover } from "@/components/estimates/EstimateChecklistPopover";
-import EstimateEnotes from "@/components/estimates/EstimateEnotes";
+import EstimateEnotes, { prefetchDetails } from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel, prefetchLabour } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
 import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
@@ -410,6 +410,8 @@ export default function EstimateDetail() {
   // switching back keeps their scroll and state). Building them hidden on
   // every open cost a dozen extra requests, contacts and labour included.
   const visitedTabsRef = useRef(new Set<string>());
+  // Details puts its toolbar on the tab row (round 7 A1): this is where it goes.
+  const [detailsToolbarSlot, setDetailsToolbarSlot] = useState<HTMLDivElement | null>(null);
   visitedTabsRef.current.add(estimateTab);
   /* Measuring on the Takeoff tab changes lines here on the server — a
      re-measure re-prices them, a new item links lines that were waiting for
@@ -675,17 +677,23 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
-  // Warm the Labour tab once the page is idle (one request; it never writes).
+  // Warm the Labour and Details tabs once the page is idle (reads only; never writes).
+  // r7 C7: Details too, and only after the Estimate tab's own data has landed.
+  const estimateReadyForPrefetch = !!estimate?.id;
   useEffect(() => {
     const pid = project?.id;
-    if (!pid) return;
+    if (!pid || !estimateReadyForPrefetch) return;
+    const warm = () => {
+      prefetchLabour(pid);
+      if (effectiveEstimateId && !isNewEstimate) prefetchDetails(effectiveEstimateId);
+    };
     const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
-    const handle = ric ? ric(() => prefetchLabour(pid), { timeout: 4000 }) : window.setTimeout(() => prefetchLabour(pid), 2000);
+    const handle = ric ? ric(warm, { timeout: 4000 }) : window.setTimeout(warm, 2000);
     return () => {
       const cic = (window as any).cancelIdleCallback as undefined | ((h: number) => void);
       if (ric && cic) cic(handle); else window.clearTimeout(handle);
     };
-  }, [project?.id]);
+  }, [project?.id, estimateReadyForPrefetch, effectiveEstimateId, isNewEstimate]);
 
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
@@ -5077,6 +5085,7 @@ export default function EstimateDetail() {
               {tab === 'estimate' ? 'Estimate' : tab === 'details' ? 'Details' : tab === 'labour' ? 'Labour' : 'Takeoff'}
             </button>
           ))}
+          <div ref={setDetailsToolbarSlot} className={estimateTab === 'details' ? "ml-auto flex shrink-0 items-center" : "hidden"} data-testid="details-toolbar-slot" />
           {estimateTab === 'estimate' && (
             <>
               <div className="w-px h-4 bg-border mx-1.5 shrink-0" />
@@ -5284,26 +5293,10 @@ export default function EstimateDetail() {
 
 
         <div className={estimateTab !== 'details' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {/* The checklist / Details progress (was on the tab row) — round 2 §5. */}
-          {/* The checklist's own progress ("Estimate checklist x/y done") is
-              in the Details toolbar now — one label, not two. */}
-          <div className="h-[34px] flex items-center gap-2 px-4 border-b border-[#EFECE7] dark:border-[#36332F] flex-shrink-0" data-testid="details-meta-strip">
-          {effectiveEstimateId && project?.id && (
-            <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={project.id} wide />
-          )}
-          {/* Updated / Created / counts — moved here from under the title (round 3 §7). */}
-          <span className="flex-1" />
-          {estimate && (
-            <EstimateMetaLine
-              estimate={estimate as any}
-              project={null}
-              groupCount={groups.length}
-              lineCount={items.length}
-            />
-          )}
-          </div>
+          {/* Round 7: one sheet — the old meta strip (checklist popover + counts) is gone;
+              the Details toolbar sits on the tab row. */}
           {!visitedTabsRef.current.has('details') ? null : effectiveEstimateId && !isNewEstimate ? (
-            <EstimateEnotes estimateId={effectiveEstimateId} />
+            <EstimateEnotes estimateId={effectiveEstimateId} readOnly={estimateReadOnly} toolbarSlot={detailsToolbarSlot} />
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Save the estimate first to use the checklist.</div>
           )}

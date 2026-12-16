@@ -97,7 +97,15 @@ export function GroupDescriptionCell({
           data-active={active ? "true" : "false"}
         >
           <div className="truncate w-full min-w-0 text-xs text-muted-foreground font-normal" title={preview || undefined}>
-            {preview}
+            {preview || (canEdit && (
+              // r7 C5: an empty cell said nothing, so the column read as gone.
+              <span
+                className={cn("italic text-[#A39E98] transition-opacity", active || open ? "opacity-100" : "opacity-0 group-hover/ghead:opacity-100")}
+                data-testid={`group-description-empty-${groupId}`}
+              >
+                Add a description…
+              </span>
+            ))}
           </div>
         </div>
       </PopoverAnchor>

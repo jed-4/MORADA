@@ -48,6 +48,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -83,6 +84,8 @@ import {
   X,
   CopyPlus,
   FolderInput,
+  Pencil as PencilIcon,
+  Star,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
@@ -501,7 +504,7 @@ export default function EstimateTemplates() {
   });
 
   // ── Named Template Sets (saved from estimates) ──────────────────────────────
-  const { data: enoteTemplateSets = [] } = useQuery<Array<{ id: string; name: string; createdAt: string }>>({
+  const { data: enoteTemplateSets = [] } = useQuery<Array<{ id: string; name: string; createdAt: string; isDefault?: boolean }>>({
     queryKey: ["/api/enote-template-sets"],
   });
   const [editingSetId, setEditingSetId] = useState<string | null>(null);
@@ -529,7 +532,24 @@ export default function EstimateTemplates() {
   const deleteSetMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/enote-template-sets/${id}`, "DELETE"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] }),
+    onError: (e) => toast({
+      title: "Couldn't delete",
+      description: String((e as Error)?.message ?? "").startsWith("409") ? "That's the default template. Make another one the default first." : undefined,
+      variant: "destructive",
+    }),
   });
+  // r7 B5: duplicate a template set (its rows and column layout) / make one the default.
+  const duplicateSetMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/enote-template-sets/${id}/duplicate`, "POST"),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] }); toast({ title: "Template duplicated" }); },
+    onError: () => toast({ title: "Couldn't duplicate", variant: "destructive" }),
+  });
+  const setDefaultSetMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/enote-template-sets/${id}/default`, "POST"),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] }); toast({ title: "Default template changed" }); },
+    onError: () => toast({ title: "Couldn't change the default", variant: "destructive" }),
+  });
+  const [renamingSet, setRenamingSet] = useState<{ id: string; name: string } | null>(null);
 
   // ── Group order (company-wide, migration 0084) ─────────────────────────────
   // Both groups panels used to sort alphabetically. The order is now whatever the
@@ -1488,7 +1508,7 @@ export default function EstimateTemplates() {
     },
   ], []);
 
-  type DetailsTemplateRow = { id: string | null; name: string; createdAt: string | null; count: number };
+  type DetailsTemplateRow = { id: string | null; name: string; createdAt: string | null; count: number; isDefault?: boolean };
 
   const detailsTemplateRows = useMemo<DetailsTemplateRow[]>(() => {
     const unsavedCount = (enoteTemplates as any[]).filter((t: any) => !t.templateSetId && t.categoryName).length;
@@ -1497,6 +1517,7 @@ export default function EstimateTemplates() {
       name: set.name as string,
       createdAt: set.createdAt as string,
       count: setRowCounts.get(set.id) ?? 0,
+      isDefault: !!set.isDefault,
     }));
     // The unsaved list is only worth showing while it still holds something —
     // otherwise it is a permanent empty row at the top of every company's list.
@@ -1511,8 +1532,11 @@ export default function EstimateTemplates() {
       header: "Name",
       accessorFn: (t) => t.name,
       cell: ({ row }) => (
-        <span className="text-xs font-semibold" data-testid={`details-template-${row.original.id ?? 'unsaved'}`}>
+        <span className="flex items-center gap-1.5 text-xs font-semibold" data-testid={`details-template-${row.original.id ?? 'unsaved'}`}>
           {row.original.name}
+          {row.original.isDefault && (
+            <span className="rounded bg-[#F2EEF7] px-1.5 py-0.5 text-[10px] font-medium text-[#87749A]" data-testid={`details-template-default-${row.original.id}`}>Default</span>
+          )}
         </span>
       ),
       size: 280,
@@ -2201,13 +2225,27 @@ export default function EstimateTemplates() {
               sorts={setSorts}
               testId="details-templates-table"
               rowMenu={(t) => t.id ? (
-                <DropdownMenuItem
-                  onClick={() => deleteSetMutation.mutate(t.id!)}
-                  className="text-destructive"
-                  data-testid={`delete-details-template-${t.id}`}
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />Delete
-                </DropdownMenuItem>
+                <>
+                  <DropdownMenuItem onClick={() => duplicateSetMutation.mutate(t.id!)} data-testid={`duplicate-details-template-${t.id}`}>
+                    <CopyPlus className="h-4 w-4 mr-2" />Duplicate
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setRenamingSet({ id: t.id!, name: t.name })} data-testid={`rename-details-template-${t.id}`}>
+                    <PencilIcon className="h-4 w-4 mr-2" />Rename
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={t.isDefault} onClick={() => setDefaultSetMutation.mutate(t.id!)} data-testid={`default-details-template-${t.id}`}>
+                    <Star className="h-4 w-4 mr-2" />{t.isDefault ? "Is the default" : "Set as default"}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={t.isDefault}
+                    onClick={() => deleteSetMutation.mutate(t.id!)}
+                    className="text-destructive"
+                    title={t.isDefault ? "The default template can't be deleted" : undefined}
+                    data-testid={`delete-details-template-${t.id}`}
+                  >
+                    <Trash2 className="h-4 w-4 mr-2" />Delete
+                  </DropdownMenuItem>
+                </>
               ) : null}
               onRowClick={(t) => { setOpenDetailsSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
               onAdd={newDetailsTemplate}
@@ -2591,6 +2629,28 @@ export default function EstimateTemplates() {
           </div>
         )
       )}
+
+      {/* r7 B5: rename a Details template set */}
+      <Dialog open={!!renamingSet} onOpenChange={(open) => { if (!open) setRenamingSet(null); }}>
+        <DialogContent className="max-w-sm" data-testid="dialog-rename-details-template">
+          <DialogHeader>
+            <DialogTitle>Rename template</DialogTitle>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = renamingSet?.name.trim();
+              if (renamingSet && name) renameSetMutation.mutate({ id: renamingSet.id, name }, { onSuccess: () => setRenamingSet(null) });
+            }}
+          >
+            <Input autoFocus value={renamingSet?.name ?? ""} maxLength={80} onChange={(e) => setRenamingSet(s => s ? { ...s, name: e.target.value } : s)} data-testid="input-rename-details-template" />
+            <DialogFooter className="mt-3">
+              <Button type="button" variant="outline" size="sm" onClick={() => setRenamingSet(null)}>Cancel</Button>
+              <Button type="submit" size="sm" disabled={!renamingSet?.name.trim() || renameSetMutation.isPending}>Save</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Add/Edit Template Dialog */}
       <Dialog 

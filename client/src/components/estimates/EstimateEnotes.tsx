@@ -1,22 +1,34 @@
 /**
- * Details (E-Notes): the estimate checklist sweep (Details + Labour tune-up).
+ * Details (E-Notes): the estimate checklist, as ONE sheet (estimates round 7,
+ * Figma 207-9413).
  *
  * A category rail (Required / Not required, each x/y done) beside the open
- * category's table. Columns are PROPERTIES (built-in fields + the company's
- * own), shown per VIEW (Sweep · Estimating · Take-off, saved per user). Notes
- * wrap in full and are edited in place; dates use our picker in the company's
- * format. Nothing is created by opening it: an empty estimate offers the
- * company's Default template.
+ * category's table. Every column is a property — built-ins included — grouped
+ * under bands the company defines ("Sweeping review", "Estimating",
+ * "Take-off review" by default); Item is pinned left and Done pinned right.
+ * The company layout (bands, labels, order, default widths, hidden) is set by
+ * people who can manage templates; each person hides/shows columns and picks
+ * widths for themselves. A template can carry its own layout.
+ *
+ * On a locked or archived estimate nothing here is editable, and the server
+ * refuses the writes anyway (423). Opening it never writes.
  */
 import { useState, useCallback, useMemo, useRef, useEffect, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 import { useGridNavigation, type GridCoord } from "@/components/spreadsheet/useGridNavigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import type { DetailFieldDef } from "@shared/schema";
 import { detailProgress, detailTickFields, detailTickOf } from "@shared/detailTick";
+import {
+  DETAILS_SHEET_PREF_KEY, OLD_DETAILS_VIEWS_KEY, PINNED_LEFT, PINNED_RIGHT, addBand, bandSpans, columnLabel,
+  columnTrack, defaultLayout, defaultWidth, FLEX_MIN, deleteBand, emptyUserPref, isColumnVisible, isPinned, migrateViewsPref, moveBand,
+  moveColumn, parseUserPref, renameBand, renameColumn, reorderColumn, setColumnBand, setColumnHidden,
+  setColumnWidth, toggleUserColumn, visibleColumns,
+  type DetailsColumn, type DetailsLayout, type DetailsUserPref,
+} from "@shared/detailsLayout";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/use-permission";
@@ -36,7 +48,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { TableSkeleton } from "./TableSkeleton";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,10 +62,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   CheckCircle2,
   ChevronRight,
+  Eye,
   GripVertical,
   ListChecks,
+  Lock,
   MinusCircle,
   Plus,
+  RotateCcw,
+  Search,
   Trash2,
   Paperclip,
   MoreHorizontal,
@@ -67,18 +82,13 @@ import {
   Crosshair,
   CopyPlus,
   FolderInput,
-  SlidersHorizontal,
 } from "lucide-react";
 import { FocalPointPicker, saveFocalPoint } from "@/components/FocalPointPicker";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import {
-  BUILT_IN_PROPERTIES, DETAILS_VIEWS_KEY, addView, defaultViewsPref, isShownIn, moveProperty, nextCategory,
-  orderedProperties, parseViewsPref, reorderProperty, toggleInView, trackFor, visibleProperties,
-  type DetailsViewsPref, type PropertyDef, type PropertyType,
-} from "./detailsProperties";
-import { DateCell, NoteCell, NumberCell, PersonCell, TickCell, doneTitle, useTeamMembers } from "./DetailsCells";
-import { AddPropertyButton, PropertiesPanel, PropertyHeader, PropertyIcon, type PropertyActions } from "./DetailsPropertyMenus";
+import { nextCategory } from "./detailsProperties";
+import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers } from "./DetailsCells";
+import { ColumnHeader, PropertiesPanel, type ColumnActions, type NewProperty } from "./DetailsPropertyMenus";
 
 interface EnoteRow {
   id: string;
@@ -137,7 +147,7 @@ async function fetchJson<T>(url: string): Promise<T> {
  * refetched the list, and a refetch landing mid-word dropped letters or saved
  * a half-typed name.
  */
-function ItemName({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+function ItemName({ value, onSave, disabled }: { value: string; onSave: (v: string) => void; disabled?: boolean }) {
   const [draft, setDraft] = useState(value);
   const [focused, setFocused] = useState(false);
   const shown = focused ? draft : value;
@@ -146,6 +156,7 @@ function ItemName({ value, onSave }: { value: string; onSave: (v: string) => voi
     // Clearing a name puts the old one back; Delete row is how a row goes.
     if (next && next !== value) onSave(next);
   };
+  if (disabled) return <span className="min-w-0 flex-1 whitespace-normal break-words py-[3px] text-sm" title={value || undefined}>{value}</span>;
   return (
     <Input
       value={shown}
@@ -240,11 +251,13 @@ function AttachmentPanel({
   open,
   onClose,
   onCountChange,
+  readOnly = false,
 }: {
   row: EnoteRow;
   open: boolean;
   onClose: () => void;
   onCountChange: (rowId: string, count: number) => void;
+  readOnly?: boolean;
 }) {
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -319,13 +332,13 @@ function AttachmentPanel({
           </DialogHeader>
 
           {/* Upload button */}
-          <div className="flex justify-end">
+          {!readOnly && <div className="flex justify-end">
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => fileInputRef.current?.click()}>
               <Upload className="w-3.5 h-3.5" />
               Upload File
             </Button>
             <input ref={fileInputRef} type="file" className="hidden" onChange={handleUpload} />
-          </div>
+          </div>}
 
           {/* File list */}
           {isLoading ? (
@@ -364,7 +377,7 @@ function AttachmentPanel({
 
                   {/* Actions */}
                   <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                    {isImage(att.mimeType) && (
+                    {!readOnly && isImage(att.mimeType) && (
                       <button
                         className="text-muted-foreground hover:text-foreground transition-colors"
                         onClick={() => setFocalPickerId(att.id)}
@@ -381,13 +394,14 @@ function AttachmentPanel({
                     >
                       <Download className="w-3.5 h-3.5" />
                     </a>
+{!readOnly && (
                     <button
                       className="text-muted-foreground/50 hover:text-destructive transition-colors"
                       onClick={() => deleteMut.mutate(att.id)}
                       title="Delete"
                     >
                       <X className="w-3.5 h-3.5" />
-                    </button>
+                    </button>)}
                   </div>
                 </div>
               ))}
@@ -481,36 +495,73 @@ function SortableDetailRow({ id, className, style, children }: {
   );
 }
 
-// ─── Views (per user) ─────────────────────────────────────────────────────────
+// ─── Layout + my columns ──────────────────────────────────────────────────────
 
-/** The user's Details views, saved to user_view_preferences. */
-function useDetailsViews(): [DetailsViewsPref, (next: DetailsViewsPref) => void] {
+type LayoutSource = { kind: "company" } | { kind: "template"; setId: string; name: string };
+interface LayoutResponse { layout: DetailsLayout; source: LayoutSource }
+
+/**
+ * My hide/show and widths: one preference for every estimate. A person who
+ * set up round-6 views gets those hidden columns carried over (A4) — worked
+ * out in memory, saved only when they next change something.
+ */
+function useDetailsUserPref(allKeys: string[]): [DetailsUserPref, (next: DetailsUserPref) => void] {
   const { data, isFetched } = useQuery<{ preferences?: unknown } | null>({
-    queryKey: ["/api/user-view-preferences", DETAILS_VIEWS_KEY],
+    queryKey: ["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY],
     staleTime: Infinity,
   });
-  const [pref, setPref] = useState<DetailsViewsPref>(() => defaultViewsPref());
-  const touched = useRef(false);
-  useEffect(() => {
-    if (!isFetched || touched.current) return;
-    setPref(parseViewsPref(data?.preferences));
-  }, [isFetched, data]);
-  const save = useMutation({
-    mutationFn: (next: DetailsViewsPref) =>
-      apiRequest("/api/user-view-preferences", "POST", { viewKey: DETAILS_VIEWS_KEY, preferences: next }),
-    onSuccess: (_d, next) => queryClient.setQueryData(["/api/user-view-preferences", DETAILS_VIEWS_KEY], { preferences: next }),
+  const hasOwn = data?.preferences != null;
+  const { data: old } = useQuery<{ preferences?: unknown } | null>({
+    queryKey: ["/api/user-view-preferences", OLD_DETAILS_VIEWS_KEY],
+    staleTime: Infinity,
+    enabled: isFetched && !hasOwn,
   });
-  const update = useCallback((next: DetailsViewsPref) => {
-    touched.current = true;
-    setPref(next);
+  const fromServer = useMemo(
+    () => (hasOwn ? parseUserPref(data!.preferences) : old?.preferences ? migrateViewsPref(old.preferences, allKeys) : emptyUserPref()),
+    // allKeys only matters for the one-off migration.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hasOwn, data, old],
+  );
+  const [local, setLocal] = useState<DetailsUserPref | null>(null);
+  const save = useMutation({
+    mutationFn: (next: DetailsUserPref) =>
+      apiRequest("/api/user-view-preferences", "POST", { viewKey: DETAILS_SHEET_PREF_KEY, preferences: next }),
+    onSuccess: (_d, next) => queryClient.setQueryData(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY], { preferences: next }),
+  });
+  const update = useCallback((next: DetailsUserPref) => {
+    setLocal(next);
     save.mutate(next);
   }, [save]);
-  return [pref, update];
+  return [local ?? fromServer, update];
 }
 
-const KNOWN_TYPES: PropertyType[] = ["text", "checkbox", "date", "select", "number", "person"];
+/** Drag a header's right edge to set my width for that column. */
+function ResizeHandle({ onResize, onDone }: { onResize: (width: number) => void; onDone: (width: number) => void }) {
+  return (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      className="absolute -right-1 top-1 bottom-1 z-[2] w-2 cursor-col-resize rounded hover:bg-primary/30"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const x0 = e.clientX;
+        const w0 = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().width;
+        const at = (x: number) => Math.max(40, Math.min(640, Math.round(w0 + x - x0)));
+        const move = (ev: PointerEvent) => onResize(at(ev.clientX));
+        const up = (ev: PointerEvent) => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          onDone(at(ev.clientX));
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    />
+  );
+}
 
-/** Built-in tick fields: property id → row field. */
+/** Built-in tick fields: column key → row field. */
 const TICK_FIELD: Record<string, keyof EnoteRow> = {
   rfi: "rfiRequired",
   rfq: "rfqRequired",
@@ -520,27 +571,56 @@ const TICK_FIELD: Record<string, keyof EnoteRow> = {
   revisit: "revisit",
 };
 
-/** Built-in note fields: property id → row field. */
+/** Built-in note fields: column key → row field. */
 const NOTE_FIELD: Record<string, keyof EnoteRow> = {
   brainstorm: "brainstormNotes",
   estimatorNotes: "estimatorNotes",
   revisitReason: "revisitReason",
 };
 
-/** Every row of a category marked not required, on purpose. */
+/**
+ * C4: a category is NOT required when every row was marked not required, or
+ * when it has no real items yet (only the blank row a new category starts
+ * with) — 0/0 belongs under Not required, not Required.
+ */
 function categoryNotRequired(rows: EnoteRow[]): boolean {
-  return rows.length > 0 && rows.every(r => r.required === false);
+  if (rows.length === 0) return true;
+  if (rows.every(r => !r.categoryName?.trim())) return true;
+  return rows.every(r => r.required === false);
+}
+
+const isLockedError = (e: unknown) => String((e as Error)?.message ?? "").startsWith("423");
+
+/**
+ * Warm the Details tab (r7 C7): the same keys and fetchers the sheet uses, so
+ * opening it after the Estimate tab is ready costs nothing. Reads only.
+ */
+export function prefetchDetails(estimateId: string) {
+  if (!estimateId) return;
+  const warm = (queryKey: unknown[], queryFn?: () => Promise<unknown>, staleTime?: number) => {
+    if (queryClient.getQueryData(queryKey) !== undefined) return;
+    void queryClient.prefetchQuery({ queryKey, ...(queryFn ? { queryFn } : {}), ...(staleTime ? { staleTime } : {}) });
+  };
+  warm(["/api/estimates", estimateId, "enotes"], () => fetchJson<EnoteRow[]>(`/api/estimates/${estimateId}/enotes`));
+  warm(["/api/estimates", estimateId, "enotes", "attachment-counts"], () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`));
+  warm(["/api/estimates", estimateId, "details-layout"], () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`), 60_000);
+  warm(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]);
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 interface Props {
   estimateId: string;
+  /** Locked or archived (the header padlock's rule): nothing is editable. */
+  readOnly?: boolean;
+  /** The estimate tab row's right side: the toolbar goes there (A1). */
+  toolbarSlot?: HTMLElement | null;
 }
 
-export default function EstimateEnotes({ estimateId }: Props) {
+export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSlot }: Props) {
   const { toast } = useToast();
   const canManage = usePermission("estimates.templates.manage", "edit");
+  const admin = canManage && !readOnly;
   const team = useTeamMembers();
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -549,6 +629,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const [notRequiredOpen, setNotRequiredOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newItemName, setNewItemName] = useState("");
+  const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const lastSelectedIdx = useRef<number | null>(null);
   const [deletingRow, setDeletingRow] = useState<EnoteRow | null>(null);
@@ -557,8 +638,8 @@ export default function EstimateEnotes({ estimateId }: Props) {
   /** The note cell being typed in, if any. */
   const [editingNote, setEditingNote] = useState<{ rowId: string; propId: string } | null>(null);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
-  const [newViewOpen, setNewViewOpen] = useState(false);
-  const [newViewName, setNewViewName] = useState("");
+  /** A width being dragged (not saved until the drag ends). */
+  const [dragWidth, setDragWidth] = useState<{ key: string; width: number } | null>(null);
 
   const [attachmentPanelRow, setAttachmentPanelRow] = useState<EnoteRow | null>(null);
   const [attachmentCounts, setAttachmentCounts] = useState<Record<string, number>>({});
@@ -579,9 +660,15 @@ export default function EstimateEnotes({ estimateId }: Props) {
     queryKey: ["/api/estimates", estimateId, "enotes", "attachment-counts"],
     queryFn: () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`),
   });
-  const { data: fieldDefs = [] } = useQuery<DetailFieldDef[]>({ queryKey: ["/api/detail-field-defs"] });
-  // By key, so the options come in the same trip as the category (it was
-  // categories first, then options: two round trips in a row).
+  const layoutKey = ["/api/estimates", estimateId, "details-layout"];
+  const { data: layoutData } = useQuery<LayoutResponse>({
+    queryKey: layoutKey,
+    queryFn: () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`),
+    staleTime: 60_000,
+  });
+  const layout = useMemo(() => layoutData?.layout ?? defaultLayout(), [layoutData]);
+  const source = layoutData?.source ?? { kind: "company" as const };
+  // By key, so the options come in the same trip as the category.
   const { data: statusCategory } = useQuery<{ options?: FieldOption[] } | null>({
     queryKey: ["/api/field-categories/by-key/enote.status"],
     queryFn: async () => {
@@ -593,74 +680,127 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const { data: templateSets = [] } = useQuery<Array<{ id: string; name: string; isDefault?: boolean }>>({
     queryKey: ["/api/enote-template-sets"],
   });
-  const [viewsPref, setViewsPref] = useDetailsViews();
+  const allKeys = useMemo(() => layout.columns.map(c => c.key), [layout]);
+  const [pref, setPref] = useDetailsUserPref(allKeys);
 
   const effectiveCounts = useMemo(() => ({ ...serverCounts, ...attachmentCounts }), [serverCounts, attachmentCounts]);
 
-  // ── Properties ─────────────────────────────────────────────────────────────
-  const allProps = useMemo<PropertyDef[]>(() => [
-    ...BUILT_IN_PROPERTIES,
-    ...fieldDefs.map(d => ({
-      id: d.id,
-      label: d.label,
-      type: (KNOWN_TYPES.includes(d.type as PropertyType) ? d.type : "text") as PropertyType,
-      builtIn: false,
-      options: Array.isArray(d.options) ? (d.options as string[]) : [],
-    })),
-  ], [fieldDefs]);
-  const defById = useMemo(() => Object.fromEntries(allProps.map(p => [p.id, p])), [allProps]);
-  const activeView = viewsPref.views.find(v => v.id === viewsPref.active) ?? viewsPref.views[0];
-  const shownProps = useMemo(() => visibleProperties(allProps, viewsPref), [allProps, viewsPref]);
-  const columnProps = useMemo(() => shownProps.filter(p => p.id !== "item"), [shownProps]);
-  const orderedNoItem = useMemo(
-    () => orderedProperties(allProps, viewsPref.order).filter(p => p.id !== "item"),
-    [allProps, viewsPref.order],
+  // ── Columns on my sheet ──────────────────────────────────────────────────────
+  const shown = useMemo(() => visibleColumns(layout, pref), [layout, pref]);
+  const itemCol = shown.find(c => c.key === PINNED_LEFT) ?? layout.columns.find(c => c.key === PINNED_LEFT)!;
+  const doneCol = shown.find(c => c.key === PINNED_RIGHT);
+  const middle = useMemo(() => shown.filter(c => !isPinned(c.key)), [shown]);
+  /** The cells after Item, in order: the middle, then Done. (Keyboard nav uses this.) */
+  const cellCols = useMemo(() => (doneCol ? [...middle, doneCol] : middle), [middle, doneCol]);
+  const spans = useMemo(() => bandSpans(middle, layout.bands), [middle, layout.bands]);
+  /** First column of each band after the first: the 1px divider sits on its left. */
+  const dividerKeys = useMemo(() => new Set(spans.slice(1).map(s => middle[s.start]?.key).filter(Boolean) as string[]), [spans, middle]);
+  const prefWithDrag = useMemo(
+    () => (dragWidth ? { ...pref, widths: { ...pref.widths, [dragWidth.key]: dragWidth.width } } : pref),
+    [pref, dragWidth],
   );
   const gridTemplate = useMemo(
-    () => [trackFor(BUILT_IN_PROPERTIES[0]), ...columnProps.map(trackFor), "32px"].join(" "),
-    [columnProps],
+    () => [itemCol, ...cellCols].map(c => columnTrack(c, prefWithDrag)).join(" "),
+    [itemCol, cellCols, prefWithDrag],
   );
+  const hasBands = spans.some(s => s.id);
+  const requiredLabel = columnLabel(layout, "required");
+  const doneLabel = columnLabel(layout, "done");
 
-  const invalidateDefs = () => queryClient.invalidateQueries({ queryKey: ["/api/detail-field-defs"] });
-  const defError = (e: unknown) => toast({
-    title: "Couldn't change the property",
-    description: String((e as Error)?.message ?? "").includes("403") ? "Only people who can manage templates can change properties." : undefined,
+  // ── Company layout (admins) ────────────────────────────────────────────────
+  const layoutScope = source.kind === "template" ? source.setId : "company";
+  const layoutError = (e: unknown) => toast({
+    title: "Couldn't change the layout",
+    description: String((e as Error)?.message ?? "").startsWith("403") ? "Only people who can manage templates can change the company layout." : undefined,
     variant: "destructive",
   });
-  const addFieldDef = useMutation({
-    mutationFn: (body: { label: string; type: string; options: string[] }) =>
-      apiRequest("/api/detail-field-defs", "POST", body) as Promise<DetailFieldDef>,
-    onSuccess: (created) => {
-      invalidateDefs();
-      // A new property shows in the view it was added from.
-      if (created?.id) setViewsPref(toggleInView(viewsPref, viewsPref.active, created.id, true));
+  /**
+   * One layout change at a time (scope): each works from the latest saved
+   * layout, so a band made a moment ago has its real id by the next change.
+   */
+  const saveLayout = useMutation({
+    scope: { id: "details-layout" },
+    mutationFn: async (change: (l: DetailsLayout) => DetailsLayout) => {
+      const base = queryClient.getQueryData<LayoutResponse>(layoutKey)?.layout ?? layout;
+      return apiRequest("/api/details-layout", "PUT", { layout: change(base), scope: layoutScope }) as Promise<LayoutResponse>;
     },
-    onError: defError,
+    onMutate: async (change) => {
+      await queryClient.cancelQueries({ queryKey: layoutKey });
+      const prev = queryClient.getQueryData<LayoutResponse>(layoutKey);
+      if (prev) queryClient.setQueryData<LayoutResponse>(layoutKey, { ...prev, layout: change(prev.layout) });
+      return { prev };
+    },
+    onSuccess: (res) => {
+      if (res?.layout) queryClient.setQueryData<LayoutResponse>(layoutKey, { layout: res.layout, source });
+      // Other open estimates read the same company layout.
+      queryClient.invalidateQueries({
+        predicate: q => q.queryKey[0] === "/api/estimates" && q.queryKey[2] === "details-layout" && q.queryKey[1] !== estimateId,
+      });
+    },
+    onError: (e, _c, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(layoutKey, ctx.prev);
+      layoutError(e);
+    },
   });
-  const updateFieldDef = useMutation({
-    mutationFn: ({ id, ...body }: { id: string; label?: string; type?: string; options?: string[] }) =>
-      apiRequest(`/api/detail-field-defs/${id}`, "PATCH", body),
-    onSuccess: invalidateDefs,
-    onError: defError,
+  const changeLayout = (change: (l: DetailsLayout) => DetailsLayout) => { if (admin) saveLayout.mutate(change); };
+  const invalidateLayouts = () => queryClient.invalidateQueries({
+    predicate: q => (q.queryKey[0] === "/api/estimates" && q.queryKey[2] === "details-layout") || q.queryKey[0] === "/api/detail-field-defs",
   });
-  const removeFieldDef = useMutation({
+  const addColumn = useMutation({
+    mutationFn: (p: NewProperty) =>
+      apiRequest("/api/detail-field-defs", "POST", { label: p.label, type: p.type, options: p.options, groupId: p.groupId?.startsWith("new:") ? null : p.groupId }),
+    onSuccess: () => invalidateLayouts(),
+    onError: layoutError,
+  });
+  const updateColumnType = useMutation({
+    mutationFn: ({ id, type, options }: { id: string; type: string; options: unknown[] }) =>
+      apiRequest(`/api/detail-field-defs/${id}`, "PATCH", { type, options }),
+    onSuccess: () => invalidateLayouts(),
+    onError: layoutError,
+  });
+  const removeColumn = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/detail-field-defs/${id}`, "DELETE"),
-    onSuccess: invalidateDefs,
-    onError: defError,
+    onSuccess: () => invalidateLayouts(),
+    onError: layoutError,
   });
 
-  const propActions: PropertyActions = {
+  const visibleKeySet = useMemo(() => new Set(middle.map(c => c.key)), [middle]);
+  const colActions: ColumnActions = {
     canManage,
-    views: viewsPref.views,
-    activeViewId: viewsPref.active,
-    onToggleInView: (viewId, propId, show) => setViewsPref(toggleInView(viewsPref, viewId, propId, show)),
-    onMove: (propId, dir) => setViewsPref(moveProperty(allProps, viewsPref, propId, dir)),
-    onRename: (id, label) => updateFieldDef.mutate({ id, label }),
-    onChangeType: (id, type, options) => updateFieldDef.mutate({ id, type, options }),
-    onDelete: (id) => removeFieldDef.mutate(id),
+    readOnly,
+    bands: layout.bands,
+    pref,
+    onRename: (key, label) => changeLayout(l => renameColumn(l, key, label)),
+    onChangeType: (key, type, options) => updateColumnType.mutate({ id: key, type, options }),
+    onSetBand: (key, groupId) => changeLayout(l => setColumnBand(l, key, groupId)),
+    onHideForMe: (key, hide) => {
+      const col = layout.columns.find(c => c.key === key);
+      if (col) setPref(toggleUserColumn(col, pref, !hide));
+    },
+    onHideForEveryone: (key, hidden) => changeLayout(l => setColumnHidden(l, key, hidden)),
+    onMove: (key, dir) => changeLayout(l => moveColumn(l, key, dir, visibleKeySet)),
+    onResetWidth: (key) => {
+      const widths = { ...pref.widths };
+      delete widths[key];
+      setPref({ ...pref, widths });
+    },
+    onSetDefaultWidth: (key) => {
+      const w = pref.widths[key];
+      if (w == null) return;
+      changeLayout(l => setColumnWidth(l, key, w));
+      const widths = { ...pref.widths };
+      delete widths[key];
+      setPref({ ...pref, widths });
+    },
+    onDelete: (key) => removeColumn.mutate(key),
   };
 
   // ── Row mutations ──────────────────────────────────────────────────────────
+  const writeError = (e: unknown, fallback: string) => toast({
+    title: isLockedError(e) ? "This estimate is locked" : fallback,
+    description: isLockedError(e) ? "Unlock it to change its Details." : undefined,
+    variant: "destructive",
+  });
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<EnoteRow> }) =>
       apiRequest(`/api/estimates/${estimateId}/enotes/${id}`, "PATCH", data),
@@ -670,18 +810,21 @@ export default function EstimateEnotes({ estimateId }: Props) {
       queryClient.setQueryData<EnoteRow[]>(enotesKey, old => old?.map(r => r.id === id ? { ...r, ...data } : r) ?? []);
       return { prev };
     },
-    onError: (_e, _v, ctx) => {
+    onError: (e, _v, ctx) => {
       queryClient.setQueryData(enotesKey, ctx?.prev);
-      toast({ title: "Save failed", variant: "destructive" });
+      writeError(e, "Save failed");
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
   });
-  const update = useCallback((id: string, data: Partial<EnoteRow>) => updateMutation.mutate({ id, data }), [updateMutation]);
+  const update = useCallback((id: string, data: Partial<EnoteRow>) => {
+    if (readOnly) return;
+    updateMutation.mutate({ id, data });
+  }, [updateMutation, readOnly]);
 
   const createMutation = useMutation({
     mutationFn: (data: Partial<EnoteRow>) => apiRequest(`/api/estimates/${estimateId}/enotes`, "POST", data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
-    onError: () => toast({ title: "Failed to add", variant: "destructive" }),
+    onError: (e) => writeError(e, "Failed to add"),
   });
   const deleteMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/api/estimates/${estimateId}/enotes/${id}`, "DELETE"),
@@ -693,7 +836,8 @@ export default function EstimateEnotes({ estimateId }: Props) {
     },
     onError: (e, _v, ctx) => {
       queryClient.setQueryData(enotesKey, ctx?.prev);
-      toast({ title: "Delete failed", description: isLastRowError(e) ? LAST_ROW_HELP : undefined, variant: "destructive" });
+      if (isLastRowError(e)) toast({ title: "Delete failed", description: LAST_ROW_HELP, variant: "destructive" });
+      else writeError(e, "Delete failed");
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
   });
@@ -703,7 +847,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
     mutationFn: (name: string) => apiRequest(`/api/estimates/${estimateId}/save-as-enote-template`, "POST", { name }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] });
-      toast({ title: "Template saved", description: `"${saveTemplateName}" saved as a checklist template` });
+      toast({ title: "Template saved", description: `"${saveTemplateName}" saved with this checklist and its columns` });
       setSaveTemplateOpen(false);
       setSaveTemplateName("");
     },
@@ -718,17 +862,21 @@ export default function EstimateEnotes({ estimateId }: Props) {
       apiRequest(`/api/estimates/${estimateId}/apply-enote-template/${templateSetId}`, "POST", { replaceExisting }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: enotesKey });
+      queryClient.invalidateQueries({ queryKey: layoutKey });
       toast({ title: "Template applied" });
       setApplyTemplateOpen(false);
       setSelectedTemplateSetId("");
     },
-    onError: () => toast({ title: "Apply failed", variant: "destructive" }),
+    onError: (e) => writeError(e, "Apply failed"),
   });
   /** The empty state's button: the company's Default checklist. */
   const applyDefaultMutation = useMutation({
     mutationFn: () => apiRequest(`/api/estimates/${estimateId}/enotes/apply-default`, "POST"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
-    onError: () => toast({ title: "Couldn't apply the default checklist", variant: "destructive" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: enotesKey });
+      queryClient.invalidateQueries({ queryKey: layoutKey });
+    },
+    onError: (e) => writeError(e, "Couldn't apply the default checklist"),
   });
   const openApply = () => {
     setSelectedTemplateSetId(templateSets.find(t => t.isDefault)?.id ?? templateSets[0]?.id ?? "");
@@ -748,15 +896,23 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const effectiveCategory = selectedCategory && categoryNames.includes(selectedCategory)
     ? selectedCategory
     : requiredCats[0] ?? categoryNames[0] ?? "";
-  const categoryItems = useMemo(() => rowsByCat.get(effectiveCategory) ?? [], [rowsByCat, effectiveCategory]);
+  const searching = search.trim().length > 0;
+  const categoryItems = useMemo(() => {
+    if (!searching) return rowsByCat.get(effectiveCategory) ?? [];
+    const q = search.trim().toLowerCase();
+    return enotes.filter(r => [r.categoryName, r.groupName, r.brainstormNotes, r.estimatorNotes, r.revisitReason,
+      ...Object.values(r.customFields ?? {}).filter(v => typeof v === "string")]
+      .some(v => typeof v === "string" && v.toLowerCase().includes(q)));
+  }, [rowsByCat, effectiveCategory, searching, search, enotes]);
   const overall = useMemo(() => detailProgress(enotes), [enotes]);
   const reqProgress = useMemo(() => detailProgress(requiredCats.flatMap(c => rowsByCat.get(c) ?? [])), [requiredCats, rowsByCat]);
-  const catProgress = detailProgress(categoryItems);
+  const catProgress = detailProgress(rowsByCat.get(effectiveCategory) ?? []);
   const nextCat = nextCategory(requiredCats, effectiveCategory);
   useEffect(() => { if (notRequiredCats.includes(effectiveCategory)) setNotRequiredOpen(true); }, [effectiveCategory, notRequiredCats]);
 
   const goNext = useCallback(() => {
     if (!nextCat) return;
+    setSearch("");
     setSelectedCategory(nextCat);
     setEditingNote(null);
     requestAnimationFrame(() => gridBodyRef.current?.scrollTo({ top: 0 }));
@@ -801,15 +957,15 @@ export default function EstimateEnotes({ estimateId }: Props) {
       queryClient.setQueryData<EnoteRow[]>(enotesKey, next);
       return { prev };
     },
-    onError: (_e, _v, ctx) => {
+    onError: (e, _v, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(enotesKey, ctx.prev);
-      toast({ title: "Couldn't save the new order", variant: "destructive" });
+      writeError(e, "Couldn't save the new order");
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
   });
   /** Rows shuffle among the slots their category already holds (see #533). */
   const handleRowDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
+    if (readOnly || searching || !over || active.id === over.id) return;
     const slots = enotes.map((r, i) => (r.groupName === effectiveCategory ? i : -1)).filter(i => i >= 0);
     const group = slots.map(i => enotes[i]);
     const from = group.findIndex(r => r.id === active.id);
@@ -825,7 +981,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
   };
 
   // ── Bulk selection ─────────────────────────────────────────────────────────
-  useEffect(() => { setSelected(new Set()); lastSelectedIdx.current = null; }, [effectiveCategory]);
+  useEffect(() => { setSelected(new Set()); lastSelectedIdx.current = null; }, [effectiveCategory, searching]);
   const visibleIds = useMemo(() => categoryItems.map(r => r.id), [categoryItems]);
   const selectedRows = useMemo(() => categoryItems.filter(r => selected.has(r.id)), [categoryItems, selected]);
   const clearSelection = useCallback(() => { setSelected(new Set()); lastSelectedIdx.current = null; }, []);
@@ -886,6 +1042,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         toast({ title: "Nothing deleted", description: LAST_ROW_HELP, variant: "destructive" });
         return;
       }
+      if (isLockedError(e)) return writeError(e, "");
       toast({ title: "Couldn't update the selected rows", description: "Nothing was changed. Try again.", variant: "destructive" });
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
@@ -894,13 +1051,14 @@ export default function EstimateEnotes({ estimateId }: Props) {
     bulkMutation.mutate({ action: "update", ids: selectedRows.map(r => r.id), changes, label });
   /** Rail ⋯ → a whole category in or out of the job. */
   const setCategoryRequired = (cat: string, required: boolean) => {
+    if (readOnly) return;
     const ids = (rowsByCat.get(cat) ?? []).map(r => r.id);
     if (!ids.length) return;
     bulkMutation.mutate({
       action: "update",
       ids,
-      changes: required ? { required: null } : { required: false, completed: false },
-      label: required ? `${cat} is back in the sweep` : `${cat} marked not required`,
+      changes: required ? { required: true } : { required: false, completed: false },
+      label: required ? `${cat} is back in the sweep` : `${cat} marked not ${requiredLabel.toLowerCase()}`,
       keepSelection: true,
     });
   };
@@ -922,13 +1080,14 @@ export default function EstimateEnotes({ estimateId }: Props) {
     gridBodyRef.current?.querySelector<HTMLElement>(`[data-cell-row="${coord.row}"][data-cell-col="${coord.col}"]`)?.focus();
   }, []);
   const nav = useGridNavigation({
-    getDimensions: () => ({ rows: categoryItems.length, cols: columnProps.length }),
+    getDimensions: () => ({ rows: categoryItems.length, cols: cellCols.length }),
     focusCell: focusGridCell,
     beginEdit: (coord) => {
+      if (readOnly) return false;
       const row = categoryItems[coord.row];
-      const prop = columnProps[coord.col];
-      if (!row || !prop) return false;
-      if (prop.type === "text") { setEditingNote({ rowId: row.id, propId: prop.id }); return true; }
+      const col = cellCols[coord.col];
+      if (!row || !col) return false;
+      if (col.type === "text" || col.type === "longtext") { setEditingNote({ rowId: row.id, propId: col.key }); return true; }
       const cell = gridBodyRef.current?.querySelector<HTMLElement>(`[data-cell-row="${coord.row}"][data-cell-col="${coord.col}"] button, [data-cell-row="${coord.row}"][data-cell-col="${coord.col}"] input`);
       if (cell) { cell.focus(); cell.click(); return true; }
       return false;
@@ -937,7 +1096,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
 
   const addCategory = () => {
     const trimmed = newCategoryName.trim();
-    if (!trimmed) return;
+    if (!trimmed || readOnly) return;
     if (categoryNames.includes(trimmed)) {
       setSelectedCategory(trimmed);
       setNewCategoryName("");
@@ -949,52 +1108,43 @@ export default function EstimateEnotes({ estimateId }: Props) {
   };
   const addItem = () => {
     const trimmed = newItemName.trim();
-    if (!trimmed || !effectiveCategory) return;
+    if (!trimmed || !effectiveCategory || readOnly) return;
+    // A new item in the sweep counts as required, so its category is in the job.
     createMutation.mutate({ groupName: effectiveCategory, categoryName: trimmed, isCustom: true }, {
       onSuccess: () => setNewItemName(""),
     });
   };
 
   // ── Cells ──────────────────────────────────────────────────────────────────
-  const renderCell = (prop: PropertyDef, row: EnoteRow) => {
-    const editing = editingNote?.rowId === row.id && editingNote.propId === prop.id;
-    const noteEditing = (on: boolean) => setEditingNote(on ? { rowId: row.id, propId: prop.id } : null);
-    const testId = `details-${prop.id}-${row.id}`;
+  const renderCell = (col: DetailsColumn, row: EnoteRow) => {
+    const editing = editingNote?.rowId === row.id && editingNote.propId === col.key;
+    const noteEditing = (on: boolean) => setEditingNote(on && !readOnly ? { rowId: row.id, propId: col.key } : null);
+    const testId = `details-${col.key}-${row.id}`;
+    const off = readOnly;
 
-    if (!prop.builtIn) {
-      const value = ((row.customFields ?? {}) as Record<string, unknown>)[prop.id];
-      switch (prop.type) {
+    if (!col.builtIn) {
+      const value = ((row.customFields ?? {}) as Record<string, unknown>)[col.key];
+      switch (col.type) {
         case "checkbox":
-          return <TickCell checked={value === true} onChange={v => setCustom(row, prop.id, v)} label={prop.label} testId={testId} />;
+          return <TickCell checked={value === true} onChange={v => setCustom(row, col.key, v)} label={col.label} testId={testId} disabled={off} />;
         case "date":
-          return <DateCell value={typeof value === "string" ? value : null} onSave={v => setCustom(row, prop.id, v)} testId={testId} />;
+          return <DateCell value={typeof value === "string" ? value : null} onSave={v => setCustom(row, col.key, v)} testId={testId} disabled={off} />;
         case "number":
-          return <NumberCell value={value} onSave={v => setCustom(row, prop.id, v)} testId={testId} />;
+          return <NumberCell value={value} onSave={v => setCustom(row, col.key, v)} testId={testId} disabled={off} />;
         case "person":
-          return <PersonCell value={value} team={team} onSave={v => setCustom(row, prop.id, v)} testId={testId} />;
-        case "select": {
-          const options = prop.options ?? [];
-          return (
-            <select
-              value={typeof value === "string" ? value : ""}
-              onChange={e => setCustom(row, prop.id, e.target.value || null)}
-              className="w-full cursor-pointer bg-transparent py-1.5 text-[13px] outline-none"
-              data-testid={testId}
-            >
-              <option value="">—</option>
-              {/* A value saved before an option was renamed stays visible. */}
-              {!options.includes(String(value ?? "")) && value ? <option value={String(value)}>{String(value)}</option> : null}
-              {options.map(o => <option key={o} value={o}>{o}</option>)}
-            </select>
-          );
-        }
+          return <PersonCell value={value} team={team} onSave={v => setCustom(row, col.key, v)} testId={testId} disabled={off} />;
+        case "select":
+          return <SelectCell value={value} options={col.options} onSave={v => setCustom(row, col.key, v)} testId={testId} disabled={off} />;
+        case "url":
+          return <UrlCell value={value} onSave={v => setCustom(row, col.key, v)} testId={testId} disabled={off} />;
         default:
           return (
             <NoteCell
               value={typeof value === "string" ? value : null}
               placeholder="Add…"
-              onSave={v => setCustom(row, prop.id, v)}
+              onSave={v => setCustom(row, col.key, v)}
               testId={testId}
+              disabled={off}
               editing={editing}
               onEditingChange={noteEditing}
             />
@@ -1002,51 +1152,58 @@ export default function EstimateEnotes({ estimateId }: Props) {
       }
     }
 
-    if (prop.id === "required") {
+    if (col.key === "required") {
       const on = row.required === true || (row.required !== false && row.completed);
       return (
         <TickCell
           checked={on}
           onChange={v => update(row.id, v ? { required: true } : { required: false, completed: false })}
-          label="Required"
-          title={on ? "Required — untick if this isn't in the job" : row.required === false ? "Not required" : "Not reviewed yet"}
+          label={col.label}
+          title={on ? `${col.label} — untick if this isn't in the job` : row.required === false ? `Not ${col.label.toLowerCase()}` : "Not reviewed yet"}
           testId={`button-required-${row.id}`}
+          disabled={off}
         />
       );
     }
-    if (prop.id === "done") {
+    if (col.key === "done") {
       const on = detailTickOf(row) === "completed";
       return (
         <TickCell
           checked={on}
           onChange={v => update(row.id, v ? { required: true, completed: true } : { completed: false })}
-          label="Done"
-          title={on ? doneTitle(row.completedBy, row.completedAt, team) : "Tick when done"}
+          label={col.label}
+          title={on ? doneTitle(row.completedBy, row.completedAt, team) : `Tick when ${col.label.toLowerCase()}`}
           testId={`button-done-${row.id}`}
+          disabled={off}
         />
       );
     }
-    if (TICK_FIELD[prop.id]) {
-      const f = TICK_FIELD[prop.id];
-      return <TickCell checked={row[f] === true} onChange={v => update(row.id, { [f]: v } as Partial<EnoteRow>)} label={prop.label} testId={testId} />;
+    if (TICK_FIELD[col.key]) {
+      const f = TICK_FIELD[col.key];
+      return <TickCell checked={row[f] === true} onChange={v => update(row.id, { [f]: v } as Partial<EnoteRow>)} label={col.label} testId={testId} disabled={off} />;
     }
-    if (NOTE_FIELD[prop.id]) {
-      const f = NOTE_FIELD[prop.id];
+    if (NOTE_FIELD[col.key]) {
+      const f = NOTE_FIELD[col.key];
       return (
         <NoteCell
           value={(row[f] as string | null) ?? null}
-          placeholder={prop.id === "revisitReason" ? "Why…" : "Add notes…"}
+          placeholder={col.key === "revisitReason" ? "Why…" : "Add notes…"}
           onSave={v => update(row.id, { [f]: v } as Partial<EnoteRow>)}
           testId={testId}
+          disabled={off}
           editing={editing}
           onEditingChange={noteEditing}
         />
       );
     }
-    if (prop.id === "rfqDate") {
-      return <DateCell value={row.rfqDate} onSave={v => update(row.id, { rfqDate: v })} testId={testId} />;
+    if (col.key === "rfqDate") {
+      return <DateCell value={row.rfqDate} onSave={v => update(row.id, { rfqDate: v })} testId={testId} disabled={off} />;
     }
-    if (prop.id === "status") {
+    if (col.key === "status") {
+      if (off) {
+        const o = enoteStatusOptions.find(x => x.key === row.status);
+        return <div className="py-1.5 text-[12px]" style={o ? { color: o.color } : undefined}>{o?.name ?? ""}</div>;
+      }
       return (
         <div className="pt-1">
           <StatusPill value={row.status} options={enoteStatusOptions} onChange={key => update(row.id, { status: key })} />
@@ -1153,28 +1310,148 @@ export default function EstimateEnotes({ estimateId }: Props) {
     </>
   );
 
-  // Empty: nothing is created on view (§9) — the person chooses.
+  // ── Toolbar (in the estimate's tab row, A1) ─────────────────────────────────
+  const pct = overall.total > 0 ? Math.round((overall.done / overall.total) * 100) : 0;
+  const toolbar = (
+    <div className="flex min-w-0 items-center gap-1.5" data-testid="details-toolbar">
+      {enotes.length > 0 && (
+        <div className="mr-1 flex items-center gap-2" data-testid="details-progress" title={`${overall.done} of ${overall.total} ${requiredLabel.toLowerCase()} items ${doneLabel.toLowerCase()}`}>
+          <span className="whitespace-nowrap text-[12px] text-[#6B6561] dark:text-[#A39E98]">
+            Estimate checklist <span className="tabular-nums text-[#2C2825] dark:text-foreground">{overall.done}/{overall.total}</span> {doneLabel.toLowerCase()}
+          </span>
+          <span className="h-1 w-16 overflow-hidden rounded-full bg-[#EFECE7] dark:bg-[#36332F]">
+            <span className="block h-full rounded-full bg-[#3B8160]" style={{ width: `${pct}%` }} />
+          </span>
+        </div>
+      )}
+      {enotes.length > 0 && (
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A39E98]" />
+          <Input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            onKeyDown={e => { if (e.key === "Escape") setSearch(""); }}
+            placeholder="Search"
+            className="h-7 w-36 border-[#E5E2DC] bg-transparent pl-7 text-[12.5px] shadow-none dark:border-[#36332F]"
+            data-testid="details-search"
+          />
+        </div>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        className={cn("h-7 gap-1.5 px-2 text-[13px] font-normal text-[#6B6561] dark:text-[#A39E98]", propertiesOpen && "bg-[#F2EFEA] text-[#2C2825] dark:bg-[#2E2B28] dark:text-foreground")}
+        onClick={() => setPropertiesOpen(o => !o)}
+        data-panel-keep-open
+        data-testid="details-properties-button"
+      >
+        <Eye className="h-3.5 w-3.5" /> Properties
+      </Button>
+      {enotes.length > 0 && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 gap-1.5 border-[#E5E2DC] px-2 text-[13px] font-normal dark:border-[#36332F]"
+          onClick={goNext}
+          disabled={!nextCat}
+          title={nextCat ? `Next: ${nextCat} (Ctrl/⌘ + Enter)` : "This is the last category"}
+          data-testid="details-next-category"
+        >
+          Next category
+          <kbd className="rounded border border-[#E5E2DC] px-1 text-[10px] text-[#898680] dark:border-[#36332F]">⌘↵</kbd>
+        </Button>
+      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-[#6B6561] dark:text-[#A39E98]" aria-label="More" data-testid="details-templates-menu">
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem className="text-xs gap-2" onSelect={openApply} disabled={readOnly || templateSets.length === 0} data-testid="details-menu-apply-template">
+            <BookTemplate className="h-3.5 w-3.5" /> Apply template…
+          </DropdownMenuItem>
+          {canManage && (
+            <DropdownMenuItem className="text-xs gap-2" onSelect={() => { setSaveTemplateName(""); setSaveTemplateOpen(true); }} disabled={enotes.length === 0} data-testid="details-menu-save-template">
+              <Save className="h-3.5 w-3.5" /> Save as template…
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="text-xs gap-2"
+            onSelect={() => setPref(emptyUserPref())}
+            disabled={pref.hidden.length + pref.shown.length + Object.keys(pref.widths).length === 0}
+            data-testid="details-menu-reset-mine"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Reset to company layout
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+  const placedToolbar = toolbarSlot
+    ? createPortal(toolbar, toolbarSlot)
+    : <div className="flex h-10 flex-shrink-0 items-center justify-end border-b border-[#EFECE7] px-3 dark:border-[#36332F]">{toolbar}</div>;
+
+  const lockedLine = readOnly ? (
+    <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-[#EFECE7] px-5 py-1.5 text-[12px] text-[#898680] dark:border-[#36332F]" data-testid="details-locked-line">
+      <Lock className="h-3 w-3" /> Locked — unlock to edit
+    </div>
+  ) : null;
+
+  const propertiesPanel = propertiesOpen ? (
+    <PropertiesPanel
+      columns={layout.columns}
+      bands={layout.bands}
+      pref={pref}
+      canManage={canManage}
+      readOnly={readOnly}
+      sourceNote={source.kind === "template" ? `Columns from the "${source.name}" template` : null}
+      onToggle={col => setPref(toggleUserColumn(col, pref))}
+      onReorder={(key, over) => changeLayout(l => reorderColumn(l, key, over))}
+      onRenameBand={(id, name) => changeLayout(l => renameBand(l, id, name))}
+      onMoveBand={(id, dir) => changeLayout(l => moveBand(l, id, dir))}
+      onDeleteBand={id => changeLayout(l => deleteBand(l, id))}
+      onAddBand={name => changeLayout(l => addBand(l, name, `new:${Date.now().toString(36)}`))}
+      onAddProperty={p => addColumn.mutate(p)}
+      onResetMine={() => setPref(emptyUserPref())}
+      onClose={() => setPropertiesOpen(false)}
+    />
+  ) : null;
+
+  // Empty: nothing is created on view — the person chooses (C2: not on a locked/archived one).
   if (enotes.length === 0) {
     return (
-      <div ref={rootRef} className="flex h-full flex-1 flex-col items-center justify-center gap-3 p-10 text-center" data-testid="details-empty">
-        <ListChecks className="h-8 w-8 text-[#A39E98]" />
-        <div>
-          <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground">No checklist yet</div>
-          <p className="mt-1 max-w-sm text-[13px] text-[#6B6561] dark:text-[#A39E98]">
-            Start from your company's Default checklist, or pick another template.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button size="sm" className="h-8 gap-1.5" onClick={() => applyDefaultMutation.mutate()} disabled={applyDefaultMutation.isPending} data-testid="details-apply-default">
-            {applyDefaultMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
-            Apply default template
-          </Button>
-          {templateSets.length > 1 && (
-            <Button size="sm" variant="outline" className="h-8" onClick={openApply} data-testid="details-choose-template">
-              Choose a template…
-            </Button>
+      <div ref={rootRef} className="relative flex h-full flex-1 flex-col" data-testid="details-empty">
+        {placedToolbar}
+        {lockedLine}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
+          <ListChecks className="h-8 w-8 text-[#A39E98]" />
+          {readOnly ? (
+            <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-empty-readonly">No checklist on this estimate</div>
+          ) : (
+            <>
+              <div>
+                <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground">No checklist yet</div>
+                <p className="mt-1 max-w-sm text-[13px] text-[#6B6561] dark:text-[#A39E98]">
+                  Start from your company's Default checklist, or pick another template.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" className="h-8 gap-1.5" onClick={() => applyDefaultMutation.mutate()} disabled={applyDefaultMutation.isPending} data-testid="details-apply-default">
+                  {applyDefaultMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
+                  Apply default template
+                </Button>
+                {templateSets.length > 1 && (
+                  <Button size="sm" variant="outline" className="h-8" onClick={openApply} data-testid="details-choose-template">
+                    Choose a template…
+                  </Button>
+                )}
+              </div>
+            </>
           )}
         </div>
+        {propertiesPanel}
         {templateDialogs}
       </div>
     );
@@ -1183,13 +1460,14 @@ export default function EstimateEnotes({ estimateId }: Props) {
   const railItem = (cat: string, muted: boolean) => {
     const rows = rowsByCat.get(cat) ?? [];
     const { done, total } = detailProgress(rows);
-    const isSelected = effectiveCategory === cat;
+    const isSelected = !searching && effectiveCategory === cat;
     const complete = total > 0 && done === total;
     return (
       <div key={cat} className="group/rail relative">
         <button
           type="button"
-          onClick={() => { setSelectedCategory(cat); setEditingNote(null); }}
+          onClick={() => { setSearch(""); setSelectedCategory(cat); setEditingNote(null); }}
+          title={cat}
           className={cn(
             "flex w-full items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] transition-colors",
             isSelected ? "bg-[#EFEAF3] text-[#2C2825] dark:bg-[#2E2A33] dark:text-foreground" : muted ? "text-[#898680] hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]" : "text-[#2C2825] hover:bg-[#F2EFEA] dark:text-foreground dark:hover:bg-[#2A2724]",
@@ -1197,254 +1475,228 @@ export default function EstimateEnotes({ estimateId }: Props) {
           data-testid={`details-category-${cat}`}
         >
           <span className="flex-1 truncate">{cat}</span>
-          <span className={cn("text-[11px] tabular-nums group-hover/rail:invisible", complete ? "text-[#3B8160]" : "text-[#898680]")}>
-            {muted ? rows.length : `${done}/${total}`}
+          <span className={cn("text-[11px] tabular-nums", !readOnly && "group-hover/rail:invisible", complete ? "text-[#3B8160]" : "text-[#898680]")}>
+            {done}/{total}
           </span>
         </button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="absolute right-1.5 top-1/2 hidden h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[#898680] hover:bg-[#E9E5DF] group-hover/rail:flex data-[state=open]:flex dark:hover:bg-[#36332F]"
-              aria-label={`${cat} options`}
-              data-testid={`details-category-menu-${cat}`}
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            {muted ? (
-              <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, true)}>
-                <CheckCircle2 className="h-3.5 w-3.5" /> Back in the sweep
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, false)} data-testid={`details-category-not-required-${cat}`}>
-                <MinusCircle className="h-3.5 w-3.5" /> Mark not required
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {!readOnly && rows.some(r => r.categoryName?.trim()) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="absolute right-1.5 top-1/2 hidden h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[#898680] hover:bg-[#E9E5DF] group-hover/rail:flex data-[state=open]:flex dark:hover:bg-[#36332F]"
+                aria-label={`${cat} options`}
+                data-testid={`details-category-menu-${cat}`}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              {muted ? (
+                <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, true)}>
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Mark {requiredLabel.toLowerCase()}
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, false)} data-testid={`details-category-not-required-${cat}`}>
+                  <MinusCircle className="h-3.5 w-3.5" /> Mark not {requiredLabel.toLowerCase()}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
     );
   };
 
-  const pct = overall.total > 0 ? Math.round((overall.done / overall.total) * 100) : 0;
+  // ── Sheet geometry ─────────────────────────────────────────────────────────
+  const allCols = [itemCol, ...cellCols];
+  const widthOf = (c: DetailsColumn) => prefWithDrag.widths[c.key] ?? c.width ?? defaultWidth(c) ?? FLEX_MIN;
+  /** Past this the sheet scrolls sideways, Item and Done staying put (A3). */
+  const minSheetWidth = allCols.reduce((n, c) => n + widthOf(c), 0);
+  const rowStyle: CSSProperties = { gridTemplateColumns: gridTemplate, minWidth: minSheetWidth };
+  const divider = (key: string) => dividerKeys.has(key) && "border-l border-[#EFECE7] dark:border-[#36332F]";
+  const alignOf = (c: DetailsColumn) => (c.type === "checkbox" ? "center" : c.type === "number" ? "end" : "start");
+  const bulkTicks = (Object.entries(TICK_FIELD) as [string, keyof EnoteRow][]).filter(([k]) => middle.some(c => c.key === k));
+  const showStatus = shown.some(c => c.key === "status");
+  const notRequiredCount = `${notRequiredCats.length}/${categoryNames.length}`;
+  const headerCell = (c: DetailsColumn, i: number) => (
+    <div
+      key={c.key}
+      className={cn(
+        "relative flex h-full min-w-0 items-center px-1",
+        divider(c.key),
+        c.key === PINNED_RIGHT && "sticky right-0 z-[2] bg-card pr-4",
+      )}
+    >
+      <ColumnHeader
+        col={c}
+        align={alignOf(c)}
+        canMoveLeft={i > 0}
+        canMoveRight={i < middle.length - 1}
+        actions={colActions}
+      />
+      {c.key !== PINNED_RIGHT && (
+        <ResizeHandle
+          onResize={w => setDragWidth({ key: c.key, width: w })}
+          onDone={w => { setDragWidth(null); setPref({ ...pref, widths: { ...pref.widths, [c.key]: w } }); }}
+        />
+      )}
+    </div>
+  );
 
   return (
     <div ref={rootRef} className="relative flex h-full flex-col overflow-hidden bg-card" data-testid="estimate-details">
-      {/* Toolbar: views · progress · properties · templates */}
-      <div className="flex h-10 flex-shrink-0 items-center gap-1 border-b border-[#EFECE7] px-3 dark:border-[#36332F]">
-        <div className="flex min-w-0 items-center gap-0.5" role="tablist" aria-label="Views">
-          {viewsPref.views.map(v => (
-            <button
-              key={v.id}
-              type="button"
-              role="tab"
-              aria-selected={v.id === viewsPref.active}
-              onClick={() => setViewsPref({ ...viewsPref, active: v.id })}
-              className={cn(
-                "h-7 rounded-md px-2.5 text-[13px] transition-colors",
-                v.id === viewsPref.active ? "bg-[#F2EFEA] font-medium text-[#2C2825] dark:bg-[#2E2B28] dark:text-foreground" : "text-[#6B6561] hover:text-[#2C2825] dark:text-[#A39E98]",
-              )}
-              data-testid={`details-view-${v.id}`}
-            >
-              {v.name}
-            </button>
-          ))}
-          <Popover open={newViewOpen} onOpenChange={o => { setNewViewOpen(o); if (o) setNewViewName(""); }}>
-            <PopoverTrigger asChild>
-              <button type="button" className="flex h-7 items-center gap-1 rounded-md px-2 text-[13px] text-[#898680] hover:text-[#2C2825]" data-testid="details-add-view">
-                <Plus className="h-3.5 w-3.5" /> View
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-56 p-2">
-              <form onSubmit={e => {
-                e.preventDefault();
-                if (!newViewName.trim()) return;
-                setViewsPref(addView(viewsPref, newViewName, `v${Date.now().toString(36)}`));
-                setNewViewOpen(false);
-              }}>
-                <Input autoFocus placeholder="View name" value={newViewName} onChange={e => setNewViewName(e.target.value)} maxLength={40} className="h-7 text-xs" data-testid="details-add-view-name" />
-                <p className="mt-1.5 text-[11px] text-[#898680]">Starts with what {activeView.name} shows. Only you see your views.</p>
-                <div className="mt-1.5 flex justify-end">
-                  <Button type="submit" size="sm" className="h-6 px-2 text-xs" disabled={!newViewName.trim()}>Add view</Button>
-                </div>
-              </form>
-            </PopoverContent>
-          </Popover>
-        </div>
-
-        <div className="flex-1" />
-
-        <div className="mr-2 flex items-center gap-2" data-testid="details-progress" title={`${overall.done} of ${overall.total} required items done`}>
-          <span className="whitespace-nowrap text-[12px] text-[#6B6561] dark:text-[#A39E98]">
-            Estimate checklist <span className="tabular-nums text-[#2C2825] dark:text-foreground">{overall.done}/{overall.total}</span> done
-          </span>
-          <span className="h-1 w-20 overflow-hidden rounded-full bg-[#EFECE7] dark:bg-[#36332F]">
-            <span className="block h-full rounded-full bg-[#3B8160]" style={{ width: `${pct}%` }} />
-          </span>
-        </div>
-
-        <Button
-          size="sm"
-          variant="ghost"
-          className={cn("h-7 gap-1.5 px-2 text-[13px] font-normal text-[#6B6561] dark:text-[#A39E98]", propertiesOpen && "bg-[#F2EFEA] text-[#2C2825] dark:bg-[#2E2B28] dark:text-foreground")}
-          onClick={() => setPropertiesOpen(o => !o)}
-          data-panel-keep-open
-          data-testid="details-properties-button"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" /> Properties
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-[#6B6561] dark:text-[#A39E98]" aria-label="Checklist templates" data-testid="details-templates-menu">
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-52">
-            <DropdownMenuItem className="text-xs gap-2" onSelect={openApply} disabled={templateSets.length === 0} data-testid="details-menu-apply-template">
-              <BookTemplate className="h-3.5 w-3.5" /> Apply a template…
-            </DropdownMenuItem>
-            {canManage && (
-              <DropdownMenuItem className="text-xs gap-2" onSelect={() => { setSaveTemplateName(""); setSaveTemplateOpen(true); }} data-testid="details-menu-save-template">
-                <Save className="h-3.5 w-3.5" /> Save as template…
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+      {placedToolbar}
+      {lockedLine}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Category rail */}
-        <nav className="flex w-[232px] flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]" aria-label="Categories">
+        {/* Category rail (v6, 200px) */}
+        <nav className="flex w-[200px] flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]" aria-label="Categories">
           <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
             <div className="flex items-center justify-between px-2.5 pb-1 pt-1 text-[11px] font-medium text-[#898680]">
-              <span>Required</span>
-              <span className="tabular-nums">{reqProgress.done}/{reqProgress.total} done</span>
+              <span>{requiredLabel}</span>
+              <span className="tabular-nums">{reqProgress.done}/{reqProgress.total}</span>
             </div>
             {requiredCats.length === 0
-              ? <div className="px-2.5 py-1.5 text-xs text-[#898680]">Every category is marked not required</div>
+              ? <div className="px-2.5 py-1.5 text-xs text-[#898680]">Every category is marked not {requiredLabel.toLowerCase()}</div>
               : requiredCats.map(c => railItem(c, false))}
-            {notRequiredCats.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setNotRequiredOpen(o => !o)}
-                  className="mt-3 flex w-full items-center gap-1 px-2.5 pb-1 text-[11px] font-medium text-[#898680] hover:text-[#6B6561]"
-                  aria-expanded={notRequiredOpen}
-                  data-testid="details-not-required-toggle"
-                >
-                  <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
-                  <span className="flex-1 text-left">Not required</span>
-                  <span className="tabular-nums">{notRequiredCats.length}</span>
-                </button>
-                {notRequiredOpen && notRequiredCats.map(c => railItem(c, true))}
-              </>
-            )}
+            <button
+              type="button"
+              onClick={() => setNotRequiredOpen(o => !o)}
+              className="mt-3 flex w-full items-center gap-1 px-2.5 pb-1 text-[11px] font-medium text-[#898680] hover:text-[#6B6561]"
+              aria-expanded={notRequiredOpen}
+              title={`${notRequiredCats.length} of ${categoryNames.length} categories`}
+              data-testid="details-not-required-toggle"
+            >
+              <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
+              <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()}</span>
+              <span className="tabular-nums">{notRequiredCount}</span>
+            </button>
+            {notRequiredOpen && (notRequiredCats.length === 0
+              ? <div className="px-2.5 py-1 text-xs text-[#898680]">None</div>
+              : notRequiredCats.map(c => railItem(c, true)))}
           </div>
-          <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">
-            <Input
-              value={newCategoryName}
-              onChange={e => setNewCategoryName(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter") addCategory(); }}
-              placeholder="New category…"
-              className="h-7 border-0 bg-transparent text-xs shadow-none focus-visible:ring-0"
-              data-testid="details-new-category"
-            />
-            <Button size="icon" variant="ghost" className="h-7 w-7 flex-shrink-0" onClick={addCategory} disabled={!newCategoryName.trim() || createMutation.isPending} aria-label="Add category">
-              <Plus className="h-3 w-3" />
-            </Button>
-          </div>
+          {!readOnly && (
+            <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">
+              <Input
+                value={newCategoryName}
+                onChange={e => setNewCategoryName(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") addCategory(); }}
+                placeholder="New category…"
+                className="h-7 border-0 bg-transparent text-xs shadow-none focus-visible:ring-0"
+                data-testid="details-new-category"
+              />
+              <Button size="icon" variant="ghost" className="h-7 w-7 flex-shrink-0" onClick={addCategory} disabled={!newCategoryName.trim() || createMutation.isPending} aria-label="Add category">
+                <Plus className="h-3 w-3" />
+              </Button>
+            </div>
+          )}
         </nav>
 
-        {/* The selected category */}
+        {/* The sheet */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-center gap-3 px-5 pb-2 pt-4">
-            <h2 className="truncate text-[17px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-category-title">{effectiveCategory}</h2>
+          <div className="flex flex-shrink-0 items-baseline gap-3 px-5 pb-1.5 pt-3">
+            <h2 className="truncate text-[16px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-category-title">
+              {searching ? `Search: ${search.trim()}` : effectiveCategory}
+            </h2>
             <span className="whitespace-nowrap text-[12px] tabular-nums text-[#898680]">
-              {catProgress.total > 0 ? `${catProgress.done}/${catProgress.total} done` : notRequiredCats.includes(effectiveCategory) ? "Not required" : "Nothing required yet"}
+              {searching
+                ? `${categoryItems.length} item${categoryItems.length === 1 ? "" : "s"}`
+                : catProgress.total > 0 ? `${catProgress.done}/${catProgress.total} ${doneLabel.toLowerCase()}`
+                : notRequiredCats.includes(effectiveCategory) ? `Not ${requiredLabel.toLowerCase()}` : `Nothing ${requiredLabel.toLowerCase()} yet`}
             </span>
-            <div className="flex-1" />
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 gap-1.5 border-[#E5E2DC] text-[13px] font-normal dark:border-[#36332F]"
-              onClick={goNext}
-              disabled={!nextCat}
-              title="Next category (Ctrl/⌘ + Enter)"
-              data-testid="details-next-category"
-            >
-              {nextCat ? <>Next: <span className="max-w-[160px] truncate">{nextCat}</span></> : "Last category"}
-              <kbd className="ml-1 rounded border border-[#E5E2DC] px-1 text-[10px] text-[#898680] dark:border-[#36332F]">⌘↵</kbd>
-            </Button>
           </div>
 
-          {/* Header */}
-          <div className="flex-shrink-0 border-b border-[#E5E2DC] px-5 dark:border-[#36332F]">
-            <div className="grid h-8 items-center" style={{ gridTemplateColumns: gridTemplate }}>
-              <div className="flex min-w-0 items-center gap-2 pr-2">
-                <Checkbox
-                  checked={selectAllState(selected, visibleIds)}
-                  onClick={e => { e.preventDefault(); toggleSelectAll(); }}
-                  className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] opacity-60"
-                  aria-label="Select all rows in this category"
-                  data-testid="details-select-all"
-                />
-                <span className="flex items-center gap-1.5 text-[12px] text-[#898680]"><PropertyIcon type="title" className="text-[#A39E98]" />Item</span>
-              </div>
-              {columnProps.map((p, i) => (
-                <div key={p.id} className="min-w-0 px-1">
-                  <PropertyHeader
-                    prop={p}
-                    align={p.type === "checkbox" ? "center" : p.type === "number" ? "end" : "start"}
-                    canMoveLeft={i > 0}
-                    canMoveRight={i < columnProps.length - 1}
-                    actions={propActions}
-                  />
-                </div>
-              ))}
-              <div className="flex justify-end">
-                {canManage && <AddPropertyButton onAdd={(label, type, options) => addFieldDef.mutate({ label, type, options })} />}
-              </div>
-            </div>
-          </div>
-
-          {/* Rows */}
           <div
             ref={gridBodyRef}
-            className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-5"
+            className="min-h-0 flex-1 overflow-auto"
             onKeyDown={e => { if ((e.target as HTMLElement).hasAttribute("data-cell-row")) nav.onKeyDown(e); }}
+            data-testid="details-sheet"
           >
+            {/* Header: band row + column row */}
+            <div className="sticky top-0 z-[3] bg-card">
+              {hasBands && (
+                <div className="grid h-6 items-end" style={rowStyle} data-testid="details-band-row">
+                  <div className="sticky left-0 z-[2] h-full bg-card" style={{ gridColumn: 1 }} />
+                  {spans.map((s, i) => (
+                    <div
+                      key={`${s.id ?? "none"}-${s.start}`}
+                      className={cn("min-w-0 px-1", i > 0 && "h-full border-l border-[#EFECE7] dark:border-[#36332F]", i > 0 && "flex items-end")}
+                      style={{ gridColumn: `${s.start + 2} / span ${s.span}` }}
+                    >
+                      {s.id && (
+                        <div className="w-full truncate border-b border-[#E5E2DC] pb-0.5 text-[11px] text-[#6B6561] dark:border-[#36332F] dark:text-[#A39E98]" data-testid={`details-band-${s.id}`}>
+                          {s.name}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {doneCol && <div className="sticky right-0 z-[2] h-full bg-card" style={{ gridColumn: allCols.length }} />}
+                </div>
+              )}
+              <div className="grid h-8 items-center border-b border-[#E5E2DC] dark:border-[#36332F]" style={rowStyle}>
+                <div className="sticky left-0 z-[2] flex h-full min-w-0 items-center gap-1.5 bg-card pl-5 pr-1">
+                  {!readOnly && (
+                    <Checkbox
+                      checked={selectAllState(selected, visibleIds)}
+                      onClick={e => { e.preventDefault(); toggleSelectAll(); }}
+                      className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] opacity-60"
+                      aria-label="Select all rows here"
+                      data-testid="details-select-all"
+                    />
+                  )}
+                  <div className="relative h-full min-w-0 flex-1">
+                    <ColumnHeader col={itemCol} canMoveLeft={false} canMoveRight={false} actions={colActions} />
+                    <ResizeHandle
+                      onResize={w => setDragWidth({ key: itemCol.key, width: w })}
+                      onDone={w => { setDragWidth(null); setPref({ ...pref, widths: { ...pref.widths, [itemCol.key]: w } }); }}
+                    />
+                  </div>
+                </div>
+                {middle.map((c, i) => headerCell(c, i))}
+                {doneCol && headerCell(doneCol, -1)}
+              </div>
+            </div>
+
             {categoryItems.length === 0 ? (
-              <div className="flex h-24 items-center justify-center text-xs text-[#898680]">No items in this category yet</div>
+              <div className="flex h-24 items-center justify-center text-xs text-[#898680]">
+                {searching ? "Nothing matches" : "No items in this category yet"}
+              </div>
             ) : (
               <DndContext sensors={rowDragSensors} collisionDetection={closestCenter} onDragEnd={handleRowDragEnd}>
-                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy}>
+                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy} disabled={readOnly || searching}>
                   {categoryItems.map((row, rowIdx) => {
                     const attCount = effectiveCounts[row.id] ?? 0;
                     const out = row.required === false;
+                    const isSel = selected.has(row.id);
+                    const stickyBg = isSel ? "bg-[#F6F3F9] dark:bg-[#2B2830]" : "bg-card";
                     return (
                       <SortableDetailRow
                         key={row.id}
                         id={row.id}
                         className={cn(
-                          "group/erow grid items-start border-b border-[#EFECE7] dark:border-[#2E2B28]",
+                          "group/erow grid items-stretch border-b border-[#EFECE7] dark:border-[#2E2B28]",
                           out && "text-[#898680] [&_.rich-text]:text-[#898680]",
-                          selected.has(row.id) && "bg-primary/[0.06]",
+                          isSel && "bg-[#F6F3F9] dark:bg-[#2B2830]",
                         )}
-                        style={{ gridTemplateColumns: gridTemplate, minHeight: 36 }}
+                        style={{ ...rowStyle, minHeight: 36 }}
                       >
                         {grip => (<>
-                          <div className="flex min-w-0 items-start gap-1.5 py-[5px] pr-2">
-                            {grip}
-                            <Checkbox
-                              checked={selected.has(row.id)}
-                              onClick={e => onSelectClick(e, rowIdx)}
-                              className={cn("mt-[5px] h-3.5 w-3.5 flex-shrink-0 rounded-[3px] transition-opacity", selected.size > 0 ? "" : "opacity-0 group-hover/erow:opacity-60 focus-visible:opacity-100")}
-                              aria-label={`Select ${row.categoryName || "row"}`}
-                              data-testid={`details-select-${row.id}`}
-                            />
-                            <ItemName value={row.categoryName} onSave={name => update(row.id, { categoryName: name })} />
+                          <div className={cn("sticky left-0 z-[1] flex min-w-0 items-start gap-1.5 py-[5px] pl-5 pr-1", stickyBg)}>
+                            {!readOnly && !searching && grip}
+                            {!readOnly && (
+                              <Checkbox
+                                checked={isSel}
+                                onClick={e => onSelectClick(e, rowIdx)}
+                                className={cn("mt-[5px] h-3.5 w-3.5 flex-shrink-0 rounded-[3px] transition-opacity", selected.size > 0 ? "" : "opacity-0 group-hover/erow:opacity-60 focus-visible:opacity-100")}
+                                aria-label={`Select ${row.categoryName || "row"}`}
+                                data-testid={`details-select-${row.id}`}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <ItemName value={row.categoryName} onSave={name => update(row.id, { categoryName: name })} disabled={readOnly} />
+                              {searching && <div className="truncate text-[11px] text-[#898680]">{row.groupName}</div>}
+                            </div>
                             {attCount > 0 && (
                               <button
                                 className="mt-[5px] flex flex-shrink-0 items-center gap-0.5 text-data text-[#898680] hover:text-foreground"
@@ -1454,61 +1706,70 @@ export default function EstimateEnotes({ estimateId }: Props) {
                                 <Paperclip className="h-3 w-3" /><span>{attCount}</span>
                               </button>
                             )}
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button className="invisible mt-[5px] flex-shrink-0 rounded p-0.5 text-[#898680] hover:text-foreground group-hover/erow:visible data-[state=open]:visible" title="Row options" data-testid={`details-row-menu-${row.id}`}>
+                                  <MoreHorizontal className="h-3.5 w-3.5" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start" className="w-44">
+                                <DropdownMenuItem className="flex items-center gap-2 text-xs" onSelect={() => setAttachmentPanelRow(row)}>
+                                  <Paperclip className="h-3.5 w-3.5" /> Attachments
+                                  {attCount > 0 && <span className="ml-auto text-data text-muted-foreground">{attCount}</span>}
+                                </DropdownMenuItem>
+                                {!readOnly && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem className="flex items-center gap-2 text-xs" onSelect={() => duplicateRow(row)} data-testid={`menu-duplicate-enote-${row.id}`}>
+                                      <CopyPlus className="h-3.5 w-3.5" /> Duplicate
+                                    </DropdownMenuItem>
+                                    {categoryNames.length > 1 && (
+                                      <DropdownMenuSub>
+                                        <DropdownMenuSubTrigger className="flex items-center gap-2 text-xs" data-testid={`menu-move-enote-${row.id}`}>
+                                          <FolderInput className="h-3.5 w-3.5" /> Move to category
+                                        </DropdownMenuSubTrigger>
+                                        <DropdownMenuSubContent className="max-h-72 w-52 overflow-y-auto">
+                                          {categoryNames.filter(c => c !== row.groupName).map(c => (
+                                            <DropdownMenuItem key={c} className="truncate text-xs" onSelect={() => moveRow(row, c)}>{c}</DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuSubContent>
+                                      </DropdownMenuSub>
+                                    )}
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem className="flex items-center gap-2 text-xs text-destructive focus:text-destructive" onSelect={() => setDeletingRow(row)} data-testid={`menu-delete-enote-${row.id}`}>
+                                      <Trash2 className="h-3.5 w-3.5" /> Delete row
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </div>
-                          {columnProps.map((p, colIdx) => {
+                          {cellCols.map((c, colIdx) => {
                             const active = nav.isActive(rowIdx, colIdx);
+                            const isDone = c.key === PINNED_RIGHT;
                             return (
                               <div
-                                key={p.id}
+                                key={c.key}
                                 data-cell-row={rowIdx}
                                 data-cell-col={colIdx}
                                 tabIndex={active ? 0 : -1}
                                 onMouseDown={e => {
                                   const t = e.target as HTMLElement;
-                                  if (t.closest("input, textarea, select, button, [contenteditable='true']")) return;
+                                  if (t.closest("input, textarea, select, button, a, [contenteditable='true']")) return;
                                   nav.setActive({ row: rowIdx, col: colIdx });
                                 }}
-                                className={cn("min-w-0 rounded-sm px-1 outline-none", active && p.type !== "checkbox" && "ring-1 ring-inset ring-primary/60")}
+                                className={cn(
+                                  "min-w-0 px-1 outline-none",
+                                  c.type === "checkbox" && "flex justify-center",
+                                  divider(c.key),
+                                  isDone && cn("sticky right-0 z-[1] pr-4", stickyBg),
+                                  active && c.type !== "checkbox" && !isDone && "ring-1 ring-inset ring-primary/60",
+                                )}
                               >
-                                {renderCell(p, row)}
+                                {renderCell(c, row)}
                               </div>
                             );
                           })}
-                          <div className="flex items-start justify-end pt-[7px]">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button className="invisible rounded p-0.5 text-[#898680] hover:text-foreground group-hover/erow:visible data-[state=open]:visible" title="Row options" data-testid={`details-row-menu-${row.id}`}>
-                                  <MoreHorizontal className="h-3.5 w-3.5" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-44">
-                                <DropdownMenuItem className="flex items-center gap-2 text-xs" onSelect={() => setAttachmentPanelRow(row)}>
-                                  <Paperclip className="h-3.5 w-3.5" /> Attachments
-                                  {attCount > 0 && <span className="ml-auto text-data text-muted-foreground">{attCount}</span>}
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="flex items-center gap-2 text-xs" onSelect={() => duplicateRow(row)} data-testid={`menu-duplicate-enote-${row.id}`}>
-                                  <CopyPlus className="h-3.5 w-3.5" /> Duplicate
-                                </DropdownMenuItem>
-                                {categoryNames.length > 1 && (
-                                  <DropdownMenuSub>
-                                    <DropdownMenuSubTrigger className="flex items-center gap-2 text-xs" data-testid={`menu-move-enote-${row.id}`}>
-                                      <FolderInput className="h-3.5 w-3.5" /> Move to category
-                                    </DropdownMenuSubTrigger>
-                                    <DropdownMenuSubContent className="max-h-72 w-52 overflow-y-auto">
-                                      {categoryNames.filter(c => c !== row.groupName).map(c => (
-                                        <DropdownMenuItem key={c} className="truncate text-xs" onSelect={() => moveRow(row, c)}>{c}</DropdownMenuItem>
-                                      ))}
-                                    </DropdownMenuSubContent>
-                                  </DropdownMenuSub>
-                                )}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="flex items-center gap-2 text-xs text-destructive focus:text-destructive" onSelect={() => setDeletingRow(row)} data-testid={`menu-delete-enote-${row.id}`}>
-                                  <Trash2 className="h-3.5 w-3.5" /> Delete row
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
                         </>)}
                       </SortableDetailRow>
                     );
@@ -1516,20 +1777,22 @@ export default function EstimateEnotes({ estimateId }: Props) {
                 </SortableContext>
               </DndContext>
             )}
-            <div className="flex items-center gap-2 py-2">
-              <Plus className="h-3.5 w-3.5 flex-shrink-0 text-[#A39E98]" />
-              <Input
-                value={newItemName}
-                onChange={e => setNewItemName(e.target.value)}
-                onKeyDown={e => { if (e.key === "Enter") addItem(); }}
-                placeholder="Add an item…"
-                className="h-7 border-0 bg-transparent px-0 text-[13px] shadow-none focus-visible:ring-0"
-                data-testid="details-add-item"
-              />
-            </div>
+            {!readOnly && !searching && (
+              <div className="sticky left-0 flex w-full max-w-[520px] items-center gap-2 py-2 pl-5">
+                <Plus className="h-3.5 w-3.5 flex-shrink-0 text-[#A39E98]" />
+                <Input
+                  value={newItemName}
+                  onChange={e => setNewItemName(e.target.value)}
+                  onKeyDown={e => { if (e.key === "Enter") addItem(); }}
+                  placeholder="Add an item…"
+                  className="h-7 border-0 bg-transparent px-0 text-[13px] shadow-none focus-visible:ring-0"
+                  data-testid="details-add-item"
+                />
+              </div>
+            )}
           </div>
 
-          {selectedRows.length > 0 && (
+          {!readOnly && selectedRows.length > 0 && (
             <BulkSelectionBar
               count={selectedRows.length}
               noun="row"
@@ -1546,33 +1809,38 @@ export default function EstimateEnotes({ estimateId }: Props) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-44">
-                  {([["required", "Required"], ["completed", "Done"], ["not_required", "Not required"]] as const).map(([t, label]) => (
+                  {([["required", requiredLabel], ["completed", doneLabel], ["not_required", `Not ${requiredLabel.toLowerCase()}`]] as const).map(([t, label]) => (
                     <DropdownMenuItem key={t} className="gap-2 text-xs" onSelect={() => bulkUpdate(detailTickFields(t), `Marked ${label.toLowerCase()}`)}>
                       {label}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="bulk-tick">Tick / untick</Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-48">
-                  {([["rfiRequired", "RFI"], ["rfqRequired", "RFQ"], ["labourRequired", "Labour"], ["estimated", "Estimate"], ["takeOffReview", "Take-off review"], ["revisit", "Revisit"]] as const).map(([key, label]) => (
-                    <DropdownMenuSub key={key}>
-                      <DropdownMenuSubTrigger className="text-xs">{label}</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="w-32">
-                        <DropdownMenuItem className="text-xs" onSelect={() => bulkUpdate({ [key]: true } as Partial<EnoteRow>, `${label} ticked`)}>Tick</DropdownMenuItem>
-                        <DropdownMenuItem className="text-xs" onSelect={() => bulkUpdate({ [key]: false } as Partial<EnoteRow>, `${label} unticked`)}>Untick</DropdownMenuItem>
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {enoteStatusOptions.length > 0 && isShownIn(activeView, "status") && (
+              {bulkTicks.length > 0 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="bulk-status">Status</Button>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="bulk-tick">Tick / untick</Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-48">
+                    {bulkTicks.map(([colKey, field]) => {
+                      const label = columnLabel(layout, colKey);
+                      return (
+                        <DropdownMenuSub key={colKey}>
+                          <DropdownMenuSubTrigger className="text-xs">{label}</DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="w-32">
+                            <DropdownMenuItem className="text-xs" onSelect={() => bulkUpdate({ [field]: true } as Partial<EnoteRow>, `${label} ticked`)}>Tick</DropdownMenuItem>
+                            <DropdownMenuItem className="text-xs" onSelect={() => bulkUpdate({ [field]: false } as Partial<EnoteRow>, `${label} unticked`)}>Untick</DropdownMenuItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              {enoteStatusOptions.length > 0 && showStatus && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" data-testid="bulk-status">{columnLabel(layout, "status")}</Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-48">
                     {enoteStatusOptions.map(o => (
@@ -1615,16 +1883,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
         </section>
       </div>
 
-      {propertiesOpen && (
-        <PropertiesPanel
-          ordered={orderedNoItem}
-          view={activeView}
-          onToggle={id => setViewsPref(toggleInView(viewsPref, viewsPref.active, id))}
-          onReorder={(id, over) => setViewsPref(reorderProperty(allProps, viewsPref, id, over))}
-          onClose={() => setPropertiesOpen(false)}
-          addButton={canManage ? <AddPropertyButton onAdd={(label, type, options) => addFieldDef.mutate({ label, type, options })} /> : undefined}
-        />
-      )}
+      {propertiesPanel}
 
       {attachmentPanelRow !== null && (
         <AttachmentPanel
@@ -1632,6 +1891,7 @@ export default function EstimateEnotes({ estimateId }: Props) {
           open={attachmentPanelRow !== null}
           onClose={() => setAttachmentPanelRow(null)}
           onCountChange={(rowId, count) => setAttachmentCounts(prev => ({ ...prev, [rowId]: count }))}
+          readOnly={readOnly}
         />
       )}
 

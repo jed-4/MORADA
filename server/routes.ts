@@ -12374,6 +12374,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const LAST_DETAIL_ROW = "Keep at least one row. To start again, apply a template with Replace.";
 
   /**
+   * Round 7 §C1: Details on a locked or archived estimate, and Labour on a
+   * project whose every estimate is locked/archived, take no writes — 423,
+   * the same answer the estimate lines give. One gate for every write route
+   * below (rows, bulk, reorder, templates applied, attachments, labour
+   * categories/tasks), so a new route can't forget it. GETs pass; ids that
+   * aren't the caller's fall through to the route's own 404.
+   */
+  const DETAILS_LABOUR_WRITE_PATHS = /^\/api\/(estimates\/[^/]+\/(enotes|apply-enote-template)|estimate-enotes\/|enote-attachments\/|projects\/[^/]+\/labour-estimate|labour-estimates\/|labour-estimate-categories\/|labour-estimate-tasks\/)/;
+  app.use(async (req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+    if (!DETAILS_LABOUR_WRITE_PATHS.test(req.path)) return next();
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return next();
+      const { readOnlyTargetFor, DETAILS_LOCKED_MESSAGE, LABOUR_LOCKED_MESSAGE } = await import("./services/detailsLayout");
+      const target = await readOnlyTargetFor(req.path, companyId);
+      if (target?.readOnly) {
+        return res.status(ESTIMATE_READ_ONLY_STATUS).json({
+          error: target.kind === "labour" ? LABOUR_LOCKED_MESSAGE : DETAILS_LOCKED_MESSAGE,
+          code: target.kind === "labour" ? "LABOUR_LOCKED" : "ESTIMATE_LOCKED",
+        });
+      }
+      next();
+    } catch (error) {
+      console.error("[details/labour read-only gate]", error);
+      next();
+    }
+  });
+
+  /**
    * "Apply default template" on an empty Details list (and the explicit way
    * in for an estimate made before 0178). Merges the company's Default
    * template, which is created first if this company has none.
@@ -12385,6 +12415,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(401).json({ error: "No company" });
       const set = await storage.ensureDefaultEnoteTemplateSet(companyId);
       const rows = await storage.applyEnoteTemplateSetToEstimate(set.id, req.params.id, companyId, false);
+      await db.update(schema.estimates).set({ detailsTemplateSetId: set.id } as any)
+        .where(and(eq(schema.estimates.id, req.params.id), isNull(schema.estimates.detailsTemplateSetId)));
       res.status(201).json(rows);
     } catch (error) {
       console.error("[enotes] apply default:", error);
@@ -12704,17 +12736,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = (req as any).user;
       // The read is company-scoped, so it can run alongside the access check;
       // nothing is sent until the check has passed.
-      const [allowed, estimate] = await Promise.all([
+      const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      const { projectLabourReadOnly, loadLabourLayout } = await import("./services/detailsLayout");
+      // Round 7: the lock and the company's Labour layout come in the same trip.
+      const [allowed, estimate, readOnly, layout] = await Promise.all([
         enforceProjectCompany(req, res, req.params.projectId, "Project not found"),
         storage.getLabourEstimate(req.params.projectId, user.companyId),
+        include.length ? projectLabourReadOnly(req.params.projectId) : Promise.resolve(false),
+        include.includes("layout") ? loadLabourLayout(user.companyId) : Promise.resolve(undefined),
       ]);
       if (!allowed) return;
-      const include = String(req.query.include ?? "").split(",").map(s => s.trim()).filter(Boolean);
       if (include.length === 0) return res.json(estimate ?? null);
-      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null });
+      if (!estimate) return res.json({ estimate: null, categories: [], selectedTasks: null, readOnly, layout });
       const wanted = typeof req.query.categoryId === "string" ? req.query.categoryId : null;
       const bundle = await storage.getLabourEstimateBundle(estimate.id, wanted);
       res.json({
+        readOnly,
+        layout,
         estimate,
         categories: include.includes("categories") ? bundle.categories : [],
         selectedTasks: include.includes("selectedTasks") ? bundle.selectedTasks : null,
@@ -13278,16 +13316,93 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * templates it is built from. Values live on each row in `customFields`,
    * keyed by the id returned here.
    */
-  /** Property types a company can add (number + person since the tune-up §14). */
-  const DETAIL_FIELD_TYPES = ["text", "checkbox", "date", "select", "number", "person"];
+  /** Property types a company can add (round 7 B3: + long text, URL). */
+  const DETAIL_FIELD_TYPES = ["text", "longtext", "checkbox", "date", "select", "number", "person", "url"];
+
+  // ── Details sheet layout (round 7) ────────────────────────────────────────
+  // Reading is team-wide; changing the company's (or a template's) layout
+  // needs estimates.templates.manage. Each person's own hide/show and widths
+  // are user-view-preferences, not here.
+
+  app.get("/api/details-layout", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const { loadCompanyLayout } = await import("./services/detailsLayout");
+      res.json({ layout: await loadCompanyLayout(companyId), source: { kind: "company" } });
+    } catch (error) {
+      console.error("[details-layout] read:", error);
+      res.status(500).json({ error: "Failed to load the Details layout" });
+    }
+  });
+
+  app.get("/api/estimates/:id/details-layout", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const estimate = await getOwnedEstimate(req, res, req.params.id, "Estimate not found");
+      if (!estimate) return;
+      const { loadEstimateLayout } = await import("./services/detailsLayout");
+      res.json(await loadEstimateLayout(estimate as any, companyId));
+    } catch (error) {
+      console.error("[details-layout] estimate:", error);
+      res.status(500).json({ error: "Failed to load the Details layout" });
+    }
+  });
+
+  /** body: { layout, scope: "company" | <template set id> } */
+  app.put("/api/details-layout", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const scope = typeof req.body?.scope === "string" ? req.body.scope : "company";
+      const svc = await import("./services/detailsLayout");
+      if (scope === "company") {
+        return res.json({ layout: await svc.saveCompanyLayout(companyId, req.body?.layout), source: { kind: "company" } });
+      }
+      const set = await getOwnedEnoteTemplateSet(req, res, scope);
+      if (!set) return;
+      const layout = await svc.saveTemplateLayout(scope, companyId, req.body?.layout);
+      res.json({ layout, source: { kind: "template", setId: scope, name: (set as any).name } });
+    } catch (error: any) {
+      if (error?.status === 400) return res.status(400).json({ error: "That isn't a Details layout" });
+      console.error("[details-layout] save:", error);
+      res.status(500).json({ error: "Failed to save the Details layout" });
+    }
+  });
+
+  app.get("/api/labour-layout", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const { loadLabourLayout } = await import("./services/detailsLayout");
+      res.json(await loadLabourLayout(companyId));
+    } catch (error) {
+      console.error("[labour-layout] read:", error);
+      res.status(500).json({ error: "Failed to load the Labour layout" });
+    }
+  });
+
+  app.put("/api/labour-layout", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const { saveLabourLayout } = await import("./services/detailsLayout");
+      res.json(await saveLabourLayout(companyId, req.body));
+    } catch (error) {
+      console.error("[labour-layout] save:", error);
+      res.status(500).json({ error: "Failed to save the Labour layout" });
+    }
+  });
 
   app.get("/api/detail-field-defs", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
       const { detailFieldDefs } = await import("@shared/schema");
+      // The company's OWN columns only: built-ins (0179) come with the layout.
       const rows = await db.select().from(detailFieldDefs)
-        .where(and(eq(detailFieldDefs.companyId, companyId), eq(detailFieldDefs.isActive, true)))
+        .where(and(eq(detailFieldDefs.companyId, companyId), eq(detailFieldDefs.isActive, true), isNull(detailFieldDefs.builtinKey)))
         .orderBy(asc(detailFieldDefs.displayOrder), asc(detailFieldDefs.createdAt));
       res.json(rows);
     } catch (error) {
@@ -13303,18 +13418,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const label = String(req.body?.label ?? "").trim().slice(0, 60);
       if (!label) return res.status(400).json({ error: "A column needs a name" });
       const type = DETAIL_FIELD_TYPES.includes(req.body?.type) ? req.body.type : "text";
-      const options = Array.isArray(req.body?.options)
-        ? req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50)
-        : [];
+      const { normaliseOptions } = await import("@shared/detailsLayout");
+      const options = normaliseOptions(req.body?.options);
 
-      const { detailFieldDefs } = await import("@shared/schema");
+      const { detailFieldDefs, detailFieldGroups } = await import("@shared/schema");
       // Append after whatever this company already has.
       const existing = await db.select().from(detailFieldDefs)
         .where(eq(detailFieldDefs.companyId, companyId));
       const displayOrder = existing.reduce((m, d) => Math.max(m, d.displayOrder ?? 0), 0) + 1;
+      // A band to put it in (the header + of that band, or the panel's choice).
+      let groupId: string | null = null;
+      if (typeof req.body?.groupId === "string") {
+        const [g] = await db.select().from(detailFieldGroups)
+          .where(and(eq(detailFieldGroups.id, req.body.groupId), eq(detailFieldGroups.companyId, companyId), eq(detailFieldGroups.isActive, true)))
+          .limit(1);
+        groupId = g?.id ?? null;
+      }
 
       const [created] = await db.insert(detailFieldDefs)
-        .values({ companyId, label, type, options, displayOrder } as any)
+        .values({ companyId, label, type, options, displayOrder, groupId } as any)
         .returning();
       res.status(201).json(created);
     } catch (error) {
@@ -13334,9 +13456,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!label) return res.status(400).json({ error: "A column needs a name" });
         patch.label = label;
       }
-      if (DETAIL_FIELD_TYPES.includes(req.body?.type)) patch.type = req.body.type;
-      if (Array.isArray(req.body?.options)) {
-        patch.options = req.body.options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 50);
+      const [current] = await db.select().from(detailFieldDefs)
+        .where(and(eq(detailFieldDefs.id, req.params.id), eq(detailFieldDefs.companyId, companyId))).limit(1);
+      if (!current) return res.status(404).json({ error: "Column not found" });
+      // A built-in's type and choices are fixed: its data and logic depend on them.
+      if (!current.builtinKey) {
+        if (DETAIL_FIELD_TYPES.includes(req.body?.type)) patch.type = req.body.type;
+        if (Array.isArray(req.body?.options)) {
+          const { normaliseOptions } = await import("@shared/detailsLayout");
+          patch.options = normaliseOptions(req.body.options);
+        }
       }
       if (Number.isFinite(Number(req.body?.displayOrder))) patch.displayOrder = Number(req.body.displayOrder);
 
@@ -13361,9 +13490,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = getSessionCompanyId(req);
       if (!companyId) return res.status(401).json({ error: "No company" });
       const { detailFieldDefs } = await import("@shared/schema");
+      // Built-ins can be hidden, never deleted (round 7 B2).
       const [updated] = await db.update(detailFieldDefs)
         .set({ isActive: false, updatedAt: new Date() })
-        .where(and(eq(detailFieldDefs.id, req.params.id), eq(detailFieldDefs.companyId, companyId)))
+        .where(and(eq(detailFieldDefs.id, req.params.id), eq(detailFieldDefs.companyId, companyId), isNull(detailFieldDefs.builtinKey)))
         .returning();
       if (!updated) return res.status(404).json({ error: "Column not found" });
       res.status(204).send();
@@ -13482,11 +13612,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Ownership: template sets carry companyId. This deletes every
       // enote_templates row in the set, so an unguarded id destroyed another
       // tenant's whole template library entry.
-      if (!(await getOwnedEnoteTemplateSet(req, res, req.params.id))) return;
+      const set = await getOwnedEnoteTemplateSet(req, res, req.params.id);
+      if (!set) return;
+      // Round 7 B5: the Default can't be deleted — make another the default first.
+      if ((set as any).isDefault) {
+        return res.status(409).json({ error: "This is your default template. Set another as the default first." });
+      }
       await storage.deleteEnoteTemplateSet(req.params.id);
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete enote template set" });
+    }
+  });
+
+  /** Round 7 B5: Set as default — exactly one default per company. */
+  app.post("/api/enote-template-sets/:id/default", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      if (!(await getOwnedEnoteTemplateSet(req, res, req.params.id))) return;
+      await db.transaction(async (tx) => {
+        await tx.update(schema.enoteTemplateSets).set({ isDefault: false })
+          .where(and(eq(schema.enoteTemplateSets.companyId, companyId), eq(schema.enoteTemplateSets.isDefault, true)));
+        await tx.update(schema.enoteTemplateSets).set({ isDefault: true })
+          .where(eq(schema.enoteTemplateSets.id, req.params.id));
+      });
+      res.json(await storage.getEnoteTemplateSets(companyId));
+    } catch (error) {
+      console.error("[enote-template-sets] default:", error);
+      res.status(500).json({ error: "Failed to set the default template" });
+    }
+  });
+
+  /** Round 7 B5: Duplicate — the rows and the layout, under a new name, not default. */
+  app.post("/api/enote-template-sets/:id/duplicate", requireAuth, requireTeamMember, requireTemplateManage, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const set: any = await getOwnedEnoteTemplateSet(req, res, req.params.id);
+      if (!set) return;
+      const name = String(req.body?.name ?? `${set.name} (copy)`).trim().slice(0, 120) || `${set.name} (copy)`;
+      const copy = await db.transaction(async (tx) => {
+        const [made] = await tx.insert(schema.enoteTemplateSets)
+          .values({ companyId, name, isDefault: false, layout: set.layout ?? null } as any).returning();
+        const rows = await tx.select().from(schema.enoteTemplates).where(eq(schema.enoteTemplates.templateSetId, set.id));
+        if (rows.length) {
+          await tx.insert(schema.enoteTemplates).values(rows.map(({ id: _id, ...r }: any) => ({ ...r, templateSetId: made.id })));
+        }
+        return made;
+      });
+      res.status(201).json(copy);
+    } catch (error) {
+      console.error("[enote-template-sets] duplicate:", error);
+      res.status(500).json({ error: "Failed to duplicate the template" });
     }
   });
 
@@ -13513,7 +13691,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { name } = req.body;
       if (!name?.trim()) return res.status(400).json({ error: "Template name required" });
       const templateSet = await storage.saveEstimateAsEnoteTemplate(req.params.id, companyId, name.trim());
-      res.status(201).json(templateSet);
+      // Round 7 B5: the template carries the layout this estimate uses now.
+      const { snapshotLayoutForTemplate } = await import("./services/detailsLayout");
+      const layout = await snapshotLayoutForTemplate(req.params.id, companyId);
+      await db.update(schema.enoteTemplateSets).set({ layout: layout as any })
+        .where(eq(schema.enoteTemplateSets.id, templateSet.id));
+      res.status(201).json({ ...templateSet, layout });
     } catch (error) {
       res.status(500).json({ error: "Failed to save as enote template" });
     }
@@ -13529,6 +13712,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
       if (!(await getOwnedEnoteTemplateSet(req, res, req.params.templateSetId))) return;
       const rows = await storage.applyEnoteTemplateSetToEstimate(req.params.templateSetId, req.params.id, companyId, !!replaceExisting);
+      // Round 7 B5: Replace makes this the estimate's template (and its layout,
+      // if it has one); Add-to keeps the layout the estimate already had.
+      if (replaceExisting) {
+        await db.update(schema.estimates).set({ detailsTemplateSetId: req.params.templateSetId } as any)
+          .where(eq(schema.estimates.id, req.params.id));
+      }
       res.json(rows);
     } catch (error) {
       res.status(500).json({ error: "Failed to apply enote template" });
@@ -13622,9 +13811,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // body is whitelisted here: an unfiltered categoryId would re-parent an
       // owned task into another company's category, and an id would rewrite
       // the primary key. totalHours is omitted because storage recomputes it.
-      const { description, subHeading, numMen, hoursPerMan, sortOrder } = req.body ?? {};
+      const { description, subHeading, numMen, hoursPerMan, sortOrder, customFields } = req.body ?? {};
       const patch: Record<string, unknown> = {};
       if (description !== undefined) patch.description = description;
+      // Round 7 B7: the company's custom Labour columns (small flat values only).
+      if (customFields && typeof customFields === "object" && !Array.isArray(customFields)) {
+        const clean: Record<string, string | number | boolean | null> = {};
+        for (const [k, v] of Object.entries(customFields).slice(0, 10)) {
+          if (v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) clean[k.slice(0, 60)] = v as any;
+          else if (typeof v === "string") clean[k.slice(0, 60)] = v.slice(0, 500);
+        }
+        patch.customFields = clean;
+      }
       if (subHeading !== undefined) patch.subHeading = subHeading;
       // Same rule as the bulk paste: a number, never negative.
       const nonNegative = (v: unknown) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
