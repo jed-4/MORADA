@@ -4027,7 +4027,7 @@ export const insertActivitySchema = createInsertSchema(activities).omit({
   pinnedAt: true,
   pinnedBy: true,
 }).extend({
-  activityType: z.enum(["task", "estimate", "bill", "variation", "invoice", "proposal", "project", "site_diary", "schedule", "manual", "other"]),
+  activityType: z.enum(["task", "estimate", "bill", "variation", "invoice", "proposal", "purchase_order", "project", "site_diary", "schedule", "manual", "other"]),
   // "sent" covers a document leaving the business for a client or supplier —
   // added for proposal send, which is neither a create nor a status change.
   action: z.enum(["created", "updated", "completed", "deleted", "status_changed", "approved", "rejected", "accepted", "submitted", "sent", "paid", "batch_updated", "note"]),
@@ -7103,6 +7103,9 @@ export const purchaseOrderTypeEnum = pgEnum("purchase_order_type", ["main", "sit
 // new set. No new code writes them.
 export const purchaseOrderStatusEnum = pgEnum("purchase_order_status", [
   "draft",
+  // Signed off internally, not yet sent (migration 0180). Needs
+  // financial.purchase_orders "approve". Committed in the forecast.
+  "approved",
   "pending_approval",
   "sent",
   "acknowledged",
@@ -7212,6 +7215,11 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // PATCH — only POST /api/purchase-orders/:id/close and /reopen.
   closedAt: timestamp("closed_at"),
   closedById: varchar("closed_by_id").references(() => users.id, { onDelete: "set null" }),
+  // Cancelled (migration 0180): who, when, and the optional reason. Set by the
+  // server on the move to cancelled, never by a client.
+  cancelledAt: timestamp("cancelled_at"),
+  cancelledById: varchar("cancelled_by_id").references(() => users.id, { onDelete: "set null" }),
+  cancelReason: text("cancel_reason"),
 
   // Creator
   createdById: varchar("created_by_id").notNull().references(() => users.id),
@@ -7234,9 +7242,12 @@ export const insertPurchaseOrderSchema = createInsertSchema(purchaseOrders).omit
   deliveryStatus: true, // derived from check-ins, never sent by a client
   closedAt: true, // Close / Reopen endpoints only
   closedById: true,
+  cancelledAt: true, // the cancel move stamps these
+  cancelledById: true,
+  cancelReason: true,
 }).extend({
   poType: z.enum(["main", "site"]).default("main"),
-  status: z.enum(["draft", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),
+  status: z.enum(["draft", "approved", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),
   gstMode: z.enum(["inclusive", "exclusive", "gst_free"]).default("inclusive"),
   poDate: z.coerce.date().default(() => new Date()),
   // nullable() must wrap the coerce: new Date(null) is 1 Jan 1970, which is how

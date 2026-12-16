@@ -91,4 +91,5 @@ export function narrowPOList<T extends { poType: string; createdById: string; su
 export const PO_SERVER_MANAGED_FIELDS = [
   "approvedById", "approvedAt", "sentAt", "sentToEmail", "matchedBillId", "matchedAt",
   "xeroPurchaseOrderId", "xeroPurchaseOrderNumber", "xeroStatus", "xeroLastSyncAt",
+  "cancelledAt", "cancelledById", "cancelReason",
 ] as const;

@@ -90,6 +90,8 @@ export async function suggestPOsForBill(
   const openConditions = and(
     eq(schema.purchaseOrders.companyId, companyId),
     or(
+      // Approved = signed off, not sent yet; a bill can still arrive for it.
+      eq(schema.purchaseOrders.status, "approved" as any),
       eq(schema.purchaseOrders.status, "sent" as any),
       eq(schema.purchaseOrders.status, "accepted" as any),
       eq(schema.purchaseOrders.status, "invoiced" as any),
@@ -103,7 +105,7 @@ export async function suggestPOsForBill(
     ),
   );
 
-  const OPEN_STATUSES = ["sent", "accepted", "invoiced", "partially_paid"] as const;
+  const OPEN_STATUSES = ["approved", "sent", "accepted", "invoiced", "partially_paid"] as const;
   const openPOs = await db.select().from(schema.purchaseOrders).where(openConditions);
   let detectedPOs: typeof openPOs = [];
   if (detectedNumbers.length > 0) {

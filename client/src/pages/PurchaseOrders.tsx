@@ -73,21 +73,21 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { DeliveryStatusChip } from "@/components/purchase-orders/PODeliveriesSection";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { PurchaseOrder, Project, Contact, CostCode } from "@shared/schema";
-import { PO_STATUS_LABELS } from "@shared/poStatus";
+import { cn } from "@/lib/utils";
+import { PO_STATUS_LABELS, PO_STATUSES, isDraftPOStatus } from "@shared/poStatus";
+import { POStatusPill } from "@/components/purchase-orders/POStatusPill";
+import { usePermission } from "@/hooks/use-permission";
+import { Checkbox } from "@/components/ui/checkbox";
 
-const STATUS_OPTIONS = [
-  { key: "all", label: "All Statuses" },
-  { key: "draft", label: "Draft" },
-  { key: "sent", label: "Sent" },
-  { key: "accepted", label: "Accepted" },
-  { key: "invoiced", label: "Invoiced" },
-  { key: "partially_paid", label: "Partially Paid" },
-  { key: "paid", label: "Paid" },
-  { key: "cancelled", label: "Cancelled" },
-];
+// Every status, in lifecycle order, for the Status filter. The default view
+// shows everything except Cancelled.
+const STATUS_OPTIONS = PO_STATUSES.map((key) => ({ key, label: PO_STATUS_LABELS[key] ?? key }));
+const DEFAULT_STATUSES = PO_STATUSES.filter((k) => k !== "cancelled");
 
-const BULK_STATUSES: Array<{ key: string; label: string; icon?: typeof CheckCheck; className?: string }> = [
-  { key: "sent", label: "Sent" },
+// Approve / Send in bulk need the approve permission (the server checks it too).
+const BULK_STATUSES: Array<{ key: string; label: string; icon?: typeof CheckCheck; className?: string; needsApprove?: boolean }> = [
+  { key: "approved", label: "Approved", needsApprove: true },
+  { key: "sent", label: "Sent", needsApprove: true },
   { key: "accepted", label: "Accepted" },
   { key: "invoiced", label: "Invoiced", className: "text-status-warning" },
   { key: "partially_paid", label: "Partially Paid", className: "text-status-warning" },
@@ -115,7 +115,12 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedType, setSelectedType] = useState<POType>("all");
-  const [selectedStatus, setSelectedStatus] = useState("all");
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(DEFAULT_STATUSES);
+  const statusFilterIsDefault =
+    selectedStatuses.length === DEFAULT_STATUSES.length && DEFAULT_STATUSES.every((k) => selectedStatuses.includes(k));
+  const toggleStatus = (key: string) =>
+    setSelectedStatuses((cur) => (cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key]));
+  const canApprove = usePermission("financial.purchase_orders", "approve");
   const [selectedSupplier, setSelectedSupplier] = useState<{ key: string; name: string; contactId?: string; userId?: string } | null>(null);
   const [supplierFilterSearch, setSupplierFilterSearch] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -310,30 +315,28 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
   }, [baseFilteredPOs, selectedType]);
 
   const filteredPOs = useMemo(() => {
-    if (selectedStatus === "all") return filteredByType;
-    return filteredByType.filter(po => po.status === selectedStatus);
-  }, [filteredByType, selectedStatus]);
+    // pending_approval is the pre-May-2026 draft: filter it with Draft.
+    return filteredByType.filter(po => selectedStatuses.includes(isDraftPOStatus(po.status) ? "draft" : po.status));
+  }, [filteredByType, selectedStatuses]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: filteredByType.length };
     STATUS_OPTIONS.forEach(s => {
-      if (s.key !== "all") {
-        counts[s.key] = filteredByType.filter(po => po.status === s.key).length;
-      }
+      counts[s.key] = filteredByType.filter(po => (isDraftPOStatus(po.status) ? "draft" : po.status) === s.key).length;
     });
     return counts;
   }, [filteredByType]);
 
   const typeCounts = useMemo(() => {
     const typeFiltered = baseFilteredPOs.filter(po =>
-      selectedStatus === "all" || po.status === selectedStatus
+      selectedStatuses.includes(isDraftPOStatus(po.status) ? "draft" : po.status)
     );
     return {
       all: typeFiltered.length,
       main: typeFiltered.filter(po => po.poType === "main").length,
       site: typeFiltered.filter(po => po.poType === "site").length,
     };
-  }, [baseFilteredPOs, selectedStatus]);
+  }, [baseFilteredPOs, selectedStatuses]);
 
   const totals = useMemo(() => {
     return {
@@ -603,7 +606,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         header: "Status",
         accessorFn: (po) => po.status,
         cell: ({ row }) => (
-          <StatusBadge
+          <POStatusPill
             status={row.original.status}
             data-testid={`badge-status-${row.original.id}`}
           />
@@ -630,7 +633,14 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         header: "Amount",
         accessorFn: (po) => po.total || 0,
         cell: ({ row }) => (
-          <span className="font-semibold tabular-nums" data-testid={`cell-amount-${row.original.id}`}>
+          <span
+            className={cn(
+              "font-semibold tabular-nums",
+              row.original.status === "cancelled" && "line-through font-normal text-muted-foreground",
+            )}
+            title={row.original.status === "cancelled" ? "Cancelled — not counted anywhere" : undefined}
+            data-testid={`cell-amount-${row.original.id}`}
+          >
             {formatCurrency(row.original.total || 0)}
           </span>
         ),
@@ -719,7 +729,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
   ], []);
   const state = useMoradaTableState({
     storageKey: "purchase-orders",
-    viewKey: selectedStatus,
+    viewKey: "all",
     columns: tableColumns,
     defaultGroupBy: "none",
     defaultSortBy: "newest",
@@ -735,7 +745,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     }
     bulkStatusMutation.mutate({ ids, status });
   };
-  const bulkActions: MoradaBulkAction<PurchaseOrder>[] = BULK_STATUSES.map((b) => ({
+  const bulkActions: MoradaBulkAction<PurchaseOrder>[] = BULK_STATUSES.filter((b) => !b.needsApprove || canApprove).map((b) => ({
     id: b.key,
     label: b.label,
     icon: b.icon,
@@ -743,11 +753,55 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
     run: bulkTo(b.key),
   }));
 
-  const viewTabs = STATUS_OPTIONS.map((o) => ({
-    id: o.key,
-    label: o.key === "all" ? "All" : o.label,
-    count: statusCounts[o.key] ?? 0,
-  }));
+  const draftCount = statusCounts.draft ?? 0;
+  const statusFilter = (
+    <Popover>
+      <PopoverTrigger asChild>
+        <ToolbarButton
+          icon={CircleDot}
+          label={isMobile ? undefined : "Status"}
+          bordered={isMobile}
+          active={!statusFilterIsDefault}
+          badge={!statusFilterIsDefault ? selectedStatuses.length : undefined}
+          aria-label="Filter by status"
+          data-testid="button-status-filter"
+        />
+      </PopoverTrigger>
+      <PopoverContent className="w-56 p-2" align="start">
+        <div className="px-1 pb-1 text-xs font-medium text-muted-foreground">Status</div>
+        {STATUS_OPTIONS.map((o) => (
+          <label
+            key={o.key}
+            className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-xs hover:bg-muted"
+            data-testid={`status-filter-${o.key}`}
+          >
+            <Checkbox checked={selectedStatuses.includes(o.key)} onCheckedChange={() => toggleStatus(o.key)} />
+            <POStatusPill status={o.key} />
+            <span className="ml-auto tabular-nums text-muted-foreground">{statusCounts[o.key] ?? 0}</span>
+          </label>
+        ))}
+        <div className="mt-1 flex justify-between border-t px-1 pt-1.5 text-[11px]">
+          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setSelectedStatuses(DEFAULT_STATUSES)}>
+            Everything but Cancelled
+          </button>
+          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setSelectedStatuses([...PO_STATUSES])}>
+            All
+          </button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+  // "3 drafts not yet approved" — a quiet link that filters to them.
+  const draftsLink = draftCount > 0 && !(selectedStatuses.length === 1 && selectedStatuses[0] === "draft") ? (
+    <button
+      type="button"
+      className="whitespace-nowrap text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      onClick={() => setSelectedStatuses(["draft"])}
+      data-testid="link-drafts-not-approved"
+    >
+      {draftCount} draft{draftCount === 1 ? "" : "s"} not yet approved
+    </button>
+  ) : null;
   const filtersActive = !!selectedSupplier;
 
   return (
@@ -771,7 +825,7 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
         onSearch={setSearchTerm}
         searchPlaceholder="Search purchase orders"
         testIdPrefix="purchase-orders"
-        left={<MoradaViewTabs tabs={viewTabs} active={selectedStatus} onChange={setSelectedStatus} />}
+        left={<div className="flex items-center gap-3">{statusFilter}{draftsLink}</div>}
         filters={
           <Popover>
             <PopoverTrigger asChild>
@@ -917,13 +971,13 @@ export default function PurchaseOrders({ embedded }: { embedded?: boolean } = {}
             title: (po) => <span>{po.poNumber} · {po.title || po.description || "Untitled"}</span>,
             meta: (po) => (
               <span className="flex items-center gap-1.5 min-w-0">
-                <StatusBadge status={po.status} />
-                <span className="tabular-nums">{formatCurrency(po.total || 0)}</span>
+                <POStatusPill status={po.status} />
+                <span className={cn("tabular-nums", po.status === "cancelled" && "line-through")}>{formatCurrency(po.total || 0)}</span>
                 {supplierNameForPO(po) && <span className="truncate text-muted-foreground">· {supplierNameForPO(po)}</span>}
               </span>
             ),
           }}
-          emptyState={isLoading ? "Loading purchase orders…" : searchTerm || selectedStatus !== "all" || selectedSupplier ? "No purchase orders match your filters." : (
+          emptyState={isLoading ? "Loading purchase orders…" : searchTerm || !statusFilterIsDefault || selectedSupplier ? "No purchase orders match your filters." : (
             <EmptyState
               variant="inline"
               icon={ShoppingCart}

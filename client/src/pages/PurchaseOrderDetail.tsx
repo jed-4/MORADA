@@ -58,6 +58,9 @@ import {
   Pencil,
   Lock,
   LockOpen,
+  ShieldCheck,
+  Undo2,
+  Ban,
 } from "lucide-react";
 import { invalidateAfterPOClose } from "@/components/budget/ForecastPurchaseOrdersDialog";
 import { Badge } from "@/components/ui/badge";
@@ -94,6 +97,10 @@ import { DocumentSection, DocumentCard } from "@/components/detail/DocumentSecti
 import { MoneySummary } from "@/components/detail/MoneySummary";
 import { AddLineRow } from "@/components/detail/AddLineRow";
 import { StatusBadge } from "@/components/StatusBadge";
+import { POStatusPill } from "@/components/purchase-orders/POStatusPill";
+import { usePermission } from "@/hooks/use-permission";
+import { cn } from "@/lib/utils";
+import { PO_STATUS_LABELS, isApprovedOrLater } from "@shared/poStatus";
 import { ImportProjectScopeDialog } from "@/components/purchase-orders/ImportProjectScopeDialog";
 import { PODeliveriesSection, usePODeliverySummary } from "@/components/purchase-orders/PODeliveriesSection";
 import type {
@@ -131,15 +138,20 @@ const TOKENS = {
   darkGreen: "hsl(var(--sage))",
 };
 
-// Accepted only shows for POs a trade can accept (not site or sub POs).
+// The lifecycle as a step line. Accepted only shows for POs a trade can
+// accept (not site or sub POs).
 const stepsFor = (withAccepted: boolean) =>
-  withAccepted ? ["Draft", "Sent", "Accepted", "Invoiced", "Paid"] : ["Draft", "Sent", "Invoiced", "Paid"];
+  withAccepted
+    ? ["Draft", "Approved", "Sent", "Accepted", "Invoiced", "Partially Paid", "Paid"]
+    : ["Draft", "Approved", "Sent", "Invoiced", "Partially Paid", "Paid"];
 const STEP_KEYS: Record<string, string> = {
   draft: "Draft",
+  pending_approval: "Draft",
+  approved: "Approved",
   sent: "Sent",
   accepted: "Accepted",
   invoiced: "Invoiced",
-  partially_paid: "Invoiced",
+  partially_paid: "Partially Paid",
   paid: "Paid",
 };
 
@@ -244,15 +256,7 @@ interface StatusStepperProps {
 }
 function StatusStepper({ status, withAccepted }: StatusStepperProps) {
   if (status === "cancelled") {
-    return (
-      <Badge
-        className="text-white"
-        style={{ backgroundColor: TOKENS.coral }}
-        data-testid="badge-status-cancelled"
-      >
-        CANCELLED
-      </Badge>
-    );
+    return <POStatusPill status="cancelled" data-testid="badge-status-cancelled" />;
   }
   const steps = stepsFor(withAccepted || status === "accepted");
   const idx = Math.max(0, steps.indexOf(STEP_KEYS[status] ?? "Draft"));
@@ -280,8 +284,9 @@ function StatusStepper({ status, withAccepted }: StatusStepperProps) {
                 data-testid={`step-dot-${label.toLowerCase()}`}
               />
               <span
-                className="text-xs font-medium"
+                className={cn("text-xs", isActive ? "font-semibold" : "font-medium")}
                 style={{ color: labelColor }}
+                data-active={isActive || undefined}
               >
                 {label}
               </span>
@@ -1392,6 +1397,29 @@ export default function PurchaseOrderDetail() {
     onError: (error: any) => toast({ title: "Failed to update", description: error?.message, variant: "destructive" }),
   });
 
+  // Approve / Mark sent / Cancel / back to Draft — one PATCH, the server
+  // checks the step and the approve permission (403 / 409 come back as toasts).
+  const canApprove = usePermission("financial.purchase_orders", "approve");
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [approvedEditWarnOpen, setApprovedEditWarnOpen] = useState(false);
+  const statusMutation = useMutation({
+    mutationFn: async (vars: { status: string; cancelReason?: string }) =>
+      apiRequest(`/api/purchase-orders/${poId}`, "PATCH", vars),
+    onSuccess: async (_po, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders", poId] });
+      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders", poId, "activity"] });
+      await invalidateAfterPOClose(purchaseOrder?.projectId, poId!);
+      const label = PO_STATUS_LABELS[vars.status] ?? vars.status;
+      toast({
+        title: vars.status === "approved" ? "Approved" : vars.status === "cancelled" ? "PO cancelled" : `Marked ${label.toLowerCase()}`,
+        description: vars.status === "approved" ? "It now counts as committed on the Forecast." : undefined,
+      });
+    },
+    onError: (error: any) => toast({ title: "Couldn't change the status", description: error?.message, variant: "destructive" }),
+  });
+
   const markAcceptedMutation = useMutation({
     mutationFn: async () => apiRequest(`/api/purchase-orders/${poId}`, "PATCH", { status: "accepted" }),
     onSuccess: () => {
@@ -1633,9 +1661,24 @@ export default function PurchaseOrderDetail() {
       .reduce((s, i) => s + parseFloat(i.quantity || "0"), 0);
   }, [items]);
 
+  // Status changes, with who and when (server/services/poLifecycle.ts).
+  const { data: statusLog = [] } = useQuery<Array<{ id: string; userName: string | null; createdAt: string; metadata: any }>>({
+    queryKey: ["/api/purchase-orders", poId, "activity"],
+    enabled: !!poId,
+  });
   const activityItems = useMemo(() => {
     if (!purchaseOrder) return [] as Array<{ label: string; time: any; color: string }>;
     const list: Array<{ label: string; time: any; color: string }> = [];
+    const loggedTo = new Set(statusLog.map((e) => e.metadata?.to));
+    for (const e of statusLog) {
+      const to = e.metadata?.to as string | undefined;
+      const from = e.metadata?.from as string | undefined;
+      list.push({
+        label: `${PO_STATUS_LABELS[from ?? ""] ?? from ?? "—"} → ${PO_STATUS_LABELS[to ?? ""] ?? to}${e.userName ? ` · ${e.userName}` : ""}${e.metadata?.reason ? ` (${e.metadata.reason})` : ""}`,
+        time: e.createdAt,
+        color: to === "cancelled" ? TOKENS.coral : to === "approved" ? TOKENS.purple : to === "accepted" || to === "paid" ? TOKENS.green : TOKENS.blue,
+      });
+    }
     if (purchaseOrder.createdAt) {
       list.push({
         label: `${purchaseOrder.poNumber} created`,
@@ -1643,7 +1686,7 @@ export default function PurchaseOrderDetail() {
         color: TOKENS.purple,
       });
     }
-    if ((purchaseOrder as any).sentAt) {
+    if ((purchaseOrder as any).sentAt && !loggedTo.has("sent")) {
       list.push({
         label: "Sent to supplier",
         time: (purchaseOrder as any).sentAt,
@@ -1658,15 +1701,18 @@ export default function PurchaseOrderDetail() {
         color: TOKENS.amber,
       });
     }
-    if ((purchaseOrder as any).approvedAt) {
+    // approvedAt = approved internally (it used to be labelled "Acknowledged
+    // by supplier", but nothing ever set it until the Approved step existed).
+    if ((purchaseOrder as any).approvedAt && !loggedTo.has("approved")) {
       list.push({
-        label: "Acknowledged by supplier",
+        label: "Approved",
         time: (purchaseOrder as any).approvedAt,
-        color: TOKENS.green,
+        color: TOKENS.purple,
       });
     }
+    list.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
     return list.reverse();
-  }, [purchaseOrder]);
+  }, [purchaseOrder, statusLog]);
 
   const handleGoBack = () => {
     if (projectIdFromUrl) {
@@ -1721,7 +1767,9 @@ export default function PurchaseOrderDetail() {
   const PO_BILLED_STATUSES = ["billed", "invoiced", "partially_paid", "paid", "completed", "cancelled"];
   const billedLock = !!purchaseOrder && (PO_BILLED_STATUSES.includes(purchaseOrder.status as string) || linkedBills.length > 0);
   const isLocked = purchaseOrder?.status !== "draft" && !editUnlocked;
-  const canEditSent = !!purchaseOrder && purchaseOrder.status !== "draft" && !billedLock;
+  // Past Draft, only someone who can approve may edit (the server enforces it).
+  const canEditSent = !!purchaseOrder && purchaseOrder.status !== "draft" && !billedLock
+    && (canApprove || !isApprovedOrLater(purchaseOrder.status));
 
   const finishEditing = async () => {
     if (!poId) return;
@@ -1735,7 +1783,10 @@ export default function PurchaseOrderDetail() {
       }
       setEditUnlocked(false);
       setEditedWhileUnlocked(false);
-      if (changed) setResendPromptOpen(true);
+      // An Approved PO isn't with the supplier yet (and editing its lines put
+      // it back to Draft), so there's nothing to re-send.
+      if (changed && purchaseOrder?.status !== "approved") setResendPromptOpen(true);
+      queryClient.invalidateQueries({ queryKey: ["/api/purchase-orders", poId, "activity"] });
     } catch {
       // handleSave's mutation has already toasted why.
     } finally {
@@ -1791,7 +1842,7 @@ export default function PurchaseOrderDetail() {
           title={purchaseOrder.poNumber}
           status={
             <div className="flex items-center gap-1.5 flex-shrink-0">
-              <StatusBadge status={purchaseOrder.status} />
+              <POStatusPill status={purchaseOrder.status} data-testid="badge-po-status" />
               {purchaseOrder.poType === "site" && (
                 <Badge variant="outline" className="text-xs">Site PO</Badge>
               )}
@@ -1835,8 +1886,38 @@ export default function PurchaseOrderDetail() {
                 <Eye className="w-3 h-3" />
                 <span>Preview</span>
               </button>
-              {/* The next step is the one button that stands out. */}
-              {purchaseOrder.status === "draft" && (
+              {/* The next step is the one button that stands out. Approve and
+                  Send only show to someone who can approve. */}
+              {(purchaseOrder.status === "draft" || purchaseOrder.status === "pending_approval") && canApprove && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasUnsavedChanges) {
+                      toast({ title: "Save your changes first", description: "Then approve the PO as saved." });
+                      return;
+                    }
+                    statusMutation.mutate({ status: "approved" });
+                  }}
+                  disabled={statusMutation.isPending}
+                  className={btnQuiet}
+                  title="Sign it off. It then counts as committed on the Forecast, and can be sent."
+                  data-testid="button-approve-po"
+                >
+                  {statusMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
+                  <span>Approve</span>
+                </button>
+              )}
+              {(purchaseOrder.status === "draft" || purchaseOrder.status === "pending_approval") && !canApprove && (
+                <span
+                  className={`${btn} border-border text-muted-foreground bg-card cursor-default`}
+                  title="Someone who can approve purchase orders needs to approve this before it can be sent."
+                  data-testid="text-awaiting-approval"
+                >
+                  <Clock className="w-3 h-3" />
+                  <span>Awaiting approval</span>
+                </span>
+              )}
+              {purchaseOrder.status === "approved" && canApprove && (
                 <button
                   type="button"
                   onClick={() => setIsSendDialogOpen(true)}
@@ -1845,6 +1926,19 @@ export default function PurchaseOrderDetail() {
                 >
                   <Send className="w-3 h-3" />
                   <span>Send to Supplier</span>
+                </button>
+              )}
+              {purchaseOrder.status === "sent" && acceptanceInfo?.acceptUrl && (
+                <button
+                  type="button"
+                  onClick={() => markAcceptedMutation.mutate()}
+                  disabled={markAcceptedMutation.isPending}
+                  className={btnQuiet}
+                  title="The supplier accepted by phone or email instead of the link"
+                  data-testid="button-mark-accepted"
+                >
+                  {markAcceptedMutation.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                  <span>Mark accepted</span>
                 </button>
               )}
               {(purchaseOrder.status === "sent" || purchaseOrder.status === "accepted") && (
@@ -1896,7 +1990,12 @@ export default function PurchaseOrderDetail() {
               {purchaseOrder.status !== "draft" && !editUnlocked && canEditSent && (
                 <button
                   type="button"
-                  onClick={() => { setEditUnlocked(true); setEditedWhileUnlocked(false); }}
+                  onClick={() => {
+                    // Editing an Approved PO's lines or amount sends it back
+                    // to Draft — say so before it happens.
+                    if (purchaseOrder.status === "approved") { setApprovedEditWarnOpen(true); return; }
+                    setEditUnlocked(true); setEditedWhileUnlocked(false);
+                  }}
                   className={btnPrimary}
                   data-testid="button-edit-po"
                 >
@@ -1955,11 +2054,25 @@ export default function PurchaseOrderDetail() {
                     {pdfGenerating ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <Download className="w-3.5 h-3.5 mr-2" />}
                     Download PDF
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setIsSendDialogOpen(true)} data-testid="action-email-po">
-                    <Mail className="w-3.5 h-3.5 mr-2" />
-                    Email to Supplier
-                  </DropdownMenuItem>
-                  {acceptanceInfo?.acceptUrl && (purchaseOrder.status === "draft" || purchaseOrder.status === "sent") && (
+                  {canApprove && !["draft", "pending_approval", "cancelled"].includes(purchaseOrder.status) && (
+                    <DropdownMenuItem onClick={() => setIsSendDialogOpen(true)} data-testid="action-email-po">
+                      <Mail className="w-3.5 h-3.5 mr-2" />
+                      {purchaseOrder.status === "approved" ? "Email to Supplier" : "Re-send to Supplier"}
+                    </DropdownMenuItem>
+                  )}
+                  {canApprove && purchaseOrder.status === "approved" && (
+                    <DropdownMenuItem onClick={() => statusMutation.mutate({ status: "sent" })} data-testid="action-mark-sent">
+                      <Send className="w-3.5 h-3.5 mr-2" />
+                      Mark as Sent (sent another way)
+                    </DropdownMenuItem>
+                  )}
+                  {purchaseOrder.status === "approved" && (
+                    <DropdownMenuItem onClick={() => statusMutation.mutate({ status: "draft" })} data-testid="action-back-to-draft">
+                      <Undo2 className="w-3.5 h-3.5 mr-2" />
+                      Back to Draft
+                    </DropdownMenuItem>
+                  )}
+                  {acceptanceInfo?.acceptUrl && (purchaseOrder.status === "approved" || purchaseOrder.status === "sent") && (
                     <DropdownMenuItem
                       onClick={() => {
                         navigator.clipboard.writeText(acceptanceInfo.acceptUrl!);
@@ -2022,6 +2135,19 @@ export default function PurchaseOrderDetail() {
                       {refreshFromXeroMutation.isPending ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
                       Refresh status from Xero
                     </DropdownMenuItem>
+                  )}
+                  {purchaseOrder.status !== "cancelled" && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => { setCancelReason(""); setCancelDialogOpen(true); }}
+                        className="text-status-danger"
+                        data-testid="action-cancel-po"
+                      >
+                        <Ban className="w-3.5 h-3.5 mr-2" />
+                        Cancel PO
+                      </DropdownMenuItem>
+                    </>
                   )}
                   {purchaseOrder.status === "draft" && (
                     <>
@@ -2646,6 +2772,65 @@ export default function PurchaseOrderDetail() {
       />
 
       {/* After editing a sent PO: the supplier still has the old one. */}
+      {/* Cancel — from any status, with an optional reason. */}
+      <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+        <DialogContent className="sm:max-w-md" data-testid="dialog-cancel-po">
+          <DialogHeader>
+            <DialogTitle>Cancel {purchaseOrder.poNumber}?</DialogTitle>
+            <DialogDescription>
+              A cancelled PO never counts anywhere — not in Committed, the Forecast or the cash flow. Bills already
+              linked to it still count as spent. This can't be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="Reason (optional) — e.g. supplier couldn't do the dates"
+            className="min-h-[72px] text-sm"
+            data-testid="input-cancel-reason"
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelDialogOpen(false)} data-testid="button-cancel-po-dismiss">Keep it</Button>
+            <Button
+              variant="destructive"
+              disabled={statusMutation.isPending}
+              onClick={() =>
+                statusMutation.mutate(
+                  { status: "cancelled", cancelReason: cancelReason.trim() || undefined },
+                  { onSuccess: () => setCancelDialogOpen(false) },
+                )
+              }
+              data-testid="button-confirm-cancel-po"
+            >
+              {statusMutation.isPending ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
+              Cancel PO
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Editing an Approved PO: warn first that changed lines send it back to Draft. */}
+      <Dialog open={approvedEditWarnOpen} onOpenChange={setApprovedEditWarnOpen}>
+        <DialogContent className="sm:max-w-md" data-testid="dialog-edit-approved-po">
+          <DialogHeader>
+            <DialogTitle>Edit an approved PO?</DialogTitle>
+            <DialogDescription>
+              Changing its lines or amount sends it back to Draft, so it has to be approved again. Until then it
+              drops out of Committed on the Forecast.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setApprovedEditWarnOpen(false)}>Leave it</Button>
+            <Button
+              onClick={() => { setApprovedEditWarnOpen(false); setEditUnlocked(true); setEditedWhileUnlocked(false); }}
+              data-testid="button-confirm-edit-approved"
+            >
+              Edit anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={resendPromptOpen} onOpenChange={setResendPromptOpen}>
         <DialogContent data-testid="dialog-resend-po">
           <DialogHeader>

@@ -257,7 +257,7 @@ export default function POPortal() {
             <CardContent className="py-5 text-sm text-muted-foreground">
               {po.status === "cancelled"
                 ? "This purchase order has been cancelled."
-                : po.status === "draft"
+                : po.status === "draft" || po.status === "approved"
                   ? "This purchase order hasn't been issued yet."
                   : "This purchase order is already under way. Contact the builder if anything needs to change."}
             </CardContent>

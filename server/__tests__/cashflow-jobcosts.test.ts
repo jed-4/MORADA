@@ -233,4 +233,42 @@ check("subbie hours waiting for a PO are also kept by cost code", () => {
   assert.deepStrictEqual(d.awaitingPoLabourExByKey, { frame: 56_000, "other:Uncategorized": 14_000 });
 });
 
+
+// --- PO lifecycle: what counts as committed ----------------------------------
+
+const lifecycleRows = (status: string, billed = 0) => {
+  const rows = noRows();
+  rows.poRows.push({ id: "po", projectId: "p", poNumber: "PO-9", supplierName: "Sparky", requiredByDate: null, total: 1_100_000, gstAmount: 100_000, status });
+  rows.poItemRows.push({ purchaseOrderId: "po", costCodeId: "elec", total: 1_100_000, gstMode: "inclusive" });
+  if (billed) rows.linkedBillRows.push({ poId: "po", total: billed, tax: Math.round(billed / 11), billType: "bill" });
+  return assembleJobCostInputs(rows).get("p");
+};
+
+check("a Draft PO is never committed — it is reported as a draft, full value ex GST", () => {
+  const d = lifecycleRows("draft")!;
+  assert.strictEqual(d.committedPos.length, 0);
+  assert.deepStrictEqual(d.draftPos, [{ id: "po", label: "Sparky — PO-9", totalExCents: 1_000_000, byKey: [{ key: "elec", exCents: 1_000_000 }] }]);
+});
+
+check("committed starts at Approved and holds through Paid", () => {
+  for (const s of ["approved", "sent", "accepted", "invoiced", "partially_paid", "paid"]) {
+    const d = lifecycleRows(s)!;
+    assert.strictEqual(d.committedPos.length, 1, s);
+    assert.strictEqual(d.committedPos[0].unbilledExCents, 1_000_000, s);
+    assert.strictEqual(d.draftPos.length, 0, s);
+  }
+});
+
+check("a Cancelled PO counts nowhere, whatever it was before", () => {
+  const d = lifecycleRows("cancelled");
+  assert.ok(!d || (d.committedPos.length === 0 && d.draftPos.length === 0));
+});
+
+check("a billed PO isn't double counted: committed = PO less linked bills, never below 0", () => {
+  assert.strictEqual(lifecycleRows("invoiced", 440_000)!.committedPos[0].unbilledExCents, 600_000);
+  // Billed in full (or over): nothing left committed; the bills are Spent.
+  const over = lifecycleRows("paid", 1_210_000);
+  assert.ok(!over || over.committedPos.length === 0);
+});
+
 console.log(`\ncashflow-jobcosts: ${passed} passed`);

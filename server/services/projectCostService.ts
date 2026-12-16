@@ -10,7 +10,8 @@
  */
 import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { db } from "../db";
-import type { CommittedPo } from "@shared/cashflow/jobCosts";
+import type { CommittedPo, DraftPo } from "@shared/cashflow/jobCosts";
+import { NOT_COMMITTED_PO_STATUSES } from "@shared/poStatus";
 import * as schema from "@shared/schema";
 import { poLineExCents } from "@shared/poTotals";
 import {
@@ -36,6 +37,8 @@ export interface LoadedProjectCost extends ProjectCost {
   companyId: string;
   /** The open POs behind `committed` (only when includeCommitted). */
   committedPos: CommittedPo[];
+  /** Draft POs — never in any figure; shown as "Draft POs (not in forecast)". Only when includeCommitted. */
+  draftPos: DraftPo[];
 }
 
 export async function loadProjectCost(
@@ -136,7 +139,7 @@ export async function loadProjectCost(
         .from(schema.timesheetCostCodes)
         .innerJoin(schema.timesheets, eq(schema.timesheetCostCodes.timesheetId, schema.timesheets.id))
         .where(approvedTs),
-      opts.includeCommitted ? loadCommitted(companyId, projectId) : Promise.resolve({ lines: [], pos: [] }),
+      opts.includeCommitted ? loadCommitted(companyId, projectId) : Promise.resolve({ lines: [], pos: [], drafts: [] as DraftPo[] }),
       exec
         .select({ rowKey: schema.projectCostCompletions.rowKey, completedAt: schema.projectCostCompletions.completedAt })
         .from(schema.projectCostCompletions)
@@ -210,7 +213,7 @@ export async function loadProjectCost(
     changes,
     labourCodes,
   });
-  return { ...cost, projectId, companyId, committedPos: committedData.pos };
+  return { ...cost, projectId, companyId, committedPos: committedData.pos, draftPos: committedData.drafts };
 }
 
 /**
@@ -282,7 +285,7 @@ async function loadCostChanges(exec: Exec, companyId: string, projectId: string)
       .where(and(
         eq(schema.purchaseOrders.projectId, projectId),
         eq(schema.purchaseOrders.companyId, companyId),
-        notInArray(schema.purchaseOrders.status, ["draft", "pending_approval"]),
+        notInArray(schema.purchaseOrders.status, ["draft", "pending_approval"]), // drafts aren't a cost change yet
         sql`${poAt} > ${since}`,
       )),
   ]);
@@ -374,15 +377,15 @@ async function loadFixedPrice(exec: Exec, companyId: string, projectId: string):
 async function loadCommitted(
   companyId: string,
   projectId: string,
-): Promise<{ lines: { costCodeId: string | null; cents: number }[]; pos: CommittedPo[] }> {
+): Promise<{ lines: { costCodeId: string | null; cents: number }[]; pos: CommittedPo[]; drafts: DraftPo[] }> {
   const { loadJobCostInputs } = await import("./cashflowService");
   const data = (await loadJobCostInputs(companyId, projectId)).get(projectId);
-  if (!data) return { lines: [], pos: [] };
+  if (!data) return { lines: [], pos: [], drafts: [] };
   const toCode = (key: string) => (key.startsWith("other:") ? null : key);
   const out: { costCodeId: string | null; cents: number }[] = [];
   for (const po of data.committedPos) for (const k of po.byKey) out.push({ costCodeId: toCode(k.key), cents: k.exCents });
   for (const [key, cents] of Object.entries(data.awaitingPoLabourExByKey)) out.push({ costCodeId: toCode(key), cents });
-  return { lines: out, pos: data.committedPos };
+  return { lines: out, pos: data.committedPos, drafts: data.draftPos };
 }
 
 /** The stored line-item columns for one cost row. `actualAmount` stays BILLS ONLY — the cash flow forecast adds labour itself. */
@@ -462,7 +465,7 @@ export async function saveProjectCostSnapshot(
 // ── Forecast tab ─────────────────────────────────────────────────────────────
 
 /** PO statuses never listed on the Forecast: nothing promised yet, or withdrawn. */
-const UNLISTED_PO_STATUSES = ["draft", "pending_approval", "cancelled"];
+const UNLISTED_PO_STATUSES = NOT_COMMITTED_PO_STATUSES as unknown as string[];
 
 export interface ForecastReviewView {
   reviewedAt: string;
@@ -510,6 +513,15 @@ export async function loadForecastMeta(cost: LoadedProjectCost): Promise<{
   possibleDoubleCounts: PossibleDoubleCount[];
   /** Row keys with any listed PO, open or closed — their Committed cell opens the Close POs modal even at $0. */
   purchaseOrderRowKeys: string[];
+  /**
+   * Draft POs, NOT in the forecast: ex GST by row key, the total, and the list
+   * (the Forecast setup popover names the ones waiting to be approved).
+   */
+  draftPurchaseOrders: {
+    totalExCents: number;
+    byRowKey: Record<string, number>;
+    list: { id: string; label: string; totalExCents: number }[];
+  };
 }> {
   const [reviews, unmatchedBills, poLines] = await Promise.all([
     db
@@ -572,7 +584,22 @@ export async function loadForecastMeta(cost: LoadedProjectCost): Promise<{
       : null,
     possibleDoubleCounts,
     purchaseOrderRowKeys,
+    draftPurchaseOrders: summariseDraftPos(cost.draftPos ?? []),
   };
+}
+
+/** Draft POs by Forecast row key (an "other:" key is the Uncategorised row). */
+export function summariseDraftPos(drafts: DraftPo[]) {
+  const byRowKey: Record<string, number> = {};
+  let totalExCents = 0;
+  for (const d of drafts) {
+    totalExCents += d.totalExCents;
+    for (const k of d.byKey) {
+      const key = k.key.startsWith("other:") ? UNCATEGORISED_KEY : k.key;
+      byRowKey[key] = (byRowKey[key] ?? 0) + k.exCents;
+    }
+  }
+  return { totalExCents, byRowKey, list: drafts.map(({ id, label, totalExCents }) => ({ id, label, totalExCents })) };
 }
 
 // ── Forecast tab: Close POs modal ───────────────────────────────────────────

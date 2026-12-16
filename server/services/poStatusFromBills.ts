@@ -1,6 +1,7 @@
 import { db } from "../db";
 import * as schema from "@shared/schema";
 import { and, eq, ne } from "drizzle-orm";
+import { logPOStatusChange } from "./poLifecycle";
 
 /**
  * Source of truth for PO status when bills are linked.
@@ -32,7 +33,8 @@ export async function recomputePOStatusFromBills(poId: string): Promise<string |
     .limit(1);
   if (!po) return null;
 
-  if (po.status === "cancelled" || po.status === "draft") {
+  // A Draft isn't signed off, so a bill can't move it on; Cancelled is final.
+  if (po.status === "cancelled" || po.status === "draft" || po.status === "pending_approval") {
     return po.status;
   }
 
@@ -61,7 +63,9 @@ export async function recomputePOStatusFromBills(poId: string): Promise<string |
         .from(schema.purchaseOrderSignatures)
         .where(eq(schema.purchaseOrderSignatures.purchaseOrderId, poId))
         .limit(1);
-      nextStatus = acceptance ? "accepted" : "sent";
+      // An Approved PO can be billed before it was ever sent; it goes back
+      // to Approved, not to a Sent it never reached.
+      nextStatus = acceptance ? "accepted" : po.sentAt ? "sent" : "approved";
     } else {
       return po.status;
     }
@@ -98,6 +102,10 @@ export async function recomputePOStatusFromBills(poId: string): Promise<string |
     .update(schema.purchaseOrders)
     .set(patch)
     .where(eq(schema.purchaseOrders.id, poId));
+
+  if (patch.status) {
+    await logPOStatusChange({ po, from: po.status, to: patch.status, source: "Linked bills" });
+  }
 
   return nextStatus;
 }

@@ -1,6 +1,7 @@
 import { storage } from "../storage";
 import { xeroService } from "../services/xeroService";
 import { poStatusRank } from "@shared/poStatus";
+import { logPOStatusChange } from "../services/poLifecycle";
 
 export type XeroPoStatus =
   | "DRAFT"
@@ -11,6 +12,7 @@ export type XeroPoStatus =
 
 export type BuildProPoStatus =
   | "draft"
+  | "approved"
   | "sent"
   | "accepted"
   | "invoiced"
@@ -28,12 +30,15 @@ export function mapXeroPoStatusToBuildPro(
     case "DRAFT":
       return "draft";
     case "SUBMITTED":
-      // SUBMITTED in Xero means "awaiting approval" — BuildPro has no
-      // pending_approval state anymore (task #296). Map to "sent" since
-      // the PO has left the Draft stage.
-      return "sent";
+      // SUBMITTED in Xero means "awaiting approval" — not approved yet, so
+      // it stays a Draft here (it used to jump to "sent", which also put it
+      // in the forecast before anyone had approved it).
+      return "draft";
     case "AUTHORISED":
-      return "sent";
+      // Authorised in Xero = approved. Morada pushes POs to Xero as DRAFT
+      // and Xero never sends one, so this is Approved, not Sent. The
+      // monotonic guard below means a PO already Sent or later stays put.
+      return "approved";
     case "BILLED":
       // Xero "BILLED" means a bill exists against the PO. In BuildPro
       // collapsed flow that's "invoiced".
@@ -96,6 +101,9 @@ async function applyXeroPoStatusToLocal(po: any, xeroPo: any): Promise<SyncResul
 
   try {
     await storage.updatePurchaseOrder(poId, updates as any);
+    if (updates.status && updates.status !== po.status) {
+      await logPOStatusChange({ po, from: po.status, to: updates.status, source: "Xero" });
+    }
   } catch (err: any) {
     return {
       poId,
