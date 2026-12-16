@@ -1,5 +1,4 @@
 import { useState, useRef } from "react";
-import { usePermission } from "@/hooks/use-permission";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -45,14 +44,15 @@ import {
 import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import type { ScopeItem, ScopeStage, LabourHoursBudget } from "@shared/schema";
+import type { ScopeItem, ScopeStage } from "@shared/schema";
 import { ScopeItemRow } from "./ScopeItemRow";
 import { InlineAddItemRow } from "./InlineAddItemRow";
 import { LinkedPOsPanel } from "./panels/LinkedPOsPanel";
 import { LinkedSchedulePanel } from "./panels/LinkedSchedulePanel";
 import { LinkedChecklistsPanel } from "./panels/LinkedChecklistsPanel";
 import { LinkedTasksPanel } from "./panels/LinkedTasksPanel";
-import { LabourTrackersPanel } from "./panels/LabourTrackersPanel";
+import { StageLabourLine } from "./StageLabourLine";
+import type { ScopeLabourCode } from "@shared/scopeLabour";
 import type {
   LinkedPOForStage,
   LinkedScheduleItemForStage,
@@ -119,8 +119,11 @@ export interface StageCardProps {
   allProjectTasks?: ProjectTaskForStage[];
   onLinkTask?: (taskId: string, stageId: string) => void;
   onUnlinkTask?: (taskId: string) => void;
-  labourBudgetData?: LabourHoursBudget[];
   onUpdateLabourTrackers?: (stageId: string, trackers: StageLabourTracker[]) => void;
+  /** The project's labour codes with Forecast hours (hours only), for the labour line + picker. */
+  scopeLabourCodes?: ScopeLabourCode[];
+  /** Can set / clear the link: false on an archived (read-only) project. */
+  canTrackLabour?: boolean;
 }
 
 export function StageCard({
@@ -179,11 +182,11 @@ export function StageCard({
   allProjectTasks = [],
   onLinkTask,
   onUnlinkTask,
-  labourBudgetData = [],
   onUpdateLabourTrackers,
+  scopeLabourCodes = [],
+  canTrackLabour = false,
 }: StageCardProps) {
   const [showLabourPicker, setShowLabourPicker] = useState(false);
-  const canViewLabourBudget = usePermission("financial.budget_labour", "view");
   const stageAttachments = (Array.isArray((stageData as any).attachments) ? (stageData as any).attachments : []) as Array<{
     id: string; name: string; objectPath: string; size: number; uploadedAt: string;
   }>;
@@ -256,6 +259,11 @@ export function StageCard({
   const stageLabourTrackers: StageLabourTracker[] = Array.isArray(stageData.labourTrackers)
     ? (stageData.labourTrackers as StageLabourTracker[])
     : [];
+  // Linked codes this user can see (the API leaves out codes outside the
+  // role's cost categories, and the whole list without labour-hours access).
+  const linkedLabourCodes = stageLabourTrackers
+    .map(t => scopeLabourCodes.find(c => c.costCodeId === t.costCodeId))
+    .filter((c): c is ScopeLabourCode => !!c);
 
   return (
     <>
@@ -413,16 +421,16 @@ export function StageCard({
                     <Plus className="h-4 w-4 mr-2" />
                     Add Stage Below
                   </DropdownMenuItem>
-                  {canViewLabourBudget && (
+                  {canTrackLabour && (
                     <DropdownMenuItem
                       onClick={(e) => {
                         e.stopPropagation();
                         setShowLabourPicker(true);
                       }}
-                      data-testid={`menu-add-labour-tracker-${stageData.id}`}
+                      data-testid={`menu-track-labour-${stageData.id}`}
                     >
                       <Clock className="h-4 w-4 mr-2" />
-                      Add Labour Tracker
+                      Track labour…
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem
@@ -440,6 +448,11 @@ export function StageCard({
               </DropdownMenu>
             </div>
           </div>
+
+          {/* Labour line — only when the group is linked to labour codes */}
+          {linkedLabourCodes.length > 0 && (
+            <StageLabourLine stageId={stageData.id} projectId={stageData.projectId} codes={linkedLabourCodes} />
+          )}
 
           {/* Items Container - collapsible */}
           {isExpanded && (
@@ -530,17 +543,6 @@ export function StageCard({
                 onLinkTask={onLinkTask}
                 onUnlinkTask={onUnlinkTask}
               />
-
-              {/* Labour Trackers — only visible to users with financial.budget_labour permission */}
-              {canViewLabourBudget && (
-                <LabourTrackersPanel
-                  stageId={stageData.id}
-                  stageName={stageData.name}
-                  trackers={stageLabourTrackers}
-                  labourBudgetData={labourBudgetData}
-                  onUpdateLabourTrackers={onUpdateLabourTrackers}
-                />
-              )}
 
               {/* Stage Attachments */}
               <div className="mt-2 space-y-1">
@@ -666,6 +668,9 @@ export function StageCard({
                 showDescriptionInline={showDescriptionInline}
                 dropTarget={dropTarget}
                 onToggleStageComplete={onToggleStageComplete}
+                onUpdateLabourTrackers={onUpdateLabourTrackers}
+                scopeLabourCodes={scopeLabourCodes}
+                canTrackLabour={canTrackLabour}
               />
             );
           })}
@@ -699,62 +704,55 @@ export function StageCard({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Labour Tracker Picker Dialog */}
+      {/* Track labour… — link this group to the project's labour cost codes */}
       <Dialog open={showLabourPicker} onOpenChange={setShowLabourPicker}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Add Labour Tracker</DialogTitle>
+            <DialogTitle>Track labour</DialogTitle>
             <DialogDescription>
-              Select a labour cost code to track on the "{stageData.name}" stage.
+              Show labour hours for "{stageData.name}" under its header. Hours are the same as Budget → Forecast.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1 max-h-80 overflow-y-auto">
-            {labourBudgetData.length === 0 ? (
+            {scopeLabourCodes.length === 0 ? (
               <EmptyState
                 variant="inline"
-                title="No labour cost codes found"
-                description="Add a labour budget to this project first."
+                title="No labour cost codes on this project"
+                description="Labour codes appear once they're on the Contract estimate or have timesheets."
                 className="py-8"
               />
             ) : (() => {
-              const currentTrackers: StageLabourTracker[] = Array.isArray(stageData.labourTrackers) ? (stageData.labourTrackers as StageLabourTracker[]) : [];
-              const alreadyPinned = new Set(currentTrackers.map(t => t.costCodeId));
-              return labourBudgetData.map((row) => {
-                const isPinned = alreadyPinned.has(row.costCodeId ?? '');
+              const linked = new Set(stageLabourTrackers.map(t => t.costCodeId));
+              return scopeLabourCodes.map((code) => {
+                const isLinked = linked.has(code.costCodeId);
                 return (
                   <button
-                    key={row.id}
-                    className={`w-full text-left px-3 py-2 rounded-md flex items-center gap-3 hover-elevate active-elevate-2 ${isPinned ? 'opacity-50 cursor-not-allowed' : ''}`}
-                    disabled={isPinned || !row.costCodeId}
+                    key={code.costCodeId}
+                    className="w-full text-left px-3 py-2 rounded-md flex items-center gap-3 hover-elevate active-elevate-2"
                     onClick={() => {
-                      if (!row.costCodeId || isPinned) return;
-                      const updated = [...currentTrackers, { costCodeId: row.costCodeId }];
+                      const updated = isLinked
+                        ? stageLabourTrackers.filter(t => t.costCodeId !== code.costCodeId)
+                        : [...stageLabourTrackers, { costCodeId: code.costCodeId }];
                       onUpdateLabourTrackers?.(stageData.id, updated);
-                      setShowLabourPicker(false);
                     }}
-                    data-testid={`labour-picker-${row.costCodeId}`}
+                    aria-pressed={isLinked}
+                    data-testid={`labour-picker-${code.costCodeId}`}
                   >
-                    <Clock className="h-4 w-4 text-teal shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium truncate">{row.costCodeTitle || row.costCodeId}</div>
-                      {row.categoryTitle && (
-                        <div className="text-xs text-muted-foreground truncate">{row.categoryTitle}</div>
-                      )}
-                    </div>
-                    <div className="text-xs text-muted-foreground shrink-0">
-                      {(Number(row.budgetedHours) || 0).toFixed(1)} hrs budgeted
-                    </div>
-                    {isPinned && (
-                      <Check className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    )}
+                    <span className={`h-4 w-4 shrink-0 rounded border flex items-center justify-center ${isLinked ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
+                      {isLinked && <Check className="h-3 w-3" />}
+                    </span>
+                    <span className="flex-1 min-w-0 text-sm truncate">{code.label}</span>
+                    <span className="text-xs text-muted-foreground shrink-0 tabular-nums">
+                      {(Math.round(code.budgetedHours * 10) / 10).toLocaleString("en-AU")} h
+                    </span>
                   </button>
                 );
               });
             })()}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowLabourPicker(false)}>
-              Cancel
+            <Button onClick={() => setShowLabourPicker(false)} data-testid={`button-track-labour-done-${stageData.id}`}>
+              Done
             </Button>
           </DialogFooter>
         </DialogContent>

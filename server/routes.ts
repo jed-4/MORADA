@@ -14332,7 +14332,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // outside caller could rename a stage, swap its attachments, or flip
       // isCompleted — which cascades a bulk write across every scope item in
       // the victim's stage.
-      if (!(await getOwnedScopeStage(req, res, req.params.id))) return;
+      const ownedStage = await getOwnedScopeStage(req, res, req.params.id);
+      if (!ownedStage) return;
+
+      // Scope labour line: the link to labour cost codes can't be set or
+      // cleared on an archived (read-only) project.
+      if (validationResult.data.labourTrackers !== undefined && typeof ownedStage === "object") {
+        const project = await storage.getProject((ownedStage as { projectId: string }).projectId);
+        if (project?.isArchived) {
+          return res.status(403).json({ error: "This project is archived — its labour tracking can't be changed" });
+        }
+      }
 
       let updatedStage;
       try {
@@ -40546,6 +40556,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         error: "Failed to fetch labour hours budget",
         details: error.message 
       });
+    }
+  });
+
+  // Scope page labour line. The project's labour cost codes with the SAME
+  // hours and % complete the Budget → Forecast tab shows (loadProjectCost →
+  // ProjectCostRow.labour), mapped to hours only: no cents leave the server,
+  // whatever the caller's budget access. Hours are for every team member on
+  // the project (Jed, 12-16: "hours for all"), NOT only financial.budget_labour
+  // holders; clients and suppliers stay out, and a role limited to some cost
+  // categories still only sees those codes.
+  app.get("/api/projects/:projectId/scope-labour", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
+      const { loadProjectCost } = await import("./services/projectCostService");
+      const cost = await loadProjectCost(req.params.projectId, { includeCommitted: true });
+      if (!cost) return res.status(404).json({ error: "Project not found" });
+      const { toScopeLabourCodes } = await import("@shared/scopeLabour");
+      res.json({ codes: await scopeLabourHoursRows(req.user, toScopeLabourCodes(cost.rows)) });
+    } catch (error: any) {
+      console.error("[GET /api/projects/:projectId/scope-labour] Error:", error);
+      res.status(500).json({ error: "Failed to load labour hours" });
     }
   });
 
