@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   compareByTotal, lifecycleGroup, matchesTab, revLetter, sumTotalsCents, tabCounts,
+  splitArchived, archivedInline, archivedSectionOpen, archivedOpenPrefKey,
 } from "../estimateListModel";
 
 let passed = 0;
@@ -24,7 +25,26 @@ const rows = [
 ];
 
 test("tab counts: all / active / contracted / archived", () => {
-  assert.deepEqual(tabCounts(rows), { all: 7, active: 5, contracted: 1, archived: 1 });
+  // All leaves the archived one out (it sits in the collapsed section).
+  assert.deepEqual(tabCounts(rows), { all: 6, active: 5, contracted: 1, archived: 1 });
+});
+
+test("archived: split, newest first; inline only on the tab or when picked in the filter", () => {
+  const { live, archived } = splitArchived([
+    { status: "draft", updatedAt: "2026-01-01" },
+    { status: "archived", updatedAt: "2026-02-01" },
+    { status: "Archive", updatedAt: "2026-03-01" },
+  ]);
+  assert.equal(live.length, 1);
+  assert.deepEqual(archived.map((r) => r.updatedAt), ["2026-03-01", "2026-02-01"]);
+  assert.equal(archivedInline("all", false, true), false);
+  assert.equal(archivedInline("all", true, true), true);
+  assert.equal(archivedInline("all", true, false), false);
+  assert.equal(archivedInline("archived", false, true), true);
+  assert.equal(archivedSectionOpen(false, true, 2), true, "a search hit opens it");
+  assert.equal(archivedSectionOpen(false, true, 0), false);
+  assert.equal(archivedSectionOpen(false, false, 3), false, "closed by default");
+  assert.notEqual(archivedOpenPrefKey(true), archivedOpenPrefKey(false));
 });
 
 test("approved is active, not contracted (two-stage ruling)", () => {

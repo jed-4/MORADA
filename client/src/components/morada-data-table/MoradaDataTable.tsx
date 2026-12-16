@@ -122,6 +122,19 @@ export interface MoradaDataTableProps<T> {
   /** Draw only the visible rows once the list has this many lines (36px rows only). */
   virtualizeAt?: number;
   testId?: string;
+  /**
+   * A quiet collapsed section after everything else (estimates: "› Archived · 3").
+   * Its rows draw muted, in the order given. Hidden when it has no rows.
+   */
+  tailSection?: MoradaTailSection<T>;
+}
+
+export interface MoradaTailSection<T> {
+  key: string;
+  label: string;
+  rows: T[];
+  open: boolean;
+  onToggle: () => void;
 }
 
 interface Group<T> { key: string; label: string; tone?: string; rows: T[] }
@@ -130,8 +143,10 @@ type Line<T> =
   | { kind: "group"; key: string; g: Group<T>; collapsed: boolean }
   | { kind: "row"; key: string; r: T; depth: 0 | 1; kids: number }
   | { kind: "pager"; key: string; g: Group<T>; shown: number }
-  | { kind: "add"; key: string };
-const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k === "pager" ? PAGER_H : ROW_H);
+  | { kind: "add"; key: string }
+  | { kind: "tail"; key: string };
+const TAIL_H = 32;
+const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k === "pager" ? PAGER_H : k === "tail" ? TAIL_H : ROW_H);
 
 /**
  * A row only re-renders when its data, its selected state, selection mode or
@@ -227,8 +242,10 @@ function compareValues(a: unknown, b: unknown): number {
 export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, rowStyle, ownProperties, totalRow, hoverActions, rowMenu,
   bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 34,
-  filterBar, subRows, virtualizeAt = 150, testId = "mdt",
+  filterBar, subRows, virtualizeAt = 150, testId = "mdt", tailSection,
 }: MoradaDataTableProps<T>) {
+  const tail = tailSection && tailSection.rows.length > 0 ? tailSection : null;
+  const tailIds = useMemo(() => new Set(tail ? tail.rows.map(rowKey) : []), [tail, rowKey]);
   const isMobile = useIsMobile();
   const fixedRows = rowHeight !== "auto";
 
@@ -455,7 +472,7 @@ export function MoradaDataTable<T>({
     if (editing && !rowById.has(editing.row)) setEditing(null);
   }, [editing, rowById]);
 
-  const nothing = grouped.every((g) => g.rows.length === 0) && !(group && (state.showEmptyGroups || (group.keepEmpty && grouped.length > 0)));
+  const nothing = !tail && grouped.every((g) => g.rows.length === 0) && !(group && (state.showEmptyGroups || (group.keepEmpty && grouped.length > 0)));
 
   // Any row with children: then every title cell keeps the chevron's space so titles line up.
   const hasAnyKids = useMemo(() => !!subRows && rows.some((r) => (subRows(r)?.length ?? 0) > 0), [rows, subRows]);
@@ -480,9 +497,13 @@ export function MoradaDataTable<T>({
       if (pageSize && g.rows.length > pageSize) out.push({ kind: "pager", key: `p-${g.key}`, g, shown: shown.length });
     }
     if (!group && onAdd) out.push({ kind: "add", key: "add" });
+    if (tail) {
+      out.push({ kind: "tail", key: `tail-${tail.key}` });
+      if (tail.open) for (const r of tail.rows) out.push({ kind: "row", key: rowKey(r), r, depth: 0, kids: 0 });
+    }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grouped, group, state.isCollapsed, state.isExpanded, subRows, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, rowKey]);
+  }, [grouped, group, state.isCollapsed, state.isExpanded, subRows, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, rowKey, tail]);
   const offsets = useMemo(() => {
     const o = new Array<number>(lines.length + 1);
     o[0] = 0;
@@ -494,7 +515,7 @@ export function MoradaDataTable<T>({
   const version = useMemo(
     () => ++versionRef.current,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, rowStyle, fixedRows, testId],
+    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, rowStyle, fixedRows, testId, tailIds],
   );
 
   // ── scrolling: pinned-column shadows, hiding scrollbars, virtual window ──
@@ -609,6 +630,31 @@ export function MoradaDataTable<T>({
             </section>
           );
         })}
+        {tail && (
+          <section data-testid={`${testId}-tail-${tail.key}`}>
+            <TailRow tail={tail} testId={testId} />
+            {tail.open && tail.rows.map((r) => {
+              const id = rowKey(r);
+              return (
+                <div
+                  key={id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onRowClick?.(r)}
+                  className="flex flex-col gap-0.5 py-2.5 pl-6 pr-1 border-b border-border text-[#898680] dark:text-[#A39E98] active:bg-[hsl(var(--mdt-hover))]"
+                  data-testid={`${testId}-card-${id}`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="mt-[3px] flex-shrink-0 opacity-60">{mobileCard.icon?.(r)}</span>
+                    <span className="flex-1 min-w-0 line-clamp-2 text-sm">{mobileCard.title(r)}</span>
+                    {mobileCard.trailing?.(r)}
+                  </div>
+                  {mobileCard.meta && <div className="flex items-center gap-1.5 min-w-0 text-xs">{mobileCard.meta(r)}</div>}
+                </div>
+              );
+            })}
+          </section>
+        )}
       </div>
     );
   }
@@ -719,7 +765,7 @@ export function MoradaDataTable<T>({
   const renderRow = (r: T, depth: 0 | 1 = 0, kids = 0, total = false) => {
     const id = rowKey(r);
     const isSel = !total && depth === 0 && selected.has(id);
-    const muted = !total && rowMuted?.(r);
+    const muted = !total && (tailIds.has(id) || rowMuted?.(r));
     const menu = total ? null : rowMenu?.(r);
     const open = kids > 0 && state.isExpanded(id);
     // The chevron (or its space, so titles line up) and the child indent.
@@ -887,6 +933,7 @@ export function MoradaDataTable<T>({
       const g = line.g;
       return pager(g, g.rows.slice(0, line.shown));
     }
+    if (line.kind === "tail") return tail ? <TailRow key={line.key} tail={tail} testId={testId} /> : null;
     if (line.kind === "add") {
       return (
         <button
@@ -984,6 +1031,29 @@ export function MoradaDataTable<T>({
 }
 
 // ── pieces ──────────────────────────────────────────────────────────────────
+/** The collapsed tail section's one quiet row: chevron · label · count, a hairline above. */
+function TailRow<T>({ tail, testId }: { tail: MoradaTailSection<T>; testId: string }) {
+  const Chevron = tail.open ? ChevronDown : ChevronRight;
+  return (
+    <button
+      type="button"
+      onClick={tail.onToggle}
+      aria-expanded={tail.open}
+      className="flex w-full items-center border-t border-[#EFECE7] dark:border-[#36332F] text-[12px] text-[#898680] dark:text-[#A39E98] hover:text-[#6B6561] dark:hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary"
+      style={{ height: TAIL_H }}
+      data-testid={`${testId}-tail-toggle-${tail.key}`}
+      data-open={tail.open ? "true" : "false"}
+    >
+      <span className="sticky left-0 flex items-center gap-1" style={{ paddingLeft: GUTTER - 6 }}>
+        <Chevron className="h-3.5 w-3.5" aria-hidden />
+        <span>{tail.label}</span>
+        <span aria-hidden>·</span>
+        <span className="tabular-nums" data-testid={`${testId}-tail-count-${tail.key}`}>{tail.rows.length}</span>
+      </span>
+    </button>
+  );
+}
+
 /** A 34px full-width divider row inside the table: chevron, pill, count, + on the right. */
 function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, summary, testId }: {
   g: Group<T>;

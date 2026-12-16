@@ -30,7 +30,8 @@ export function matchesTab(tab: EstimateListTab, row: Pick<Row, "status">): bool
   const life = estimateLifecycle(row.status);
   switch (tab) {
     case "all":
-      return true;
+      // Archived ones live in the collapsed section at the bottom, not in All.
+      return life !== "archived";
     case "active":
       return life === "draft" || life === "approved";
     case "contracted":
@@ -197,4 +198,33 @@ export function initialListView(scoped: boolean, serverPref: unknown, localPref:
   if (ok(serverPref)) return serverPref;
   if (ok(localPref)) return localPref;
   return "list";
+}
+
+// ── Archived section (r7 follow-up) ─────────────────────────────────────────
+
+/** The per-user view preference that remembers the Archived section open/closed, per scope. */
+export const archivedOpenPrefKey = (scoped: boolean) => `estimates-archived-open:${scoped ? "project" : "all"}`;
+
+/**
+ * Archived rows show inline (as ordinary rows) only on the Archived tab, or
+ * when the status filter is narrowed and Archived is one of the picks.
+ * Otherwise they leave the list for the collapsed section at the bottom.
+ */
+export function archivedInline(tab: EstimateListTab, statusFiltered: boolean, archivedPicked: boolean): boolean {
+  return tab === "archived" || (statusFiltered && archivedPicked);
+}
+
+/** Live rows + archived rows (newest archived first, by when it last changed: archived ones can't be edited). */
+export function splitArchived<R extends Pick<Row, "status"> & { updatedAt?: string | Date | null }>(rows: R[]): { live: R[]; archived: R[] } {
+  const live: R[] = [];
+  const archived: R[] = [];
+  for (const r of rows) (estimateLifecycle(r.status) === "archived" ? archived : live).push(r);
+  const t = (r: R) => (r.updatedAt ? new Date(r.updatedAt).getTime() : 0);
+  archived.sort((a, b) => t(b) - t(a));
+  return { live, archived };
+}
+
+/** Open when the person opened it, or while a search matches something inside it. */
+export function archivedSectionOpen(prefOpen: boolean, searching: boolean, archivedCount: number): boolean {
+  return prefOpen || (searching && archivedCount > 0);
 }
