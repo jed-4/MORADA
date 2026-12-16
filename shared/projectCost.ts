@@ -94,6 +94,43 @@ export interface ProjectCostRow {
   lastChange: { source: CostChangeSource; at: string } | null;
   /** Labour forecasting — only on cost codes flagged labour, else null. */
   labour: LabourForecast | null;
+  /**
+   * The code is archived: hidden from pickers for new lines, but lines on it
+   * keep working and the row shows an "Archived" tag.
+   */
+  costCodeArchived?: boolean;
+}
+
+// ─── Labour costing status (Forecast setup) ─────────────────────────────────
+
+export interface LabourCostingStatus {
+  /** Labour codes on this job that need a rate. */
+  total: number;
+  /** …of which have one: the effective role (this job's Role column, else
+   *  the code's role in Settings → Budget) has an hourly rate. */
+  costed: number;
+  /** The ones that don't, in row order. */
+  missing: { costCodeId: string; label: string }[];
+}
+
+/**
+ * Forecast setup's "labour codes costed" — the one place that decides it.
+ * A labour code with no budget and no hours (estimated or spent) has nothing
+ * to cost, so it neither counts nor blocks the step.
+ */
+export function labourCostingStatus(
+  rows: Pick<ProjectCostRow, "costCodeId" | "label" | "labour" | "revisedBudgetCents">[],
+): LabourCostingStatus {
+  const out: LabourCostingStatus = { total: 0, costed: 0, missing: [] };
+  for (const r of rows) {
+    const l = r.labour;
+    if (!l || !r.costCodeId) continue;
+    if (r.revisedBudgetCents === 0 && l.budgetedHours === 0 && l.hoursSpent === 0) continue;
+    out.total++;
+    if (l.rateCents != null) out.costed++;
+    else out.missing.push({ costCodeId: r.costCodeId, label: r.label });
+  }
+  return out;
 }
 
 // ─── Labour forecasting (Budget → Forecast) ────────────────────────────────
@@ -277,7 +314,7 @@ export interface ProjectCost {
 }
 
 export interface ProjectCostInputs {
-  costCodes: { id: string; code: string; title: string; categoryId: string | null }[];
+  costCodes: { id: string; code: string; title: string; categoryId: string | null; isArchived?: boolean }[];
   categories: { id: string; code: string; title: string }[];
   /** Lines of the project's Contract estimate. `costCode` holds a cost code ID. */
   estimateItems: (EstimateItemSummaryInput & { costCode?: string | null; costCategoryId?: string | null })[];
@@ -429,6 +466,7 @@ export function computeProjectCost(input: ProjectCostInputs): ProjectCost {
     if (!r) {
       const cc = codeById.get(costCodeId);
       r = blank(costCodeId, "costCode", costCodeId, cc ? `${cc.code} - ${cc.title}` : "Unknown cost code", cc?.categoryId ?? null);
+      if (cc?.isArchived) r.costCodeArchived = true;
       rows.set(costCodeId, r);
     }
     return r;

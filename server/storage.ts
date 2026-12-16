@@ -1311,6 +1311,7 @@ export interface IStorage {
   // Labour Hours Budget CRUD
   getLabourHoursBudget(projectId: string): Promise<LabourHoursBudget[]>;
   recalculateLabourHoursBudget(projectId: string, tx?: any): Promise<LabourHoursBudget[]>; // Recalculates from flagged estimate items
+  syncLabourHoursBudget(projectId: string): Promise<LabourHoursBudget[]>; // Works it out; writes only when it changed
   getProjectIdsWithContractEstimate(companyId: string): Promise<string[]>;
 
   // Timesheets CRUD
@@ -23029,28 +23030,79 @@ export class DbStorage implements IStorage {
     }
   }
 
+  /**
+   * The labour-hours budget for a project, worked out from the Contract
+   * estimate and timesheets WITHOUT writing it. Stored rows are only rewritten
+   * when this differs from them (syncLabourHoursBudget), so viewing the
+   * Budget page writes nothing.
+   */
+  async syncLabourHoursBudget(projectId: string): Promise<LabourHoursBudget[]> {
+    const [built, stored] = await Promise.all([
+      this.buildLabourHoursRows(projectId, db),
+      this.getLabourHoursBudget(projectId),
+    ]);
+    if (built === null) return stored;
+    // Hours compared to 2dp: the column is numeric, the build sums floats.
+    const h = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
+    const key = (r: { costCodeId: string | null; costCodeTitle: string | null; categoryTitle: string | null; budgetedHours: string | number | null; pendingHours: string | number | null; approvedHours: string | number | null; sortOrder: number | null }) =>
+      [r.costCodeId, r.costCodeTitle, r.categoryTitle, h(r.budgetedHours), h(r.pendingHours), h(r.approvedHours), r.sortOrder ?? 0].join("|");
+    const same = built.length === stored.length && built.every((r, i) => key(r) === key(stored[i]));
+    if (same) return stored;
+    return this.recalculateLabourHoursBudget(projectId);
+  }
+
   async recalculateLabourHoursBudget(projectId: string, tx?: any): Promise<LabourHoursBudget[]> {
     const exec = tx ?? db;
     try {
+      const valuesToInsert = await this.buildLabourHoursRows(projectId, exec);
+      if (valuesToInsert === null) return [];
+
+      // Delete existing labour hours budget for this project
+      await exec.delete(schema.labourHoursBudget)
+        .where(eq(schema.labourHoursBudget.projectId, projectId));
+
+      if (valuesToInsert.length === 0) return [];
+
+      const labourHoursBudget = await exec.insert(schema.labourHoursBudget)
+        .values(valuesToInsert)
+        .returning();
+
+      return labourHoursBudget;
+    } catch (error) {
+      console.error("Database error in recalculateLabourHoursBudget:", error);
+      throw error;
+    }
+  }
+
+  /** The rows recalculateLabourHoursBudget would write; null = no project. */
+  private async buildLabourHoursRows(projectId: string, exec: any): Promise<Array<{
+    projectId: string; costCodeId: string | null; costCodeTitle: string; categoryTitle: string;
+    budgetedHours: string; pendingHours: string; approvedHours: string; sortOrder: number;
+  }> | null> {
+    {
       // Get project's company for scoping cost codes
       const projectRows = await exec.select().from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1);
       if (!projectRows[0] || !projectRows[0].companyId) {
-        return [];
+        return null;
       }
       const companyId = projectRows[0].companyId;
 
       // Pull cost codes flagged as labour for this company. These are the
       // exclusive source of rows on the labour-hours budget; non-labour codes
-      // never appear (even if a stray timesheet references one).
+      // never appear (even if a stray timesheet references one). Archived
+      // labour codes come too, but only keep a row where this job uses them
+      // (estimate hours or timesheets) — an archived code still in use keeps
+      // working; an unused one drops off.
       const labourCostCodes = await exec.select()
         .from(schema.costCodes)
         .where(and(
-          eq(schema.costCodes.isActive, true),
-          eq(schema.costCodes.isArchived, false),
           eq(schema.costCodes.isLabour, true),
           eq(schema.costCodes.companyId, companyId)
         ))
         .orderBy(schema.costCodes.sortOrder, schema.costCodes.code);
+      const archivedIds = new Set<string>(
+        labourCostCodes.filter((cc: CostCode) => !cc.isActive || cc.isArchived).map((cc: CostCode) => cc.id),
+      );
 
       const labourCostCodeIds = new Set(labourCostCodes.map((cc: CostCode) => cc.id));
 
@@ -23172,17 +23224,14 @@ export class DbStorage implements IStorage {
         addHours(mapKey, duration, ts.status);
       }
 
-      // Delete existing labour hours budget for this project
-      await exec.delete(schema.labourHoursBudget)
-        .where(eq(schema.labourHoursBudget.projectId, projectId));
-
-      // Build all rows and batch insert
+      // Build all rows
       let sortOrder = 0;
       const valuesToInsert = [];
 
       for (const [mapKey, data] of costCodeMap.entries()) {
         const pendingHours = pendingHoursMap.get(mapKey) || 0;
         const approvedHours = approvedHoursMap.get(mapKey) || 0;
+        if (archivedIds.has(mapKey) && data.budgetedHours === 0 && pendingHours === 0 && approvedHours === 0) continue;
 
         valuesToInsert.push({
           projectId,
@@ -23196,16 +23245,7 @@ export class DbStorage implements IStorage {
         });
       }
 
-      if (valuesToInsert.length === 0) return [];
-
-      const labourHoursBudget = await exec.insert(schema.labourHoursBudget)
-        .values(valuesToInsert)
-        .returning();
-
-      return labourHoursBudget;
-    } catch (error) {
-      console.error("Database error in recalculateLabourHoursBudget:", error);
-      throw error;
+      return valuesToInsert;
     }
   }
 

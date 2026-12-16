@@ -23,6 +23,8 @@ export interface SearchableSelectOption {
   label: string
   description?: string
   icon?: React.ReactNode
+  /** Shown after the label, in the list and the trigger (e.g. an "Archived" tag). */
+  badge?: React.ReactNode
   disabled?: boolean
   group?: string
 }
@@ -147,6 +149,7 @@ export function SearchableSelect({
           <span className="truncate flex items-center gap-2">
             {selectedOption?.icon}
             {selectedOption?.label || placeholder}
+            {selectedOption?.badge}
           </span>
           <div className="flex items-center gap-1 ml-2 shrink-0">
             {allowClear && value && (
@@ -189,6 +192,7 @@ export function SearchableSelect({
                       <span className="flex items-center gap-2">
                         {option.icon}
                         {option.label}
+                        {option.badge}
                       </span>
                       {option.description && (
                         <span className="text-xs text-muted-foreground">
@@ -233,6 +237,7 @@ export function SearchableSelect({
                       <span className="flex items-center gap-2">
                         {option.icon}
                         {option.label}
+                        {option.badge}
                       </span>
                       {option.description && (
                         <span className="text-xs text-muted-foreground">

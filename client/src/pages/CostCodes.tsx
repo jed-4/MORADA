@@ -36,6 +36,7 @@ import {
   Truck,
   ArrowDown01,
   ArrowDownAZ,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
@@ -43,6 +44,7 @@ import type { CostCategory, CostCode } from "@shared/schema";
 import EntityFormDialog from "@/components/EntityFormDialog";
 import ImportCostCodesDialog from "@/components/ImportCostCodesDialog";
 import MergeEntityDialog from "@/components/MergeEntityDialog";
+import { DeleteCostCodeDialog } from "@/components/DeleteCostCodeDialog";
 import BulkXeroMappingDialog from "@/components/BulkXeroMappingDialog";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -86,9 +88,14 @@ export default function CostCodes() {
     queryKey: ["/api/cost-categories"],
   });
 
+  // Archived codes too, so "Show archived" can show them. (GET /api/cost-codes
+  // alone returns active codes only — what pickers want.)
   const { data: codes = [], isLoading: codesLoading } = useQuery<CostCode[]>({
-    queryKey: ["/api/cost-codes"],
+    queryKey: ["/api/cost-codes", "include-archived"],
+    queryFn: () => apiRequest("/api/cost-codes?include=archived", "GET"),
   });
+  const activeCodeCount = codes.filter((c) => !c.isArchived && c.isActive !== false).length;
+  const [codeToDelete, setCodeToDelete] = useState<CostCode | null>(null);
 
   const { data: xeroStatus } = useQuery<{ connected?: boolean; trackingCategory1Id?: string }>({
     queryKey: ["/api/xero/status"],
@@ -528,8 +535,8 @@ export default function CostCodes() {
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-cost-codes">
       <MoradaPageHeader
         title="Cost Codes"
-        count={codes.length}
-        countTitle={`${codes.length} codes`}
+        count={activeCodeCount}
+        countTitle={`${activeCodeCount} codes`}
         subtitle="The codes every estimate, bill, PO and timesheet is costed against, grouped by category."
       />
 
@@ -619,6 +626,13 @@ export default function CostCodes() {
                 >
                   <Archive className="h-4 w-4 mr-2" />Archive
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setCodeToDelete(code)}
+                  className="text-destructive focus:text-destructive"
+                  data-testid={`menu-delete-${code.id}`}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />Delete
+                </DropdownMenuItem>
               </>
             )}
             onAdd={() => setIsAddCostCodeOpen(true)}
@@ -663,6 +677,7 @@ export default function CostCodes() {
         onOpenChange={setIsMergeOpen}
         entity={selectedCodeForMerge}
       />
+      <DeleteCostCodeDialog code={codeToDelete} onOpenChange={(o) => !o && setCodeToDelete(null)} />
       <EntityFormDialog
         kind="category"
         mode="edit"
