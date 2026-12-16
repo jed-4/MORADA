@@ -11,6 +11,7 @@ import { sentryEnabled } from "./instrument";
 import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
 import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
+import { filterScopeItemsForRole } from "@shared/scopeVisibility";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
@@ -14096,12 +14097,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // SCOPE SECTION API ROUTES (Single Source of Truth)
   // ============================================================
 
+  // Scope items with the types this person's role can't see taken out
+  // (Settings → Scope item types → "Visible to"). Same rule as the Scope page,
+  // so a hidden Proposal never leaves the server. Read only; seeds nothing.
+  async function scopeItemsForViewer<I extends { itemType: string | null }>(req: any, items: I[]): Promise<I[]> {
+    const user = req.user as { companyId?: string; roleId?: string | null };
+    if (!user?.companyId || items.length === 0) return items;
+    const [defs, role] = await Promise.all([
+      storage.getScopeItemTypeDefinitions(user.companyId),
+      user.roleId ? storage.getUserRole(user.roleId, user.companyId) : Promise.resolve(undefined),
+    ]);
+    return filterScopeItemsForRole(items, defs, user.roleId ?? null, role?.name ?? null);
+  }
+
   // Get all scope items for a project
   app.get("/api/projects/:projectId/scope", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const items = await storage.getScopeItems(req.params.projectId);
-      res.json(items);
+      res.json(await scopeItemsForViewer(req, items));
     } catch (error) {
       console.error("Error fetching scope items:", error);
       res.status(500).json({ error: "Failed to fetch scope items" });
@@ -14203,6 +14217,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const item = await storage.getScopeItem(req.params.id);
       if (!item || (item as any).companyId !== (req.user as any)?.companyId) {
+        return res.status(404).json({ error: "Scope item not found" });
+      }
+      if ((await scopeItemsForViewer(req, [item])).length === 0) {
         return res.status(404).json({ error: "Scope item not found" });
       }
       res.json(item);
