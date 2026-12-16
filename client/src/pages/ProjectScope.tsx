@@ -279,9 +279,11 @@ export default function ProjectScope() {
 
   // Fetch schedule items for the project (to display linked schedule items in scope)
   const { data: projectScheduleItems = [] } = useQuery<LinkedScheduleItemForStage[]>({
-    queryKey: ['/api/schedule-items', { projectId }],
+    // r8b: the old flat schedule-items URL with a projectId query never existed (404 on every Scope
+    // load); the project's own list is GET /api/projects/:id/schedule-items.
+    queryKey: [`/api/projects/${projectId}/schedule-items`],
     queryFn: async () => {
-      const response = await fetch(`/api/schedule-items?projectId=${projectId}`, {
+      const response = await fetch(`/api/projects/${projectId}/schedule-items`, {
         credentials: 'include',
       });
       if (!response.ok) return [];

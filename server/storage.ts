@@ -532,6 +532,7 @@ export interface IStorage {
   updateLabourEstimate(id: string, data: Partial<any>): Promise<any>;
   getLabourEstimateCategories(labourEstimateId: string): Promise<any[]>;
   getLabourEstimateBundle(labourEstimateId: string, wantedCategoryId?: string | null): Promise<{ categories: any[]; selectedTasks: { categoryId: string; tasks: any[] } | null; tasksByCategory: Record<string, any[]> }>;
+  getLabourEstimateBundleRowsByProject(projectId: string): Promise<{ bundleFor: (labourEstimateId: string, wantedCategoryId?: string | null) => { categories: any[]; selectedTasks: { categoryId: string; tasks: any[] } | null; tasksByCategory: Record<string, any[]> } }>;
   createLabourEstimateCategory(labourEstimateId: string, name: string): Promise<any>;
   updateLabourEstimateCategory(id: string, data: Partial<any>): Promise<any>;
   deleteLabourEstimateCategory(id: string): Promise<boolean>;
@@ -7226,6 +7227,24 @@ function notChatNotification() {
   return notInArray(schema.notifications.type, CHAT_NOTIFICATION_TYPES);
 }
 
+/** Categories + tasks → the Labour tab's opening bundle (hours per category, rows per category). */
+function labourBundleFrom(categories: any[], tasks: any[], wantedCategoryId?: string | null) {
+  const hoursByCat: Record<string, number> = {};
+  const tasksByCategory: Record<string, any[]> = {};
+  for (const c of categories) tasksByCategory[c.id] = [];
+  for (const task of tasks) {
+    hoursByCat[task.categoryId] = (hoursByCat[task.categoryId] ?? 0) + labourRowTotal(task);
+    tasksByCategory[task.categoryId]?.push(task);
+  }
+  const withHours = categories.map(c => ({ ...c, totalHours: hoursByCat[c.id] ?? 0 }));
+  const cat = withHours.find(c => c.id === wantedCategoryId) ?? withHours[0];
+  return {
+    categories: withHours,
+    selectedTasks: cat ? { categoryId: cat.id, tasks: tasksByCategory[cat.id] ?? [] } : null,
+    tasksByCategory,
+  };
+}
+
 export class DbStorage implements IStorage {
   private initialized = false;
 
@@ -12916,19 +12935,34 @@ export class DbStorage implements IStorage {
         .where(eq(schema.labourEstimateCategories.labourEstimateId, labourEstimateId))
         .orderBy(schema.labourEstimateTasks.sortOrder),
     ]);
-    const hoursByCat: Record<string, number> = {};
-    const tasksByCategory: Record<string, any[]> = {};
-    for (const c of categories) tasksByCategory[c.id] = [];
-    for (const { task } of tasks) {
-      hoursByCat[task.categoryId] = (hoursByCat[task.categoryId] ?? 0) + labourRowTotal(task);
-      tasksByCategory[task.categoryId]?.push(task);
-    }
-    const withHours = categories.map(c => ({ ...c, totalHours: hoursByCat[c.id] ?? 0 }));
-    const cat = withHours.find(c => c.id === wantedCategoryId) ?? withHours[0];
+    return labourBundleFrom(categories, tasks.map(t => t.task), wantedCategoryId);
+  }
+
+  /**
+   * r8b: the same bundle keyed by PROJECT, so it runs in the same trip as the
+   * estimate lookup (was estimate → then bundle: two trips to Neon). Rows of
+   * any second labour estimate on the project are dropped by bundleFor once
+   * the caller knows which one is in use.
+   */
+  async getLabourEstimateBundleRowsByProject(projectId: string) {
+    const [categories, tasks] = await Promise.all([
+      db.select({ cat: schema.labourEstimateCategories }).from(schema.labourEstimateCategories)
+        .innerJoin(schema.labourEstimates, eq(schema.labourEstimateCategories.labourEstimateId, schema.labourEstimates.id))
+        .where(eq(schema.labourEstimates.projectId, projectId))
+        .orderBy(schema.labourEstimateCategories.sortOrder),
+      db.select({ task: schema.labourEstimateTasks, labourEstimateId: schema.labourEstimateCategories.labourEstimateId }).from(schema.labourEstimateTasks)
+        .innerJoin(schema.labourEstimateCategories, eq(schema.labourEstimateTasks.categoryId, schema.labourEstimateCategories.id))
+        .innerJoin(schema.labourEstimates, eq(schema.labourEstimateCategories.labourEstimateId, schema.labourEstimates.id))
+        .where(eq(schema.labourEstimates.projectId, projectId))
+        .orderBy(schema.labourEstimateTasks.sortOrder),
+    ]);
     return {
-      categories: withHours,
-      selectedTasks: cat ? { categoryId: cat.id, tasks: tasksByCategory[cat.id] ?? [] } : null,
-      tasksByCategory,
+      bundleFor: (labourEstimateId: string, wantedCategoryId?: string | null) =>
+        labourBundleFrom(
+          categories.map(r => r.cat).filter(c => c.labourEstimateId === labourEstimateId),
+          tasks.filter(r => r.labourEstimateId === labourEstimateId).map(r => r.task),
+          wantedCategoryId,
+        ),
     };
   }
 

@@ -46,6 +46,8 @@ export function InlineText({
   ariaLabel,
   keepAfterCommit = true,
   inputProps,
+  autoFocus,
+  onLeave,
 }: {
   value: string;
   placeholder?: string;
@@ -66,12 +68,17 @@ export function InlineText({
   keepAfterCommit?: boolean;
   /** Extra data-* attributes for the input (e.g. a page-wide paste handler's marker). */
   inputProps?: Record<string, string>;
+  /** Focus on mount (an inserted row). */
+  autoFocus?: boolean;
+  /** Called after the cell is left (blur, Enter, Esc) — e.g. to drop an inserted draft row. */
+  onLeave?: () => void;
 }) {
   const [draft, setDraft] = useState(value);
   const focused = useRef(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const skipBlur = useRef(false);
   useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
+  useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
   // Grow with the text (wraps like the resting text does).
   useLayoutEffect(() => {
     const el = ref.current;
@@ -116,8 +123,9 @@ export function InlineText({
       onChange={e => setDraft(e.target.value.replace(/\r?\n/g, " "))}
       onBlur={() => {
         focused.current = false;
-        if (skipBlur.current) { skipBlur.current = false; return; }
+        if (skipBlur.current) { skipBlur.current = false; onLeave?.(); return; }
         commit();
+        onLeave?.();
       }}
       onPaste={e => {
         if (!onPasteLines) return;

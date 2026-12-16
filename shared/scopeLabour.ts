@@ -106,3 +106,27 @@ export function summariseScopeLabour(codes: ScopeLabourCode[]): ScopeLabourSumma
     tone: scopeLabourTone(hoursSpent, budgetedHours, percentComplete),
   };
 }
+
+/** "126 Demolition" / "Demolition & strip-out" → "demolition strip out" — for name matching only. */
+const matchKey = (s: string) =>
+  s.toLowerCase().replace(/^\s*[\d.]+\s*[-–:]?\s*/, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * r8b: the labour code to PRE-TICK when the "Track labour…" picker opens on a group
+ * that has no links yet — the code whose name matches the group's ("Demolition" →
+ * "126 Demolition"). Exact name first, then a single code whose name contains the
+ * group's (or the other way round). Null when nothing (or more than one) fits.
+ * It only pre-ticks the box: nothing is linked until the person presses Done.
+ */
+export function matchLabourCodeForGroup(groupName: string, codes: ScopeLabourCode[]): ScopeLabourCode | null {
+  const g = matchKey(groupName);
+  if (!g) return null;
+  const exact = codes.filter(c => matchKey(c.label) === g);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  const loose = codes.filter(c => {
+    const k = matchKey(c.label);
+    return k.length > 0 && (` ${k} `.includes(` ${g} `) || ` ${g} `.includes(` ${k} `));
+  });
+  return loose.length === 1 ? loose[0] : null;
+}
