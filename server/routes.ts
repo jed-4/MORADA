@@ -37755,8 +37755,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Cost Codes routes (company-specific)
   app.get("/api/cost-codes", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      let codes = await storage.getCostCodes(req.user!.companyId);
-      
+      // Pickers get active codes only (new picks never land on an archived
+      // code). ?include=archived returns archived ones too, flagged — the Cost
+      // Codes page's "Show archived", and pickers resolving a line's current
+      // code. Archive sets is_active=false, so without this an archived code
+      // vanished from every screen while lines still pointed at it.
+      let codes = req.query.include === "archived"
+        ? await db.select().from(schema.costCodes)
+            .where(eq(schema.costCodes.companyId, req.user!.companyId))
+            .orderBy(schema.costCodes.sortOrder)
+        : await storage.getCostCodes(req.user!.companyId);
+
       // Filter by availableInTimesheets if query param is passed
       if (req.query.timesheets === "true") {
         codes = codes.filter(code => code.availableInTimesheets === true);
@@ -37919,18 +37928,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Where a code is used — the delete dialog's counts and Replace's preview.
+  app.get("/api/cost-codes/:id/usage", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const { getCostCodeUsage, describeUsage } = await import("./services/costCodeUsage");
+      const usage = await getCostCodeUsage(req.params.id, req.user!.companyId);
+      if (!usage) return res.status(404).json({ error: "Cost code not found" });
+      res.json({ ...usage, message: usage.total > 0 ? describeUsage(usage) : null });
+    } catch (error: any) {
+      console.error("[GET /api/cost-codes/:id/usage] Error:", error);
+      res.status(500).json({ error: "Failed to load cost code usage" });
+    }
+  });
+
+  // Delete only works for a code nothing uses. In use → 409 with the counts;
+  // the page offers Archive instead, or Replace with… (admin).
   app.delete("/api/cost-codes/:id", requireAuth, requireTeamMember, async (req, res) => {
     try {
-      const success = await storage.deleteCostCode(req.params.id, req.user!.companyId);
-      if (!success) {
-        return res.status(404).json({ error: "Cost code not found" });
+      const { deleteUnusedCostCode, CostCodeInUseError, describeUsage } = await import("./services/costCodeUsage");
+      try {
+        const deleted = await deleteUnusedCostCode(req.params.id, req.user!.companyId);
+        if (!deleted) return res.status(404).json({ error: "Cost code not found" });
+        res.status(204).send();
+      } catch (e) {
+        if (e instanceof CostCodeInUseError) {
+          const { lines: _lines, ...usage } = e.usage;
+          return res.status(409).json({ error: "in_use", message: describeUsage(e.usage), usage });
+        }
+        throw e;
       }
-      res.status(204).send();
     } catch (error: any) {
-      res.status(500).json({ 
-        error: "Failed to delete cost code",
-        details: error.message 
-      });
+      console.error("[DELETE /api/cost-codes/:id] Error:", error);
+      res.status(500).json({ error: "Failed to delete cost code" });
+    }
+  });
+
+  // Replace with…: move every use of this code to another one in one
+  // transaction (with an activity-log entry), then delete it. Admins only —
+  // it rewrites history on every job.
+  app.post("/api/cost-codes/:id/replace", requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const targetId = typeof req.body?.targetId === "string" ? req.body.targetId : "";
+      if (!targetId) return res.status(400).json({ error: "targetId is required" });
+      const { replaceCostCode, ReplaceError, costCodeActor } = await import("./services/costCodeUsage");
+      try {
+        const result = await replaceCostCode({
+          fromId: req.params.id, toId: targetId, companyId: req.user!.companyId,
+          user: costCodeActor(req.user!),
+          then: "delete",
+        });
+        res.json(result);
+      } catch (e) {
+        if (e instanceof ReplaceError) return res.status(e.status).json({ error: e.message });
+        throw e;
+      }
+    } catch (error: any) {
+      console.error("[POST /api/cost-codes/:id/replace] Error:", error);
+      res.status(500).json({ error: "Failed to replace cost code" });
     }
   });
 
@@ -37979,8 +38033,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Target cost code not found" });
       }
 
-      const success = await storage.mergeCostCodes(sourceId, targetId, companyId);
-      res.json({ success });
+      // Merge used to move bill lines only, then archive — leaving estimates,
+      // budgets, POs and timesheets on the archived code. It now moves every
+      // reference (same list as Replace) and keeps the source archived.
+      const { replaceCostCode, ReplaceError, costCodeActor } = await import("./services/costCodeUsage");
+      try {
+        const result = await replaceCostCode({
+          fromId: sourceId, toId: targetId, companyId,
+          user: costCodeActor(req.user!),
+          then: "archive",
+        });
+        res.json({ success: true, ...result });
+      } catch (e) {
+        if (e instanceof ReplaceError) return res.status(e.status).json({ error: e.message });
+        throw e;
+      }
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to merge cost codes",
@@ -40250,7 +40317,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/labour-cost-roles", requireAuth, requireTeamMember, requireBudgetAccess("full"), async (req, res) => {
     try {
       const companyId = (req as any).user.companyId as string;
-      const [roles, labourCodes] = await Promise.all([
+      const { getArchivedCodesInUse, describeUsage } = await import("./services/costCodeUsage");
+      const [roles, labourCodes, archivedInUse] = await Promise.all([
         db.select().from(schema.labourCostRoles)
           .where(eq(schema.labourCostRoles.companyId, companyId))
           .orderBy(schema.labourCostRoles.sortOrder, schema.labourCostRoles.name),
@@ -40265,8 +40333,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
             eq(schema.costCodes.isArchived, false),
           ))
           .orderBy(schema.costCodes.sortOrder, schema.costCodes.code),
+        // Archived labour codes jobs still use: listed separately so they
+        // can still be given a role (else they forecast at budget forever).
+        getArchivedCodesInUse(companyId, { labourOnly: true }),
       ]);
-      res.json({ roles, labourCodes });
+      const archivedRows = archivedInUse.size
+        ? await db.select({
+            id: schema.costCodes.id, code: schema.costCodes.code, title: schema.costCodes.title,
+            labourRoleId: schema.costCodes.labourRoleId,
+          })
+            .from(schema.costCodes)
+            .where(and(eq(schema.costCodes.companyId, companyId), inArray(schema.costCodes.id, Array.from(archivedInUse.keys()))))
+            .orderBy(schema.costCodes.sortOrder, schema.costCodes.code)
+        : [];
+      const archivedLabourCodesInUse = archivedRows.map((c) => ({
+        ...c,
+        usage: describeUsage(archivedInUse.get(c.id)!),
+      }));
+      res.json({ roles, labourCodes, archivedLabourCodesInUse });
     } catch (error: any) {
       console.error("[GET /api/labour-cost-roles] Error:", error);
       res.status(500).json({ error: "Failed to load labour cost roles" });
@@ -40452,7 +40536,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/projects/:projectId/labour-hours-budget", requireAuth, requirePermission("financial.budget_labour", "view"), async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
-      const labourHours = await storage.getLabourHoursBudget(req.params.projectId);
+      // Worked out on read; the stored rows are rewritten only when an input
+      // (estimate hours, timesheets, labour codes) actually changed. The page
+      // used to POST /recalculate on every load, so viewing it wrote rows.
+      const labourHours = await storage.syncLabourHoursBudget(req.params.projectId);
       res.json(await scopeLabourHoursRows(req.user, labourHours));
     } catch (error: any) {
       res.status(500).json({ 

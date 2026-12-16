@@ -20,7 +20,9 @@ import { dollarsToCents, formatCents } from "@shared/money";
 import type { LabourCostRole } from "@shared/schema";
 
 type LabourCode = { id: string; code: string; title: string; labourRoleId: string | null };
-type RolesResponse = { roles: LabourCostRole[]; labourCodes: LabourCode[] };
+/** An archived labour code that jobs still use — "127 is used on 3 projects". */
+type ArchivedLabourCode = LabourCode & { usage: string };
+type RolesResponse = { roles: LabourCostRole[]; labourCodes: LabourCode[]; archivedLabourCodesInUse?: ArchivedLabourCode[] };
 
 const QUERY_KEY = ["/api/labour-cost-roles"];
 const NO_ROLE = "__none__";
@@ -152,7 +154,7 @@ export function BudgetSettingsSection() {
   const activeRoles = roles.filter((r) => !r.isArchived);
   const archivedCount = roles.length - activeRoles.length;
   const shownRoles = showArchived ? roles : activeRoles;
-  const roleById = new Map(roles.map((r) => [r.id, r]));
+  const archivedInUse = data?.archivedLabourCodesInUse ?? [];
   const canAdd = newName.trim().length > 0 && !add.isPending;
 
   return (
@@ -240,51 +242,96 @@ export function BudgetSettingsSection() {
         <CardContent>
           {isLoading ? (
             <Skeleton className="h-8 w-full" />
-          ) : (data?.labourCodes ?? []).length === 0 ? (
+          ) : (data?.labourCodes ?? []).length === 0 && archivedInUse.length === 0 ? (
             <p className="text-sm text-muted-foreground">No cost codes are marked as labour yet.</p>
           ) : (
             <div className="divide-y">
-              {(data?.labourCodes ?? []).map((code) => {
-                const current = code.labourRoleId ? roleById.get(code.labourRoleId) : undefined;
-                return (
-                  <div key={code.id} className="grid grid-cols-[1fr_260px] items-center gap-3 py-1.5" data-testid={`row-labour-code-${code.id}`}>
-                    <span className="truncate text-sm">
-                      {code.code} - {code.title}
-                    </span>
-                    <Select
-                      value={current ? current.id : NO_ROLE}
-                      onValueChange={(v) => {
-                        // Radix sends "" for a value it doesn't list — ignore it.
-                        if (!v) return;
-                        assign.mutate({ costCodeId: code.id, labourRoleId: v === NO_ROLE ? null : v });
-                      }}
-                    >
-                      <SelectTrigger className="h-8 text-sm" data-testid={`select-code-role-${code.id}`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={NO_ROLE}>
-                          <span className="text-muted-foreground">No role — forecast at budget</span>
-                        </SelectItem>
-                        {activeRoles.map((r) => (
-                          <SelectItem key={r.id} value={r.id}>
-                            {r.name} · {formatCents(r.hourlyRateCents)}/h
-                          </SelectItem>
-                        ))}
-                        {current?.isArchived && (
-                          <SelectItem value={current.id}>
-                            {current.name} · {formatCents(current.hourlyRateCents)}/h <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">Archived</Badge>
-                          </SelectItem>
-                        )}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                );
-              })}
+              {(data?.labourCodes ?? []).map((code) => (
+                <CodeRoleRow key={code.id} code={code} roles={roles} onAssign={(labourRoleId) => assign.mutate({ costCodeId: code.id, labourRoleId })} />
+              ))}
+            </div>
+          )}
+          {archivedInUse.length > 0 && (
+            <div className="mt-5" data-testid="section-archived-labour-codes">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Archived, still in use</p>
+              <p className="mb-1 text-xs text-muted-foreground">
+                Hidden from pickers for new lines, but jobs still have lines on these. Give them a role so those
+                lines forecast from hours.
+              </p>
+              <div className="divide-y">
+                {archivedInUse.map((code) => (
+                  <CodeRoleRow
+                    key={code.id}
+                    code={code}
+                    roles={roles}
+                    archivedUsage={code.usage}
+                    onAssign={(labourRoleId) => assign.mutate({ costCodeId: code.id, labourRoleId })}
+                  />
+                ))}
+              </div>
             </div>
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** One labour code and the role it's costed at. */
+function CodeRoleRow({
+  code,
+  roles,
+  archivedUsage,
+  onAssign,
+}: {
+  code: LabourCode;
+  roles: LabourCostRole[];
+  /** Set for an archived code: "127 is used on 3 projects". */
+  archivedUsage?: string;
+  onAssign: (labourRoleId: string | null) => void;
+}) {
+  const activeRoles = roles.filter((r) => !r.isArchived);
+  const current = code.labourRoleId ? roles.find((r) => r.id === code.labourRoleId) : undefined;
+  return (
+    <div className="grid grid-cols-[1fr_260px] items-center gap-3 py-1.5" data-testid={`row-labour-code-${code.id}`}>
+      <span className="flex min-w-0 items-center gap-1.5 text-sm">
+        <span className="truncate">
+          {code.code} - {code.title}
+        </span>
+        {archivedUsage && (
+          <Badge variant="secondary" className="h-4 flex-shrink-0 px-1 text-[10px] font-normal" title={archivedUsage}>
+            Archived
+          </Badge>
+        )}
+        {archivedUsage && <span className="truncate text-xs text-muted-foreground">{archivedUsage.replace(/^\S+ is /, "")}</span>}
+      </span>
+      <Select
+        value={current ? current.id : NO_ROLE}
+        onValueChange={(v) => {
+          // Radix sends "" for a value it doesn't list — ignore it.
+          if (!v) return;
+          onAssign(v === NO_ROLE ? null : v);
+        }}
+      >
+        <SelectTrigger className="h-8 text-sm" data-testid={`select-code-role-${code.id}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={NO_ROLE}>
+            <span className="text-muted-foreground">No role — forecast at budget</span>
+          </SelectItem>
+          {activeRoles.map((r) => (
+            <SelectItem key={r.id} value={r.id}>
+              {r.name} · {formatCents(r.hourlyRateCents)}/h
+            </SelectItem>
+          ))}
+          {current?.isArchived && (
+            <SelectItem value={current.id}>
+              {current.name} · {formatCents(current.hourlyRateCents)}/h <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">Archived</Badge>
+            </SelectItem>
+          )}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

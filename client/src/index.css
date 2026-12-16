@@ -1883,3 +1883,13 @@ input[type="number"] {
 .estimate-floating [role="gridcell"].bg-muted\/40 {
   background-color: transparent;
 }
+
+/* Budget → Forecast: a row jumped to from Forecast setup flashes briefly. */
+@keyframes bpRowFlash {
+  0%, 60% { background-color: hsl(var(--primary) / 0.16); }
+  100% { background-color: transparent; }
+}
+.bp-row-flash,
+.bp-row-flash > * {
+  animation: bpRowFlash 1.6s ease-out;
+}

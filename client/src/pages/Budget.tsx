@@ -30,7 +30,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import type { CostCategory, CostCode, LabourHoursBudget, Project } from "@shared/schema";
 import type { ContractMetrics } from "@shared/projectMetrics";
 import type { ProjectCostRow, ProjectCostTotals, ProjectCostSummaryOnly, BudgetTone as SharedBudgetTone } from "@shared/projectCost";
-import { budgetTone as sharedBudgetTone } from "@shared/projectCost";
+import { budgetTone as sharedBudgetTone, labourCostingStatus } from "@shared/projectCost";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/EmptyState";
 import { usePermission, useBudgetAccess, useLabourHoursCategoryScope } from "@/hooks/use-permission";
@@ -270,7 +270,7 @@ export default function BudgetPage() {
     onError: (e: Error) => toast({ title: "Couldn't save the review", description: e.message, variant: "destructive" }),
   });
 
-  const { data: labourHours = [], isLoading: labourHoursLoading } = useQuery<LabourHoursBudget[]>({
+  const { data: labourHours = [], isLoading: labourHoursLoading, isFetching: labourHoursFetching } = useQuery<LabourHoursBudget[]>({
     queryKey: [`/api/projects/${projectId}/labour-hours-budget`],
     enabled: !!projectId && canViewLabour,
   });
@@ -412,16 +412,6 @@ export default function BudgetPage() {
     queryFn: () =>
       apiRequest(`/api/projects/${projectId}/variation-costs?key=${encodeURIComponent(variationDrill!.key)}`, "GET"),
     enabled: !!projectId && !!variationDrill,
-  });
-
-  const recalculateLabourHoursMutation = useMutation({
-    mutationFn: async () => {
-      return await apiRequest(`/api/projects/${projectId}/labour-hours-budget/recalculate`, 'POST', {});
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/labour-hours-budget`] });
-    },
-    onError: () => {},
   });
 
   const formatCurrency = (cents: number) => {
@@ -651,6 +641,29 @@ export default function BudgetPage() {
     [costItems],
   );
 
+  // Forecast setup → "127 · … has no role": open its category, scroll the
+  // Forecast row into view and flash it, so the Role cell is right there.
+  const goToForecastRow = (costCodeId: string) => {
+    const item = costItems.find((r) => r.costCodeId === costCodeId);
+    if (item) {
+      const key = groupOf(item).key;
+      setCollapsedCategories((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+    // After the category opens and the row renders.
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-testid="budget-forecast-table-row-${CSS.escape(costCodeId)}"]`);
+      if (!el) return;
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.classList.add("bp-row-flash");
+      window.setTimeout(() => el.classList.remove("bp-row-flash"), 1600);
+    }, 60);
+  };
+
   const allCollapsed = allCategoryKeys.length > 0 && allCategoryKeys.every((k) => collapsedCategories.has(k));
 
   const toggleCollapseAll = () => {
@@ -794,6 +807,16 @@ export default function BudgetPage() {
         return (
           <div className="flex min-w-0 items-center gap-1.5 pl-5 text-xs">
             <span className={cn("truncate font-medium", done && "text-muted-foreground/70")}>{item.label}</span>
+            {item.costCodeArchived && (
+              <Badge
+                variant="secondary"
+                className="h-4 flex-shrink-0 px-1 text-[10px] font-normal text-muted-foreground"
+                title="This cost code is archived: it's hidden from pickers for new lines, but lines on it still count here."
+                data-testid={`badge-archived-${r.id}`}
+              >
+                Archived
+              </Badge>
+            )}
             {activeTab === "forecast" && <LabourStatusChip row={item} />}
             {done && (
               <Check
@@ -1385,34 +1408,12 @@ export default function BudgetPage() {
     });
   };
 
-  // Always-live figures without a manual Recalculate button.
-  //
-  // The costs side needs nothing here: GET /projects/:id/budget already runs
-  // calculateBudget (which creates one when absent) and
-  // recalculateBudgetLineItems on every read. This effect used to POST both of
-  // those as well, and each POST invalidated the budget query, triggering
-  // another recomputing GET — so opening the page recomputed the whole budget
-  // three times before it could paint. Labour hours have no read-time
-  // recompute, so that one still runs.
-  //
-  // Keyed by projectId rather than a boolean so switching projects re-triggers,
-  // and so an early render with permissions unresolved can't permanently
-  // suppress it.
-  const autoRecalcProjectId = useRef<string | null>(null);
-  useEffect(() => {
-    // Wait for auth, or the first render runs with the permission flags false
-    // and marks this project done without ever recalculating.
-    if (authLoading) return;
-    if (!projectId) return;
-    if (autoRecalcProjectId.current === projectId) return;
-    if (!canViewLabour) return;
-
-    recalculateLabourHoursMutation.mutate();
-    autoRecalcProjectId.current = projectId;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, projectId, canViewLabour]);
-
-  const isRecalculating = recalculateLabourHoursMutation.isPending;
+  // Always-live figures without a manual Recalculate button, and without
+  // writing anything just because the page was opened: GET
+  // /projects/:id/labour-hours-budget works the hours out on read and only
+  // rewrites its stored rows when an input changed. (This page used to POST
+  // /labour-hours-budget/recalculate on every load.)
+  const isRecalculating = labourHoursFetching;
 
   // ── Tables ──────────────────────────────────────────────────────────────
   // The page builds its own category rows (with their subtotals) and orders
@@ -2161,12 +2162,12 @@ export default function BudgetPage() {
                 <div className="flex items-center gap-1">
                   <ForecastSetupPopover
                     state={{
-                      labourCodes: costItems.filter((r) => r.labour).length,
-                      labourCodesCosted: costItems.filter((r) => r.labour?.rateCents != null).length,
+                      labour: labourCostingStatus(costItems),
                       hasPurchaseOrders: poRowKeys.size > 0,
                       hasFixedPrice: costItems.some((r) => r.fixedPriceCents > 0),
                       reviewed: !!lastReview,
                     }}
+                    onGoToCode={goToForecastRow}
                   />
                   <Button
                     size="sm"

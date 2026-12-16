@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { SearchableSelect, SearchableSelectOption } from "@/components/ui/searchable-select";
+import { Badge } from "@/components/ui/badge";
+import { apiRequest } from "@/lib/queryClient";
 import type { CostCode, CostCategory } from "@shared/schema";
 
 interface CostCodeSelectProps {
@@ -26,9 +28,23 @@ export function CostCodeSelect({
   triggerClassName,
   "data-testid": testId,
 }: CostCodeSelectProps) {
-  const { data: costCodes = [], isLoading } = useQuery<CostCode[]>({
+  const { data: activeCodes = [], isLoading } = useQuery<CostCode[]>({
     queryKey: ["/api/cost-codes"],
   });
+  // An archived code is never offered for a new pick, but a line already on
+  // one keeps it: look it up (with the archived ones) only when the current
+  // value isn't an active code, and show it tagged "Archived".
+  const valueIsActive = !value || activeCodes.some((c) => c.id === value);
+  const { data: allCodes = [] } = useQuery<CostCode[]>({
+    queryKey: ["/api/cost-codes", "include-archived"],
+    queryFn: () => apiRequest("/api/cost-codes?include=archived", "GET"),
+    enabled: !isLoading && !valueIsActive,
+  });
+  const currentArchived = valueIsActive ? undefined : allCodes.find((c) => c.id === value);
+  const costCodes = useMemo(
+    () => (currentArchived ? [...activeCodes, currentArchived] : activeCodes),
+    [activeCodes, currentArchived],
+  );
 
   const { data: categories = [] } = useQuery<CostCategory[]>({
     queryKey: ["/api/cost-categories"],
@@ -75,11 +91,14 @@ export function CostCodeSelect({
           value: code.id,
           label: `${code.code} - ${code.title}`,
           group: groupOf(code),
+          badge: code.id === currentArchived?.id
+            ? <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">Archived</Badge>
+            : undefined,
         });
       });
     
     return opts;
-  }, [costCodes, allowNone, categoryMap]);
+  }, [costCodes, allowNone, categoryMap, currentArchived]);
 
   const handleValueChange = (newValue: string) => {
     if (newValue === "none") {
