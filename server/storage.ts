@@ -15460,7 +15460,11 @@ export class DbStorage implements IStorage {
 
     return await db.transaction(async (tx) => {
       const [existingStages, existingItems] = await Promise.all([
-        tx.select({ name: schema.scopeStages.name, displayOrder: schema.scopeStages.displayOrder })
+        tx.select({
+          name: schema.scopeStages.name,
+          displayOrder: schema.scopeStages.displayOrder,
+          crewType: schema.scopeStages.crewType,
+        })
           .from(schema.scopeStages)
           .where(eq(schema.scopeStages.projectId, projectId)),
         tx.select({
@@ -15480,7 +15484,9 @@ export class DbStorage implements IStorage {
         // (project, normalised name) index then skips ours and the items still
         // go into that group by name.
         const created = await tx.insert(schema.scopeStages)
-          .values(plan.stagesToCreate.map((s) => ({ projectId, companyId, name: s.name, displayOrder: s.displayOrder })))
+          .values(plan.stagesToCreate.map((s) => ({
+            projectId, companyId, name: s.name, displayOrder: s.displayOrder, crewType: s.crewType,
+          })))
           .onConflictDoNothing()
           .returning({ id: schema.scopeStages.id });
         groupsCreated = created.length;
@@ -15506,6 +15512,7 @@ export class DbStorage implements IStorage {
         groups: plan.groupsTouched,
         groupsCreated,
         skipped: plan.skipped,
+        leftOut: plan.leftOut,
       };
     });
   }
