@@ -1,10 +1,10 @@
 /**
  * Round 6 §4: a group's Description cell — select, then open.
  *
- * One click selects the cell (1px #87749A inset ring flush to its edges,
- * #F7F4FA / dark #2F2A35). A second click or Enter opens ONE rich-text editor
- * anchored to the cell's top-left: 420px+ wide, grows to 320px then scrolls,
- * white sheet, #E5E2DC border, 8px radius, soft shadow. Click-away or
+ * One click selects the cell (r8: 1.5px #87749A inset ring flush to its edges,
+ * #F6F3EE / dark #24221F — the shared edit-in-place style). A second click or Enter opens ONE rich-text editor
+ * sitting on the cell (its width, 320px at least), grows to 320px tall then
+ * scrolls; square, with the same plum ring as the cell (r8). Click-away or
  * ⌘/Ctrl+Enter saves (sanitised HTML, only when it changed); Esc cancels.
  * Read-only: the cell still selects but never opens.
  */
@@ -15,8 +15,9 @@ import { htmlToLinesText } from "@shared/notePreview";
 import { cleanDescriptionHtml, toEditorHtml } from "@/lib/descriptionHtml";
 import { DescriptionEditor } from "./DescriptionEditor";
 
+// r8 C/E5: the same edit-in-place ring as every other cell (1.5px plum, flush to the edges).
 export const GROUP_DESC_ACTIVE =
-  "shadow-[inset_0_0_0_1px_#87749A] bg-[#F7F4FA] dark:bg-[#2F2A35]";
+  "shadow-[inset_0_0_0_1.5px_hsl(var(--primary))] bg-[#F6F3EE] dark:bg-[#24221F]";
 
 export function GroupDescriptionCell({
   groupId,
@@ -96,7 +97,10 @@ export function GroupDescriptionCell({
           data-testid={`group-description-${groupId}`}
           data-active={active ? "true" : "false"}
         >
-          <div className="truncate w-full min-w-0 text-xs text-muted-foreground font-normal" title={preview || undefined}>
+          {/* r8 E5: the description wraps instead of cutting off at one line — two
+              lines fit the fixed 36px group row (the grid relies on that height);
+              the full text is in the tooltip and the editor. */}
+          <div className="w-full min-w-0 whitespace-normal break-words line-clamp-2 text-xs leading-4 text-muted-foreground font-normal" title={preview || undefined}>
             {preview || (canEdit && (
               // r7 C5: an empty cell said nothing, so the column read as gone.
               <span
@@ -114,7 +118,9 @@ export function GroupDescriptionCell({
         align="start"
         sideOffset={-(cellRef.current?.offsetHeight ?? 36)}
         avoidCollisions={false}
-        className="min-w-[420px] w-auto max-w-[560px] p-0 rounded-[8px] border border-[#E5E2DC] dark:border-[#36332F] bg-white dark:bg-[#252321] shadow-[0_8px_24px_rgba(44,40,37,0.12)]"
+        // r8 C/E5: no boxed, rounded editor — a flush sheet on the cell with the same plum ring.
+        style={{ width: Math.max(cellRef.current?.offsetWidth ?? 0, 320) }}
+        className="max-w-[560px] p-0 rounded-none border-0 bg-white dark:bg-[#1F1D1B] shadow-[inset_0_0_0_1.5px_hsl(var(--primary)),0_6px_16px_rgba(44,40,37,0.10)]"
         onOpenAutoFocus={(e) => e.preventDefault()}
         // Radix sees Esc before the editor does; Esc cancels, never saves.
         onEscapeKeyDown={(e) => { e.preventDefault(); cancelled.current = true; close(false); }}

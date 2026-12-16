@@ -40,7 +40,7 @@ export interface TreeMoveIntent {
   edge: DropEdge;
 }
 
-export function useEstimateTreeMove(estimateId: string | undefined, opts: { locked?: boolean } = {}) {
+export function useEstimateTreeMove(estimateId: string | undefined, opts: { locked?: boolean; archived?: boolean } = {}) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const itemsKey = ["/api/estimates", estimateId, "items"];
@@ -85,7 +85,9 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
     (moves: Resolved[], label: { undo?: boolean; title?: string } = {}) => {
       if (!estimateId || !moves.length) return false;
       if (opts.locked) {
-        toast({ title: "Estimate is locked", description: "Unlock it to move things." });
+        toast(opts.archived
+          ? { title: "Archived · read-only", description: "Restore it to make changes." }
+          : { title: "Estimate is locked", description: "Unlock it to move things." });
         return false;
       }
       const prev = read();
@@ -167,7 +169,7 @@ export function useEstimateTreeMove(estimateId: string | undefined, opts: { lock
       return true;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [estimateId, opts.locked],
+    [estimateId, opts.locked, opts.archived],
   );
 
   const commit = useCallback(

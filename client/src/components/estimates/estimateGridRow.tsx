@@ -13,6 +13,7 @@
  */
 import React from "react";
 import { htmlToLinesText, plainName } from "@shared/notePreview";
+import { estimateLifecycle } from "@shared/estimateStatus";
 import { RichText } from "@/components/RichText";
 import { toEditorHtml } from "@/lib/descriptionHtml";
 import { Link } from "wouter";
@@ -333,7 +334,11 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     // to change one is a variation, not an edit.
     // A hand-applied lock (the padlock) isn't a contract — say which it is.
     const isContractLock = estimate?.status === "contract";
-    const LOCKED_MSG = isContractLock
+    // r8 E3: an archived estimate is read-only; there's nothing to unlock.
+    const isArchivedLock = estimateLifecycle(estimate?.status) === "archived";
+    const LOCKED_MSG = isArchivedLock
+      ? "Archived · read-only"
+      : isContractLock
       ? "Locked — this estimate is a contract."
       : "Locked — unlock the estimate to edit.";
     const LOCKED_ALLOWANCE_MSG = isContractLock

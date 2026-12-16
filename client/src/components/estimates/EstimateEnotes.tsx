@@ -60,6 +60,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  Check,
   CheckCircle2,
   ChevronRight,
   Eye,
@@ -89,6 +90,13 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { nextCategory } from "./detailsProperties";
 import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers } from "./DetailsCells";
 import { ColumnHeader, PropertiesPanel, type ColumnActions, type NewProperty } from "./DetailsPropertyMenus";
+import { CategoryRequiredChip, CategoryStatusChip, readOnlyLineText } from "./CategoryChips";
+import { CELL_RING, InlineText, focusFastEntry, type FastNav } from "./InlineCells";
+import { detailCategoryComplete, detailCategoryRequired, markAllDonePlan, requiredProgress } from "@shared/detailCategory";
+import { ToastAction } from "@/components/ui/toast";
+
+/** r8: a category's Required flag, per estimate (estimate_detail_categories). */
+interface CategoryState { groupName: string; isRequired: boolean }
 
 interface EnoteRow {
   id: string;
@@ -147,32 +155,7 @@ async function fetchJson<T>(url: string): Promise<T> {
  * refetched the list, and a refetch landing mid-word dropped letters or saved
  * a half-typed name.
  */
-function ItemName({ value, onSave, disabled }: { value: string; onSave: (v: string) => void; disabled?: boolean }) {
-  const [draft, setDraft] = useState(value);
-  const [focused, setFocused] = useState(false);
-  const shown = focused ? draft : value;
-  const commit = () => {
-    const next = draft.trim();
-    // Clearing a name puts the old one back; Delete row is how a row goes.
-    if (next && next !== value) onSave(next);
-  };
-  if (disabled) return <span className="min-w-0 flex-1 whitespace-normal break-words py-[3px] text-sm" title={value || undefined}>{value}</span>;
-  return (
-    <Input
-      value={shown}
-      onFocus={() => { setDraft(value); setFocused(true); }}
-      onChange={e => setDraft(e.target.value)}
-      onBlur={() => { setFocused(false); commit(); }}
-      onKeyDown={e => {
-        if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
-        if (e.key === "Escape") { e.preventDefault(); setDraft(value); setFocused(false); requestAnimationFrame(() => (e.target as HTMLInputElement).blur()); }
-      }}
-      placeholder="Item name…"
-      title={value || undefined}
-      className="h-6 text-sm border-0 focus-visible:ring-0 px-0 bg-transparent min-w-0 flex-1 text-ellipsis"
-    />
-  );
-}
+// r8: ItemName (a boxed Input) is replaced by InlineText (InlineCells.tsx).
 
 // ─── StatusPill ───────────────────────────────────────────────────────────────
 
@@ -485,7 +468,7 @@ function SortableDetailRow({ id, className, style, children }: {
           {...listeners}
           aria-label="Drag to reorder"
           title="Drag to reorder"
-          className="-ml-3 -mr-1.5 flex h-5 w-3 flex-shrink-0 items-center justify-center text-muted-foreground/40 opacity-0 transition-opacity hover:text-muted-foreground focus-visible:opacity-100 group-hover/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none"
+          className="mt-[3px] flex h-5 w-2.5 flex-shrink-0 items-center justify-center text-[#898680] opacity-0 transition-opacity hover:text-[#2C2825] focus-visible:opacity-100 group-hover/erow:opacity-100 group-focus-within/erow:opacity-100 cursor-grab active:cursor-grabbing touch-none dark:hover:text-foreground"
           data-testid={`details-drag-${id}`}
         >
           <GripVertical className="h-3 w-3" />
@@ -578,17 +561,6 @@ const NOTE_FIELD: Record<string, keyof EnoteRow> = {
   revisitReason: "revisitReason",
 };
 
-/**
- * C4: a category is NOT required when every row was marked not required, or
- * when it has no real items yet (only the blank row a new category starts
- * with) — 0/0 belongs under Not required, not Required.
- */
-function categoryNotRequired(rows: EnoteRow[]): boolean {
-  if (rows.length === 0) return true;
-  if (rows.every(r => !r.categoryName?.trim())) return true;
-  return rows.every(r => r.required === false);
-}
-
 const isLockedError = (e: unknown) => String((e as Error)?.message ?? "").startsWith("423");
 
 /**
@@ -604,6 +576,7 @@ export function prefetchDetails(estimateId: string) {
   warm(["/api/estimates", estimateId, "enotes"], () => fetchJson<EnoteRow[]>(`/api/estimates/${estimateId}/enotes`));
   warm(["/api/estimates", estimateId, "enotes", "attachment-counts"], () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`));
   warm(["/api/estimates", estimateId, "details-layout"], () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`), 60_000);
+  warm(["/api/estimates", estimateId, "enotes", "category-state"], () => fetchJson<CategoryState[]>(`/api/estimates/${estimateId}/enotes/category-state`));
   warm(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]);
 }
 
@@ -613,11 +586,13 @@ interface Props {
   estimateId: string;
   /** Locked or archived (the header padlock's rule): nothing is editable. */
   readOnly?: boolean;
+  /** r8 E3: why it's read-only — an archived estimate says so, with no unlock hint. */
+  readOnlyReason?: "locked" | "archived" | null;
   /** The estimate tab row's right side: the toolbar goes there (A1). */
   toolbarSlot?: HTMLElement | null;
 }
 
-export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSlot }: Props) {
+export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyReason = null, toolbarSlot }: Props) {
   const { toast } = useToast();
   const canManage = usePermission("estimates.templates.manage", "edit");
   const admin = canManage && !readOnly;
@@ -628,7 +603,6 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [notRequiredOpen, setNotRequiredOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
-  const [newItemName, setNewItemName] = useState("");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const lastSelectedIdx = useRef<number | null>(null);
@@ -667,6 +641,12 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
     staleTime: 60_000,
   });
   const layout = useMemo(() => layoutData?.layout ?? defaultLayout(), [layoutData]);
+  const catStateKey = ["/api/estimates", estimateId, "enotes", "category-state"];
+  const { data: catState = [] } = useQuery<CategoryState[]>({
+    queryKey: catStateKey,
+    queryFn: () => fetchJson<CategoryState[]>(`/api/estimates/${estimateId}/enotes/category-state`),
+  });
+  const catFlags = useMemo(() => new Map(catState.map(c => [c.groupName, c.isRequired])), [catState]);
   const source = layoutData?.source ?? { kind: "company" as const };
   // By key, so the options come in the same trip as the category.
   const { data: statusCategory } = useQuery<{ options?: FieldOption[] } | null>({
@@ -822,6 +802,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   }, [updateMutation, readOnly]);
 
   const createMutation = useMutation({
+    scope: { id: `details-create-${estimateId}` },
     mutationFn: (data: Partial<EnoteRow>) => apiRequest(`/api/estimates/${estimateId}/enotes`, "POST", data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: enotesKey }),
     onError: (e) => writeError(e, "Failed to add"),
@@ -885,14 +866,21 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   };
 
   // ── Categories ─────────────────────────────────────────────────────────────
-  const categoryNames = useMemo(() => [...new Set(enotes.map(r => r.groupName))], [enotes]);
+  // r8: a category can exist before it has an item (its Required flag is stored).
+  const categoryNames = useMemo(() => {
+    const names = Array.from(new Set(enotes.map(r => r.groupName)));
+    for (const c of catState) if (!names.includes(c.groupName)) names.push(c.groupName);
+    return names;
+  }, [enotes, catState]);
   const rowsByCat = useMemo(() => {
     const m = new Map<string, EnoteRow[]>();
     for (const r of enotes) m.set(r.groupName, [...(m.get(r.groupName) ?? []), r]);
     return m;
   }, [enotes]);
-  const requiredCats = useMemo(() => categoryNames.filter(c => !categoryNotRequired(rowsByCat.get(c) ?? [])), [categoryNames, rowsByCat]);
-  const notRequiredCats = useMemo(() => categoryNames.filter(c => categoryNotRequired(rowsByCat.get(c) ?? [])), [categoryNames, rowsByCat]);
+  /** r8 B: the stored flag wins; with none, the r7 rule (see detailCategoryRequired). */
+  const isCatRequired = useCallback((c: string) => detailCategoryRequired(rowsByCat.get(c) ?? [], catFlags.get(c)), [rowsByCat, catFlags]);
+  const requiredCats = useMemo(() => categoryNames.filter(isCatRequired), [categoryNames, isCatRequired]);
+  const notRequiredCats = useMemo(() => categoryNames.filter(c => !isCatRequired(c)), [categoryNames, isCatRequired]);
   const effectiveCategory = selectedCategory && categoryNames.includes(selectedCategory)
     ? selectedCategory
     : requiredCats[0] ?? categoryNames[0] ?? "";
@@ -904,9 +892,12 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
       ...Object.values(r.customFields ?? {}).filter(v => typeof v === "string")]
       .some(v => typeof v === "string" && v.toLowerCase().includes(q)));
   }, [rowsByCat, effectiveCategory, searching, search, enotes]);
-  const overall = useMemo(() => detailProgress(enotes), [enotes]);
-  const reqProgress = useMemo(() => detailProgress(requiredCats.flatMap(c => rowsByCat.get(c) ?? [])), [requiredCats, rowsByCat]);
+  // r8 A3: the toolbar and rail counts are over required categories only.
+  const reqProgress = useMemo(() => requiredProgress(rowsByCat, isCatRequired), [rowsByCat, isCatRequired]);
   const catProgress = detailProgress(rowsByCat.get(effectiveCategory) ?? []);
+  /** r8 B3: a Not required category opens greyed and read-only until it's marked required. */
+  const catOff = !searching && !!effectiveCategory && !isCatRequired(effectiveCategory);
+  const sheetReadOnly = readOnly || catOff;
   const nextCat = nextCategory(requiredCats, effectiveCategory);
   useEffect(() => { if (notRequiredCats.includes(effectiveCategory)) setNotRequiredOpen(true); }, [effectiveCategory, notRequiredCats]);
 
@@ -924,8 +915,12 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
       if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.defaultPrevented) return;
       const root = rootRef.current;
       if (!root || root.offsetParent === null) return;
-      if ((e.target as HTMLElement | null)?.closest?.("[contenteditable=true],input,textarea,[role=dialog]")) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("[role=dialog]")) return;
+      // r8 D7: works while typing in the sheet too (what you typed is saved first).
+      if (t?.closest?.("[contenteditable=true],input,textarea") && !root.contains(t)) return;
       e.preventDefault();
+      if (t && root.contains(t)) t.blur();
       goNext();
     };
     window.addEventListener("keydown", onKey);
@@ -1010,6 +1005,8 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
     | { action: "update"; ids: string[]; changes: Partial<EnoteRow>; label?: string; keepSelection?: boolean }
     | { action: "delete" | "duplicate"; ids: string[]; label?: string; keepSelection?: boolean };
   const bulkMutation = useMutation({
+    // r8: one at a time, so an Undo can never land before the change it undoes.
+    scope: { id: `details-bulk-${estimateId}` },
     mutationFn: ({ label: _l, keepSelection: _k, ...body }: BulkBody) =>
       apiRequest(`/api/estimates/${estimateId}/enotes/bulk-action`, "POST", body) as Promise<{ count: number }>,
     onMutate: async (body) => {
@@ -1049,18 +1046,81 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   });
   const bulkUpdate = (changes: Partial<EnoteRow>, label: string) =>
     bulkMutation.mutate({ action: "update", ids: selectedRows.map(r => r.id), changes, label });
-  /** Rail ⋯ → a whole category in or out of the job. */
+  /** r8 B1: the category's Required chip, saved per estimate. Rows keep their own ticks. */
+  const catStateMutation = useMutation({
+    mutationFn: (b: CategoryState) => apiRequest(`/api/estimates/${estimateId}/enotes/category-state`, "PUT", b),
+    onMutate: async (b) => {
+      await queryClient.cancelQueries({ queryKey: catStateKey });
+      const prev = queryClient.getQueryData<CategoryState[]>(catStateKey);
+      queryClient.setQueryData<CategoryState[]>(catStateKey, old => [...(old ?? []).filter(c => c.groupName !== b.groupName), b]);
+      return { prev };
+    },
+    onError: (e, _b, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(catStateKey, ctx.prev);
+      writeError(e, "Couldn't change the category");
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: catStateKey }),
+  });
   const setCategoryRequired = (cat: string, required: boolean) => {
     if (readOnly) return;
-    const ids = (rowsByCat.get(cat) ?? []).map(r => r.id);
-    if (!ids.length) return;
-    bulkMutation.mutate({
-      action: "update",
-      ids,
-      changes: required ? { required: true } : { required: false, completed: false },
-      label: required ? `${cat} is back in the sweep` : `${cat} marked not ${requiredLabel.toLowerCase()}`,
-      keepSelection: true,
+    catStateMutation.mutate({ groupName: cat, isRequired: required });
+    toast({ title: required ? `${cat} is back in the sweep` : `${cat} marked not ${requiredLabel.toLowerCase()}` });
+  };
+  /** r8 A2: tick Done on every item in a category — one write, one Undo. */
+  const markAllDone = (cat: string) => {
+    if (readOnly) return;
+    const plan = markAllDonePlan(rowsByCat.get(cat) ?? []);
+    if (!plan.ids.length) { toast({ title: `Everything in ${cat} is already ${doneLabel.toLowerCase()}` }); return; }
+    const n = plan.ids.length;
+    // The rows change at once (optimistic), so the toast does too; a failure puts them back and says so.
+    bulkMutation.mutate({ action: "update", ids: plan.ids, changes: { required: true, completed: true }, keepSelection: true });
+    toast({
+        title: `${n} item${n === 1 ? "" : "s"} marked ${doneLabel.toLowerCase()}`,
+        action: (
+          <ToastAction altText="Undo" onClick={() => plan.undo.forEach(u => bulkMutation.mutate({ action: "update", ids: u.ids, changes: u.changes, keepSelection: true }))} data-testid="details-mark-all-done-undo">
+            Undo
+          </ToastAction>
+        ),
     });
+  };
+  const clearDone = (cat: string) => {
+    if (readOnly) return;
+    const ids = (rowsByCat.get(cat) ?? []).filter(r => r.completed).map(r => r.id);
+    if (!ids.length) return;
+    bulkMutation.mutate({ action: "update", ids, changes: { completed: false }, keepSelection: true });
+    toast({
+      title: `Cleared ${ids.length} ${doneLabel.toLowerCase()}`,
+      action: <ToastAction altText="Undo" onClick={() => bulkMutation.mutate({ action: "update", ids, changes: { completed: true }, keepSelection: true })}>Undo</ToastAction>,
+    });
+  };
+  /** The category ⋯ menu (rail and sheet header). */
+  const categoryMenuItems = (cat: string) => {
+    const req = isCatRequired(cat);
+    const rows = rowsByCat.get(cat) ?? [];
+    return (
+      <>
+        {req && (
+          <>
+            <DropdownMenuItem className="text-xs gap-2" onSelect={() => markAllDone(cat)} disabled={!rows.some(r => r.categoryName?.trim())} data-testid={`details-mark-all-done-${cat}`}>
+              <Check className="h-3.5 w-3.5" /> Mark all {doneLabel.toLowerCase()}
+            </DropdownMenuItem>
+            <DropdownMenuItem className="text-xs gap-2" onSelect={() => clearDone(cat)} disabled={!rows.some(r => r.completed)} data-testid={`details-clear-done-${cat}`}>
+              <RotateCcw className="h-3.5 w-3.5" /> Clear {doneLabel.toLowerCase()}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        {req ? (
+          <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, false)} data-testid={`details-category-not-required-${cat}`}>
+            <MinusCircle className="h-3.5 w-3.5" /> Mark not {requiredLabel.toLowerCase()}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, true)} data-testid={`details-category-required-${cat}`}>
+            <CheckCircle2 className="h-3.5 w-3.5" /> Mark {requiredLabel.toLowerCase()}
+          </DropdownMenuItem>
+        )}
+      </>
+    );
   };
   const deleteNoteFor = (rows: EnoteRow[]): string | undefined => {
     if (rows.length === 0) return undefined;
@@ -1083,7 +1143,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
     getDimensions: () => ({ rows: categoryItems.length, cols: cellCols.length }),
     focusCell: focusGridCell,
     beginEdit: (coord) => {
-      if (readOnly) return false;
+      if (sheetReadOnly) return false;
       const row = categoryItems[coord.row];
       const col = cellCols[coord.col];
       if (!row || !col) return false;
@@ -1102,25 +1162,60 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
       setNewCategoryName("");
       return;
     }
-    createMutation.mutate({ groupName: trimmed, categoryName: "", isCustom: true }, {
-      onSuccess: () => { setSelectedCategory(trimmed); setNewCategoryName(""); },
+    // r8 D6: a new category is a stored flag, never a blank row.
+    catStateMutation.mutate({ groupName: trimmed, isRequired: true }, {
+      onSuccess: () => { setSelectedCategory(trimmed); setNewCategoryName(""); requestAnimationFrame(() => focusFastEntry(gridBodyRef.current, 0, 0)); },
     });
   };
-  const addItem = () => {
-    const trimmed = newItemName.trim();
-    if (!trimmed || !effectiveCategory || readOnly) return;
-    // A new item in the sweep counts as required, so its category is in the job.
-    createMutation.mutate({ groupName: effectiveCategory, categoryName: trimmed, isCustom: true }, {
-      onSuccess: () => setNewItemName(""),
-    });
+  /** r8 D3: the ghost row. Blank never saves (InlineText won't call this with ""). */
+  const addItem = (name: string) => {
+    if (!effectiveCategory || sheetReadOnly || !name.trim()) return;
+    createMutation.mutate({ groupName: effectiveCategory, categoryName: name.trim(), isCustom: true, required: true });
+  };
+  /** r8 D5: several pasted lines → one row each, in ONE request. */
+  const batchMutation = useMutation({
+    scope: { id: `details-create-${estimateId}` },
+    mutationFn: (b: { groupName: string; names: string[] }) => apiRequest(`/api/estimates/${estimateId}/enotes/batch`, "POST", b),
+    onSuccess: (_r, b) => {
+      queryClient.invalidateQueries({ queryKey: enotesKey });
+      toast({ title: `Added ${b.names.length} item${b.names.length === 1 ? "" : "s"}` });
+    },
+    onError: (e) => writeError(e, "Couldn't add the items"),
+  });
+  const pasteLines = (lines: string[]) => {
+    if (!effectiveCategory || sheetReadOnly || lines.length === 0) return;
+    batchMutation.mutate({ groupName: effectiveCategory, names: lines });
+  };
+  /** r8 D6: clearing a name never saves a blank — it asks, with Delete on the toast. */
+  const askDeleteBlank = (row: EnoteRow) => toast({
+    title: "Delete this item?",
+    description: `"${row.categoryName}" was kept. Delete it if you meant to.`,
+    action: <ToastAction altText="Delete item" onClick={() => deleteMutation.mutate(row.id)} data-testid="details-delete-blank">Delete</ToastAction>,
+  });
+  /** r8 D1/D2: Enter → down to the next row's Items cell; Tab / Shift+Tab across. col -1 = Items. */
+  const goToCell = (rowIdx: number, colIdx: number) => {
+    if (colIdx < 0) { focusFastEntry(gridBodyRef.current, rowIdx, 0); return; }
+    const col = cellCols[colIdx];
+    const row = categoryItems[rowIdx];
+    if (!col || !row) return;
+    nav.setActive({ row: rowIdx, col: colIdx });
+    if (!sheetReadOnly && (col.type === "text" || col.type === "longtext")) setEditingNote({ rowId: row.id, propId: col.key });
+  };
+  const fastNav = (rowIdx: number, colIdx: number, dir: FastNav) => {
+    if (dir === "down") requestAnimationFrame(() => focusFastEntry(gridBodyRef.current, rowIdx + 1, 0));
+    else requestAnimationFrame(() => goToCell(rowIdx, dir === "right" ? colIdx + 1 : colIdx - 1));
   };
 
   // ── Cells ──────────────────────────────────────────────────────────────────
-  const renderCell = (col: DetailsColumn, row: EnoteRow) => {
+  const renderCell = (col: DetailsColumn, row: EnoteRow, rowIdx: number, colIdx: number) => {
     const editing = editingNote?.rowId === row.id && editingNote.propId === col.key;
-    const noteEditing = (on: boolean) => setEditingNote(on && !readOnly ? { rowId: row.id, propId: col.key } : null);
+    const noteEditing = (on: boolean) => setEditingNote(on && !sheetReadOnly ? { rowId: row.id, propId: col.key } : null);
     const testId = `details-${col.key}-${row.id}`;
-    const off = readOnly;
+    const off = sheetReadOnly;
+    const noteKeys = {
+      onEnter: () => fastNav(rowIdx, colIdx, "down"),
+      onTab: (back: boolean) => fastNav(rowIdx, colIdx, back ? "left" : "right"),
+    };
 
     if (!col.builtIn) {
       const value = ((row.customFields ?? {}) as Record<string, unknown>)[col.key];
@@ -1147,19 +1242,20 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
               disabled={off}
               editing={editing}
               onEditingChange={noteEditing}
+              {...noteKeys}
             />
           );
       }
     }
 
     if (col.key === "required") {
-      const on = row.required === true || (row.required !== false && row.completed);
+      const on = row.required !== false; // r8 E2: null counts as required
       return (
         <TickCell
           checked={on}
           onChange={v => update(row.id, v ? { required: true } : { required: false, completed: false })}
           label={col.label}
-          title={on ? `${col.label} — untick if this isn't in the job` : row.required === false ? `Not ${col.label.toLowerCase()}` : "Not reviewed yet"}
+          title={on ? `${col.label} — untick if this isn't in the job` : `Not ${col.label.toLowerCase()}`}
           testId={`button-required-${row.id}`}
           disabled={off}
         />
@@ -1193,6 +1289,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
           disabled={off}
           editing={editing}
           onEditingChange={noteEditing}
+          {...noteKeys}
         />
       );
     }
@@ -1311,13 +1408,13 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   );
 
   // ── Toolbar (in the estimate's tab row, A1) ─────────────────────────────────
-  const pct = overall.total > 0 ? Math.round((overall.done / overall.total) * 100) : 0;
+  const pct = reqProgress.total > 0 ? Math.round((reqProgress.done / reqProgress.total) * 100) : 0;
   const toolbar = (
     <div className="flex min-w-0 items-center gap-1.5" data-testid="details-toolbar">
       {enotes.length > 0 && (
-        <div className="mr-1 flex items-center gap-2" data-testid="details-progress" title={`${overall.done} of ${overall.total} ${requiredLabel.toLowerCase()} items ${doneLabel.toLowerCase()}`}>
+        <div className="mr-1 flex items-center gap-2" data-testid="details-progress" title={`${reqProgress.done} of ${reqProgress.total} items in ${requiredLabel.toLowerCase()} categories ${doneLabel.toLowerCase()}`}>
           <span className="whitespace-nowrap text-[12px] text-[#6B6561] dark:text-[#A39E98]">
-            Estimate checklist <span className="tabular-nums text-[#2C2825] dark:text-foreground">{overall.done}/{overall.total}</span> {doneLabel.toLowerCase()}
+            Estimate checklist <span className="tabular-nums text-[#2C2825] dark:text-foreground">{reqProgress.done}/{reqProgress.total}</span> {doneLabel.toLowerCase()}
           </span>
           <span className="h-1 w-16 overflow-hidden rounded-full bg-[#EFECE7] dark:bg-[#36332F]">
             <span className="block h-full rounded-full bg-[#3B8160]" style={{ width: `${pct}%` }} />
@@ -1395,7 +1492,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
 
   const lockedLine = readOnly ? (
     <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-[#EFECE7] px-5 py-1.5 text-[12px] text-[#898680] dark:border-[#36332F]" data-testid="details-locked-line">
-      <Lock className="h-3 w-3" /> Locked — unlock to edit
+      <Lock className="h-3 w-3" /> {readOnlyLineText(readOnlyReason)}
     </div>
   ) : null;
 
@@ -1420,36 +1517,33 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   ) : null;
 
   // Empty: nothing is created on view — the person chooses (C2: not on a locked/archived one).
-  if (enotes.length === 0) {
+  if (categoryNames.length === 0) {
     return (
       <div ref={rootRef} className="relative flex h-full flex-1 flex-col" data-testid="details-empty">
         {placedToolbar}
         {lockedLine}
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
           <ListChecks className="h-8 w-8 text-[#A39E98]" />
-          {readOnly ? (
-            <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-empty-readonly">No checklist on this estimate</div>
-          ) : (
-            <>
-              <div>
-                <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground">No checklist yet</div>
-                <p className="mt-1 max-w-sm text-[13px] text-[#6B6561] dark:text-[#A39E98]">
-                  Start from your company's Default checklist, or pick another template.
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <Button size="sm" className="h-8 gap-1.5" onClick={() => applyDefaultMutation.mutate()} disabled={applyDefaultMutation.isPending} data-testid="details-apply-default">
-                  {applyDefaultMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
-                  Apply default template
-                </Button>
-                {templateSets.length > 1 && (
-                  <Button size="sm" variant="outline" className="h-8" onClick={openApply} data-testid="details-choose-template">
-                    Choose a template…
-                  </Button>
-                )}
-              </div>
-            </>
-          )}
+          {/* r8 E2: a real empty state instead of 0/0. */}
+          <div>
+            <div className="text-[15px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-empty-title">No Details yet</div>
+            <p className="mt-1 max-w-sm text-[13px] text-[#6B6561] dark:text-[#A39E98]">
+              {readOnly
+                ? readOnlyReason === "archived" ? "This estimate is archived, so a template can't be applied." : "This estimate is locked, so a template can't be applied."
+                : "Start from your company's Default checklist, or pick another template."}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button size="sm" className="h-8 gap-1.5" onClick={() => applyDefaultMutation.mutate()} disabled={readOnly || applyDefaultMutation.isPending} title={readOnly ? (readOnlyReason === "archived" ? "Estimate is archived" : "Estimate is locked") : undefined} data-testid="details-apply-default">
+              {applyDefaultMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
+              Apply template
+            </Button>
+            {!readOnly && templateSets.length > 1 && (
+              <Button size="sm" variant="outline" className="h-8" onClick={openApply} data-testid="details-choose-template">
+                Choose a template…
+              </Button>
+            )}
+          </div>
         </div>
         {propertiesPanel}
         {templateDialogs}
@@ -1461,7 +1555,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
     const rows = rowsByCat.get(cat) ?? [];
     const { done, total } = detailProgress(rows);
     const isSelected = !searching && effectiveCategory === cat;
-    const complete = total > 0 && done === total;
+    const complete = !muted && detailCategoryComplete(rows);
     return (
       <div key={cat} className="group/rail relative">
         <button
@@ -1474,12 +1568,15 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
           )}
           data-testid={`details-category-${cat}`}
         >
+          {complete
+            ? <Check className="h-3.5 w-3.5 flex-shrink-0 text-[#3B8160] dark:text-[#7FC29C]" aria-label="Complete" data-testid={`details-category-complete-${cat}`} />
+            : <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", muted ? "bg-transparent ring-1 ring-[#C9C4BD]" : "bg-[#C9C4BD] dark:bg-[#5A5550]")} aria-hidden />}
           <span className="flex-1 truncate">{cat}</span>
-          <span className={cn("text-[11px] tabular-nums", !readOnly && "group-hover/rail:invisible", complete ? "text-[#3B8160]" : "text-[#898680]")}>
+          <span className={cn("text-[11px] tabular-nums", !readOnly && "group-hover/rail:invisible", complete ? "font-medium text-[#3B8160] dark:text-[#7FC29C]" : "text-[#898680]")}>
             {done}/{total}
           </span>
         </button>
-        {!readOnly && rows.some(r => r.categoryName?.trim()) && (
+        {!readOnly && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -1492,15 +1589,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
-              {muted ? (
-                <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, true)}>
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Mark {requiredLabel.toLowerCase()}
-                </DropdownMenuItem>
-              ) : (
-                <DropdownMenuItem className="text-xs gap-2" onSelect={() => setCategoryRequired(cat, false)} data-testid={`details-category-not-required-${cat}`}>
-                  <MinusCircle className="h-3.5 w-3.5" /> Mark not {requiredLabel.toLowerCase()}
-                </DropdownMenuItem>
-              )}
+              {categoryMenuItems(cat)}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -1518,7 +1607,6 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
   const alignOf = (c: DetailsColumn) => (c.type === "checkbox" ? "center" : c.type === "number" ? "end" : "start");
   const bulkTicks = (Object.entries(TICK_FIELD) as [string, keyof EnoteRow][]).filter(([k]) => middle.some(c => c.key === k));
   const showStatus = shown.some(c => c.key === "status");
-  const notRequiredCount = `${notRequiredCats.length}/${categoryNames.length}`;
   const headerCell = (c: DetailsColumn, i: number) => (
     <div
       key={c.key}
@@ -1553,9 +1641,9 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
         {/* Category rail (v6, 200px) */}
         <nav className="flex w-[200px] flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]" aria-label="Categories">
           <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-            <div className="flex items-center justify-between px-2.5 pb-1 pt-1 text-[11px] font-medium text-[#898680]">
-              <span>{requiredLabel}</span>
-              <span className="tabular-nums">{reqProgress.done}/{reqProgress.total}</span>
+            <div className="flex items-center justify-between px-2.5 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-[#898680]" data-testid="details-rail-required-head">
+              <span>{requiredLabel} · {requiredCats.length}</span>
+              <span className="tabular-nums normal-case tracking-normal" title={`${reqProgress.done} of ${reqProgress.total} ${doneLabel.toLowerCase()}`}>{reqProgress.done}/{reqProgress.total}</span>
             </div>
             {requiredCats.length === 0
               ? <div className="px-2.5 py-1.5 text-xs text-[#898680]">Every category is marked not {requiredLabel.toLowerCase()}</div>
@@ -1563,18 +1651,20 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
             <button
               type="button"
               onClick={() => setNotRequiredOpen(o => !o)}
-              className="mt-3 flex w-full items-center gap-1 px-2.5 pb-1 text-[11px] font-medium text-[#898680] hover:text-[#6B6561]"
+              className="mt-3 flex w-full items-center gap-1 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-[#898680] hover:text-[#6B6561]"
               aria-expanded={notRequiredOpen}
               title={`${notRequiredCats.length} of ${categoryNames.length} categories`}
               data-testid="details-not-required-toggle"
             >
               <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
-              <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()}</span>
-              <span className="tabular-nums">{notRequiredCount}</span>
+              <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()} · {notRequiredCats.length}</span>
             </button>
             {notRequiredOpen && (notRequiredCats.length === 0
               ? <div className="px-2.5 py-1 text-xs text-[#898680]">None</div>
-              : notRequiredCats.map(c => railItem(c, true)))}
+              : <>
+                  <div className="px-2.5 pb-1 text-[11px] leading-snug text-[#A39E98]">Hidden from the sweep. Click to review or mark {requiredLabel}.</div>
+                  {notRequiredCats.map(c => railItem(c, true))}
+                </>)}
           </div>
           {!readOnly && (
             <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">
@@ -1595,16 +1685,53 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
 
         {/* The sheet */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-baseline gap-3 px-5 pb-1.5 pt-3">
-            <h2 className="truncate text-[16px] font-semibold text-[#2C2825] dark:text-foreground" data-testid="details-category-title">
+          <div className={cn("flex flex-shrink-0 items-center gap-2.5 px-5 pb-2 pt-3", catOff && "opacity-80")} data-testid="details-sheet-header">
+            <h2 className={cn("truncate text-[16px] font-semibold", catOff ? "text-[#898680]" : "text-[#2C2825] dark:text-foreground")} data-testid="details-category-title">
               {searching ? `Search: ${search.trim()}` : effectiveCategory}
             </h2>
-            <span className="whitespace-nowrap text-[12px] tabular-nums text-[#898680]">
-              {searching
-                ? `${categoryItems.length} item${categoryItems.length === 1 ? "" : "s"}`
-                : catProgress.total > 0 ? `${catProgress.done}/${catProgress.total} ${doneLabel.toLowerCase()}`
-                : notRequiredCats.includes(effectiveCategory) ? `Not ${requiredLabel.toLowerCase()}` : `Nothing ${requiredLabel.toLowerCase()} yet`}
-            </span>
+            {searching ? (
+              <span className="whitespace-nowrap text-[12px] tabular-nums text-[#898680]">{categoryItems.length} item{categoryItems.length === 1 ? "" : "s"}</span>
+            ) : !catOff && (
+              <span className="whitespace-nowrap rounded-full bg-[#F2EFEA] px-2 py-0.5 text-[12px] tabular-nums text-[#6B6561] dark:bg-[#2E2B28] dark:text-[#A39E98]" data-testid="details-category-count">
+                {catProgress.done} / {catProgress.total} {doneLabel.toLowerCase()}
+              </span>
+            )}
+            {!searching && catOff && !readOnly && (
+              <button type="button" className="text-[12px] text-primary underline-offset-2 hover:underline" onClick={() => setCategoryRequired(effectiveCategory, true)} data-testid="details-mark-required-link">
+                Mark {requiredLabel.toLowerCase()}
+              </button>
+            )}
+            <span className="flex-1" />
+            {!searching && effectiveCategory && (
+              <>
+                {!catOff && (
+                  <CategoryStatusChip
+                    complete={detailCategoryComplete(rowsByCat.get(effectiveCategory) ?? [])}
+                    label={detailCategoryComplete(rowsByCat.get(effectiveCategory) ?? []) ? "Complete" : "Not complete"}
+                    title={`Complete when every ${requiredLabel.toLowerCase()} item is ticked ${doneLabel}`}
+                    testId="details-category-status"
+                  />
+                )}
+                <CategoryRequiredChip
+                  required={!catOff}
+                  onChange={r => setCategoryRequired(effectiveCategory, r)}
+                  readOnly={readOnly}
+                  readOnlyReason={readOnly ? (readOnlyReason === "archived" ? "Estimate is archived" : "Estimate is locked") : undefined}
+                  requiredLabel={requiredLabel}
+                  testId="details-category-required"
+                />
+                {!readOnly && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-[#6B6561] dark:text-[#A39E98]" aria-label={`${effectiveCategory} options`} data-testid="details-category-header-menu">
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-48">{categoryMenuItems(effectiveCategory)}</DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </>
+            )}
           </div>
 
           <div
@@ -1635,17 +1762,19 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
                 </div>
               )}
               <div className="grid h-8 items-center border-b border-[#E5E2DC] dark:border-[#36332F]" style={rowStyle}>
-                <div className="sticky left-0 z-[2] flex h-full min-w-0 items-center gap-1.5 bg-card pl-5 pr-1">
-                  {!readOnly && (
-                    <Checkbox
-                      checked={selectAllState(selected, visibleIds)}
-                      onClick={e => { e.preventDefault(); toggleSelectAll(); }}
-                      className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] opacity-60"
-                      aria-label="Select all rows here"
-                      data-testid="details-select-all"
-                    />
-                  )}
-                  <div className="relative h-full min-w-0 flex-1">
+                <div className="sticky left-0 z-[2] flex h-full min-w-0 items-center bg-card pl-1 pr-1">
+                  <div className="group/selall flex w-6 flex-shrink-0 items-center justify-end pr-1">
+                    {!sheetReadOnly && categoryItems.length > 0 && (
+                      <Checkbox
+                        checked={selectAllState(selected, visibleIds)}
+                        onClick={e => { e.preventDefault(); toggleSelectAll(); }}
+                        className={cn("h-3.5 w-3.5 flex-shrink-0 rounded-[3px] transition-opacity", selected.size > 0 ? "" : "opacity-0 hover:opacity-60 focus-visible:opacity-100")}
+                        aria-label="Select all rows here"
+                        data-testid="details-select-all"
+                      />
+                    )}
+                  </div>
+                  <div className="relative h-full min-w-0 flex-1 pl-1">
                     <ColumnHeader col={itemCol} canMoveLeft={false} canMoveRight={false} actions={colActions} />
                     <ResizeHandle
                       onResize={w => setDragWidth({ key: itemCol.key, width: w })}
@@ -1658,48 +1787,66 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
               </div>
             </div>
 
-            {categoryItems.length === 0 ? (
+            {categoryItems.length === 0 && (searching || sheetReadOnly) ? (
               <div className="flex h-24 items-center justify-center text-xs text-[#898680]">
-                {searching ? "Nothing matches" : "No items in this category yet"}
+                {searching ? "Nothing matches" : "No items in this category"}
               </div>
             ) : (
               <DndContext sensors={rowDragSensors} collisionDetection={closestCenter} onDragEnd={handleRowDragEnd}>
-                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy} disabled={readOnly || searching}>
+                <SortableContext items={visibleIds} strategy={verticalListSortingStrategy} disabled={sheetReadOnly || searching}>
                   {categoryItems.map((row, rowIdx) => {
                     const attCount = effectiveCounts[row.id] ?? 0;
                     const out = row.required === false;
                     const isSel = selected.has(row.id);
-                    const stickyBg = isSel ? "bg-[#F6F3F9] dark:bg-[#2B2830]" : "bg-card";
+                    // r8 C2: the row being edited gets a faint tint (sticky cells too).
+                    const stickyBg = isSel ? "bg-[#F6F3F9] dark:bg-[#2B2830]" : "bg-card group-focus-within/erow:bg-[#F6F3EE] dark:group-focus-within/erow:bg-[#24221F]";
                     return (
                       <SortableDetailRow
                         key={row.id}
                         id={row.id}
                         className={cn(
                           "group/erow grid items-stretch border-b border-[#EFECE7] dark:border-[#2E2B28]",
-                          out && "text-[#898680] [&_.rich-text]:text-[#898680]",
-                          isSel && "bg-[#F6F3F9] dark:bg-[#2B2830]",
+                          (out || catOff) && "text-[#898680] [&_.rich-text]:text-[#898680]",
+                          isSel ? "bg-[#F6F3F9] dark:bg-[#2B2830]" : "focus-within:bg-[#F6F3EE] dark:focus-within:bg-[#24221F]",
                         )}
                         style={{ ...rowStyle, minHeight: 36 }}
                       >
                         {grip => (<>
-                          <div className={cn("sticky left-0 z-[1] flex min-w-0 items-start gap-1.5 py-[5px] pl-5 pr-1", stickyBg)}>
-                            {!readOnly && !searching && grip}
-                            {!readOnly && (
-                              <Checkbox
-                                checked={isSel}
-                                onClick={e => onSelectClick(e, rowIdx)}
-                                className={cn("mt-[5px] h-3.5 w-3.5 flex-shrink-0 rounded-[3px] transition-opacity", selected.size > 0 ? "" : "opacity-0 group-hover/erow:opacity-60 focus-visible:opacity-100")}
-                                aria-label={`Select ${row.categoryName || "row"}`}
-                                data-testid={`details-select-${row.id}`}
+                          <div className={cn("sticky left-0 z-[1] flex min-w-0 items-start gap-1 pl-1 pr-1", stickyBg)}>
+                            {/* r8 C3: a 24px gutter for the grip and the select box, shown on hover / focus / selection. */}
+                            <div className="flex w-6 flex-shrink-0 items-start justify-end gap-0 pt-[7px] pr-1" data-testid={`details-gutter-${row.id}`}>
+                              {!sheetReadOnly && !searching && grip}
+                              {!sheetReadOnly && (
+                                <Checkbox
+                                  checked={isSel}
+                                  onClick={e => onSelectClick(e, rowIdx)}
+                                  className={cn("mt-[3px] h-3.5 w-3.5 flex-shrink-0 rounded-[3px] transition-opacity", selected.size > 0 ? "" : "opacity-0 group-hover/erow:opacity-70 group-focus-within/erow:opacity-70 focus-visible:opacity-100")}
+                                  aria-label={`Select ${row.categoryName || "row"}`}
+                                  data-testid={`details-select-${row.id}`}
+                                />
+                              )}
+                            </div>
+                            {/* r8 C1: edit in place — the cell gets the ring, the text doesn't move. */}
+                            <div className={cn("min-w-0 flex-1 self-stretch px-1.5 py-[7px]", CELL_RING)}>
+                              <InlineText
+                                value={row.categoryName}
+                                placeholder="Item name…"
+                                disabled={sheetReadOnly}
+                                onCommit={name => update(row.id, { categoryName: name })}
+                                onEmpty={() => askDeleteBlank(row)}
+                                onNav={dir => fastNav(rowIdx, -1, dir)}
+                                onPasteLines={searching ? undefined : pasteLines}
+                                row={rowIdx}
+                                col={0}
+                                ariaLabel="Item"
+                                className="text-sm leading-5"
+                                testId={`details-item-${row.id}`}
                               />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <ItemName value={row.categoryName} onSave={name => update(row.id, { categoryName: name })} disabled={readOnly} />
                               {searching && <div className="truncate text-[11px] text-[#898680]">{row.groupName}</div>}
                             </div>
                             {attCount > 0 && (
                               <button
-                                className="mt-[5px] flex flex-shrink-0 items-center gap-0.5 text-data text-[#898680] hover:text-foreground"
+                                className="mt-[9px] flex flex-shrink-0 items-center gap-0.5 text-data text-[#898680] hover:text-foreground"
                                 onClick={() => setAttachmentPanelRow(row)}
                                 title={`${attCount} attachment${attCount !== 1 ? "s" : ""}`}
                               >
@@ -1708,7 +1855,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
                             )}
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <button className="invisible mt-[5px] flex-shrink-0 rounded p-0.5 text-[#898680] hover:text-foreground group-hover/erow:visible data-[state=open]:visible" title="Row options" data-testid={`details-row-menu-${row.id}`}>
+                                <button className="invisible mt-[7px] flex-shrink-0 rounded p-0.5 text-[#898680] hover:text-foreground group-hover/erow:visible data-[state=open]:visible" title="Row options" data-testid={`details-row-menu-${row.id}`}>
                                   <MoreHorizontal className="h-3.5 w-3.5" />
                                 </button>
                               </DropdownMenuTrigger>
@@ -1717,7 +1864,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
                                   <Paperclip className="h-3.5 w-3.5" /> Attachments
                                   {attCount > 0 && <span className="ml-auto text-data text-muted-foreground">{attCount}</span>}
                                 </DropdownMenuItem>
-                                {!readOnly && (
+                                {!sheetReadOnly && (
                                   <>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem className="flex items-center gap-2 text-xs" onSelect={() => duplicateRow(row)} data-testid={`menu-duplicate-enote-${row.id}`}>
@@ -1759,14 +1906,16 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
                                   nav.setActive({ row: rowIdx, col: colIdx });
                                 }}
                                 className={cn(
-                                  "min-w-0 px-1 outline-none",
+                                  "min-w-0 px-1.5 outline-none",
                                   c.type === "checkbox" && "flex justify-center",
                                   divider(c.key),
                                   isDone && cn("sticky right-0 z-[1] pr-4", stickyBg),
-                                  active && c.type !== "checkbox" && !isDone && "ring-1 ring-inset ring-primary/60",
+                                  // r8 C1/C6: the same 1.5px ring on the cell, whether it's the cursor or being typed in.
+                                  c.type !== "checkbox" && !isDone && !sheetReadOnly && CELL_RING,
+                                  active && c.type !== "checkbox" && !isDone && "shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]",
                                 )}
                               >
-                                {renderCell(c, row)}
+                                {renderCell(c, row, rowIdx, colIdx)}
                               </div>
                             );
                           })}
@@ -1777,22 +1926,35 @@ export default function EstimateEnotes({ estimateId, readOnly = false, toolbarSl
                 </SortableContext>
               </DndContext>
             )}
-            {!readOnly && !searching && (
-              <div className="sticky left-0 flex w-full max-w-[520px] items-center gap-2 py-2 pl-5">
-                <Plus className="h-3.5 w-3.5 flex-shrink-0 text-[#A39E98]" />
-                <Input
-                  value={newItemName}
-                  onChange={e => setNewItemName(e.target.value)}
-                  onKeyDown={e => { if (e.key === "Enter") addItem(); }}
-                  placeholder="Add an item…"
-                  className="h-7 border-0 bg-transparent px-0 text-[13px] shadow-none focus-visible:ring-0"
-                  data-testid="details-add-item"
-                />
+            {!sheetReadOnly && !searching && effectiveCategory && (
+              // r8 D3: the last row of every category. Type, Enter, keep typing.
+              <div className="group/erow grid items-stretch border-b border-[#EFECE7] focus-within:bg-[#F6F3EE] dark:border-[#2E2B28] dark:focus-within:bg-[#24221F]" style={{ ...rowStyle, minHeight: 36 }} data-testid="details-ghost-row">
+                {/* The ghost spans the empty columns, so its hint never wraps. */}
+                <div className="sticky left-0 z-[1] flex min-w-0 items-start gap-1 bg-card pl-1 pr-1 group-focus-within/erow:bg-[#F6F3EE] dark:group-focus-within/erow:bg-[#24221F]" style={{ gridColumn: `1 / span ${Math.max(1, Math.min(allCols.length - (doneCol ? 1 : 0), 4))}`, maxWidth: 560 }}>
+                  <div className="w-6 flex-shrink-0" />
+                  <div className={cn("min-w-0 flex-1 self-stretch px-1.5 py-[7px]", CELL_RING)}>
+                    <InlineText
+                      key={effectiveCategory}
+                      value=""
+                      placeholder="Type an item and press Enter"
+                      keepAfterCommit={false}
+                      onCommit={addItem}
+                      onNav={dir => { if (dir === "right") fastNav(categoryItems.length, -1, "right"); }}
+                      onPasteLines={pasteLines}
+                      row={categoryItems.length}
+                      col={0}
+                      ariaLabel="New item"
+                      className="text-sm leading-5"
+                      testId="details-ghost-input"
+                    />
+                  </div>
+                </div>
+                {doneCol && <div className="sticky right-0 bg-card" style={{ gridColumn: allCols.length }} />}
               </div>
             )}
           </div>
 
-          {!readOnly && selectedRows.length > 0 && (
+          {!sheetReadOnly && selectedRows.length > 0 && (
             <BulkSelectionBar
               count={selectedRows.length}
               noun="row"

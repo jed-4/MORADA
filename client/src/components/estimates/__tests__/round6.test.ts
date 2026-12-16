@@ -68,11 +68,12 @@ test("cells: no purple ring or white fill, number inputs, single-line item name"
 });
 
 // §4 — group description: select, then open one anchored editor
+// (r8 C/E5 replaced the boxed editor: same 1.5px ring as every cell, square, wraps.)
 test("group description: select ring, then one popover editor at the cell", () => {
-  assert.ok(cell.includes("shadow-[inset_0_0_0_1px_#87749A] bg-[#F7F4FA] dark:bg-[#2F2A35]"));
-  assert.ok(cell.includes("min-w-[420px]"));
+  assert.ok(cell.includes("shadow-[inset_0_0_0_1.5px_hsl(var(--primary))] bg-[#F6F3EE] dark:bg-[#24221F]"));
   assert.ok(cell.includes("max-h-[320px] overflow-y-auto"));
-  assert.ok(cell.includes("border-[#E5E2DC]") && cell.includes("rounded-[8px]"));
+  assert.ok(cell.includes("rounded-none border-0") && !cell.includes("rounded-[8px]"));
+  assert.ok(cell.includes("line-clamp-2") && !cell.includes('"truncate w-full'));
   assert.ok(cell.includes('align="start"'));
   assert.ok(cell.includes("onEscapeKeyDown"));
   assert.ok(card.includes("<GroupDescriptionCell"));

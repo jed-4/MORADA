@@ -8655,8 +8655,10 @@ export const labourEstimateCategories = pgTable("labour_estimate_categories", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   labourEstimateId: varchar("labour_estimate_id").notNull().references(() => labourEstimates.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  status: text("status").notNull().default("not_complete"), // "not_required" | "not_complete" | "complete"
+  status: text("status").notNull().default("not_complete"), // "not_complete" | "complete" (legacy "not_required" reads as not required)
   sortOrder: integer("sort_order").notNull().default(0),
+  /** Round 8 (0181): Not required categories leave the sheet and the Job total. */
+  isRequired: boolean("is_required").notNull().default(true),
 });
 
 export const insertLabourEstimateCategorySchema = createInsertSchema(labourEstimateCategories).omit({ id: true });
@@ -8866,6 +8868,22 @@ export type EnoteTemplate = typeof enoteTemplates.$inferSelect;
  * Deliberately NOT the existing custom_field_defs table: that one has no
  * company_id and a globally unique `key`, so every company would share one set.
  */
+/**
+ * Round 8 (0181): a Details category's Required chip, per estimate. Categories
+ * are the enotes' group_name. No row = inferred from the items (see
+ * shared/detailCategory.ts).
+ */
+export const estimateDetailCategories = pgTable("estimate_detail_categories", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  estimateId: varchar("estimate_id").notNull().references(() => estimates.id, { onDelete: "cascade" }),
+  groupName: text("group_name").notNull(),
+  isRequired: boolean("is_required").notNull().default(true),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  uq: uniqueIndex("estimate_detail_categories_uq").on(table.estimateId, table.groupName),
+}));
+export type EstimateDetailCategory = typeof estimateDetailCategories.$inferSelect;
+
 /**
  * The bands a company arranges its Details columns under ("Sweeping review",
  * "Estimating", "Take-off review" by default). Deleting a band ungroups its
