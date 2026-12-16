@@ -244,9 +244,10 @@ async function main() {
       assert.strictEqual((await committed()).committed, 0);
     });
     await test("AI Agent's site PO starts as Draft (it can't issue one)", async () => {
+      const cc = await pool.query(`INSERT INTO cost_codes (company_id, code, title) VALUES ($1, '999', 'Test materials') RETURNING id`, [companyId]);
       const r = await api("POST", "/api/purchase-orders", {
         cookie: agent,
-        body: { projectId: project.id, poType: "site", title: "Agent site PO", supplierName: "Hardware", total: 11_000 },
+        body: { projectId: project.id, poType: "site", title: "Agent site PO", description: "Screws", supplierName: "Hardware", total: 11_000, costCodeId: cc.rows[0].id },
       });
       assert.strictEqual(r.status, 201, JSON.stringify(r.body));
       assert.strictEqual(r.body.status, "draft");
@@ -264,6 +265,7 @@ async function cleanup() {
     [`DELETE FROM activities WHERE company_id = $1`, [companyId]],
     [`DELETE FROM purchase_order_items WHERE purchase_order_id IN (SELECT id FROM purchase_orders WHERE company_id = $1)`, [companyId]],
     [`DELETE FROM purchase_orders WHERE company_id = $1`, [companyId]],
+    [`DELETE FROM cost_codes WHERE company_id = $1`, [companyId]],
     [`DELETE FROM budget_line_items WHERE budget_id IN (SELECT b.id FROM budgets b JOIN projects p ON p.id = b.project_id WHERE p.company_id = $1)`, [companyId]],
     [`DELETE FROM budgets WHERE project_id IN (SELECT id FROM projects WHERE company_id = $1)`, [companyId]],
     [`DELETE FROM user_project_access WHERE user_id = ANY($1)`, [userIds]],

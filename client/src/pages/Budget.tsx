@@ -916,10 +916,10 @@ export default function BudgetPage() {
       const draft = r.kind === "item" ? draftPoByKey?.[r.item.key] ?? 0 : 0;
       if (!draft) return base;
       return (
-        <span className="flex flex-col items-end leading-tight">
+        <span className="flex flex-col items-end leading-none gap-px">
           {base}
           <span
-            className="text-[10px] text-muted-foreground/80 whitespace-nowrap"
+            className="text-[10px] leading-[10px] text-muted-foreground/80 text-right whitespace-normal"
             title="Draft POs aren't approved yet, so they're not in Committed or the forecast"
             data-testid={`text-draft-pos-${r.id}`}
           >

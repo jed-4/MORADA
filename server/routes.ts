@@ -37886,9 +37886,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // vanished from every screen while lines still pointed at it.
       let codes = req.query.include === "archived"
         ? await db.select().from(schema.costCodes)
-            .where(eq(schema.costCodes.companyId, req.user!.companyId))
+            .where(eq(schema.costCodes.companyId, (req.user as any).companyId))
             .orderBy(schema.costCodes.sortOrder)
-        : await storage.getCostCodes(req.user!.companyId);
+        : await storage.getCostCodes((req.user as any).companyId);
 
       // Filter by availableInTimesheets if query param is passed
       if (req.query.timesheets === "true") {
@@ -38056,7 +38056,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/cost-codes/:id/usage", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const { getCostCodeUsage, describeUsage } = await import("./services/costCodeUsage");
-      const usage = await getCostCodeUsage(req.params.id, req.user!.companyId);
+      const usage = await getCostCodeUsage(req.params.id, (req.user as any).companyId);
       if (!usage) return res.status(404).json({ error: "Cost code not found" });
       res.json({ ...usage, message: usage.total > 0 ? describeUsage(usage) : null });
     } catch (error: any) {
@@ -38071,7 +38071,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { deleteUnusedCostCode, CostCodeInUseError, describeUsage } = await import("./services/costCodeUsage");
       try {
-        const deleted = await deleteUnusedCostCode(req.params.id, req.user!.companyId);
+        const deleted = await deleteUnusedCostCode(req.params.id, (req.user as any).companyId);
         if (!deleted) return res.status(404).json({ error: "Cost code not found" });
         res.status(204).send();
       } catch (e) {
@@ -38097,7 +38097,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { replaceCostCode, ReplaceError, costCodeActor } = await import("./services/costCodeUsage");
       try {
         const result = await replaceCostCode({
-          fromId: req.params.id, toId: targetId, companyId: req.user!.companyId,
+          fromId: req.params.id, toId: targetId, companyId: (req.user as any).companyId,
           user: costCodeActor(req.user!),
           then: "delete",
         });
