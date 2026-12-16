@@ -157,8 +157,9 @@ export function DeleteCostCodeDialog({
         {inUse && mode === "choose" && (
           <ul className="space-y-0.5 text-xs text-muted-foreground" data-testid="list-cost-code-usage">
             {usage!.byTable.map((t) => (
-              <li key={t.table}>
-                {t.count} {t.label}
+              <li key={t.table} className="flex justify-between gap-4 max-w-[16rem]">
+                <span>{t.label.charAt(0).toUpperCase() + t.label.slice(1)}</span>
+                <span className="tabular-nums">{t.count}</span>
               </li>
             ))}
           </ul>
