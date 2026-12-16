@@ -180,7 +180,14 @@ export default function BudgetPage() {
   // Costs = cost to date (budget vs bills + approved timesheets, no POs).
   // Forecast = the live WIP: committed POs, forecast final cost per code,
   // Complete ticks, margin and the "reviewed" stamp.
-  const [activeTab, setActiveTab] = useState<"costs" | "forecast" | "hours">("costs");
+  // ?tab=forecast&code=<costCodeId> (the Scope page's labour line) opens the
+  // Forecast tab at that cost code's row. Read once, on arrival.
+  const [deepLink] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    const tab = p.get("tab");
+    return { tab: tab === "forecast" || tab === "hours" ? tab : null, code: p.get("code") };
+  });
+  const [activeTab, setActiveTab] = useState<"costs" | "forecast" | "hours">(deepLink.tab ?? "costs");
   const { toast } = useToast();
 
   // If the currently active tab is not accessible, switch to the first accessible one.
@@ -641,6 +648,29 @@ export default function BudgetPage() {
     });
     return rows;
   }, [costItems, collapsedCategories]);
+
+  // Deep link: open the code's category, scroll its row into view, flash it.
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    const code = deepLink.code;
+    if (deepLinkDone.current || !code || activeTab !== "forecast") return;
+    const item = costItems.find((i) => i.key === code);
+    if (!item) return;
+    const groupKey = groupOf(item).key;
+    if (collapsedCategories.has(groupKey)) {
+      setCollapsedCategories((prev) => { const n = new Set(prev); n.delete(groupKey); return n; });
+      return;
+    }
+    deepLinkDone.current = true;
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(`[data-testid="budget-forecast-table-row-${CSS.escape(code)}"]`);
+      if (!el) return;
+      el.scrollIntoView({ block: "center" });
+      el.style.outline = "2px solid hsl(var(--primary))";
+      el.style.outlineOffset = "-2px";
+      window.setTimeout(() => { el.style.outline = ""; el.style.outlineOffset = ""; }, 2500);
+    });
+  }, [deepLink.code, activeTab, costItems, collapsedCategories, costRows]);
 
   const allCategoryKeys = useMemo(
     () => Array.from(new Set(costItems.map((r) => groupOf(r).key))),
