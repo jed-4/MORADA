@@ -1,14 +1,14 @@
 /**
  * Round 7: pure Details + Labour layout helpers.
- * Run with: npx tsx shared/__tests__/details-labour-layout.test.ts
+ * Run with: npx tsx server/__tests__/details-labour-layout.test.ts
  */
 import assert from "node:assert";
 import {
   defaultLayout, addBand, deleteBand, renameColumn, setColumnBand, moveBand,
   migrateViewsPref, emptyUserPref, toggleUserColumn, visibleColumns, isColumnVisible,
   bandSpans, parseLayout, BUILTIN_KEYS, defaultWidth, headerLabel,
-} from "../detailsLayout";
-import { parseLabourLayout, defaultLabourLayout, nextLabourStatus, labourStatusLabel, MAX_LABOUR_CUSTOM } from "../labourLayout";
+} from "../../shared/detailsLayout";
+import { parseLabourLayout, defaultLabourLayout, nextLabourStatus, labourStatusLabel, MAX_LABOUR_CUSTOM } from "../../shared/labourLayout";
 
 let passed = 0, failed = 0;
 function test(name: string, fn: () => void) {
