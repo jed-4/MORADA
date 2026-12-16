@@ -97,6 +97,7 @@ import {
   toggleOpen,
 } from "@/components/scope/checklistCollapse";
 import { ScopeChecklistContext, type ScopeChecklistState } from "@/components/scope/ScopeChecklistContext";
+import type { StageCrewType } from "@shared/scopeCrewType";
 
 export default function ProjectScope() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -358,6 +359,7 @@ export default function ProjectScope() {
     updateStageMutation,
     toggleStageCompleteMutation,
     updateLabourTrackersMutation,
+    updateStageCrewTypeMutation,
     deleteStageMutation,
     reorderStagesMutation,
     updateItemMutation,
@@ -387,6 +389,10 @@ export default function ProjectScope() {
   const handleUpdateLabourTrackers = useCallback((stageId: string, trackers: StageLabourTracker[]) => {
     updateLabourTrackersMutation.mutate({ id: stageId, labourTrackers: trackers });
   }, [updateLabourTrackersMutation]);
+
+  const handleChangeCrewType = useCallback((stageId: string, crewType: StageCrewType) => {
+    updateStageCrewTypeMutation.mutate({ id: stageId, crewType });
+  }, [updateStageCrewTypeMutation]);
 
   const handleNavigateToChecklists = useCallback((stageId: string) => {
     navigate(`/projects/${projectId}/checklists?scopeStageId=${stageId}`);
@@ -1618,6 +1624,7 @@ export default function ProjectScope() {
                       scopeLabourCodes={scopeLabourCodes}
                       canTrackLabour={canTrackLabour}
                       onUpdateLabourTrackers={handleUpdateLabourTrackers}
+                      onChangeCrewType={project && !project.isArchived ? handleChangeCrewType : undefined}
                     />
                   ))}
               </SortableContext>

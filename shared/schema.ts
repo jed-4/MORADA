@@ -5174,6 +5174,11 @@ export const scopeStages = pgTable("scope_stages", {
   // Labour trackers: cost codes pinned to this stage for hours monitoring
   labourTrackers: jsonb("labour_trackers").default([]), // Array of { costCodeId: string }
 
+  // Stage type (migration 0182): who does this stage — "our_crew",
+  // "subcontractor" or "both". Load Template copies a tagged template item
+  // only when it fits. Changing it never deletes anything already loaded.
+  crewType: text("crew_type").notNull().default("both"),
+
   // Generated column: lower(btrim(name)). Exists so the unique index below
   // is purely column-based (no expression) — drizzle-kit's pg introspection
   // chokes on expression-only index columns and breaks `db:push`.
@@ -5224,6 +5229,7 @@ export const insertScopeStageSchema = createInsertSchema(scopeStages).omit({
   checklist: z.array(scopeStageChecklistItemSchema).optional(),
   attachments: z.array(scopeStageAttachmentSchema).optional(),
   labourTrackers: z.array(labourTrackerSchema).optional(),
+  crewType: z.enum(["our_crew", "subcontractor", "both"]).optional(),
 });
 
 export type InsertScopeStage = z.infer<typeof insertScopeStageSchema>;
@@ -5342,6 +5348,8 @@ export const insertScopeTemplateSchema = createInsertSchema(scopeTemplates).omit
         id: z.string(),
         name: z.string(),
         sortOrder: z.number(),
+        // Stage type (Our crew / Subcontractor / Both). Optional: missing = Both.
+        type: z.enum(["our_crew", "subcontractor", "both"]).nullable().optional(),
       })),
       items: z.array(z.any()),
     }), // New: Object with stages and items

@@ -55,8 +55,8 @@ console.log("scope template load");
 check("empty project: groups created in template order, every item added", () => {
   const plan = planScopeTemplateLoad(template, [], [], { newId });
   assert.deepStrictEqual(plan.stagesToCreate, [
-    { name: "Demolition", displayOrder: 0 },
-    { name: "Frame", displayOrder: 1 },
+    { name: "Demolition", displayOrder: 0, crewType: "both" },
+    { name: "Frame", displayOrder: 1, crewType: "both" },
   ]);
   assert.strictEqual(plan.itemsToCreate.length, 12);
   assert.strictEqual(plan.skipped, 0);
@@ -104,7 +104,7 @@ check("existing groups/items: nothing replaced, duplicates skipped, new items go
   ];
   const plan = planScopeTemplateLoad(template, stages, items, { newId });
   // Only Demolition is new, placed after the highest existing group.
-  assert.deepStrictEqual(plan.stagesToCreate, [{ name: "Demolition", displayOrder: 8 }]);
+  assert.deepStrictEqual(plan.stagesToCreate, [{ name: "Demolition", displayOrder: 8, crewType: "both" }]);
   assert.strictEqual(plan.skipped, 2);
   assert.strictEqual(plan.itemsToCreate.length, 10);
   const frame = plan.itemsToCreate.filter((i) => i.stage === "frame ");
@@ -153,6 +153,88 @@ check("summary wording", () => {
     "Added 34 items to 6 groups · 2 groups created · 5 skipped (already there)",
   );
   assert.strictEqual(scopeLoadSummary({ added: 1, groups: 1, groupsCreated: 0, skipped: 0 }), "Added 1 item to 1 group");
+});
+
+// ── Stage type (part C) ────────────────────────────────────────────────────
+// One template group holding both versions of Prep and Stage Start, each
+// tagged; Proposal and Hold points untagged (for everyone).
+const crewTemplate = parseScopeTemplateData({
+  stages: [
+    { id: "g-frame", name: "Frame", sortOrder: 0, type: "our_crew" },
+    { id: "g-roof", name: "Roof", sortOrder: 1, type: "subcontractor" },
+    { id: "g-tile", name: "Tiling", sortOrder: 2 }, // no type = Both
+  ],
+  items: ["g-frame", "g-roof", "g-tile"].flatMap((sid) => [
+    { id: `${sid}-p`, stageId: sid, sortOrder: 0, title: "Proposal", itemType: "proposal" },
+    { id: `${sid}-prep-o`, stageId: sid, sortOrder: 1, title: "Prep (our crew)", itemType: "checklist", crewType: "our_crew",
+      checklistItems: [{ id: "o1", text: "Book crew" }] },
+    { id: `${sid}-prep-s`, stageId: sid, sortOrder: 2, title: "Prep (subcontractor)", itemType: "checklist", crewType: "subcontractor",
+      checklistItems: [{ id: "s1", text: "Issue PO" }] },
+    { id: `${sid}-start-o`, stageId: sid, sortOrder: 3, title: "Stage Start (our crew)", itemType: "checklist", crewType: "our_crew" },
+    { id: `${sid}-start-s`, stageId: sid, sortOrder: 4, title: "Stage Start (subcontractor)", itemType: "checklist", crewType: "subcontractor" },
+    { id: `${sid}-hold`, stageId: sid, sortOrder: 5, title: "Hold points", itemType: "note" },
+  ]),
+});
+const titlesIn = (plan: ReturnType<typeof planScopeTemplateLoad>, stage: string) =>
+  plan.itemsToCreate.filter((i) => i.stage === stage).map((i) => i.title);
+
+check("created groups take the template group's type (missing = Both)", () => {
+  const plan = planScopeTemplateLoad(crewTemplate, [], [], { newId });
+  assert.deepStrictEqual(plan.stagesToCreate.map((s) => [s.name, s.crewType]), [
+    ["Frame", "our_crew"], ["Roof", "subcontractor"], ["Tiling", "both"],
+  ]);
+});
+
+check("Our crew group gets only the Our crew Prep / Stage Start (+ untagged)", () => {
+  const plan = planScopeTemplateLoad(crewTemplate, [], [], { newId });
+  assert.deepStrictEqual(titlesIn(plan, "Frame"), ["Proposal", "Prep (our crew)", "Stage Start (our crew)", "Hold points"]);
+  assert.deepStrictEqual(titlesIn(plan, "Roof"), ["Proposal", "Prep (subcontractor)", "Stage Start (subcontractor)", "Hold points"]);
+  assert.strictEqual(plan.leftOut, 4);
+  assert.strictEqual(plan.skipped, 0);
+});
+
+check("Both group gets both versions", () => {
+  const plan = planScopeTemplateLoad(crewTemplate, [], [], { newId });
+  assert.deepStrictEqual(titlesIn(plan, "Tiling"), [
+    "Proposal", "Prep (our crew)", "Prep (subcontractor)", "Stage Start (our crew)", "Stage Start (subcontractor)", "Hold points",
+  ]);
+  const prepS = plan.itemsToCreate.find((i) => i.stage === "Tiling" && i.title === "Prep (subcontractor)")!;
+  assert.deepStrictEqual(prepS.checklistItems.map((l) => l.text), ["Issue PO"]);
+});
+
+check("an existing project group keeps its own type, not the template's", () => {
+  // Project already has Frame set to Both, and Roof set to Our crew.
+  const stages: ExistingStage[] = [
+    { name: "Frame", displayOrder: 0, crewType: "both" },
+    { name: "roof", displayOrder: 1, crewType: "our_crew" },
+  ];
+  const plan = planScopeTemplateLoad(crewTemplate, stages, [], { newId, stageName: "Frame" });
+  assert.strictEqual(plan.stagesToCreate.length, 0);
+  assert.strictEqual(titlesIn(plan, "Frame").length, 6);
+  const roof = planScopeTemplateLoad(crewTemplate, stages, [], { newId, stageName: "Roof" });
+  assert.deepStrictEqual(titlesIn(roof, "roof"), ["Proposal", "Prep (our crew)", "Stage Start (our crew)", "Hold points"]);
+});
+
+check("changing a group to Both then reloading adds only the other version", () => {
+  const first = planScopeTemplateLoad(crewTemplate, [], [], { newId, stageName: "Frame" });
+  const items = first.itemsToCreate.map((i) => ({ stage: i.stage, title: i.title, displayOrder: i.displayOrder }));
+  const again = planScopeTemplateLoad(crewTemplate, [{ name: "Frame", displayOrder: 0, crewType: "both" }], items, { newId, stageName: "Frame" });
+  assert.deepStrictEqual(titlesIn(again, "Frame"), ["Prep (subcontractor)", "Stage Start (subcontractor)"]);
+  assert.strictEqual(again.skipped, 4);
+  assert.strictEqual(again.leftOut, 0);
+});
+
+check("untyped stages and untagged items: everything copies, as before", () => {
+  const plan = planScopeTemplateLoad(template, [{ name: "Frame", displayOrder: 0 }], [], { newId });
+  assert.strictEqual(plan.itemsToCreate.length, 12);
+  assert.strictEqual(plan.leftOut, 0);
+});
+
+check("summary mentions items left out for the other crew type", () => {
+  assert.strictEqual(
+    scopeLoadSummary({ added: 8, groups: 2, groupsCreated: 2, skipped: 0, leftOut: 4 }),
+    "Added 8 items to 2 groups · 2 groups created · 4 left out (other crew type)",
+  );
 });
 
 console.log(`\n${passed} passed`);

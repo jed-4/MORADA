@@ -54,6 +54,8 @@ import { ChecklistEditor } from "@/components/scope/ChecklistEditor";
 import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { visibleTypeDefsFor, isItemVisibleToRole } from "@/components/scope/checklistCollapse";
 import { useAuth } from "@/hooks/use-auth";
+import { StageCrewTypeChip, ItemCrewTagBadge } from "@/components/scope/StageCrewTypeChip";
+import { normItemCrewTag, type ItemCrewTag, type StageCrewType } from "@shared/scopeCrewType";
 import type { ScopeItemTypeDefinition } from "@shared/schema";
 
 // Same item types as the project Scope page (one list, client/src/components/scope/types.ts).
@@ -101,6 +103,8 @@ interface TemplateStage {
   id: string;
   name: string;
   sortOrder: number;
+  /** Our crew / Subcontractor / Both. Missing = Both. */
+  type?: StageCrewType;
 }
 
 interface TemplateItem {
@@ -114,6 +118,35 @@ interface TemplateItem {
   sortOrder: number;
   /** Checklist items only: the lines, in order. Templates have no ticks. */
   checklistItems?: Array<{ id: string; text: string }>;
+  /** Only for groups of this crew type (or Both). Missing = for everyone. */
+  crewType?: ItemCrewTag | null;
+}
+
+/** "For" picker value ⇄ stored tag. */
+const CREW_FOR_EVERYONE = "everyone";
+const crewForValue = (tag: unknown) => normItemCrewTag(tag) ?? CREW_FOR_EVERYONE;
+const crewTagFromValue = (v: string): ItemCrewTag | null => normItemCrewTag(v);
+
+/** Who an item is for — used in the add and edit dialogs. */
+function CrewForSelect({ value, onChange, testId }: { value: unknown; onChange: (tag: ItemCrewTag | null) => void; testId: string }) {
+  return (
+    <div className="space-y-2">
+      <Label>For</Label>
+      <Select value={crewForValue(value)} onValueChange={(v) => onChange(crewTagFromValue(v))}>
+        <SelectTrigger data-testid={testId}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={CREW_FOR_EVERYONE}>Everyone</SelectItem>
+          <SelectItem value="our_crew">Our crew only</SelectItem>
+          <SelectItem value="subcontractor">Subcontractor only</SelectItem>
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground leading-snug">
+        Load Template copies a tagged item only into a group of that type, or a Both group.
+      </p>
+    </div>
+  );
 }
 
 /** Template lines ⇄ the shared editor's shape (always unticked). */
@@ -214,6 +247,7 @@ function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect, onCh
               {getTypeLabel(item.itemType)}
             </Badge>
           )}
+          <ItemCrewTagBadge tag={item.crewType} testId={`badge-item-crew-${item.id}`} />
           {isChecklist && (
             <button
               type="button"
@@ -501,6 +535,13 @@ export default function ScopeTemplateDetail() {
     setEditingStageName("");
   };
 
+  // Stage type: only changes what Load Template copies into a project group
+  // created from this one. Nothing in the template is removed.
+  const handleChangeStageType = (stageId: string, type: StageCrewType) => {
+    const newStages = stages.map(stage => (stage.id === stageId ? { ...stage, type } : stage));
+    saveTemplateData({ stages: newStages, items });
+  };
+
   const handleDeleteStage = (stageId: string) => {
     const stageItems = getItemsByStage(stageId);
     if (stageItems.length > 0) {
@@ -548,6 +589,7 @@ export default function ScopeTemplateDetail() {
       stageId: targetStageId,
       sortOrder: stageItems.length,
       ...(newItem.itemType === 'checklist' ? { checklistItems: newItem.checklistItems || [] } : {}),
+      ...(normItemCrewTag(newItem.crewType) ? { crewType: normItemCrewTag(newItem.crewType) } : {}),
     };
 
     saveTemplateData({ stages, items: [...items, newItemData] });
@@ -559,6 +601,7 @@ export default function ScopeTemplateDetail() {
       itemType: "scope",
       stageId: undefined,
       checklistItems: [],
+      crewType: null,
     });
     toast({ title: "Item added" });
   };
@@ -909,7 +952,7 @@ export default function ScopeTemplateDetail() {
                       onClick={() => !isEditing && toggleStage(stage.id)}
                       data-testid={`stage-header-${stage.id}`}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         {isExpanded ? (
                           <ChevronDown className="h-4 w-4 text-muted-foreground" />
                         ) : (
@@ -930,11 +973,20 @@ export default function ScopeTemplateDetail() {
                           />
                         ) : (
                           <span 
-                            className="text-sm font-semibold" 
+                            className="text-sm font-semibold truncate min-w-0" 
                             data-testid={`text-stage-name-${stage.id}`}
                           >
                             {stage.name}
                           </span>
+                        )}
+
+                        {!isEditing && (
+                          <StageCrewTypeChip
+                            value={stage.type}
+                            onChange={(t) => handleChangeStageType(stage.id, t)}
+                            hint="A project group created by Load Template takes this type. Items tagged for the other crew type are left out of it."
+                            testId={`chip-template-stage-type-${stage.id}`}
+                          />
                         )}
 
                         {stageItems.length > 0 && (
@@ -950,7 +1002,7 @@ export default function ScopeTemplateDetail() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 shrink-0">
                         {!isEditing && (
                           <button
                             className="h-6 w-6 flex items-center justify-center rounded-md opacity-0 group-hover:opacity-100 transition-opacity hover-elevate"
@@ -1203,6 +1255,11 @@ export default function ScopeTemplateDetail() {
                 </Select>
               </div>
             </div>
+            <CrewForSelect
+              value={newItem.crewType}
+              onChange={(tag) => setNewItem({ ...newItem, crewType: tag })}
+              testId="select-item-crew"
+            />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddItemDialogOpen(false)}>
@@ -1299,6 +1356,11 @@ export default function ScopeTemplateDetail() {
                   </Select>
                 </div>
               </div>
+              <CrewForSelect
+                value={editingItem.crewType}
+                onChange={(tag) => setEditingItem({ ...editingItem, crewType: tag })}
+                testId="select-edit-crew"
+              />
             </div>
           )}
           <DialogFooter>

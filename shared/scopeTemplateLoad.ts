@@ -16,7 +16,15 @@
  *  - Proposal items are copied as type "proposal"; who can see them is the
  *    company's Proposal type rule (scope_item_type_definitions), which applies
  *    to every item of that type — nothing extra is stored per item.
+ *  - Stage type (part C): a template item tagged with a crewType is copied
+ *    only when it fits the project group's type (Our crew / Subcontractor /
+ *    Both); Both takes both versions, untagged items go everywhere. A group
+ *    the load creates takes the template group's type; an existing group
+ *    keeps its own type. Items left out this way are counted as leftOut, not
+ *    as skipped.
  */
+
+import { crewTagFits, normStageCrewType, type StageCrewType } from "./scopeCrewType";
 
 export interface TemplateChecklistLine {
   id?: string;
@@ -27,6 +35,8 @@ export interface ScopeLoadStage {
   id?: string;
   name: string;
   sortOrder?: number;
+  /** Our crew / Subcontractor / Both. Missing = Both. */
+  type?: string | null;
 }
 
 export interface ScopeLoadItem {
@@ -43,6 +53,8 @@ export interface ScopeLoadItem {
   gearList?: unknown[];
   gearChecklist?: unknown[];
   checklistItems?: Array<{ id?: string; text?: string }>;
+  /** "our_crew" | "subcontractor"; missing = for everyone. */
+  crewType?: string | null;
 }
 
 export interface ParsedScopeTemplate {
@@ -53,6 +65,8 @@ export interface ParsedScopeTemplate {
 export interface ExistingStage {
   name: string;
   displayOrder: number;
+  /** scope_stages.crew_type; missing = Both. */
+  crewType?: string | null;
 }
 
 export interface ExistingItem {
@@ -75,12 +89,14 @@ export interface PlannedItem {
 }
 
 export interface ScopeLoadPlan {
-  stagesToCreate: Array<{ name: string; displayOrder: number }>;
+  stagesToCreate: Array<{ name: string; displayOrder: number; crewType: StageCrewType }>;
   itemsToCreate: PlannedItem[];
   /** Template items not added because that group already has one by that name. */
   skipped: number;
   /** Groups that received at least one new item. */
   groupsTouched: number;
+  /** Tagged template items not added because they're for the other crew type. */
+  leftOut: number;
 }
 
 export interface ScopeLoadResult {
@@ -88,6 +104,8 @@ export interface ScopeLoadResult {
   groups: number;
   groupsCreated: number;
   skipped: number;
+  /** Tagged items for the other crew type. Optional so older callers still type-check. */
+  leftOut?: number;
 }
 
 export const normName = (s: string | null | undefined) => (s ?? "").toLowerCase().trim();
@@ -141,7 +159,7 @@ export function planScopeTemplateLoad(
   // Which template items are in play.
   const idFilter = opts.itemIds ? new Set(opts.itemIds) : null;
   const stageFilter = opts.stageName != null ? normName(opts.stageName) : null;
-  const items = template.items.filter((item) => {
+  const selected = template.items.filter((item) => {
     const stageName = templateStageOf(item);
     if (!stageName || !normName(stageName)) return false;
     if (idFilter && !(item.id && idFilter.has(item.id))) return false;
@@ -152,6 +170,24 @@ export function planScopeTemplateLoad(
   // Project groups by normalised name → the name as the project spells it.
   const projectStage = new Map<string, string>();
   for (const s of existingStages) projectStage.set(normName(s.name), s.name);
+
+  // Each group's type: the project's own if it already has the group,
+  // otherwise the template group's (that's what a created group will get).
+  const templateType = new Map<string, StageCrewType>();
+  for (const s of stages) {
+    const key = normName(s.name);
+    if (!templateType.has(key)) templateType.set(key, normStageCrewType(s.type));
+  }
+  const groupType = new Map<string, StageCrewType>(templateType);
+  for (const s of existingStages) groupType.set(normName(s.name), normStageCrewType(s.crewType));
+
+  // Tagged items only go where they fit the group's type.
+  let leftOut = 0;
+  const items = selected.filter((item) => {
+    if (crewTagFits(item.crewType, groupType.get(normName(templateStageOf(item))))) return true;
+    leftOut++;
+    return false;
+  });
   let nextStageOrder = existingStages.length ? Math.max(...existingStages.map((s) => s.displayOrder)) + 1 : 0;
 
   // Groups to create, in template order, only if an item in play lands there
@@ -170,7 +206,7 @@ export function planScopeTemplateLoad(
     const key = normName(name);
     if (!neededGroups.has(key) || projectStage.has(key)) continue;
     const clean = name.trim();
-    stagesToCreate.push({ name: clean, displayOrder: nextStageOrder++ });
+    stagesToCreate.push({ name: clean, displayOrder: nextStageOrder++, crewType: templateType.get(key) ?? "both" });
     projectStage.set(key, clean);
   }
 
@@ -228,7 +264,7 @@ export function planScopeTemplateLoad(
     });
   }
 
-  return { stagesToCreate, itemsToCreate, skipped, groupsTouched: touched.size };
+  return { stagesToCreate, itemsToCreate, skipped, groupsTouched: touched.size, leftOut };
 }
 
 /** "Added 34 items to 6 groups · 2 groups created · 5 skipped (already there)" */
@@ -241,5 +277,6 @@ export function scopeLoadSummary(r: ScopeLoadResult): string {
   ];
   if (r.groupsCreated > 0) parts.push(`${plural(r.groupsCreated, "group")} created`);
   if (r.skipped > 0) parts.push(`${r.skipped} skipped (already there)`);
+  if ((r.leftOut ?? 0) > 0) parts.push(`${r.leftOut} left out (other crew type)`);
   return parts.join(" · ");
 }

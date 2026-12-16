@@ -62,6 +62,8 @@ import type {
   ProjectTaskForStage,
   StageLabourTracker,
 } from "./types";
+import { StageCrewTypeChip } from "./StageCrewTypeChip";
+import type { StageCrewType } from "@shared/scopeCrewType";
 
 export interface StageCardProps {
   stageData: ScopeStage;
@@ -125,6 +127,8 @@ export interface StageCardProps {
   scopeLabourCodes?: ScopeLabourCode[];
   /** Can set / clear the link: false on an archived (read-only) project. */
   canTrackLabour?: boolean;
+  /** Stage type (Our crew / Subcontractor / Both). Omit for a read-only chip. */
+  onChangeCrewType?: (stageId: string, crewType: StageCrewType) => void;
 }
 
 export function StageCard({
@@ -186,6 +190,7 @@ export function StageCard({
   onUpdateLabourTrackers,
   scopeLabourCodes = [],
   canTrackLabour = false,
+  onChangeCrewType,
 }: StageCardProps) {
   const [showLabourPicker, setShowLabourPicker] = useState(false);
   /** r8b: the picker's ticks before Done — nothing is linked until then. */
@@ -313,7 +318,7 @@ export function StageCard({
             onClick={onToggleExpand}
             data-testid={`stage-header-${stageData.id}`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               {/* Stage Completion Checkbox */}
               {onToggleStageComplete && (
                 <button
@@ -334,13 +339,13 @@ export function StageCard({
               )}
 
               {/* Chevron */}
-              {isExpanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+              {isExpanded ? <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />}
 
               {/* Drag Handle */}
               <div
                 {...attributes}
                 {...listeners}
-                className="cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100 transition-opacity p-1 -ml-1 rounded hover:bg-accent/50"
+                className="hidden sm:block cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100 transition-opacity p-1 -ml-1 rounded hover:bg-accent/50"
                 onClick={(e) => e.stopPropagation()}
                 data-testid={`drag-handle-stage-${stageData.id}`}
               >
@@ -361,7 +366,7 @@ export function StageCard({
                 />
               ) : (
                 <span
-                  className={`text-sm font-semibold ${stageData.isCompleted ? 'line-through text-muted-foreground' : ''}`}
+                  className={`text-sm font-semibold truncate min-w-0 ${stageData.isCompleted ? 'line-through text-muted-foreground' : ''}`}
                   data-testid={`text-stage-name-${stageData.id}`}
                 >
                   {stageData.name}
@@ -371,9 +376,19 @@ export function StageCard({
                 <span className="text-data text-status-success font-medium">✓ Complete</span>
               )}
 
+              {/* Stage type: what a later Load Template copies into this group */}
+              {!isEditing && (
+                <StageCrewTypeChip
+                  value={stageData.crewType}
+                  onChange={onChangeCrewType ? (t) => onChangeCrewType(stageData.id, t) : undefined}
+                  hint="Load Template copies the matching Prep and Stage Start. Changing this never removes anything already here."
+                  testId={`chip-stage-type-${stageData.id}`}
+                />
+              )}
+
               {/* Item Count Badge */}
               {items.length > 0 && (
-                <span className="h-4 px-1.5 text-data font-semibold rounded bg-primary/10 text-primary border border-primary/20">
+                <span className="hidden sm:inline h-4 px-1.5 text-data font-semibold rounded bg-primary/10 text-primary border border-primary/20">
                   {items.length}
                 </span>
               )}
@@ -396,7 +411,7 @@ export function StageCard({
 
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               {/* Edit Button */}
               {!isEditing && (
                 <button
@@ -708,6 +723,7 @@ export function StageCard({
                 onUpdateLabourTrackers={onUpdateLabourTrackers}
                 scopeLabourCodes={scopeLabourCodes}
                 canTrackLabour={canTrackLabour}
+                onChangeCrewType={onChangeCrewType}
               />
             );
           })}

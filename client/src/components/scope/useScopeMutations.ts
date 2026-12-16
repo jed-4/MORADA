@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import type { StageCrewType } from "@shared/scopeCrewType";
 import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -188,6 +189,32 @@ export function useScopeMutations({
         queryClient.setQueryData([`/api/projects/${projectId}/scope-stages`], context.previousStages);
       }
       toast({ title: "Failed to update labour tracker", variant: "destructive" });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
+    },
+  });
+
+  // Stage type (Our crew / Subcontractor / Both). Only changes what a later
+  // Load Template copies; nothing already in the group is touched.
+  const updateStageCrewTypeMutation = useMutation({
+    mutationFn: async ({ id, crewType }: { id: string; crewType: StageCrewType }) => {
+      return apiRequest(`/api/scope-stages/${id}`, 'PATCH', { crewType });
+    },
+    onMutate: async ({ id, crewType }) => {
+      await queryClient.cancelQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
+      const previousStages = queryClient.getQueryData<ScopeStage[]>([`/api/projects/${projectId}/scope-stages`]);
+      queryClient.setQueryData<ScopeStage[]>([`/api/projects/${projectId}/scope-stages`], (old) => {
+        if (!old) return old;
+        return old.map(stage => stage.id === id ? { ...stage, crewType } : stage);
+      });
+      return { previousStages };
+    },
+    onError: (_err, _variables, context) => {
+      if (context?.previousStages) {
+        queryClient.setQueryData([`/api/projects/${projectId}/scope-stages`], context.previousStages);
+      }
+      toast({ title: "Couldn't change the stage type", variant: "destructive" });
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
@@ -451,6 +478,7 @@ export function useScopeMutations({
     updateStageMutation,
     toggleStageCompleteMutation,
     updateLabourTrackersMutation,
+    updateStageCrewTypeMutation,
     deleteStageMutation,
     reorderStagesMutation,
     updateItemMutation,
