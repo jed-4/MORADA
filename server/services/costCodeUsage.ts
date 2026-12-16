@@ -26,8 +26,8 @@ interface Ref {
   scope: UsageScope;
   /** Rows referencing the code: project_id, estimate_id, line_id, line_label. */
   rows: (id: string, code: string, companyId: string) => SQL;
-  /** Point every reference at `to` instead. */
-  move: (from: string, code: string, to: string, companyId: string) => SQL;
+  /** Point every reference at `to` instead (statements run in order). */
+  move: (from: string, code: string, to: string, companyId: string) => SQL | SQL[];
 }
 
 // Text / json blobs: an exact-quoted UUID can't collide with anything else.
@@ -86,12 +86,13 @@ const REFS: Ref[] = [
     rows: (id) => sql`SELECT project_id, NULL AS estimate_id, id AS line_id, NULL AS line_label
       FROM project_labour_forecasts WHERE cost_code_id = ${id}`,
     // One row per (project, code): where the job already has one on the
-    // target, that one wins and the source's is dropped.
-    move: (from, _c, to) => sql`WITH dropped AS (
-        DELETE FROM project_labour_forecasts f WHERE f.cost_code_id = ${from}
-          AND EXISTS (SELECT 1 FROM project_labour_forecasts t WHERE t.project_id = f.project_id AND t.cost_code_id = ${to})
-        RETURNING 1)
-      UPDATE project_labour_forecasts SET cost_code_id = ${to} WHERE cost_code_id = ${from}`,
+    // target, that one wins and the source's is dropped. Two statements — a
+    // CTE's DELETE isn't visible to the UPDATE beside it.
+    move: (from, _c, to) => [
+      sql`DELETE FROM project_labour_forecasts f WHERE f.cost_code_id = ${from}
+        AND EXISTS (SELECT 1 FROM project_labour_forecasts t WHERE t.project_id = f.project_id AND t.cost_code_id = ${to})`,
+      sql`UPDATE project_labour_forecasts SET cost_code_id = ${to} WHERE cost_code_id = ${from}`,
+    ],
   },
   {
     key: "bill_line_items", label: "bill lines", scope: "project",
@@ -223,11 +224,11 @@ const REFS: Ref[] = [
 
 /** Who has it starred — not "use", just tidied up when the code goes. */
 const FAVOURITES = {
-  move: (from: string, to: string) => sql`WITH dropped AS (
-      DELETE FROM favorite_cost_codes f WHERE f.cost_code_id = ${from}
-        AND EXISTS (SELECT 1 FROM favorite_cost_codes t WHERE t.user_id = f.user_id AND t.cost_code_id = ${to})
-      RETURNING 1)
-    UPDATE favorite_cost_codes SET cost_code_id = ${to} WHERE cost_code_id = ${from}`,
+  move: (from: string, to: string) => [
+    sql`DELETE FROM favorite_cost_codes f WHERE f.cost_code_id = ${from}
+      AND EXISTS (SELECT 1 FROM favorite_cost_codes t WHERE t.user_id = f.user_id AND t.cost_code_id = ${to})`,
+    sql`UPDATE favorite_cost_codes SET cost_code_id = ${to} WHERE cost_code_id = ${from}`,
+  ],
   remove: (id: string) => sql`DELETE FROM favorite_cost_codes WHERE cost_code_id = ${id}`,
 };
 
@@ -378,8 +379,9 @@ export async function replaceCostCode(input: {
     if (!to.is_active) throw new ReplaceError(400, "The replacement cost code is archived — pick an active one");
 
     const before = await getCostCodeUsage(fromId, companyId, { exec: tx, lineLimit: 0 });
-    for (const r of REFS) await tx.execute(r.move(fromId, from.code, toId, companyId));
-    await tx.execute(FAVOURITES.move(fromId, toId));
+    const run = async (q: SQL | SQL[]) => { for (const one of Array.isArray(q) ? q : [q]) await tx.execute(one); };
+    for (const r of REFS) await run(r.move(fromId, from.code, toId, companyId));
+    await run(FAVOURITES.move(fromId, toId));
 
     // Proof: nothing points at the old code any more.
     const after = await getCostCodeUsage(fromId, companyId, { exec: tx, lineLimit: 0 });
