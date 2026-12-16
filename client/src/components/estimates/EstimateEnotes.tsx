@@ -89,10 +89,12 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { nextCategory } from "./detailsProperties";
 import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers } from "./DetailsCells";
+import { AddLineGhost } from "./AddLineGhost";
+import { CategoryHeader, CategoryRail, CategoryRailRow } from "./CategoryRail";
 import { ColumnHeader, PropertiesPanel, type ColumnActions, type NewProperty } from "./DetailsPropertyMenus";
 import { CategoryRequiredChip, CategoryStatusChip, readOnlyLineText } from "./CategoryChips";
 import { CELL_RING, InlineText, focusFastEntry, type FastNav } from "./InlineCells";
-import { detailCategoryComplete, detailCategoryRequired, markAllDonePlan, requiredProgress } from "@shared/detailCategory";
+import { detailCategoryComplete, detailCategoryRequired, groupFlagAfterItemTick, markAllDonePlan, requiredProgress } from "@shared/detailCategory";
 import { ToastAction } from "@/components/ui/toast";
 
 /** r8: a category's Required flag, per estimate (estimate_detail_categories). */
@@ -567,6 +569,9 @@ const isLockedError = (e: unknown) => String((e as Error)?.message ?? "").starts
  * Warm the Details tab (r7 C7): the same keys and fetchers the sheet uses, so
  * opening it after the Estimate tab is ready costs nothing. Reads only.
  */
+/** r9 §5: Details belong to this revision (Labour is the one shared across revisions). */
+const DETAILS_INFO = "This revision's Details. Each revision keeps its own copy.";
+
 export function prefetchDetails(estimateId: string) {
   if (!estimateId) return;
   const warm = (queryKey: unknown[], queryFn?: () => Promise<unknown>, staleTime?: number) => {
@@ -1061,6 +1066,18 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: catStateKey }),
   });
+  /**
+   * r9 §1.3: tick an item Required / Not required. The group follows its
+   * items, so a stored group flag that now disagrees is brought into line in
+   * the same gesture (see groupFlagAfterItemTick). Only on a user's tick.
+   */
+  const tickRequired = (row: EnoteRow, on: boolean) => {
+    if (readOnly) return;
+    update(row.id, on ? { required: true } : { required: false, completed: false });
+    const after = (rowsByCat.get(row.groupName) ?? []).map(r => r.id === row.id ? { ...r, required: on } : r);
+    const next = groupFlagAfterItemTick(after, catFlags.get(row.groupName), on);
+    if (next !== null) catStateMutation.mutate({ groupName: row.groupName, isRequired: next });
+  };
   const setCategoryRequired = (cat: string, required: boolean) => {
     if (readOnly) return;
     catStateMutation.mutate({ groupName: cat, isRequired: required });
@@ -1170,7 +1187,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
   /** r8 D3: the ghost row. Blank never saves (InlineText won't call this with ""). */
   const addItem = (name: string) => {
     if (!effectiveCategory || sheetReadOnly || !name.trim()) return;
-    createMutation.mutate({ groupName: effectiveCategory, categoryName: name.trim(), isCustom: true, required: true });
+    createMutation.mutate({ groupName: effectiveCategory, categoryName: name.trim(), isCustom: true, required: !catOff });
   };
   /** r8 D5: several pasted lines → one row each, in ONE request. */
   const batchMutation = useMutation({
@@ -1253,11 +1270,11 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
       return (
         <TickCell
           checked={on}
-          onChange={v => update(row.id, v ? { required: true } : { required: false, completed: false })}
+          onChange={v => tickRequired(row, v)}
           label={col.label}
           title={on ? `${col.label} — untick if this isn't in the job` : `Not ${col.label.toLowerCase()}`}
           testId={`button-required-${row.id}`}
-          disabled={off}
+          disabled={readOnly}
         />
       );
     }
@@ -1414,7 +1431,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
       {enotes.length > 0 && (
         <div className="mr-1 flex items-center gap-2" data-testid="details-progress" title={`${reqProgress.done} of ${reqProgress.total} items in ${requiredLabel.toLowerCase()} categories ${doneLabel.toLowerCase()}`}>
           <span className="whitespace-nowrap text-[12px] text-[#6B6561] dark:text-[#A39E98]">
-            Estimate checklist <span className="tabular-nums text-[#2C2825] dark:text-foreground">{reqProgress.done}/{reqProgress.total}</span> {doneLabel.toLowerCase()}
+            Details <span className="tabular-nums text-[#2C2825] dark:text-foreground">{reqProgress.done}/{reqProgress.total}</span> {doneLabel.toLowerCase()}
           </span>
           <span className="h-1 w-16 overflow-hidden rounded-full bg-[#EFECE7] dark:bg-[#36332F]">
             <span className="block h-full rounded-full bg-[#3B8160]" style={{ width: `${pct}%` }} />
@@ -1554,34 +1571,23 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
   const railItem = (cat: string, muted: boolean) => {
     const rows = rowsByCat.get(cat) ?? [];
     const { done, total } = detailProgress(rows);
-    const isSelected = !searching && effectiveCategory === cat;
     const complete = !muted && detailCategoryComplete(rows);
     return (
-      <div key={cat} className="group/rail relative">
-        <button
-          type="button"
-          onClick={() => { setSearch(""); setSelectedCategory(cat); setEditingNote(null); }}
-          title={cat}
-          className={cn(
-            "flex w-full items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] transition-colors",
-            isSelected ? "bg-[#EFEAF3] text-[#2C2825] dark:bg-[#2E2A33] dark:text-foreground" : muted ? "text-[#898680] hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]" : "text-[#2C2825] hover:bg-[#F2EFEA] dark:text-foreground dark:hover:bg-[#2A2724]",
-          )}
-          data-testid={`details-category-${cat}`}
-        >
-          {complete
-            ? <Check className="h-3.5 w-3.5 flex-shrink-0 text-[#3B8160] dark:text-[#7FC29C]" aria-label="Complete" data-testid={`details-category-complete-${cat}`} />
-            : <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", muted ? "bg-transparent ring-1 ring-[#C9C4BD]" : "bg-[#C9C4BD] dark:bg-[#5A5550]")} aria-hidden />}
-          <span className="flex-1 truncate">{cat}</span>
-          <span className={cn("text-[11px] tabular-nums", !readOnly && "group-hover/rail:invisible", complete ? "font-medium text-[#3B8160] dark:text-[#7FC29C]" : "text-[#898680]")}>
-            {done}/{total}
-          </span>
-        </button>
-        {!readOnly && (
+      <CategoryRailRow
+        key={cat}
+        name={cat}
+        status={muted ? "not_required" : complete ? "complete" : "open"}
+        right={`${done}/${total}`}
+        selected={!searching && effectiveCategory === cat}
+        onSelect={() => { setSearch(""); setSelectedCategory(cat); setEditingNote(null); }}
+        testId={`details-category-${cat}`}
+        statusTestId={complete ? `details-category-complete-${cat}` : undefined}
+        menu={!readOnly ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="absolute right-1.5 top-1/2 hidden h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[#898680] hover:bg-[#E9E5DF] group-hover/rail:flex data-[state=open]:flex dark:hover:bg-[#36332F]"
+                className="flex h-6 w-6 items-center justify-center rounded text-[#898680] hover:bg-[#E9E5DF] dark:hover:bg-[#36332F]"
                 aria-label={`${cat} options`}
                 data-testid={`details-category-menu-${cat}`}
               >
@@ -1592,8 +1598,8 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
               {categoryMenuItems(cat)}
             </DropdownMenuContent>
           </DropdownMenu>
-        )}
-      </div>
+        ) : undefined}
+      />
     );
   };
 
@@ -1638,35 +1644,19 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
       {lockedLine}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Category rail (v6, 200px) */}
-        <nav className="flex w-[200px] flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]" aria-label="Categories">
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-            <div className="flex items-center justify-between px-2.5 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-[#898680]" data-testid="details-rail-required-head">
-              <span>{requiredLabel} · {requiredCats.length}</span>
-              <span className="tabular-nums normal-case tracking-normal" title={`${reqProgress.done} of ${reqProgress.total} ${doneLabel.toLowerCase()}`}>{reqProgress.done}/{reqProgress.total}</span>
-            </div>
-            {requiredCats.length === 0
-              ? <div className="px-2.5 py-1.5 text-xs text-[#898680]">Every category is marked not {requiredLabel.toLowerCase()}</div>
-              : requiredCats.map(c => railItem(c, false))}
-            <button
-              type="button"
-              onClick={() => setNotRequiredOpen(o => !o)}
-              className="mt-3 flex w-full items-center gap-1 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-[#898680] hover:text-[#6B6561]"
-              aria-expanded={notRequiredOpen}
-              title={`${notRequiredCats.length} of ${categoryNames.length} categories`}
-              data-testid="details-not-required-toggle"
-            >
-              <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
-              <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()} · {notRequiredCats.length}</span>
-            </button>
-            {notRequiredOpen && (notRequiredCats.length === 0
-              ? <div className="px-2.5 py-1 text-xs text-[#898680]">None</div>
-              : <>
-                  <div className="px-2.5 pb-1 text-[11px] leading-snug text-[#A39E98]">Hidden from the sweep. Click to review or mark {requiredLabel}.</div>
-                  {notRequiredCats.map(c => railItem(c, true))}
-                </>)}
-          </div>
-          {!readOnly && (
+        {/* r9 §5: the shared rail (CategoryRail), same as Labour's. */}
+        <CategoryRail
+          requiredLabel={requiredLabel}
+          requiredCount={requiredCats.length}
+          requiredRight={<span title={`${reqProgress.done} of ${reqProgress.total} ${doneLabel.toLowerCase()}`}>{reqProgress.done}/{reqProgress.total}</span>}
+          emptyRequired={<div className="px-2 py-1.5 text-xs text-[#898680]">No group has a {requiredLabel.toLowerCase()} item yet</div>}
+          notRequiredCount={notRequiredCats.length}
+          notRequiredOpen={notRequiredOpen}
+          onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
+          notRequiredNote={`Groups with no ${requiredLabel} items. Open one to review or tick items.`}
+          notRequiredChildren={notRequiredCats.map(c => railItem(c, true))}
+          testIdPrefix="details"
+          footer={!readOnly ? (
             <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">
               <Input
                 value={newCategoryName}
@@ -1680,29 +1670,27 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
                 <Plus className="h-3 w-3" />
               </Button>
             </div>
-          )}
-        </nav>
+          ) : undefined}
+        >
+          {requiredCats.map(c => railItem(c, false))}
+        </CategoryRail>
 
         {/* The sheet */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className={cn("flex flex-shrink-0 items-center gap-2.5 px-5 pb-2 pt-3", catOff && "opacity-80")} data-testid="details-sheet-header">
-            <h2 className={cn("truncate text-[16px] font-semibold", catOff ? "text-[#898680]" : "text-[#2C2825] dark:text-foreground")} data-testid="details-category-title">
-              {searching ? `Search: ${search.trim()}` : effectiveCategory}
-            </h2>
-            {searching ? (
-              <span className="whitespace-nowrap text-[12px] tabular-nums text-[#898680]">{categoryItems.length} item{categoryItems.length === 1 ? "" : "s"}</span>
-            ) : !catOff && (
-              <span className="whitespace-nowrap rounded-full bg-[#F2EFEA] px-2 py-0.5 text-[12px] tabular-nums text-[#6B6561] dark:bg-[#2E2B28] dark:text-[#A39E98]" data-testid="details-category-count">
-                {catProgress.done} / {catProgress.total} {doneLabel.toLowerCase()}
-              </span>
-            )}
-            {!searching && catOff && !readOnly && (
+          <CategoryHeader
+            testIdPrefix="details"
+            title={searching ? `Search: ${search.trim()}` : effectiveCategory}
+            muted={catOff}
+            chip={searching
+              ? `${categoryItems.length} item${categoryItems.length === 1 ? "" : "s"}`
+              : catOff ? undefined : `${catProgress.done} / ${catProgress.total} ${doneLabel.toLowerCase()}`}
+            info={searching ? undefined : DETAILS_INFO}
+            extras={!searching && catOff && !readOnly ? (
               <button type="button" className="text-[12px] text-primary underline-offset-2 hover:underline" onClick={() => setCategoryRequired(effectiveCategory, true)} data-testid="details-mark-required-link">
                 Mark {requiredLabel.toLowerCase()}
               </button>
-            )}
-            <span className="flex-1" />
-            {!searching && effectiveCategory && (
+            ) : undefined}
+            right={!searching && effectiveCategory ? (
               <>
                 {!catOff && (
                   <CategoryStatusChip
@@ -1731,8 +1719,8 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
                   </DropdownMenu>
                 )}
               </>
-            )}
-          </div>
+            ) : undefined}
+          />
 
           <div
             ref={gridBodyRef}
@@ -1927,29 +1915,19 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
               </DndContext>
             )}
             {!sheetReadOnly && !searching && effectiveCategory && (
-              // r8 D3: the last row of every category. Type, Enter, keep typing.
-              <div className="group/erow grid items-stretch border-b border-[#EFECE7] focus-within:bg-[#F6F3EE] dark:border-[#2E2B28] dark:focus-within:bg-[#24221F]" style={{ ...rowStyle, minHeight: 36 }} data-testid="details-ghost-row">
-                {/* The ghost spans the empty columns, so its hint never wraps. */}
-                <div className="sticky left-0 z-[1] flex min-w-0 items-start gap-1 bg-card pl-1 pr-1 group-focus-within/erow:bg-[#F6F3EE] dark:group-focus-within/erow:bg-[#24221F]" style={{ gridColumn: `1 / span ${Math.max(1, Math.min(allCols.length - (doneCol ? 1 : 0), 4))}`, maxWidth: 560 }}>
-                  <div className="w-6 flex-shrink-0" />
-                  <div className={cn("min-w-0 flex-1 self-stretch px-1.5 py-[7px]", CELL_RING)}>
-                    <InlineText
-                      key={effectiveCategory}
-                      value=""
-                      placeholder="Type an item and press Enter"
-                      keepAfterCommit={false}
-                      onCommit={addItem}
-                      onNav={dir => { if (dir === "right") fastNav(categoryItems.length, -1, "right"); }}
-                      onPasteLines={pasteLines}
-                      row={categoryItems.length}
-                      col={0}
-                      ariaLabel="New item"
-                      className="text-sm leading-5"
-                      testId="details-ghost-input"
-                    />
-                  </div>
-                </div>
-                {doneCol && <div className="sticky right-0 bg-card" style={{ gridColumn: allCols.length }} />}
+              // r9 §2: the shared "+ Add line" row, indented to the Items column; no cell borders.
+              <div className="flex items-center py-1 pl-8 pr-2" style={{ minWidth: minSheetWidth }} data-testid="details-ghost-row">
+                <AddLineGhost
+                  resetKey={effectiveCategory}
+                  onAdd={addItem}
+                  onPasteLines={pasteLines}
+                  readOnly={sheetReadOnly}
+                  row={categoryItems.length}
+                  col={0}
+                  onNav={dir => { if (dir === "right") fastNav(categoryItems.length, -1, "right"); }}
+                  className="max-w-[560px]"
+                  testId="details-add-line"
+                />
               </div>
             )}
           </div>

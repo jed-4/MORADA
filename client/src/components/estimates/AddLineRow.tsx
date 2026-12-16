@@ -15,6 +15,8 @@
  */
 import React, { useRef, useState } from "react";
 import { Plus } from "lucide-react";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { AddLinePrompt, ADD_LINE_PLACEHOLDER } from "@/components/estimates/AddLineGhost";
 import { PriceListItemPicker, priceListItemToLineFields, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { isLineBlock, parseSheetNumber } from "@/components/estimates/pasteLines";
 import type { ColumnConfig } from "@/components/estimates/estimateGridRow";
@@ -53,11 +55,19 @@ export interface AddLineRowProps {
   onPasteLines?: (groupId: string, text: string) => boolean;
   /** Focus came into the row: the grid drops its cell cursor. */
   onFocusRow?: () => void;
+  /**
+   * Round 9 §2: rest as the shared "+ Add line" (estimate + estimate items
+   * template). Click opens the row with the name focused; Esc, or leaving it
+   * empty, puts it back. Hidden on a phone. POs / variations leave it off.
+   */
+  resting?: boolean;
 }
 
 const blank = { name: "", quantity: "", unitType: "", unitCostExTax: "" };
 
-export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCols, units, onCreate, onPasteLines, onFocusRow }: AddLineRowProps) {
+export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCols, units, onCreate, onPasteLines, onFocusRow, resting }: AddLineRowProps) {
+  const isMobile = useIsMobile();
+  const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Record<Field, string>>(blank);
   const [picked, setPicked] = useState<{ priceListItemId?: string; costCode?: string }>({});
   const [busy, setBusy] = useState(false);
@@ -129,6 +139,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
     pickRef.current = null;
     setRound((r) => r + 1);
     (document.activeElement as HTMLElement | null)?.blur();
+    if (resting) setOpen(false);
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
@@ -159,7 +170,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
     switch (colId) {
       case "item":
         return (
-          <div className="h-[30px] px-2 flex items-center min-w-0" data-add-field="name" key={colId}>
+          <div className={`h-[30px] px-2 flex items-center min-w-0${resting ? " shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]" : ""}`} data-add-field="name" key={colId}>
             <PriceListItemPicker
               key={round}
               value={values.name}
@@ -174,7 +185,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
               onCancel={clearAndLeave}
               hints
               preHighlight={false}
-              placeholder="Add line…  type a name or pick from price list"
+              placeholder={resting ? ADD_LINE_PLACEHOLDER : "Add line…  type a name or pick from price list"}
               className="h-full w-full bg-transparent border-0 rounded-none shadow-none px-0 text-xs md:text-xs focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-[#aaa6a0] dark:placeholder:text-muted-foreground/70"
               data-testid={`input-add-line-name-${groupId}`}
             />
@@ -244,10 +255,38 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
     }
   };
 
+  if (resting && isMobile) return null;
+  if (resting && !open) {
+    // No cell borders; the prompt sits in the Item column.
+    const itemIdx = visibleCols.findIndex((c) => c.id === "item");
+    return (
+      <div
+        role="row"
+        data-add-line-row=""
+        style={{ display: "grid", gridTemplateColumns: gridTemplate, width: fluid ? "100%" : `${tableWidth}px`, minWidth: `${tableWidth}px` }}
+        className="h-[30px] bg-card"
+        data-testid={`row-add-line-${groupId}`}
+      >
+        <div role="gridcell" />
+        <div role="gridcell" className="flex items-center px-0.5" style={{ gridColumn: `${Math.max(itemIdx, 0) + 2} / span ${Math.max(1, visibleCols.length - Math.max(itemIdx, 0))}` }}>
+          <AddLinePrompt
+            onOpen={() => { setOpen(true); requestAnimationFrame(() => focusField("name")); }}
+            testId={`button-add-line-${groupId}`}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={rowRef}
       role="row"
+      onBlur={resting ? (e) => {
+        // Left the row with nothing typed: back to "+ Add line" (blanks are never saved).
+        if (rowRef.current?.contains(e.relatedTarget as Node)) return;
+        if (!values.name.trim() && !values.quantity && !values.unitCostExTax && !busyRef.current) setOpen(false);
+      } : undefined}
       onPaste={onPaste}
       onFocus={onFocusRow}
       data-add-line-row=""

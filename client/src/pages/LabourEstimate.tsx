@@ -48,6 +48,8 @@ import {
 } from "lucide-react";
 import { CategoryRequiredChip, CategoryStatusChip } from "@/components/estimates/CategoryChips";
 import { COMPUTED_COL, InlineText } from "@/components/estimates/InlineCells";
+import { AddLineGhost } from "@/components/estimates/AddLineGhost";
+import { CategoryHeader, CategoryRail, CategoryRailRow } from "@/components/estimates/CategoryRail";
 import { labourCategoryRequired, labourCategoryStatus, labourJobTotal } from "@shared/detailCategory";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -101,6 +103,9 @@ const STATUS_CYCLE: Record<string, string> = {
 type CategoryWithHours = LabourEstimateCategory & { totalHours: number };
 
 /** Rail status dots (Figma Labour v4): grey / amber / green. */
+/** r9 §5: was a line of text next to the hours; now the header's info tooltip. */
+export const LABOUR_SHARED_INFO = "Shared across all revisions of this project";
+
 const STATUS_DOT: Record<string, string> = {
   not_required: "bg-[#C9C4BD] dark:bg-[#55514C]",
   not_complete: "bg-[#D5B772]",
@@ -182,81 +187,52 @@ function SortableCategoryItem({
   const isNotRequired = !labourCategoryRequired(cat);
   const dot = isNotRequired ? "not_required" : labourCategoryStatus(cat.status);
 
+  // r9 §5: the shared rail row (CategoryRailRow), the same one Details uses.
   return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className={cn(
-        "group/cat flex items-start rounded-md transition-colors min-h-[32px]",
-        isSelected ? "bg-[#EFEAF3] dark:bg-[#2E2A33]" : "hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]",
-      )}
-      data-testid={`labour-category-${cat.id}`}
-    >
-      {/* Drag handle */}
-      <div
-        {...attributes}
-        {...listeners}
-        className={cn("flex-shrink-0 flex items-center justify-center w-4 h-8 text-muted-foreground/40 transition-opacity", readOnly ? "invisible" : "cursor-grab active:cursor-grabbing hover:text-muted-foreground/70 opacity-0 group-hover/cat:opacity-100 focus-visible:opacity-100")}
-      >
-        <GripVertical className="w-3 h-3" />
-      </div>
-
-      {/* Status dot — click to cycle (Not required → Not complete → Complete). */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={e => { e.stopPropagation(); if (!readOnly && !isNotRequired) onStatusCycle(); }}
-        onKeyDown={e => { if (!readOnly && !isNotRequired && (e.key === 'Enter' || e.key === ' ')) { e.stopPropagation(); onStatusCycle(); } }}
-        aria-disabled={readOnly || isNotRequired}
-        className={cn("flex-shrink-0 mr-2 mt-[6px] flex h-5 w-4 items-center justify-center", !readOnly && !isNotRequired && "cursor-pointer")}
-        title={readOnly || isNotRequired ? statusLabel(dot) : `${statusLabel(dot)} — click to change`}
-        data-testid={`labour-status-${cat.id}`}
-        data-status={dot}
-      >
-        <span className={cn("h-2 w-2 rounded-full", STATUS_DOT[dot])} />
-      </div>
-
-      {/* Name — click to select */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={onSelect}
-        onKeyDown={e => { if (e.key === 'Enter') onSelect(); }}
-        className="flex-1 min-w-0 py-[7px] pr-1 cursor-pointer"
-        title={cat.name}
-      >
-        <span className={cn("text-[13px] leading-snug line-clamp-2 break-words", isNotRequired && "text-[#898680]")}>
-          {cat.name}
-        </span>
-      </div>
-
-      {/* Hours (rows that count only) */}
-      <span className={cn("flex-shrink-0 pr-1 pt-[9px] text-[11px] tabular-nums text-[#898680]", !readOnly && "group-hover/cat:hidden")}>
-        {cat.totalHours > 0 ? formatHours(cat.totalHours) : ""}
-      </span>
-
-      {/* 3-dot menu */}
-      {!readOnly && <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            onClick={e => e.stopPropagation()}
-            className="flex-shrink-0 w-6 h-8 hidden group-hover/cat:flex data-[state=open]:flex items-center justify-center text-muted-foreground mr-1"
+    <div ref={setNodeRef} style={style} data-testid={`labour-category-${cat.id}`}>
+      <CategoryRailRow
+        name={cat.name}
+        status={dot === "complete" ? "complete" : dot === "not_required" ? "not_required" : "open"}
+        right={cat.totalHours > 0 ? `${formatHours(cat.totalHours)} h` : ""}
+        selected={isSelected}
+        onSelect={onSelect}
+        onStatusClick={!readOnly && !isNotRequired ? onStatusCycle : undefined}
+        statusTitle={readOnly || isNotRequired ? statusLabel(dot) : `${statusLabel(dot)} — click to change`}
+        statusTestId={`labour-status-${cat.id}`}
+        leading={
+          <div
+            {...attributes}
+            {...listeners}
+            className={cn("flex h-full w-2.5 flex-shrink-0 items-center justify-center text-muted-foreground/40 transition-opacity", readOnly ? "hidden" : "cursor-grab active:cursor-grabbing hover:text-muted-foreground/70 opacity-0 group-hover/rail:opacity-100 focus-visible:opacity-100")}
           >
-            <MoreVertical className="w-3 h-3" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          <DropdownMenuItem onClick={e => { e.stopPropagation(); onCopyToTemplate(); }}>
-            <Copy className="w-3.5 h-3.5 mr-2" />
-            Copy to Template
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={e => { e.stopPropagation(); onDelete(); }} className="text-destructive focus:text-destructive">
-            <Trash2 className="w-3.5 h-3.5 mr-2" />
-            Delete
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>}
+            <GripVertical className="w-3 h-3" />
+          </div>
+        }
+        menu={!readOnly ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                onClick={e => e.stopPropagation()}
+                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-[#E9E5DF] dark:hover:bg-[#36332F]"
+                aria-label={`${cat.name} options`}
+              >
+                <MoreVertical className="w-3 h-3" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuItem onClick={e => { e.stopPropagation(); onCopyToTemplate(); }}>
+                <Copy className="w-3.5 h-3.5 mr-2" />
+                Copy to Template
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={e => { e.stopPropagation(); onDelete(); }} className="text-destructive focus:text-destructive">
+                <Trash2 className="w-3.5 h-3.5 mr-2" />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : undefined}
+      />
     </div>
   );
 }
@@ -1464,7 +1440,12 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
 
     // r8 D4: Enter / Tab past the last row lands in the ghost row.
     if (nextTaskIdx >= all.length && dir !== 'prev') {
-      requestAnimationFrame(() => taskListRef.current?.querySelector<HTMLElement>('[data-testid="labour-ghost-input"]')?.focus());
+      // r9: the "+ Add line" button opens (and focuses) its cell when clicked.
+      requestAnimationFrame(() => {
+        const list = taskListRef.current;
+        const input = list?.querySelector<HTMLElement>('[data-testid="labour-add-line-input"]');
+        if (input) input.focus(); else list?.querySelector<HTMLElement>('[data-testid="labour-add-line"]')?.click();
+      });
       return;
     }
     if (nextTaskIdx < 0 || nextTaskIdx >= all.length) return;
@@ -1732,8 +1713,33 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
       {/* Main layout — sidebar + task area */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
 
-        {/* Left sidebar — categories */}
-        <div className="w-[232px] flex-shrink-0 border-r border-[#EFECE7] dark:border-[#36332F] flex flex-col bg-[#FBF9F6] dark:bg-[#1F1D1B]">
+        {/* Left sidebar — categories. r9 §5: the shared rail (CategoryRail), same as Details'. */}
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleCategoryDragEnd}>
+        <CategoryRail
+          requiredCount={requiredCats.length}
+          requiredRight={mode === 'project' ? `${formatHours(jobTotalHours)} h` : undefined}
+          notRequiredCount={notRequiredCats.length}
+          notRequiredOpen={notRequiredOpen}
+          onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
+          notRequiredNote="Left out of the job total. Click to review or mark Required."
+          notRequiredChildren={
+            <SortableContext items={notRequiredCats.map(c => c.id)} strategy={verticalListSortingStrategy}>
+              {notRequiredCats.map(cat => (
+                <SortableCategoryItem
+                  key={cat.id}
+                  cat={cat}
+                  isSelected={selectedCat?.id === cat.id}
+                  onSelect={() => setSelectedCatId(cat.id)}
+                  onDelete={() => setConfirmDeleteCatId(cat.id)}
+                  onCopyToTemplate={() => copyCategoryToTemplateMutation.mutate(cat)}
+                  readOnly={labourReadOnly}
+                  statusLabel={statusLabel}
+                  onStatusCycle={() => undefined}
+                />
+              ))}
+            </SortableContext>
+          }
+          top={<>
           {/* Sidebar header */}
           <div className="h-9 flex items-center justify-between pl-4 pr-1 flex-shrink-0">
             <span className="text-[11px] font-medium text-[#898680]">Categories</span>
@@ -1776,60 +1782,8 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
             </div>
           )}
 
-          {/* Category list */}
-          <div className="flex-1 overflow-y-auto px-2 pb-2">
-            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleCategoryDragEnd}>
-              <SortableContext items={requiredCats.map(c => c.id)} strategy={verticalListSortingStrategy}>
-                {requiredCats.map(cat => (
-                  <SortableCategoryItem
-                    key={cat.id}
-                    cat={cat}
-                    isSelected={selectedCat?.id === cat.id}
-                    onSelect={() => setSelectedCatId(cat.id)}
-                    onDelete={() => setConfirmDeleteCatId(cat.id)}
-                    onCopyToTemplate={() => copyCategoryToTemplateMutation.mutate(cat)}
-                    readOnly={labourReadOnly}
-                    statusLabel={statusLabel}
-                    onStatusCycle={() => toggleCategoryStatus(cat)}
-                  />
-                ))}
-              </SortableContext>
-              {/* r8 B2: Not required categories leave the list, into a collapsed section. */}
-              {notRequiredCats.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setNotRequiredOpen(o => !o)}
-                    className="mt-3 flex w-full items-center gap-1 px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-[#898680] hover:text-[#6B6561]"
-                    aria-expanded={notRequiredOpen}
-                    data-testid="labour-not-required-toggle"
-                  >
-                    <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
-                    <span className="flex-1 text-left">Not required · {notRequiredCats.length}</span>
-                  </button>
-                  {notRequiredOpen && (
-                    <SortableContext items={notRequiredCats.map(c => c.id)} strategy={verticalListSortingStrategy}>
-                      <div className="px-2 pb-1 text-[11px] leading-snug text-[#A39E98]">Left out of the job total. Click to review or mark Required.</div>
-                      {notRequiredCats.map(cat => (
-                        <SortableCategoryItem
-                          key={cat.id}
-                          cat={cat}
-                          isSelected={selectedCat?.id === cat.id}
-                          onSelect={() => setSelectedCatId(cat.id)}
-                          onDelete={() => setConfirmDeleteCatId(cat.id)}
-                          onCopyToTemplate={() => copyCategoryToTemplateMutation.mutate(cat)}
-                          readOnly={labourReadOnly}
-                          statusLabel={statusLabel}
-                          onStatusCycle={() => undefined}
-                        />
-                      ))}
-                    </SortableContext>
-                  )}
-                </>
-              )}
-            </DndContext>
-          </div>
-
+          </>}
+          footer={<>
           {/* Job total + status counts */}
           {mode === 'project' && (
             <div className="border-t border-[#EFECE7] dark:border-[#36332F] px-4 py-2.5 space-y-1.5 flex-shrink-0">
@@ -1847,19 +1801,40 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
               )}
             </div>
           )}
-        </div>
+          </>}
+          testIdPrefix="labour"
+        >
+          <SortableContext items={requiredCats.map(c => c.id)} strategy={verticalListSortingStrategy}>
+            {requiredCats.map(cat => (
+              <SortableCategoryItem
+                key={cat.id}
+                cat={cat}
+                isSelected={selectedCat?.id === cat.id}
+                onSelect={() => setSelectedCatId(cat.id)}
+                onDelete={() => setConfirmDeleteCatId(cat.id)}
+                onCopyToTemplate={() => copyCategoryToTemplateMutation.mutate(cat)}
+                readOnly={labourReadOnly}
+                statusLabel={statusLabel}
+                onStatusCycle={() => toggleCategoryStatus(cat)}
+              />
+            ))}
+          </SortableContext>
+        </CategoryRail>
+        </DndContext>
 
         {/* Right panel — tasks */}
         <div className="flex-1 flex flex-col min-w-0">
 
-          {/* Category header */}
+          {/* Category header — r9 §5: the shared CategoryHeader. */}
           {selectedCat && (
-            <div className="flex items-center justify-between px-5 pt-3 pb-2 bg-card flex-shrink-0 gap-2">
-              <div className="flex items-baseline gap-3 min-w-0">
-                <span className={cn("text-[15px] font-semibold truncate", catOff && "text-[#898680]")} data-testid="labour-category-title">{selectedCat.name}</span>
-                {mode === 'project' && (
-                  <span className={cn("text-xs tabular-nums text-[#898680]", catOff && "line-through decoration-[#C9C4BD]")} data-testid="labour-category-total">{formatHours(totalHours)} hrs</span>
-                )}
+            <CategoryHeader
+              testIdPrefix="labour"
+              title={selectedCat.name}
+              muted={catOff}
+              chip={mode === 'project' ? `${formatHours(totalHours)} hrs` : undefined}
+              chipStruck={mode === 'project' && catOff}
+              info={mode === 'project' ? LABOUR_SHARED_INFO : undefined}
+              extras={<>
                 {mode === 'project' && catOff && (
                   // r8b: say plainly that these hours aren't in the job total.
                   <span className="rounded-full bg-[#F1EEE9] px-1.5 py-px text-[11px] text-[#898680] dark:bg-[#2E2B28] dark:text-[#A39E98]" data-testid="labour-not-counted">not counted</span>
@@ -1869,17 +1844,12 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                     Mark required
                   </button>
                 )}
-                {mode === 'project' && (currentEstimateReadOnly && !labourReadOnly ? (
+                {mode === 'project' && currentEstimateReadOnly && !labourReadOnly && (
                   // r8 E1: this revision is locked but another isn't — Labour is shared, so say where edits land.
                   <span className="text-[11px] text-[#9A7B2F] dark:text-[#D5B772] truncate" data-testid="labour-all-revisions-note">Edits apply to all revisions</span>
-                ) : (
-                  <span className="text-[11px] text-[#A39E98] truncate" data-testid="labour-shared-note">Shared across all revisions of this project</span>
-                ))}
-                {mode === 'template' && (
-                  <span className="text-data text-muted-foreground border border-border/50 rounded px-1.5 py-0.5">Template</span>
                 )}
-              </div>
-              <div className="flex items-center gap-2 flex-shrink-0">
+              </>}
+              right={<>
                 {mode === 'template' && (
                   <button
                     onClick={() => applyTemplateMutation.mutate()}
@@ -1962,8 +1932,8 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                     )}
                   </PopoverContent>
                 </Popover>
-              </div>
-            </div>
+              </>}
+            />
           )}
 
           {/* Column headers — outside the rows' scroller, so they follow its
@@ -2104,25 +2074,16 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                 </SortableContext>
               </DndContext>
               {!rowReadOnly && (
-                // r8 D3: the last row of every category. Type, Enter, keep typing.
-                <div className="grid items-stretch border-b border-[#EFECE7] focus-within:bg-[#F6F3EE] dark:border-[#2E2B28] dark:focus-within:bg-[#24221F] min-h-[36px]" style={{ gridTemplateColumns: `24px ${taskCols.gridTemplate}` }} data-testid="labour-ghost-row">
-                  <div />
-                  {taskCols.cols.map(c => c.key === 'description' ? (
-                    <div key={c.key} className="self-stretch px-2 py-[7px] focus-within:shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]">
-                      <InlineText
-                        key={effectiveCatId ?? ""}
-                        value=""
-                        placeholder="Type an item and press Enter"
-                        keepAfterCommit={false}
-                        onCommit={t => addRow(t)}
-                        onNav={() => undefined /* Enter keeps the cursor here for the next item */}
-                        inputProps={{ "data-labour-add-item": "true" }}
-                        ariaLabel="New item"
-                        className="text-sm leading-5"
-                        testId="labour-ghost-input"
-                      />
-                    </div>
-                  ) : <div key={c.key} className={c.key === 'totalHours' ? COMPUTED_COL : undefined} />)}
+                // r9 §2: the shared "+ Add line" row, indented to the Items column; no cell borders.
+                <div className="flex items-center py-1 pl-8 pr-2" data-testid="labour-ghost-row">
+                  <AddLineGhost
+                    resetKey={effectiveCatId ?? ""}
+                    onAdd={t => addRow(t)}
+                    readOnly={rowReadOnly}
+                    inputProps={{ "data-labour-add-item": "true" }}
+                    className="max-w-[560px]"
+                    testId="labour-add-line"
+                  />
                 </div>
               )}
               </div>

@@ -125,6 +125,17 @@ interface EstimateGroupCardProps {
    * Off for the template page, which keeps its old look.
    */
   floating?: boolean;
+  /**
+   * Leave the group's status chip off its header (round 9: the estimate items
+   * TEMPLATE has no workflow, so no status). Default false — the estimate
+   * page is unchanged.
+   */
+  hideGroupStatus?: boolean;
+  /**
+   * Leave the group-level proposal eye off its header (round 9: a template's
+   * groups have no proposal switch; its lines keep theirs). Default false.
+   */
+  hideGroupProposalEye?: boolean;
 }
 
 export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
@@ -167,6 +178,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
   onUpdateStatus,
   onToggleProposalVisible,
   floating = false,
+  hideGroupStatus = false,
+  hideGroupProposalEye = false,
 }) => {
   // Resolve this card's totals: prefer the map (accurate for nested groups) over the prop
   const effectiveGroupTotals = groupTotalsMap?.[group.id] ?? groupTotals;
@@ -421,8 +434,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                       a line's (side panel and the optional column). */}
                   {/* The "Markup 0% · typical 10–15%" chip lives only in the summary
                       bar now (round 2 §3, §8). */}
-                  {floating && !statusColumnShown && statusChipInline}
-                  {floating && !proposalColumnShown && proposalEyeInline}
+                  {floating && !statusColumnShown && !hideGroupStatus && statusChipInline}
+                  {floating && !proposalColumnShown && !hideGroupProposalEye && proposalEyeInline}
                   {/* Same figure as the group's Amount cell (markup included) —
                       both come from groupRollupCents. */}
                   {effectiveGroupTotals && effectiveGroupTotals.clientAmountExTax !== 0 && !(floating && amountColumnShown) && (
@@ -798,6 +811,8 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
                 onUpdateStatus={onUpdateStatus}
                 onToggleProposalVisible={onToggleProposalVisible}
                 floating={floating}
+                hideGroupStatus={hideGroupStatus}
+                hideGroupProposalEye={hideGroupProposalEye}
               />
             </div>
           ))}

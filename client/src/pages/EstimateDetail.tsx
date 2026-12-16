@@ -677,6 +677,12 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
+  // r9 §7: Labour is warmed the moment the page opens, from the project id in
+  // the URL — one GET, no writes — instead of after the estimate has loaded
+  // and the browser has gone idle (that wait was most of Labour's cold open).
+  useEffect(() => {
+    if (projectIdFromParams && !isNewEstimate) prefetchLabour(projectIdFromParams);
+  }, [projectIdFromParams, isNewEstimate]);
   // Warm the Labour and Details tabs once the page is idle (reads only; never writes).
   // r7 C7: Details too, and only after the Estimate tab's own data has landed.
   const estimateReadyForPrefetch = !!estimate?.id;
@@ -684,7 +690,7 @@ export default function EstimateDetail() {
     const pid = project?.id;
     if (!pid || !estimateReadyForPrefetch) return;
     const warm = () => {
-      prefetchLabour(pid);
+      prefetchLabour(pid); // no-op when the mount prefetch already has it
       if (effectiveEstimateId && !isNewEstimate) prefetchDetails(effectiveEstimateId);
     };
     const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
@@ -4669,6 +4675,10 @@ export default function EstimateDetail() {
         updatedAt={estimate.updatedAt as any}
         groups={phoneGroups}
         onBack={() => setLocation(projectId ? `/projects/${projectId}/estimates` : "/estimates")}
+        estimateId={estimate.id}
+        projectId={projectId}
+        tab={estimateTab}
+        onTabChange={setEstimateTab}
       />
     );
   }
@@ -4829,6 +4839,9 @@ export default function EstimateDetail() {
                   lockedBy={lockInfo?.by}
                   lockedAt={lockInfo?.at}
                 />
+              )}
+              {effectiveEstimateId && projectId && (
+                <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={projectId} />
               )}
               {effectiveEstimateId && (
                 <EstimateNotesPopover
@@ -5482,6 +5495,7 @@ export default function EstimateDetail() {
                                       onCreate={handleAddLineRowCreate}
                                       onPasteLines={pasteLinesInto}
                                       onFocusRow={() => setActiveCell(null)}
+                                      resting
                                     />
                                   )}
                                   isLocked={estimateReadOnly}

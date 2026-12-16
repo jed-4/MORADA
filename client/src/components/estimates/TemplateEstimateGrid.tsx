@@ -14,8 +14,8 @@
  * doesn't reach into the estimate page and vice versa.
  */
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { createPortal } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
 import { planGroupDrop, type GroupMove } from "@/components/estimates/estimateDragTypes";
 import { useEstimateTreeDnd, TreeDropOverlay } from "@/components/estimates/useEstimateTreeDnd";
 import {
@@ -27,13 +27,36 @@ import {
   templateGroupOrder,
   templateGroupParents,
 } from "@/components/estimates/templateGroupTree";
-import { computeEstimateItemPrice, round2 } from "@shared/pricing";
+import { computeEstimateItemPrice } from "@shared/pricing";
 import { checkTemplateFormula, isPlainNumber, normaliseTakeoffName } from "@shared/quantityFormula";
 import type { TakeoffTemplate } from "@shared/takeoffTemplates";
 import type { CostCode, CostCategory, EstimateItem, EstimateGroup, FieldCategoryWithOptions } from "@shared/schema";
 import { EstimateGroupCard } from "@/components/estimates/EstimateGroupCard";
+import { AddLineRow, type AddLineFields } from "@/components/estimates/AddLineRow";
+import { EstimateLinePanel } from "@/components/estimates/EstimateLinePanel";
+import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
+import { groupOptionTree } from "@/components/estimates/panelModel";
+import { parsePastedLines } from "@/components/estimates/pasteLines";
 import {
+  TEMPLATE_ITEMS_DEFAULT_COLUMNS,
+  TEMPLATE_LINE_TYPE_OPTIONS,
+  TEMPLATE_TAX_RATE,
+  groupsWithMatches,
+  newTemplateLine,
+  templateEstimateLines,
+  templateGroupTotals,
+  templateGroups,
+  templateLineFromAddRow,
+  templateLineMatches,
+  templateLineToEstimateItem,
+  templateLineToPanelLine,
+  templateMoney,
+  type TemplateItem,
+} from "@/components/estimates/TemplateItemsModel";
+import {
+  GridScrollRootContext,
   renderEstimateItemWithSubItems,
+  useGridScrollWatcher,
   type EstimateGridCtx,
   type ColumnConfig,
 } from "@/components/estimates/estimateGridRow";
@@ -49,8 +72,7 @@ import { EstimateGridHeader } from "@/components/estimates/EstimateGridHeader";
 import { EstimateSelectionBar } from "@/components/estimates/EstimateSelectionBar";
 import {
   EstimateColumnsPicker,
-  TEMPLATE_DEFAULT_COLUMNS,
-  gridLayout,
+  floatingGridLayout,
   mergeSavedColumns,
   useColumnResize,
 } from "@/components/estimates/estimateColumns";
@@ -65,105 +87,17 @@ import {
   planTemplateDrift,
   buildTemplateAssembly,
   catalogueExGstCents,
-  normaliseTemplateSubLines,
   rescaleTemplateAssembly,
-  type TemplateAssemblyFields,
 } from "@/components/estimates/templateAssemblies";
 
 // ─── The template's own row shape ────────────────────────────────────────────
-// Mirrors the TemplateItem in EstimateTemplateDetail. `isGroup` rows have been
-// part of this array's contract from the start — the apply-to-estimate path in
-// EstimateDetail already filters them out — they were simply never written.
+// Lives in TemplateItemsModel.ts with the other adapters (pure, tested).
+// Re-exported so existing imports keep working.
+export type { TemplateItem };
+export { newTemplateLine };
 
-export interface TemplateItem extends TemplateAssemblyFields {
-  id: string;
-  groupName?: string;
-  name: string;
-  description?: string;
-  costCodeId?: string;
-  costCodeTitle?: string;
-  unit?: string;
-  quantity?: number;
-  /**
-   * The quantity as an expression over take-off items BY NAME —
-   * `{Wall tiles} * 1.1`. A template has no project, so nothing to link to;
-   * loading it into an estimate swaps each name for that project's item of the
-   * same name (see resolveNameRefs). JSON, so no migration.
-   */
-  quantityFormula?: string | null;
-  unitPrice?: number; // cents
-  /**
-   * The catalogue item this line's cost came from.
-   *
-   * Template lines are JSON, so this needs no migration. It was never carried:
-   * toEstimateItem hard-coded priceListItemId to null and the picker was wired
-   * to a no-op, so a template could hold a cost but never say where it came
-   * from — and a template built in July quietly carried July's prices forever.
-   */
-  priceListItemId?: string | null;
-  markup?: number;
-  allowance?: string;
-  wastagePercent?: number;
-  type?: string;
-  sortOrder: number;
-  isGroup: boolean;
-  parentGroupName?: string;
-  /** Group rows only. Kept off line rows so the apply path is unaffected. */
-  isCollapsed?: boolean;
-  /**
-   * Whether the line appears on the proposal, and how. Pre-set here so they
-   * don't have to be redone on every estimate the template is applied to (#18).
-   * Missing on lines written before this existed: those read as visible, which
-   * is what applying them has always produced.
-   */
-  proposalVisible?: boolean;
-  shownAs?: string;
-}
-
-const TAX_RATE = 10;
-
-// ─── Adapters ────────────────────────────────────────────────────────────────
-// A template line and an estimate line are the same idea with different field
-// names and a different money unit (templates store cents, estimate lines store
-// dollars as doubles — see CLAUDE.md "Money"). Everything that differs lives
-// here so the shared renderer never has to know which page it is drawing.
-
-function toEstimateItem(t: TemplateItem): EstimateItem {
-  return {
-    id: t.id,
-    name: t.name || "",
-    description: t.description || "",
-    costCode: t.costCodeId || "",
-    unitType: t.unit || "",
-    quantity: t.quantity ?? 0,
-    quantityFormula: t.quantityFormula ?? null,
-    unitCostExTax: (t.unitPrice ?? 0) / 100,
-    markupPercent: t.markup ?? 0,
-    allowance: t.allowance || "None",
-    wastagePercent: t.wastagePercent ?? 0,
-    type: t.type || "Material",
-    groupId: t.groupName || UNGROUPED,
-    // A template has no per-line workflow state and no sub-items. It does carry
-    // proposal visibility and Shown As, so they round-trip through the template.
-    status: "",
-    shownAs: t.shownAs || "price",
-    proposalVisible: t.proposalVisible ?? true,
-    notes: "",
-    // Templates hold one kind of sub-line: an assembly's components.
-    parentItemId: t.parentItemId ?? null,
-    isSelection: false,
-    priceListItemId: t.priceListItemId ?? null,
-    assemblyId: t.assemblyId ?? null,
-    assemblyVersion: t.assemblyVersion ?? null,
-    assemblyComponentId: t.assemblyComponentId ?? null,
-    assemblyQtyMode: t.assemblyQtyMode ?? null,
-    assemblyQtyFactor: t.assemblyQtyFactor ?? null,
-    assemblyQtyFormula: t.assemblyQtyFormula ?? null,
-    assemblyQtyOverridden: t.assemblyQtyOverridden ?? false,
-    assemblyQtyLabel: t.assemblyQtyLabel ?? null,
-    assemblyInputs: t.assemblyInputs ?? null,
-  } as unknown as EstimateItem;
-}
+const TAX_RATE = TEMPLATE_TAX_RATE;
+const toEstimateItem = templateLineToEstimateItem;
 
 /**
  * Typing a cost by hand takes the line off the catalogue.
@@ -269,51 +203,36 @@ const CELL_FIELD_SOURCE: Record<string, string> = {
 };
 
 // ─── Columns ─────────────────────────────────────────────────────────────────
-// The estimate's own columns (estimateColumns.tsx), minus Status and Notes,
-// which a template has no use for. Saved per browser under its own key, so a
-// layout here doesn't reach into the estimate page.
-const COLUMNS_KEY = "estimate-template-grid:columns-v2";
+// The live Pricing sheet's columns (Allow. chip included), minus Status, Notes,
+// hidden margin and outline numbers. Saved per browser under its own key, so
+// a layout here doesn't reach into the estimate page. v3: the sheet moved to
+// the live defaults (round 9), so older saved layouts start fresh.
+const COLUMNS_KEY = "estimate-template-grid:columns-v3";
 
 function readColumns(): ColumnConfig[] {
   try {
     const raw = localStorage.getItem(COLUMNS_KEY);
-    return mergeSavedColumns(raw ? JSON.parse(raw) : null, TEMPLATE_DEFAULT_COLUMNS);
+    return mergeSavedColumns(raw ? JSON.parse(raw) : null, TEMPLATE_ITEMS_DEFAULT_COLUMNS);
   } catch {
     // A private window, or something else wrote nonsense there. Defaults.
-    return mergeSavedColumns(null, TEMPLATE_DEFAULT_COLUMNS);
+    return mergeSavedColumns(null, TEMPLATE_ITEMS_DEFAULT_COLUMNS);
   }
-}
-
-/**
- * A new, blank template line in `groupName`, as Add Line / Add Item make it.
- * One factory for both: the page's Add Item used its own, which started lines
- * on a different unit and ignored the group's default cost code.
- */
-export function newTemplateLine(items: TemplateItem[], groupName: string): TemplateItem {
-  // New lines start on the group's default cost code, as on an estimate.
-  const groupRow = items.find((i) => i.isGroup && (i.name || UNGROUPED) === groupName);
-  return {
-    id: crypto.randomUUID(),
-    name: "",
-    groupName: groupName === UNGROUPED ? undefined : groupName,
-    costCodeId: groupRow?.costCodeId,
-    costCodeTitle: groupRow?.costCodeTitle,
-    quantity: 1,
-    unitPrice: 0,
-    markup: 0,
-    proposalVisible: false,
-    shownAs: "price",
-    wastagePercent: 0,
-    allowance: "None",
-    type: "Material",
-    sortOrder: items.length,
-    isGroup: false,
-  } as TemplateItem;
 }
 
 interface Props {
   items: TemplateItem[];
-  onSave: (next: TemplateItem[]) => void;
+  /**
+   * Every write: build the next blob from the NEWEST lines (edits not yet
+   * drawn included) and queue it. The page owns the queue; resolves true once
+   * the server has it.
+   */
+  commit: (build: (current: TemplateItem[]) => TemplateItem[]) => Promise<boolean>;
+  /** The newest lines, for reads that must not lag a render (rename checks). */
+  latest: () => TemplateItem[];
+  /** The toolbar's "Search items". */
+  search?: string;
+  /** Where the Columns picker (and the drift button) draw: the page toolbar. */
+  toolbarSlot?: HTMLElement | null;
   costCodes: CostCode[];
   costCategories: CostCategory[];
   formatCurrency: (n: number) => string;
@@ -335,7 +254,10 @@ interface Props {
 
 export function TemplateEstimateGrid({
   items,
-  onSave,
+  commit: commitItems,
+  latest,
+  search = "",
+  toolbarSlot,
   costCodes,
   costCategories,
   formatCurrency,
@@ -355,31 +277,16 @@ export function TemplateEstimateGrid({
   }, []);
   const { resizingColumn, startResize } = useColumnResize(setColumns);
   /**
-   * The newest copy of the lines, including edits not yet drawn.
+   * Every write builds from the newest lines, never the render's `items`.
    *
-   * Every write here rewrites the whole list, and `items` only catches up on
-   * the next render. Two edits close together (Enter on one quantity, then
-   * straight into the next) used to build the second from the list as it was
-   * BEFORE the first, so the second save quietly put the first one back.
-   * Writes start from this instead; it only takes `items` when the page
-   * hands over a genuinely new list.
+   * Two edits close together (Enter on one quantity, then straight into the
+   * next) used to build the second from the list as it was BEFORE the first,
+   * so the second save quietly put the first one back. The page's commit
+   * reads the optimistic cache (which every write updates synchronously) and
+   * keeps components with their assembly line — one path for the grid, the
+   * panel and the page's own buttons.
    */
-  const latestItems = useRef(items);
-  const seenItems = useRef(items);
-  if (seenItems.current !== items) {
-    seenItems.current = items;
-    latestItems.current = items;
-  }
-  const commit = useCallback(
-    (build: (current: TemplateItem[]) => TemplateItem[]) => {
-      // Components follow their assembly line: deleted with it, and always in
-      // its group. Done here so no write path has to remember it.
-      const next = normaliseTemplateSubLines(build(latestItems.current));
-      latestItems.current = next;
-      onSave(next);
-    },
-    [onSave],
-  );
+  const commit = commitItems;
 
   const [editingCell, setEditingCell] = useState<{ itemId: string; field: string } | null>(null);
   const [activeCell, setActiveCell] = useState<{ itemId: string; field: string } | null>(null);
@@ -477,55 +384,36 @@ export function TemplateEstimateGrid({
   // re-pointing a single line, and an older template with no group rows at all
   // still renders.
   const lineItems = useMemo(() => items.filter((i) => !i.isGroup), [items]);
-  const groupRows = useMemo(() => items.filter((i) => i.isGroup), [items]);
-
-  const groups: EstimateGroup[] = useMemo(() => {
-    const byName = new Map<string, TemplateItem>();
-    groupRows.forEach((g) => byName.set(g.name || UNGROUPED, g));
-
-    // Group rows first (they carry the author's ordering), then any group that
-    // only exists as a name on a line — i.e. every template written before
-    // groups became real records. A group's parent comes from its row's
-    // parentGroupName; `order` is its place in that list, which is all the
-    // shared card needs to sort siblings.
-    const order = templateGroupOrder(items);
-    const parents = templateGroupParents(items);
-
-    return order.map((name, idx) => ({
-      id: name,
-      parentGroupId: parents.get(name) ?? null,
-      order: idx,
-      name: name === UNGROUPED ? "General" : name,
-      description: byName.get(name)?.description || null,
-      isCollapsed: byName.get(name)?.isCollapsed ?? false,
-      // A group row's costCodeId is the group's DEFAULT: new lines added to the
-      // group start on it, and applying the template gives the estimate's group
-      // the same default. EstimateGroupCard shows it as a badge by the name.
-      defaultCostCode: byName.get(name)?.costCodeId || null,
-    }) as unknown as EstimateGroup);
-  }, [groupRows, items]);
+  const groups: EstimateGroup[] = useMemo(() => templateGroups(items), [items]);
 
   // A sub-line (an assembly's component) is drawn under its parent by the
   // shared row renderer, not as a row of the group — but its money still
-  // counts toward the group, so totals read `allByGroup`.
+  // counts toward the group (templateGroupTotals reads every line).
   const lineIds = useMemo(() => new Set(lineItems.map((i) => i.id)), [lineItems]);
   const isSubLine = useCallback((i: TemplateItem) => !!i.parentItemId && lineIds.has(i.parentItemId), [lineIds]);
 
-  const { groupedItems, allByGroup } = useMemo(() => {
+  // "Search items": a line shows when it — or one of its components — matches.
+  const searching = search.trim().length > 0;
+  const shownGroups = useMemo(() => groupsWithMatches(items, search), [items, search]);
+  const groupedItems = useMemo(() => {
     const top: Record<string, EstimateItem[]> = {};
-    const all: Record<string, EstimateItem[]> = {};
-    groups.forEach((g) => { top[g.id] = []; all[g.id] = []; });
+    groups.forEach((g) => { top[g.id] = []; });
+    const childMatch = new Set<string>();
+    if (searching) for (const i of lineItems) if (isSubLine(i) && templateLineMatches(i, search)) childMatch.add(i.parentItemId!);
     lineItems
       .slice()
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
       .forEach((i) => {
-        const g = i.groupName || UNGROUPED;
-        const row = toEstimateItem(i);
-        (all[g] ||= []).push(row);
-        if (!isSubLine(i)) (top[g] ||= []).push(row);
+        if (isSubLine(i)) return;
+        if (searching && !templateLineMatches(i, search) && !childMatch.has(i.id)) return;
+        (top[i.groupName || UNGROUPED] ||= []).push(toEstimateItem(i));
       });
-    return { groupedItems: top, allByGroup: all };
-  }, [groups, lineItems, isSubLine]);
+    return top;
+  }, [groups, lineItems, isSubLine, search, searching]);
+  const visibleGroups = useMemo(
+    () => (shownGroups ? groups.filter((g) => shownGroups.has(g.id)) : groups),
+    [groups, shownGroups],
+  );
 
   const subItemsByParent = useMemo(() => {
     const map = new Map<string, EstimateItem[]>();
@@ -557,53 +445,12 @@ export function TemplateEstimateGrid({
     };
   }, []);
 
-  const groupTotalsMap = useMemo(() => {
-    const out: Record<string, any> = {};
-    groups.forEach((g) => {
-      const rows = allByGroup[g.id] || [];
-      const t = rows.reduce(
-        (acc, r) => {
-          const p = calculatePricingValues(r);
-          acc.builderCostExTax += p.builderCost;
-          acc.builderCostIncTax += p.builderCostIncTax;
-          acc.clientAmountExTax += p.clientPriceExTax;
-          acc.clientTax += p.clientTax;
-          acc.clientAmountIncTax += p.clientPriceIncTax;
-          return acc;
-        },
-        { builderCostExTax: 0, builderCostIncTax: 0, clientAmountExTax: 0, clientTax: 0, clientAmountIncTax: 0 },
-      );
-      out[g.id] = t;
-    });
-    // A parent's figures include everything nested under it, as on the
-    // estimate (calculateGroupTotals). Deepest groups first, so each child is
-    // final before it is added to its parent.
-    const depth = (id: string) => {
-      let d = 0;
-      let cur = (groups.find((x) => x.id === id) as any)?.parentGroupId;
-      while (cur && d < 50) { d++; cur = (groups.find((x) => x.id === cur) as any)?.parentGroupId; }
-      return d;
-    };
-    groups
-      .slice()
-      .sort((a, b) => depth(b.id) - depth(a.id))
-      .forEach((g) => {
-        const parent = (g as any).parentGroupId as string | null;
-        if (!parent || !out[parent]) return;
-        for (const k of Object.keys(out[g.id])) out[parent][k] += out[g.id][k];
-      });
-    groups.forEach((g) => {
-      const t = out[g.id];
-      out[g.id] = {
-        builderCostExTax: round2(t.builderCostExTax),
-        builderCostIncTax: round2(t.builderCostIncTax),
-        clientAmountExTax: round2(t.clientAmountExTax),
-        clientTax: round2(t.clientTax),
-        clientAmountIncTax: round2(t.clientAmountIncTax),
-      };
-    });
-    return out;
-  }, [groups, allByGroup, calculatePricingValues]);
+  // One roll-up in integer cents (shared/estimateMoney.ts) — the estimate
+  // page's selector — so a group header, its Amount cell and the summary bar
+  // can't disagree by a cent.
+  const allLines = useMemo(() => templateEstimateLines(items), [items]);
+  const groupTotalsMap = useMemo(() => templateGroupTotals(allLines, groups), [allLines, groups]);
+  const money = useMemo(() => templateMoney(allLines), [allLines]);
 
   /** The units this template's own Field Settings list offers. */
   const templateUnitNames = useMemo(
@@ -740,10 +587,10 @@ export function TemplateEstimateGrid({
   );
 
   const patchItem = useCallback(
-    (itemId: string, data: Record<string, any>) => {
+    (itemId: string, data: Record<string, any>): Promise<boolean> => {
       const patch = toTemplatePatch(data, costCodes);
-      if (Object.keys(patch).length === 0) return;
-      commit((current) => {
+      if (Object.keys(patch).length === 0) return Promise.resolve(true);
+      return commit((current) => {
         const existing = current.find((i) => i.id === itemId);
         if (!existing) return current;
         const next = { ...patch, ...unlinkIfRepriced(existing, patch, data), ...assemblyPatchRules(existing, patch) };
@@ -888,7 +735,7 @@ export function TemplateEstimateGrid({
    */
   const updateGroup = useCallback(
     (groupName: string, next: { name: string; description: string; costCodeId?: string }): boolean => {
-      const items = withGroupRows(latestItems.current);
+      const items = withGroupRows(latest());
       const newName = next.name.trim() || groupName;
       // A group IS its name — lines and subgroups find it that way — so two
       // groups can't share one. Renaming onto an existing name would merge
@@ -1059,7 +906,7 @@ export function TemplateEstimateGrid({
    */
   const addItemToGroup = useCallback(
     (groupName: string) => {
-      const line = newTemplateLine(latestItems.current, groupName);
+      const line = newTemplateLine(latest(), groupName);
       commit((current) => [...current, line]);
       openNameEditor(line.id);
     },
@@ -1110,7 +957,7 @@ export function TemplateEstimateGrid({
         toast({ title: "Name this group first", description: "General holds ungrouped lines and can't contain subgroups." });
         return;
       }
-      const existing = new Set(templateGroupOrder(latestItems.current));
+      const existing = new Set(templateGroupOrder(latest()));
       let name = "New Subgroup";
       for (let n = 2; existing.has(name); n++) name = `New Subgroup ${n}`;
       commit((current) => {
@@ -1223,7 +1070,10 @@ export function TemplateEstimateGrid({
   });
 
   // ── Layout ─────────────────────────────────────────────────────────────────
-  const { visibleCols, gridTemplate, tableWidth } = gridLayout(columns);
+  // The live sheet's floating-card layout: Item stretches, money never
+  // narrower than a $1M figure; below tableWidth header and cards scroll
+  // sideways together.
+  const { visibleCols, gridTemplate, tableWidth } = floatingGridLayout(columns);
 
   /* Lines are drawn and measured on the job, so the right list here is what
      the company's take-off TEMPLATES measure: one entry per item name, grouped
@@ -1304,6 +1154,73 @@ export function TemplateEstimateGrid({
     [commit, costCodes, toast],
   );
 
+  // ── Side panel (the live sheet's EstimateLinePanel) ─────────────────────────
+  const [panelLineId, setPanelLineId] = useState<string | null>(null);
+  // A click away just closed the panel for this line: the same click landing
+  // on that line's name mustn't open it again.
+  const panelClosedByClickRef = useRef<{ id: string; at: number } | null>(null);
+  const openLinePanel = useCallback((id: string) => {
+    const closed = panelClosedByClickRef.current;
+    if (closed && closed.id === id && Date.now() - closed.at < 800) { panelClosedByClickRef.current = null; return; }
+    setPanelLineId(id);
+  }, []);
+  const panelRow = panelLineId ? lineItems.find((i) => i.id === panelLineId) ?? null : null;
+  // The line was deleted (here, by bulk delete, or a group delete): close it.
+  useEffect(() => { if (panelLineId && !panelRow) setPanelLineId(null); }, [panelLineId, panelRow]);
+  const panelGroupOptions = useMemo(
+    () => groupOptionTree(groups.filter((g) => g.id !== UNGROUPED) as any),
+    [groups],
+  );
+  /** Move a line (with its components) to the end of another group. */
+  const moveLineToGroup = useCallback(
+    (lineId: string, groupName: string | null) =>
+      commit((current) => {
+        const target = groupName && groupName !== UNGROUPED ? groupName : undefined;
+        const maxOrder = current.reduce((m, i) => Math.max(m, i.sortOrder ?? 0), 0);
+        // Components follow their assembly line (normaliseTemplateSubLines).
+        return current.map((i) => (i.id === lineId ? { ...i, groupName: target, sortOrder: maxOrder + 1 } : i));
+      }),
+    [commit],
+  );
+
+  // ── "+ Add line" (AddLineRow resting, as on the estimate) ───────────────────
+  /**
+   * One line from the row. Shown at once (the optimistic blob), so the row is
+   * ready for the next name straight away; the save queue keeps it if the
+   * PATCH fails, and says so.
+   */
+  const addLineFromRow = useCallback(
+    async (groupName: string, fields: AddLineFields) => {
+      void commit((current) => [...current, templateLineFromAddRow(current, groupName, fields, costCodes)]);
+    },
+    [commit, costCodes],
+  );
+  /** A block pasted on the row: one line per row, as on the estimate. */
+  const pasteLinesInto = useCallback(
+    (groupName: string, text: string): boolean => {
+      const parsed = parsePastedLines(text);
+      if (parsed.lines.length === 0) return false;
+      void commit((current) => {
+        const next = [...current];
+        for (const l of parsed.lines) {
+          const line = templateLineFromAddRow(next, groupName, { name: l.name, quantity: l.quantity, unit: l.unit, unitCostExTax: l.rate }, costCodes);
+          next.push(l.markupPercent != null ? { ...line, markup: l.markupPercent } : line);
+        }
+        return next;
+      });
+      const where = groupName === UNGROUPED ? "General" : groupName;
+      toast({
+        title: `Pasted ${parsed.lines.length} line${parsed.lines.length === 1 ? "" : "s"} into ${where}`,
+        description: [
+          parsed.skippedHeader ? "Skipped the titles row." : "",
+          parsed.truncated ? `Only the first ${parsed.lines.length} rows were added.` : "",
+        ].filter(Boolean).join(" ") || "Columns read as name · qty · unit · rate · markup.",
+      });
+      return true;
+    },
+    [commit, costCodes, toast],
+  );
+
   const ctx: EstimateGridCtx = {
     editingCell, activeCell, editingValue, setEditingValue, setEditingCell, setActiveCell,
     handleCellEdit, handleCellSave, handleCellCancel, handleCellKeyDown, handleEditorFocus,
@@ -1363,7 +1280,8 @@ export function TemplateEstimateGrid({
     },
     handleCopyItem: () => {},
     form: { reset: () => {} },
-    openLinePanel: () => {},
+    // A single click on the Item name opens the side panel, as on the estimate.
+    openLinePanel,
     setIsAddItemOpen: () => {},
     setItemToDelete: (id: string | null) => { if (id) onRequestDelete(id); },
     setIsDeleteDialogOpen: () => {},
@@ -1381,89 +1299,183 @@ export function TemplateEstimateGrid({
     [ctx],
   );
 
+  // Off-screen rows build as they near the view, as on the estimate.
+  const gridScrollWatcher = useGridScrollWatcher(gridEl);
+
+  // While searching, a collapsed group opens so its matches show.
+  const cardGroups = useMemo(
+    () => (searching ? visibleGroups.map((g) => ({ ...g, isCollapsed: false }) as EstimateGroup) : visibleGroups),
+    [visibleGroups, searching],
+  );
+
+  const toolbarControls = (
+    <>
+      {driftCount > 0 && (
+        <button
+          className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
+          onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
+          title="Prices or assemblies in the Library have changed since these lines were priced"
+          data-testid="button-drift-review"
+        >
+          <RefreshCw className="h-3 w-3 text-amber" />
+          {driftCount} update{driftCount === 1 ? "" : "s"}
+        </button>
+      )}
+      <EstimateColumnsPicker variant="pricing" columns={columns} onChange={setColumns} />
+    </>
+  );
+
+  const panelPriceListItem = panelRow?.priceListItemId ? priceListItemMap.get(panelRow.priceListItemId) : undefined;
+  const panelCode = panelRow?.costCodeId ? costCodes.find((c) => c.id === panelRow.costCodeId) : undefined;
+
   return (
-    <div className="flex-1 min-h-0 overflow-auto" ref={setGridRefs} tabIndex={-1}>
-      <div style={{ width: tableWidth, minWidth: "100%" }}>
-        {/* Columns picker. Not sticky: the heading row below is the one that
-            pins to the top, and two sticky rows at top-0 sat on each other. */}
-        <div className="flex items-center gap-2 bg-card px-2 py-1 border-b border-border" style={{ width: tableWidth, minWidth: "100%" }}>
-          {driftCount > 0 && (
-            <button
-              className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
-              onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
-              title="Prices or assemblies in the Library have changed since these lines were priced"
-              data-testid="button-drift-review"
-            >
-              <RefreshCw className="h-3 w-3 text-amber" />
-              {driftCount} update{driftCount === 1 ? "" : "s"}
-            </button>
-          )}
-          <DriftReviewDialog
-            open={driftOpen}
-            onOpenChange={setDriftOpen}
-            prices={drift.prices}
-            assemblies={drift.assemblies}
-            focusItemId={driftFocus}
-            onApply={(choice) => {
-              commit((current) => applyTemplateDrift(current, choice, drift, assemblyById, catalogueCentsMap, costCodes));
-              setDriftOpen(false);
-              toast({ title: "Template updated" });
-            }}
-          />
-          <div className="ml-auto" />
-          <EstimateColumnsPicker columns={columns} onChange={setColumns} />
+    <div className="flex-1 min-h-0 flex flex-col" data-testid="template-items-sheet">
+      {toolbarSlot ? createPortal(toolbarControls, toolbarSlot) : (
+        <div className="flex items-center justify-end gap-2 px-2 py-1 border-b border-[#E9E9E7] dark:border-[#36332F]">{toolbarControls}</div>
+      )}
+      <DriftReviewDialog
+        open={driftOpen}
+        onOpenChange={setDriftOpen}
+        prices={drift.prices}
+        assemblies={drift.assemblies}
+        focusItemId={driftFocus}
+        onApply={(choice) => {
+          void commit((current) => applyTemplateDrift(current, choice, drift, assemblyById, catalogueCentsMap, costCodes));
+          setDriftOpen(false);
+          toast({ title: "Template updated" });
+        }}
+      />
+
+      <div className="flex flex-1 min-h-0">
+        <div
+          ref={setGridRefs}
+          tabIndex={-1}
+          className="flex-1 min-w-0 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none bg-[#F9F6F1] dark:bg-[#1C1A19]"
+          data-testid="template-items-grid-scroll"
+        >
+          <GridScrollRootContext.Provider value={gridScrollWatcher}>
+            <div className="px-3">
+              <div style={{ minWidth: `${tableWidth}px` }}>
+                {/* The estimate page's own heading row, floating variant. */}
+                <EstimateGridHeader
+                  variant="floating"
+                  visibleCols={visibleCols}
+                  gridTemplate={gridTemplate}
+                  tableWidth={tableWidth}
+                  allSelected={selectedItems.size > 0 && selectedItems.size === lineItems.length}
+                  onSelectAll={handleSelectAll}
+                  onResizeStart={(id, e) => startResize(id, e, columns.find((c) => c.id === id)?.widthPx ?? 100)}
+                  resizingColumn={resizingColumn}
+                />
+
+                {/* Group style E: the live sheet's floating cards. */}
+                <div className="space-y-2 py-2 estimate-floating">
+                  {cardGroups.filter((g) => !(g as any).parentGroupId).map((group, idx) => (
+                    <EstimateGroupCard
+                      key={group.id}
+                      floating
+                      // A template has no workflow and no group-level proposal switch.
+                      hideGroupStatus
+                      hideGroupProposalEye
+                      group={group}
+                      groupedItems={groupedItems}
+                      columns={columns}
+                      tableWidth={tableWidth}
+                      gridTemplate={gridTemplate}
+                      visibleCols={visibleCols}
+                      groupIndex={idx}
+                      nestingLevel={0}
+                      handleToggleGroupCollapse={(id, current) => setGroupCollapsed(id, !current)}
+                      renderItemRow={renderItemRow}
+                      onDeleteGroup={setGroupToDelete}
+                      onEditGroup={openGroupEditor}
+                      onSaveGroupDescription={saveGroupDescription}
+                      onDuplicateGroup={() => {}}
+                      onCopyGroup={() => {}}
+                      onAddSubgroup={addSubgroup}
+                      subgroups={cardGroups.filter((g) => !!(g as any).parentGroupId)}
+                      allGroups={groups}
+                      onAddItemToGroup={addItemToGroup}
+                      // The live sheet's "+ Add line": rests as the shared prompt,
+                      // opens into the typed row. Not while searching — a new
+                      // line that doesn't match would vanish as it's added.
+                      hideAddLines={searching}
+                      renderAddLineRow={(groupId, rowTemplate, rowCols) => (
+                        <AddLineRow
+                          key={`add-${groupId}`}
+                          groupId={groupId}
+                          gridTemplate={rowTemplate}
+                          tableWidth={tableWidth}
+                          fluid
+                          visibleCols={rowCols}
+                          units={templateUnitNames}
+                          onCreate={addLineFromRow}
+                          onPasteLines={pasteLinesInto}
+                          onFocusRow={() => setActiveCell(null)}
+                          resting
+                        />
+                      )}
+                      isLocked={false}
+                      selectedItems={selectedItems}
+                      selectedGroups={selectedGroups}
+                      onToggleGroupSelection={handleToggleGroupSelection}
+                      groupTotals={groupTotalsMap[group.id]}
+                      groupTotalsMap={groupTotalsMap}
+                      formatCurrency={formatCurrency}
+                      costCodes={costCodes}
+                      costCategories={costCategories}
+                      onCreateFrom={() => {}}
+                    />
+                  ))}
+                  {searching && cardGroups.length === 0 && (
+                    <p className="py-10 text-center text-[13px] text-[#6B6561] dark:text-[#A39E98]" data-testid="text-template-search-empty">
+                      No lines match “{search.trim()}”.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </GridScrollRootContext.Provider>
+          <TreeDropOverlay store={treeDnd.store} />
         </div>
 
-        {/* The estimate page's own heading row, so the two can't drift apart. */}
-        <EstimateGridHeader
-          visibleCols={visibleCols}
-          gridTemplate={gridTemplate}
-          tableWidth={tableWidth}
-          allSelected={selectedItems.size > 0 && selectedItems.size === lineItems.length}
-          onSelectAll={handleSelectAll}
-          onResizeStart={(id, e) => startResize(id, e, columns.find((c) => c.id === id)?.widthPx ?? 100)}
-          resizingColumn={resizingColumn}
-        />
-
-        <>
-            <div>
-              {groups.filter((g) => !(g as any).parentGroupId).map((group, idx) => (
-                <EstimateGroupCard
-                  key={group.id}
-                  group={group}
-                  groupedItems={groupedItems}
-                  columns={columns}
-                  tableWidth={tableWidth}
-                  gridTemplate={gridTemplate}
-                  visibleCols={visibleCols}
-                  groupIndex={idx}
-                  handleToggleGroupCollapse={(id, current) => setGroupCollapsed(id, !current)}
-                  renderItemRow={renderItemRow}
-                  onDeleteGroup={setGroupToDelete}
-                  onEditGroup={openGroupEditor}
-                  onSaveGroupDescription={saveGroupDescription}
-                  onDuplicateGroup={() => {}}
-                  onCopyGroup={() => {}}
-                  onAddSubgroup={addSubgroup}
-                  subgroups={groups.filter((g) => !!(g as any).parentGroupId)}
-                  allGroups={groups}
-                  onAddItemToGroup={addItemToGroup}
-                  isLocked={false}
-                  selectedItems={selectedItems}
-                  selectedGroups={selectedGroups}
-                  onToggleGroupSelection={handleToggleGroupSelection}
-                  groupTotals={groupTotalsMap[group.id]}
-                  groupTotalsMap={groupTotalsMap}
-                  formatCurrency={formatCurrency}
-                  costCodes={costCodes}
-                  costCategories={costCategories}
-                  onCreateFrom={() => {}}
-                />
-              ))}
-            </div>
-        </>
-        <TreeDropOverlay store={treeDnd.store} />
+        {/* The live sheet's side panel on the selected line. Saves through the
+            same queue as the grid; it says "Saved" only once the server has it. */}
+        {panelRow && (
+          <EstimateLinePanel
+            line={templateLineToPanelLine(panelRow) as any}
+            lines={allLines as any}
+            groupName={panelRow.groupName && panelRow.groupName !== UNGROUPED ? panelRow.groupName : null}
+            taxRate={TAX_RATE}
+            locked={false}
+            costCodeLabel={panelCode ? `${panelCode.code} - ${panelCode.title}` : panelRow.costCodeTitle ?? null}
+            supplierName={null}
+            priceSource={{
+              listName: panelPriceListItem?.listName ?? null,
+              found: !!panelPriceListItem,
+              drifted: drift.prices.some((p) => p.itemId === panelRow.id),
+            }}
+            links={[]}
+            lastEdit={null}
+            groupOptions={panelGroupOptions}
+            statusOptions={[]}
+            omitFields={["supplier", "links", "notes", "status", "trackLabourHours", "requestForQuote", "isSelection", "attachment"]}
+            typeOptions={TEMPLATE_LINE_TYPE_OPTIONS}
+            onSave={(data) => patchItem(panelRow.id, data)}
+            onMoveToGroup={(groupId) => { void moveLineToGroup(panelRow.id, groupId); }}
+            onCostCode={(costCode) => { void patchItem(panelRow.id, { costCode: costCode ?? "" }); }}
+            onReviewDrift={() => { setDriftFocus(panelRow.id); setDriftOpen(true); }}
+            onBlocked={(reason) => toast({ title: "Can't change that", description: reason })}
+            onClose={() => { setPanelLineId(null); setActiveCell(null); gridRef.current?.focus(); }}
+            onClickAway={() => { panelClosedByClickRef.current = { id: panelRow.id, at: Date.now() }; setPanelLineId(null); }}
+          />
+        )}
       </div>
+
+      {/* The live sheet's dark summary bar. A template has no builder margin
+          (that's the estimate's), so it reads Cost + Line markup = Subtotal
+          ex GST + GST = Total, from the same pricing helpers. */}
+      <EstimateSummaryBar money={money} />
 
       {/* The estimate page's selection pill. */}
       <EstimateSelectionBar

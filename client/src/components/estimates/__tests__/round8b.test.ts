@@ -37,7 +37,8 @@ test("Not required groups are left out of the job total, with the count for the 
 });
 test("Not required group: greyed, its hours struck through and labelled 'not counted'", () => {
   assert.ok(labour.includes('data-testid="labour-not-counted"') && labour.includes(">not counted<"));
-  assert.ok(labour.includes('catOff && "line-through'));
+  // r9: the struck-through hours now come from the shared header (chipStruck).
+  assert.ok(labour.includes("chipStruck={mode === 'project' && catOff}"));
   assert.ok(labour.includes('catOff && "text-[#898680] [&_span]:!text-[#898680]"'));
   assert.ok(labour.includes("hrs · ") && labour.includes("not required"));
 });

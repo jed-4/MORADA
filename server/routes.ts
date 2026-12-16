@@ -13231,20 +13231,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
               return { ...fields, sortOrder: next++ };
             }));
           } else {
-            // A group's Required flag lives on its rows; take the target
-            // group's so the moved rows don't flip how the group reads.
-            const [peer] = await db.select({ isRequired: t.isRequired }).from(t)
-              .where(and(
-                eq(t.companyId, companyId),
-                setId ? eq(t.templateSetId, setId) : isNull(t.templateSetId),
-                eq(t.groupName, group),
-              )).limit(1);
+            // r9: "Starts as Required" is per item, so a move keeps each
+            // row's own isRequired (it used to copy the target group's).
             const cases = sql.join(setRows.map(r => sql`when ${t.id} = ${r.id} then ${next++}::integer`), sql` `);
             await db.update(t)
               .set({
                 groupName: group,
                 sortOrder: sql`case ${cases} else ${t.sortOrder} end`,
-                ...(peer ? { isRequired: peer.isRequired } : {}),
               })
               .where(inArray(t.id, setRows.map(r => r.id)));
           }
