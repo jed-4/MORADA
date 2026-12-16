@@ -56,7 +56,8 @@ import {
 import { EmptyState } from "@/components/EmptyState";
 import { useUpload } from "@/hooks/use-upload";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ScopeItem, ScopeStage, ScopeTemplate, Estimate, ScopeItemTypeDefinition, TaskTemplate, LabourHoursBudget } from "@shared/schema";
+import type { ScopeItem, ScopeStage, ScopeTemplate, Estimate, ScopeItemTypeDefinition, TaskTemplate, Project } from "@shared/schema";
+import type { ScopeLabourCode } from "@shared/scopeLabour";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -229,12 +230,20 @@ export default function ProjectScope() {
   }, [scopeItemTypeDefs]);
 
 
-  // Fetch labour hours budget (for labour tracker feature on stages)
-  // Only fetch if user has permission to view labour hours budget
-  const { data: labourBudgetData = [] } = useQuery<LabourHoursBudget[]>({
-    queryKey: [`/api/projects/${projectId}/labour-hours-budget`],
+  // Labour line under each linked scope group: the project's labour codes with
+  // the Budget → Forecast hours (hours only — the API sends no $). Same
+  // permission as every other labour-hours read.
+  const { data: scopeLabour } = useQuery<{ codes: ScopeLabourCode[] }>({
+    queryKey: [`/api/projects/${projectId}/scope-labour`],
     enabled: !!projectId && canViewLabourBudget,
   });
+  const scopeLabourCodes = scopeLabour?.codes ?? [];
+  // Archived = read-only: the line still shows, "Track labour…" doesn't.
+  const { data: project } = useQuery<Project>({
+    queryKey: [`/api/projects/${projectId}`],
+    enabled: !!projectId,
+  });
+  const canTrackLabour = !!project && !project.isArchived;
 
   // Fetch scope stages
   const { data: scopeStages = [], isLoading: isLoadingStages } = useQuery<ScopeStage[]>({
@@ -1606,7 +1615,8 @@ export default function ProjectScope() {
                       allProjectTasks={projectTasks}
                       onLinkTask={handleLinkTask}
                       onUnlinkTask={handleUnlinkTask}
-                      labourBudgetData={labourBudgetData}
+                      scopeLabourCodes={scopeLabourCodes}
+                      canTrackLabour={canTrackLabour}
                       onUpdateLabourTrackers={handleUpdateLabourTrackers}
                     />
                   ))}
