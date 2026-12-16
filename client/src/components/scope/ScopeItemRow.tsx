@@ -29,6 +29,7 @@ import {
   CheckCircle2,
   X,
   Flag,
+  ChevronRight,
 } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +37,8 @@ import { useSortable } from '@dnd-kit/sortable';
 import type { ScopeItem } from "@shared/schema";
 import { AddToTemplateDialog } from "./AddToTemplateDialog";
 import type { ChecklistItem } from "./types";
+import { checklistProgress, isChecklistItem } from "./checklistCollapse";
+import { useScopeChecklist } from "./ScopeChecklistContext";
 
 export interface ScopeItemRowProps {
   item: ScopeItem;
@@ -64,7 +67,6 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
   const [isExpanded, setIsExpanded] = useState(true);
   const [uploadingGearIndex, setUploadingGearIndex] = useState<number | null>(null);
   const [newChecklistItemText, setNewChecklistItemText] = useState("");
-  const [showChecklistItems, setShowChecklistItems] = useState(item.itemType === 'checklist');
   const [localTitle, setLocalTitle] = useState(item.title);
   const { toast } = useToast();
 
@@ -78,6 +80,37 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
 
   // Checklist items for checklist-type scope items
   const checklistItems = (item.checklistItems as ChecklistItem[] || []);
+  // Collapsed by default; open/closed is this user's view preference (never
+  // written to the item). The count reads the same lines the list shows.
+  const isChecklist = isChecklistItem(item);
+  const checklist = useScopeChecklist();
+  const checklistOpen = isChecklist && checklist.isOpen(item.id);
+  const progress = checklistProgress(item);
+  // "ticked / total" + thin bar. On a phone it sits beside the name, with the
+  // bar under the number (compact); on wider screens it leads the description
+  // column so the name keeps its room.
+  const renderChecklistCount = (compact = false) => (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => checklist.toggle(item.id)}
+            className={`shrink-0 flex h-6 px-1 rounded hover-elevate text-xs tabular-nums ${
+              compact ? 'flex-col justify-center items-stretch gap-0.5 leading-none' : 'items-center gap-1.5'
+            } ${
+              progress.complete ? 'text-[#3B8160] dark:text-[#7CC9A0]' : 'text-muted-foreground'
+            }`}
+            title={`${progress.done} of ${progress.total} done`}
+            data-testid={`checklist-count-${item.id}`}
+          >
+            <span className="whitespace-nowrap">{progress.done} / {progress.total}</span>
+            <span className={`${compact ? 'h-0.5 w-full' : 'h-1 w-10'} rounded-full bg-muted dark:bg-muted-foreground/25 overflow-hidden`} aria-hidden="true">
+              <span
+                className={`block h-full rounded-full ${progress.complete ? 'bg-[#3B8160] dark:bg-[#7CC9A0]' : 'bg-muted-foreground/60'}`}
+                style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : '0%' }}
+              />
+            </span>
+          </button>
+  );
 
   const handleAddChecklistItem = () => {
     if (!newChecklistItemText.trim()) return;
@@ -219,8 +252,11 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
             : 'h-10 items-center'
         } ${
           isDetailOpen ? 'bg-primary/5' : isSelected ? 'bg-primary/5 border-primary/30' : ''
-        } ${isCompleted ? 'opacity-60' : ''} ${item.isTodo ? 'border-l-2 border-amber bg-amber/5' : ''}`}
-        style={{
+        } ${isCompleted ? 'opacity-60' : ''} ${item.isTodo ? 'border-l-2 border-amber bg-amber/5' : ''} ${
+          // Checklist rows fit a phone: type + description columns drop out.
+          isChecklist ? 'grid-cols-[24px_24px_minmax(0,1fr)_24px] sm:grid-cols-[24px_24px_minmax(200px,1fr)_100px_minmax(150px,2fr)_24px]' : ''
+        }`}
+        style={isChecklist ? undefined : {
           gridTemplateColumns: '24px 24px minmax(200px, 1fr) 100px minmax(150px, 2fr) 24px',
         }}
         data-testid={`scope-item-row-${item.id}`}
@@ -257,7 +293,22 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
           <GripVertical className="h-3 w-3 text-muted-foreground" />
         </div>
 
-        {/* Item Name - minmax(200px, 1fr) */}
+        {/* Item Name - minmax(200px, 1fr). Checklist items add a chevron
+            (and, on a phone, the count) around the name. */}
+        <div className="flex items-center gap-1 min-w-0">
+        {isChecklist && (
+          <button
+            type="button"
+            onClick={() => checklist.toggle(item.id)}
+            className="h-6 w-6 shrink-0 flex items-center justify-center rounded text-muted-foreground hover-elevate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40"
+            aria-expanded={checklistOpen}
+            aria-controls={`scope-checklist-lines-${item.id}`}
+            aria-label={checklistOpen ? 'Collapse checklist' : 'Expand checklist'}
+            data-testid={`button-checklist-toggle-${item.id}`}
+          >
+            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${checklistOpen ? 'rotate-90' : ''}`} />
+          </button>
+        )}
         <input
           value={localTitle}
           onChange={(e) => setLocalTitle(e.target.value)}
@@ -271,13 +322,15 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
               e.currentTarget.blur();
             }
           }}
-          className={`h-7 text-sm font-medium bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2 ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
+          className={`h-7 min-w-0 flex-1 text-sm font-medium bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2 ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
           placeholder="Item name"
           data-testid={`input-scope-title-${item.id}`}
         />
+        {isChecklist && <span className="flex shrink-0 sm:hidden">{renderChecklistCount(true)}</span>}
+        </div>
 
         {/* Type - 100px */}
-        <div className="flex items-center">
+        <div className={`${isChecklist ? 'hidden sm:flex' : 'flex'} items-center`}>
           {getTypeLabel && (
             <span
               className="h-4 px-1.5 text-data font-semibold rounded bg-primary/10 text-primary border border-primary/20 truncate"
@@ -289,7 +342,8 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
         </div>
 
         {/* Description - minmax(150px, 2fr) */}
-        <div className={`flex gap-1 ${showDescriptionInline && item.description ? 'items-start pt-1' : 'items-center'}`}>
+        <div className={`${isChecklist ? 'hidden sm:flex min-w-0' : 'flex'} gap-1 ${showDescriptionInline && item.description ? 'items-start pt-1' : 'items-center'}`}>
+          {isChecklist && renderChecklistCount()}
           {showDescriptionInline ? (
             <div
               className="text-xs text-muted-foreground hover:text-foreground flex-1 break-words"
@@ -393,8 +447,8 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
       </div>
 
       {/* Checklist Items - for itemType="checklist" */}
-      {item.itemType === 'checklist' && (
-        <div className="ml-16 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20">
+      {checklistOpen && (
+        <div id={`scope-checklist-lines-${item.id}`} className="ml-16 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20">
           {checklistItems.map((ci) => (
             <div key={ci.id} className="flex items-center gap-2 group/ci">
               <Checkbox

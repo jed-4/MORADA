@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback, lazy, Suspense } from "react
 
 const PdfInlineViewer = lazy(() => import("@/components/PdfInlineViewer"));
 import { useParams, useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { usePermission } from "@/hooks/use-permission";
@@ -48,6 +48,10 @@ import {
   AlignLeft,
   Paperclip,
   Loader2,
+  Search,
+  X,
+  ListChecks,
+  ListCollapse,
 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { useUpload } from "@/hooks/use-upload";
@@ -80,6 +84,19 @@ import {
   type ProjectChecklistForStage,
   type StageLabourTracker,
 } from "@/components/scope/types";
+import {
+  scopeChecklistPrefKey,
+  parseScopeChecklistPref,
+  isChecklistItem,
+  visibleTypeDefsFor,
+  isItemVisibleToRole,
+  itemMatchesSearch,
+  checklistLineMatches,
+  normaliseSearch,
+  isChecklistOpen,
+  toggleOpen,
+} from "@/components/scope/checklistCollapse";
+import { ScopeChecklistContext, type ScopeChecklistState } from "@/components/scope/ScopeChecklistContext";
 
 export default function ProjectScope() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -107,6 +124,10 @@ export default function ProjectScope() {
   const [activeTypeFilters, setActiveTypeFilters] = useState<Set<string>>(new Set(SCOPE_TYPES as readonly string[]));
   const [collapsedItems, setCollapsedItems] = useState<Set<string>>(new Set()); // Minimize/expand
   const [showDescriptionInline, setShowDescriptionInline] = useState(false); // Show description inline instead of on hover
+  const [searchQuery, setSearchQuery] = useState("");
+  // Checklists the user closed while a search had opened them; forgotten when
+  // the search clears so each checklist goes back to its saved state.
+  const [closedDuringSearch, setClosedDuringSearch] = useState<Set<string>>(new Set());
 
   // Stage editing state
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
@@ -126,6 +147,30 @@ export default function ProjectScope() {
     queryKey: [`/api/projects/${projectId}/scope`],
     enabled: !!projectId,
   });
+
+  // Which Checklist-type items this user has open — a per-user view
+  // preference. Toggling never PATCHes the scope item.
+  const checklistPrefKey = scopeChecklistPrefKey(projectId ?? "");
+  const { data: checklistPrefRow } = useQuery<{ preferences?: unknown } | null>({
+    queryKey: ["/api/user-view-preferences", checklistPrefKey],
+    enabled: !!projectId,
+    staleTime: Infinity,
+  });
+  const [checklistOpenLocal, setChecklistOpenLocal] = useState<string[] | null>(null);
+  const savedChecklistOpen = useMemo(
+    () => checklistOpenLocal ?? parseScopeChecklistPref(checklistPrefRow?.preferences).open,
+    [checklistOpenLocal, checklistPrefRow],
+  );
+  const saveChecklistPref = useMutation({
+    mutationFn: (open: string[]) =>
+      apiRequest("/api/user-view-preferences", "POST", { viewKey: checklistPrefKey, preferences: { open } }),
+    onSuccess: (_d, open) =>
+      queryClient.setQueryData(["/api/user-view-preferences", checklistPrefKey], { preferences: { open } }),
+  });
+  const setSavedChecklistOpen = useCallback((open: string[]) => {
+    setChecklistOpenLocal(open);
+    saveChecklistPref.mutate(open);
+  }, [saveChecklistPref]);
 
   // Fetch templates
   const { data: templates = [] } = useQuery<ScopeTemplate[]>({
@@ -852,10 +897,9 @@ export default function ProjectScope() {
       .filter(item => {
         const type = item.itemType || 'scope';
         // Role visibility filter (only active when company has type definitions configured)
-        if (scopeItemTypeDefs.length > 0) {
-          const def = visibleTypeDefs.find(d => d.name.toLowerCase() === type.toLowerCase());
-          if (!def && !isAdmin) return false;
-        }
+        if (!isItemVisibleToRole(item, scopeItemTypeDefs, visibleTypeDefs, isAdmin)) return false;
+        // Search (title, description or a checklist line)
+        if (searchActive && !itemMatchesSearch(item, searchQuery)) return false;
         // Active type chip filter (UI toggle)
         return activeTypeFilters.has(type);
       })
@@ -943,11 +987,47 @@ export default function ProjectScope() {
   const currentRoleId = user?.roleId ?? null;
 
   // Compute visible type definitions for the current user
-  const visibleTypeDefs = scopeItemTypeDefs.filter(def => {
-    const roles = (def.visibleToRoles as string[]) ?? [];
-    if (roles.length === 0) return true; // No restriction = everyone can see
-    return currentRoleId != null && roles.includes(currentRoleId);
-  });
+  const visibleTypeDefs = visibleTypeDefsFor(scopeItemTypeDefs, currentRoleId);
+
+  // ── Collapsible checklists ────────────────────────────────────────────────
+  const searchActive = normaliseSearch(searchQuery) !== "";
+  // Checklist items this user may see (same role rule as the rows).
+  const visibleChecklistIds = scopeItems
+    .filter(i => isChecklistItem(i) && isItemVisibleToRole(i, scopeItemTypeDefs, visibleTypeDefs, isAdmin))
+    .map(i => i.id);
+  const savedOpenSet = useMemo(() => new Set(savedChecklistOpen), [savedChecklistOpen]);
+  const searchOpened = useMemo(
+    () => new Set(searchActive
+      ? scopeItems.filter(i => isChecklistItem(i) && checklistLineMatches(i, searchQuery)).map(i => i.id)
+      : []),
+    [scopeItems, searchActive, searchQuery],
+  );
+  useEffect(() => {
+    if (!searchActive) setClosedDuringSearch(new Set());
+  }, [searchActive]);
+  const checklistState: ScopeChecklistState = {
+    isOpen: (id) => isChecklistOpen(id, savedOpenSet, searchOpened, closedDuringSearch),
+    toggle: (id) => {
+      if (searchOpened.has(id)) {
+        // Opened by the search: flip it for this search only, save nothing.
+        setClosedDuringSearch(prev => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id); else next.add(id);
+          return next;
+        });
+        return;
+      }
+      setSavedChecklistOpen(toggleOpen(savedChecklistOpen, id));
+    },
+  };
+  const expandAllChecklists = () => {
+    setClosedDuringSearch(new Set());
+    setSavedChecklistOpen(visibleChecklistIds);
+  };
+  const collapseAllChecklists = () => {
+    setClosedDuringSearch(new Set(searchOpened));
+    setSavedChecklistOpen([]);
+  };
 
   // Scope 2.0: Type label helper — now uses custom type defs if available
   const getTypeLabel = (type: string | null | undefined): string => {
@@ -1241,6 +1321,31 @@ export default function ProjectScope() {
               </DropdownMenu>
             );
           })()}
+
+          {/* Search — matches titles, descriptions and checklist lines */}
+          <div className="relative ml-1">
+            <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setSearchQuery(''); }}
+              placeholder="Search scope"
+              aria-label="Search scope"
+              className="h-6 w-36 sm:w-52 rounded-md border border-border/50 bg-transparent pl-6 pr-6 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary/30 [&::-webkit-search-cancel-button]:hidden"
+              data-testid="input-scope-search"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery('')}
+                className="absolute right-1 top-1/2 -translate-y-1/2 h-4 w-4 flex items-center justify-center rounded text-muted-foreground hover-elevate"
+                aria-label="Clear search"
+                data-testid="button-clear-scope-search"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Right: One options dropdown */}
@@ -1265,6 +1370,22 @@ export default function ProjectScope() {
                 <AlignLeft className="h-3.5 w-3.5 mr-2" />
                 Show descriptions
               </DropdownMenuCheckboxItem>
+              <DropdownMenuItem
+                onClick={expandAllChecklists}
+                disabled={visibleChecklistIds.length === 0}
+                data-testid="option-expand-all-checklists"
+              >
+                <ListChecks className="h-3.5 w-3.5 mr-2" />
+                Expand all
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={collapseAllChecklists}
+                disabled={visibleChecklistIds.length === 0}
+                data-testid="option-collapse-all-checklists"
+              >
+                <ListCollapse className="h-3.5 w-3.5 mr-2" />
+                Collapse all
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => {
@@ -1410,6 +1531,7 @@ export default function ProjectScope() {
             />
           ) : (
             // Unified DnD Context for both stages and items
+            <ScopeChecklistContext.Provider value={checklistState}>
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
@@ -1424,13 +1546,15 @@ export default function ProjectScope() {
               >
                 {scopeStages
                   .filter(stage => !stage.parentId) // Only show top-level stages
+                  // While searching, only stages with a match, opened.
+                  .filter(stage => !searchActive || getItemsByStage(stage.name).length > 0)
                   .sort((a, b) => a.displayOrder - b.displayOrder)
                   .map((stage) => (
                     <StageCard
                       key={stage.id}
                       stageData={stage}
                       items={getItemsByStage(stage.name)}
-                      isExpanded={stageExpanded[stage.name] ?? true}
+                      isExpanded={searchActive || (stageExpanded[stage.name] ?? true)}
                       onToggleExpand={() => toggleStage(stage.name)}
                       onUpdate={handleUpdateItem}
                       onDelete={handleDeleteItem}
@@ -1509,6 +1633,7 @@ export default function ProjectScope() {
                 ) : null}
               </DragOverlay>
             </DndContext>
+            </ScopeChecklistContext.Provider>
           )}
         </div>
       </div>
