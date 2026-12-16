@@ -21,6 +21,7 @@ import {
   itemMatchesSearch,
   parseScopeChecklistPref,
   scopeChecklistPrefKey,
+  reorderChecklistLines,
   toggleOpen,
   visibleTypeDefsFor,
 } from "../checklistCollapse";
@@ -130,6 +131,37 @@ test("toggling never writes the scope item (source check)", () => {
   const fnBody = page.slice(page.indexOf("const checklistState"), page.indexOf("const collapseAllChecklists"));
   assert.ok(!/updateItem|handleUpdateItem|\/api\/scope\//.test(fnBody));
   assert.ok(fnBody.includes("setSavedChecklistOpen"));
+});
+
+test("drag reorder: moves a line down, up, and keeps every line once", () => {
+  const lines = [
+    { id: "a", text: "A", completed: false },
+    { id: "b", text: "B", completed: true },
+    { id: "c", text: "C", completed: false },
+    { id: "d", text: "D", completed: false },
+  ];
+  assert.deepEqual(reorderChecklistLines(lines, "a", "c").map((l) => l.id), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderChecklistLines(lines, "d", "a").map((l) => l.id), ["d", "a", "b", "c"]);
+  const moved = reorderChecklistLines(lines, "b", "d");
+  assert.equal(moved.length, 4);
+  assert.deepEqual([...moved].sort((x, y) => x.id.localeCompare(y.id)), lines); // ticks + text kept
+  assert.deepEqual(lines.map((l) => l.id), ["a", "b", "c", "d"]); // input untouched
+});
+
+test("drag reorder: dropped on itself / nowhere / unknown id = same array (no save)", () => {
+  const lines = [{ id: "a" }, { id: "b" }];
+  assert.equal(reorderChecklistLines(lines, "a", "a"), lines);
+  assert.equal(reorderChecklistLines(lines, "a", null), lines);
+  assert.equal(reorderChecklistLines(lines, "a", undefined), lines);
+  assert.equal(reorderChecklistLines(lines, "x", "b"), lines);
+});
+
+test("drag reorder: one PATCH of the scope item's checklistItems, own DndContext", () => {
+  const comp = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistLines.tsx"), "utf8");
+  assert.ok(comp.includes("<DndContext")); // separate from the page's item/group drag
+  assert.ok(comp.includes("if (next !== lines) onReorder("));
+  const row = readFileSync(join(process.cwd(), "client/src/components/scope/ScopeItemRow.tsx"), "utf8");
+  assert.ok(/handleReorderChecklistItems = \(lines: ChecklistItem\[\]\) => \{\s*onUpdate\(item\.id, \{ checklistItems: lines as any \}\);/.test(row));
 });
 
 console.log(`\n${passed} passed`);

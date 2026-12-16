@@ -36,6 +36,7 @@ import { Badge } from "@/components/ui/badge";
 import { useSortable } from '@dnd-kit/sortable';
 import type { ScopeItem } from "@shared/schema";
 import { AddToTemplateDialog } from "./AddToTemplateDialog";
+import { ChecklistLines } from "./ChecklistLines";
 import type { ChecklistItem } from "./types";
 import { checklistProgress, isChecklistItem } from "./checklistCollapse";
 import { useScopeChecklist } from "./ScopeChecklistContext";
@@ -128,6 +129,10 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
       ci.id === itemId ? { ...ci, completed: !ci.completed } : ci
     );
     onUpdate(item.id, { checklistItems: updated as any });
+  };
+
+  const handleReorderChecklistItems = (lines: ChecklistItem[]) => {
+    onUpdate(item.id, { checklistItems: lines as any });
   };
 
   const handleDeleteChecklistItem = (itemId: string) => {
@@ -449,26 +454,13 @@ export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelec
       {/* Checklist Items - for itemType="checklist" */}
       {checklistOpen && (
         <div id={`scope-checklist-lines-${item.id}`} className="ml-16 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20">
-          {checklistItems.map((ci) => (
-            <div key={ci.id} className="flex items-center gap-2 group/ci">
-              <Checkbox
-                checked={ci.completed}
-                onCheckedChange={() => handleToggleChecklistItem(ci.id)}
-                className="h-4 w-4"
-                data-testid={`checkbox-checklist-item-${ci.id}`}
-              />
-              <span className={`text-sm flex-1 ${ci.completed ? 'line-through text-muted-foreground' : ''}`}>
-                {ci.text}
-              </span>
-              <button
-                onClick={() => handleDeleteChecklistItem(ci.id)}
-                className="h-5 w-5 rounded opacity-0 group-hover/ci:opacity-100 transition-opacity hover:bg-destructive/10 flex items-center justify-center"
-                data-testid={`button-delete-checklist-item-${ci.id}`}
-              >
-                <X className="h-3 w-3 text-destructive" />
-              </button>
-            </div>
-          ))}
+          <ChecklistLines
+            scopeItemId={item.id}
+            lines={checklistItems}
+            onToggle={handleToggleChecklistItem}
+            onDelete={handleDeleteChecklistItem}
+            onReorder={handleReorderChecklistItems}
+          />
           {/* Add new checklist item */}
           <div className="flex items-center gap-2 mt-2">
             <Plus className="h-4 w-4 text-muted-foreground" />

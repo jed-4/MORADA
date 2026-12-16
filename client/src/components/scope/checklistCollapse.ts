@@ -110,3 +110,24 @@ export function isChecklistOpen(
 export function toggleOpen(open: readonly string[], id: string): string[] {
   return open.includes(id) ? open.filter((x) => x !== id) : [...open, id];
 }
+
+// ── Reorder ─────────────────────────────────────────────────────────────────
+
+/**
+ * Lines after dragging `activeId` onto `overId`. Same array back (by
+ * reference) when nothing moves, so the caller can skip the save.
+ */
+export function reorderChecklistLines<T extends { id: string }>(
+  lines: readonly T[],
+  activeId: string,
+  overId: string | null | undefined,
+): readonly T[] {
+  if (!overId || activeId === overId) return lines;
+  const from = lines.findIndex((l) => l.id === activeId);
+  const to = lines.findIndex((l) => l.id === overId);
+  if (from < 0 || to < 0) return lines;
+  const next = lines.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
