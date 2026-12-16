@@ -7,7 +7,7 @@
 //
 // Pure functions only, so the rules can be tested without a browser.
 
-import type { ScopeItem, ScopeItemTypeDefinition } from "@shared/schema";
+import type { ScopeItem } from "@shared/schema";
 import type { ChecklistItem } from "./types";
 
 // Tags out, so a search doesn't match markup. Kept here (not RichText) so this
@@ -38,35 +38,9 @@ export function checklistProgress(item: Pick<ScopeItem, "checklistItems">) {
   return { done, total: lines.length, complete: lines.length > 0 && done === lines.length };
 }
 
-// ── Role visibility (moved here unchanged from ProjectScope.tsx) ─────────────
-
-/** Type definitions this role may see. No roles on a definition = everyone. */
-export function visibleTypeDefsFor(
-  defs: ScopeItemTypeDefinition[],
-  roleId: string | null,
-): ScopeItemTypeDefinition[] {
-  return defs.filter((def) => {
-    const roles = (def.visibleToRoles as string[]) ?? [];
-    if (roles.length === 0) return true;
-    return roleId != null && roles.includes(roleId);
-  });
-}
-
-/**
- * Same rule the Scope page has always used: only active once the company has
- * type definitions; then a type the role can't see is hidden unless admin.
- */
-export function isItemVisibleToRole(
-  item: Pick<ScopeItem, "itemType">,
-  allDefs: ScopeItemTypeDefinition[],
-  visibleDefs: ScopeItemTypeDefinition[],
-  isAdmin: boolean,
-): boolean {
-  if (allDefs.length === 0) return true;
-  const type = (item.itemType || "scope").toLowerCase();
-  const def = visibleDefs.find((d) => d.name.toLowerCase() === type);
-  return !!def || isAdmin;
-}
+// ── Role visibility ──────────────────────────────────────────────────────────
+// Lives in shared/ so the server filters the scope API with the same rule.
+export { visibleTypeDefsFor, isItemVisibleToRole, isScopeAdminRoleName } from "@shared/scopeVisibility";
 
 // ── Search ───────────────────────────────────────────────────────────────────
 

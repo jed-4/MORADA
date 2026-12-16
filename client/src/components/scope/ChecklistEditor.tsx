@@ -1,0 +1,73 @@
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { ChecklistItem } from "./types";
+import { ChecklistLines, type ChecklistScope } from "./ChecklistLines";
+
+interface ChecklistEditorProps {
+  /** Item id, for test ids and the drag context. */
+  itemId: string;
+  lines: ChecklistItem[];
+  /** "project": lines tick. "template": no done state (templates never tick). */
+  scope: ChecklistScope;
+  /** Called with the whole list after any add / tick / reorder / delete. */
+  onChange: (lines: ChecklistItem[]) => void;
+}
+
+/**
+ * A checklist's lines plus the "Add checklist item" row. The one editor for
+ * both the project Scope page and the scope template editor.
+ */
+export function ChecklistEditor({ itemId, lines, scope, onChange }: ChecklistEditorProps) {
+  const [text, setText] = useState("");
+
+  const add = () => {
+    const t = text.trim();
+    if (!t) return;
+    onChange([...lines, { id: crypto.randomUUID(), text: t, completed: false }]);
+    setText("");
+  };
+
+  return (
+    <>
+      {lines.length === 0 && scope === "template" && (
+        <p className="text-xs text-muted-foreground py-0.5">No lines yet — an empty checklist is fine.</p>
+      )}
+      <ChecklistLines
+        scopeItemId={itemId}
+        lines={lines}
+        scope={scope}
+        onToggle={(id) => onChange(lines.map((l) => (l.id === id ? { ...l, completed: !l.completed } : l)))}
+        onDelete={(id) => onChange(lines.filter((l) => l.id !== id))}
+        onReorder={onChange}
+      />
+      <div className="flex items-center gap-2 mt-2">
+        <Plus className="h-4 w-4 text-muted-foreground" />
+        <input
+          type="text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add();
+            }
+          }}
+          placeholder="Add checklist item..."
+          className="flex-1 min-w-0 h-7 text-sm bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2"
+          data-testid={`input-new-checklist-item-${itemId}`}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={add}
+          disabled={!text.trim()}
+          className="h-6"
+          data-testid={`button-add-checklist-item-${itemId}`}
+        >
+          Add
+        </Button>
+      </div>
+    </>
+  );
+}

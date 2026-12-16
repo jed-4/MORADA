@@ -11,6 +11,7 @@ import { sentryEnabled } from "./instrument";
 import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDateMidnightUtcInTz, formatHHmmInTz } from "./storage";
 import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
+import { filterScopeItemsForRole } from "@shared/scopeVisibility";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
@@ -14099,12 +14100,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // SCOPE SECTION API ROUTES (Single Source of Truth)
   // ============================================================
 
+  // Scope items with the types this person's role can't see taken out
+  // (Settings → Scope item types → "Visible to"). Same rule as the Scope page,
+  // so a hidden Proposal never leaves the server. Read only; seeds nothing.
+  async function scopeItemsForViewer<I extends { itemType: string | null }>(req: any, items: I[]): Promise<I[]> {
+    const user = req.user as { companyId?: string; roleId?: string | null };
+    if (!user?.companyId || items.length === 0) return items;
+    const [defs, role] = await Promise.all([
+      storage.getScopeItemTypeDefinitions(user.companyId),
+      user.roleId ? storage.getUserRole(user.roleId, user.companyId) : Promise.resolve(undefined),
+    ]);
+    return filterScopeItemsForRole(items, defs, user.roleId ?? null, role?.name ?? null);
+  }
+
   // Get all scope items for a project
   app.get("/api/projects/:projectId/scope", requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const items = await storage.getScopeItems(req.params.projectId);
-      res.json(items);
+      res.json(await scopeItemsForViewer(req, items));
     } catch (error) {
       console.error("Error fetching scope items:", error);
       res.status(500).json({ error: "Failed to fetch scope items" });
@@ -14206,6 +14220,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const item = await storage.getScopeItem(req.params.id);
       if (!item || (item as any).companyId !== (req.user as any)?.companyId) {
+        return res.status(404).json({ error: "Scope item not found" });
+      }
+      if ((await scopeItemsForViewer(req, [item])).length === 0) {
         return res.status(404).json({ error: "Scope item not found" });
       }
       res.json(item);
@@ -14633,15 +14650,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/scope-templates/:id/apply", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = req.user!.companyId!;
-      const { projectId } = req.body;
-      if (!projectId) {
+      const { projectId, itemIds } = req.body ?? {};
+      if (!projectId || typeof projectId !== "string") {
         return res.status(400).json({ error: "Project ID is required" });
       }
+      if (itemIds != null && (!Array.isArray(itemIds) || itemIds.some((x: unknown) => typeof x !== "string"))) {
+        return res.status(400).json({ error: "itemIds must be a list of ids" });
+      }
 
-      // Both the template read and the project write are scoped to the caller's
-      // company inside applyScopeTemplate — same contract as apply-stage below.
-      const items = await storage.applyScopeTemplate(req.params.id, projectId, companyId);
-      res.status(201).json(items);
+      // Adds only — never replaces or deletes — and skips items already in
+      // their group. Returns the new rows plus the counts the toast shows.
+      // Both the template read and the project write are scoped to the
+      // caller's company inside loadScopeTemplate.
+      const result = await storage.loadScopeTemplate(req.params.id, projectId, companyId, {
+        itemIds: itemIds ?? undefined,
+      });
+      res.status(201).json(result);
     } catch (error: any) {
       console.error("Error applying scope template:", error);
       if (error.message?.includes("not found") || error.message?.includes("Access denied")) {
@@ -14659,8 +14683,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!projectId || !stageName) {
         return res.status(400).json({ error: "projectId and stageName are required" });
       }
-      const items = await storage.applyScopeTemplateStage(req.params.id, projectId, stageName, companyId);
-      res.status(201).json(items);
+      const result = await storage.loadScopeTemplate(req.params.id, projectId, companyId, { stageName: String(stageName) });
+      res.status(201).json(result);
     } catch (error: any) {
       console.error("Error applying template stage:", error);
       if (error.message?.includes("not found") || error.message?.includes("Access denied")) {
