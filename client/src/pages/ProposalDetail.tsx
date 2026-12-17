@@ -5,7 +5,7 @@ import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Eye, ChevronRight } from "lucide-react";
+import { Loader2, Eye, ChevronRight, Lock } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatViewedTooltip, revisionLabel } from "@/components/proposals/proposalDisplay";
 import {
@@ -51,6 +51,11 @@ import {
   type ProposalDocumentSource,
 } from "@/components/proposals/proposalDocumentSource";
 import { buildDefaultSections } from "@/components/proposals/defaultSections";
+import { ProposalStatusChip, RevisionChip } from "@/components/proposals/ProposalStatusChip";
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from "@/components/proposals/proposalFacts";
+import { displayStatus } from "@shared/proposalExpiry";
+import { isProposalEditable } from "@shared/proposalLock";
+import { formatCents } from "@shared/money";
 
 interface ProposalDetailParams {
   id?: string;
@@ -427,6 +432,49 @@ export default function ProposalDetail() {
       }
     : null;
 
+  const linkedEstimate = useLinkedEstimate(proposal?.estimateId);
+  const shownStatus = proposal ? displayStatus(proposal) : "draft";
+  const isReadOnly = !!proposal && !isProposalEditable(proposal.status);
+  const totalCents = proposal ? proposalDisplayTotalCents(proposal, linkedEstimate) : null;
+  const metaParts: React.ReactNode[] = [];
+  if (proposal) {
+    const totalText = totalCents ? `${formatCents(totalCents)} inc GST` : null;
+    if (isReadOnly) {
+      const sent = formatProposalDate(proposal.sentDate);
+      if (sent !== "—") metaParts.push(`Sent ${sent}`);
+      metaParts.push(`Valid until ${formatProposalDate(proposal.expiryDate)}`);
+      if (totalText) metaParts.push(<span className="font-medium text-foreground">{totalText}</span>);
+      if (proposal.sentDate) {
+        metaParts.push(
+          (proposal.viewCount ?? 0) > 0 ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex items-center gap-1 text-[#3B8160]" data-testid="chip-proposal-views">
+                  <Eye className="h-3 w-3" />
+                  Seen{proposal.lastViewedAt ? ` ${formatProposalDate(proposal.lastViewedAt)}` : ""}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                {formatViewedTooltip(proposal.viewCount ?? 0, proposal.lastViewedAt, proposal.viewerDevice)}
+              </TooltipContent>
+            </Tooltip>
+          ) : (
+            <span data-testid="chip-proposal-views">Not yet viewed</span>
+          ),
+        );
+      }
+    } else {
+      if (project?.name) metaParts.push(project.name);
+      metaParts.push(
+        <span data-testid="text-proposal-meta-estimate">
+          Estimate: {linkedEstimate ? linkedEstimate.label : proposal.estimateId ? "…" : "none linked"}
+        </span>,
+      );
+      if (totalText) metaParts.push(<span className="font-medium text-foreground">{totalText}</span>);
+    }
+    if (proposal.proposalNumber) metaParts.push(proposal.proposalNumber);
+  }
+
   usePageTitle(isNewProposal ? "New proposal" : proposal ? `${proposal.name}${proposal.proposalNumber ? ` #${proposal.proposalNumber}` : ""}` : null);
 
   if (proposalLoading || sectionsLoading) {
@@ -451,68 +499,55 @@ export default function ProposalDetail() {
           The name used to appear twice: as an <h1> and again in an editable
           input directly beneath it. */}
 
-      {/* Header panel — one condensed row */}
-      <div className="border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
-        <div className="h-8 flex items-center gap-2 px-3">
-          {/* Status, revision and view count are facts about the proposal, not
-              things you can press. Every bordered control in this row is a
-              button, so these carry no border: the status takes its tint from
-              the configured field colour (the same source the list uses) and
-              the rest are plain muted text. */}
-          {proposal?.status && (
-            <span
-              className={`inline-flex items-center h-6 px-2 rounded-md text-xs font-medium capitalize ${
-                statusColor ? "" : "bg-muted/70 text-muted-foreground"
-              }`}
-              style={
-                statusColor
-                  ? { backgroundColor: `${statusColor}15`, color: statusColor }
-                  : undefined
-              }
-              data-testid="chip-proposal-status"
-            >
-              {statusOption?.name || proposal.status.replace("_", " ")}
-            </span>
-          )}
-          {proposal && (proposal as any).version > 1 && (
-            <span className="text-xs text-muted-foreground" data-testid="chip-proposal-version">
-              {revisionLabel((proposal as any).version)}
-            </span>
-          )}
-          {proposal && (proposal.viewCount ?? 0) > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  className="inline-flex items-center gap-1 text-xs text-muted-foreground"
-                  data-testid="chip-proposal-views"
-                >
-                  <Eye className="w-3 h-3 fill-current" />
-                  {proposal.viewCount}
+      {/* Header: title, the proposal's own revision (always shown — Rev A is
+          a revision too, and hiding it made "which one is this?" unanswerable
+          on a first proposal), status, and on a locked proposal a plain
+          statement that the document is the frozen one. A strip of facts
+          below; the builder portals its actions into the slot on the right. */}
+      {proposal && (
+        <div className="flex-shrink-0 border-b border-[hsl(var(--sheet-border))] px-3 py-2" data-testid="proposal-header">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h1 className="min-w-0 truncate text-[17px] font-semibold text-foreground" data-testid="text-proposal-title">
+                {proposal.name}
+              </h1>
+              <RevisionChip label={revisionLabel(proposal.version)} data-testid="chip-proposal-version" />
+              <ProposalStatusChip
+                status={shownStatus}
+                configuredLabel={shownStatus === proposal.status ? statusOption?.name : undefined}
+                configuredColor={shownStatus === proposal.status ? statusColor : undefined}
+                data-testid="chip-proposal-status"
+              />
+              {isReadOnly && (
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="text-read-only-pdf">
+                  <Lock className="h-3 w-3" />
+                  Read-only PDF
                 </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {formatViewedTooltip(proposal.viewCount ?? 0, proposal.lastViewedAt, proposal.viewerDevice)}
-              </TooltipContent>
-            </Tooltip>
-          )}
-
-          {/* Autosave state, where the Save button used to be. */}
-          {saveFieldsMutation.isPending && (
-            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="text-save-state">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              Saving…
-            </span>
-          )}
-
-          <div className="flex-1" />
-
-          {/* Estimate selector + Send + ⋯ are portalled in here by the builder */}
-          <div ref={setToolbarSlot} className="flex items-center gap-2" data-testid="proposal-toolbar-slot" />
-
-          {/* Overflow menu — last thing in the row, as on every other page */}
-          <div ref={setMenuSlot} className="flex items-center" data-testid="proposal-menu-slot" />
+              )}
+              {saveFieldsMutation.isPending && (
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="text-save-state">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Saving…
+                </span>
+              )}
+            </div>
+            <div className="hidden flex-1 md:block" />
+            {/* Actions (+ ⋯) are portalled in here by the builder. */}
+            <div className="flex w-full items-center gap-2 md:w-auto">
+              <div ref={setToolbarSlot} className="flex min-w-0 flex-1 items-center gap-2 md:flex-none" data-testid="proposal-toolbar-slot" />
+              <div ref={setMenuSlot} className="flex items-center" data-testid="proposal-menu-slot" />
+            </div>
+          </div>
+          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground" data-testid="text-proposal-meta">
+            {metaParts.map((part, i) => (
+              <span key={i} className="inline-flex items-center gap-1.5">
+                {i > 0 && <span aria-hidden="true">·</span>}
+                {part}
+              </span>
+            ))}
+          </p>
         </div>
-      </div>
+      )}
 
       {/* Body closes the card */}
       <div className="flex-1 min-h-0 overflow-hidden p-3">

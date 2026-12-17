@@ -1,4 +1,4 @@
-import { pickCurrentEstimate } from "@shared/estimateStatus";
+import { estimateLifecycle, pickCurrentEstimate } from "@shared/estimateStatus";
 
 // The Allowances page's view of a project, shared so every allowance picker
 // shows exactly the same rows in the same order.
@@ -30,6 +30,26 @@ export function resolveAllowanceEstimateId(
   // always fell back to the first estimate. Now: contract, else approved, else
   // the latest working estimate — the client portal's order.
   return pickCurrentEstimate(estimates)?.id ?? null;
+}
+
+/**
+ * The project's contracted estimate — the only one the Allowances page shows.
+ *
+ * Allowances are what the client signed up to, so a draft or approved-but-not-
+ * contracted revision's PC/PS lines have no business here: showing them let
+ * the page report spend against figures nobody agreed to. The project's
+ * `contractedEstimateId` (set when a revision is contracted) wins; failing
+ * that, the latest estimate whose status is contract. Null when nothing is
+ * contracted yet, and the page says so rather than falling back to a draft.
+ */
+export function resolveContractedEstimateId(
+  project: { contractedEstimateId?: string | null } | null | undefined,
+  estimates: Array<{ id: string; status?: string | null; version?: number | null; updatedAt?: string | Date | null }>,
+): string | null {
+  const pointer = project?.contractedEstimateId;
+  if (pointer && estimates.some((e) => e.id === pointer)) return pointer;
+  const contracted = estimates.filter((e) => estimateLifecycle(e.status) === "contract");
+  return contracted.length ? pickCurrentEstimate(contracted)?.id ?? null : null;
 }
 
 export function readGroupItemsPreference(): boolean {

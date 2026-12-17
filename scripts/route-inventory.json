@@ -557,6 +557,7 @@
     "server/routes.ts GET /api/proposals/:id",
     "server/routes.ts GET /api/proposals/:id/acceptances",
     "server/routes.ts GET /api/proposals/:id/client-view",
+    "server/routes.ts GET /api/proposals/:id/frozen-pdf",
     "server/routes.ts GET /api/proposals/:id/items",
     "server/routes.ts GET /api/proposals/:id/latest-acceptance",
     "server/routes.ts GET /api/proposals/:id/milestones",

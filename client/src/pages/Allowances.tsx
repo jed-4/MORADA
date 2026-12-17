@@ -1,4 +1,5 @@
-import { resolveAllowanceEstimateId } from "@/lib/allowanceView";
+import { resolveContractedEstimateId } from "@/lib/allowanceView";
+import { revisionLabel } from "@/components/proposals/proposalDisplay";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState, useMemo, useEffect } from "react";
@@ -298,7 +299,6 @@ export default function Allowances() {
   const setGroupFilters = (v: string[]) => setSavedFilters((f) => ({ ...f, groups: v }));
   const setBudgetFilters = (v: string[]) => setSavedFilters((f) => ({ ...f, budget: v }));
   const [typeFilter, setTypeFilter] = useState<"all" | "pc" | "ps">("all");
-  const [selectedEstimateId, setSelectedEstimateId] = useState<string | null>(null);
   const [showSummaryCards, setShowSummaryCards] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem("allowances-cards-visible");
@@ -333,26 +333,20 @@ export default function Allowances() {
     },
   });
 
-  // Reset selected estimate when project changes
-  useEffect(() => {
-    setSelectedEstimateId(null);
-  }, [projectId]);
+  const { data: project, isLoading: projectLoading } = useQuery<{ id: string; contractedEstimateId?: string | null }>({
+    queryKey: ["/api/projects", projectId],
+    enabled: !!projectId,
+  });
 
-  // Initialise from the saved choice, else contract → approved → latest
-  // working (round 9b §4.6, the client portal's order — it looked for the old
-  // "working" status before, so it always fell back to the first estimate).
-  // Only a choice the person makes is saved; the default isn't.
-  useEffect(() => {
-    if (estimates.length > 0 && !selectedEstimateId) {
-      const id = resolveAllowanceEstimateId(projectId, estimates as any);
-      if (id) setSelectedEstimateId(id);
-    }
-  }, [estimates, selectedEstimateId, projectId]);
-
-  const handleEstimateChange = (id: string) => {
-    setSelectedEstimateId(id);
-    localStorage.setItem(`allowances-selected-estimate-${projectId}`, id);
-  };
+  // Only the contracted estimate's allowances — see resolveContractedEstimateId.
+  // There used to be a picker over every revision here (defaulting to the
+  // contract one); a draft revision's allowances are not what was signed.
+  const selectedEstimateId = useMemo(
+    () => resolveContractedEstimateId(project, estimates),
+    [project, estimates],
+  );
+  const contractedEstimate = estimates.find((e) => e.id === selectedEstimateId) ?? null;
+  const noContract = !estimatesLoading && !projectLoading && !selectedEstimateId;
 
   const updateStatusMutation = useMutation({
     mutationFn: async ({ itemId, status }: { itemId: string; status: string }) => {
@@ -374,7 +368,7 @@ export default function Allowances() {
     // Drop any row without its estimate item: Sentry caught the page crashing
     // ("reading 'allowance'") on one, transiently, during a refetch.
     const rows = allowances.filter((a) => !!a?.item);
-    if (!selectedEstimateId) return rows;
+    if (!selectedEstimateId) return [];
     return rows.filter((a) => a.item.estimateId === selectedEstimateId);
   }, [allowances, selectedEstimateId]);
 
@@ -757,27 +751,16 @@ export default function Allowances() {
               <Separator className="my-2" />
               <div className="space-y-2">
                 <label className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Estimate version
+                  Estimate
                 </label>
-                <Select
-                  value={selectedEstimateId || ""}
-                  onValueChange={handleEstimateChange}
-                  disabled={estimatesLoading || estimates.length === 0}
-                >
-                  <SelectTrigger
-                    className="w-full h-8 text-[12px] bg-card border-border rounded-md"
-                    data-testid="select-estimate"
-                  >
-                    <SelectValue placeholder="Select estimate" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {estimates.map((est) => (
-                      <SelectItem key={est.id} value={est.id} data-testid={`estimate-option-${est.id}`}>
-                        {est.name} (v{est.version})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <p className="text-[12px] text-foreground" data-testid="text-allowances-estimate">
+                  {contractedEstimate
+                    ? `${revisionLabel(contractedEstimate.version)} — ${contractedEstimate.name} (contract)`
+                    : "No contracted estimate yet"}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Allowances come from the contracted estimate only.
+                </p>
               </div>
             </PopoverContent>
           </Popover>
@@ -817,9 +800,11 @@ export default function Allowances() {
             emptyState={
               <EmptyState
                 icon={DollarSign}
-                title={allowances.length === 0 ? "No Allowances Yet" : "No Matching Allowances"}
+                title={noContract ? "No contracted estimate yet" : allowances.length === 0 ? "No Allowances Yet" : "No Matching Allowances"}
                 description={
-                  allowances.length === 0
+                  noContract
+                    ? "Allowances are tracked against the estimate the client signed. Mark an estimate as the contract and its Prime Cost and Provisional Sum items appear here."
+                    : allowances.length === 0
                     ? "Add Prime Cost or Provisional Sum items in your estimates to track allowances here."
                     : searchTerm || statusFilters.length || groupFilters.length || budgetFilters.length || typeFilter !== "all"
                       ? "Try adjusting your search or filters."

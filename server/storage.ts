@@ -128,7 +128,7 @@ import { db } from "./db";
 import { format } from "date-fns";
 import { isTaskStatusDone, type TaskStatusOption } from "@shared/taskStatus";
 import { zonedNow } from "@shared/reminderSchedule";
-import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max } from "drizzle-orm";
+import { eq, or, and, desc, asc, gte, lte, sql, inArray, notInArray, isNull, isNotNull, gt, lt, not, ne, arrayContains, max, getTableColumns } from "drizzle-orm";
 import { DEFAULT_ENOTE_GROUPS, DEFAULT_LABOUR_CATEGORIES, DEFAULT_TEMPLATE_SET_NAME } from "@shared/checklistDefaults";
 import { resolveTimesheetViewScope } from "./timesheet-view-scope";
 import { MENTION_SQL_PATTERN, MENTION_SQL_REPLACEMENT } from "./utils/mentions";
@@ -21121,20 +21121,37 @@ export class DbStorage implements IStorage {
   async getProposals(companyId: string, filters?: { projectId?: string; status?: string; parentProposalId?: string }): Promise<Proposal[]> {
     const { projectId, status, parentProposalId } = filters ?? {};
     try {
-      let query = db.select().from(schema.proposals);
+      /*
+       * A list row, not the document. Every proposal that has been sent carries
+       * content_snapshot (the whole frozen document as JSON) and some carry a
+       * base64 signature image; selecting * shipped all of it to the list page
+       * on every load, which was most of its 4–6 seconds. Nothing that reads
+       * this list uses either — the detail page reads the single row.
+       *
+       * The project's name and job number ride along so the list does not
+       * need the company's whole /api/projects to label its rows, and
+       * hasSentPdf says whether the frozen PDF exists without exposing its path.
+       */
+      const {
+        contentSnapshot: _snapshot,
+        signature: _signature,
+        ...listColumns
+      } = getTableColumns(schema.proposals);
+      const query = db
+        .select({
+          ...listColumns,
+          projectName: schema.projects.name,
+          projectJobNumber: schema.projects.jobNumber,
+          hasSentPdf: sql<boolean>`(${schema.proposals.sentPdfPath} is not null)`,
+        })
+        .from(schema.proposals)
+        .innerJoin(schema.projects, eq(schema.projects.id, schema.proposals.projectId));
 
       // Tenant scope lives in the WHERE clause, not in a post-filter in the
       // route. Scoping runs through the owning project rather than
       // proposals.company_id because that column is nullable and legacy rows
       // predate it — the project is the authoritative owner either way.
-      const conditions = [
-        inArray(
-          schema.proposals.projectId,
-          db.select({ id: schema.projects.id })
-            .from(schema.projects)
-            .where(eq(schema.projects.companyId, companyId)),
-        ),
-      ];
+      const conditions = [eq(schema.projects.companyId, companyId)];
       if (projectId) {
         conditions.push(eq(schema.proposals.projectId, projectId));
       }
@@ -21149,9 +21166,12 @@ export class DbStorage implements IStorage {
       }
 
       // The tenant condition is always present, so this is never unfiltered.
-      query = query.where(and(...conditions));
-
-      return await query.orderBy(desc(schema.proposals.createdAt));
+      const rows = await query
+        .where(and(...conditions))
+        .orderBy(desc(schema.proposals.createdAt));
+      // List rows are a subset of Proposal (no snapshot, no signature) plus
+      // the joined project label; callers only read list fields.
+      return rows as unknown as Proposal[];
     } catch (error) {
       console.error("Database error in getProposals:", error);
       throw error;
@@ -21273,6 +21293,9 @@ export class DbStorage implements IStorage {
           inArray(schema.proposals.status, ["sent", "viewed"]),
           eq(schema.proposals.isArchived, false),
           isNotNull(schema.proposals.expiryDate),
+          // A pre-1971 date is the legacy "cleared date" placeholder (see
+          // isEpochPlaceholder), not a quote that ran out.
+          gt(schema.proposals.expiryDate, new Date("1971-01-01T00:00:00Z")),
           lt(schema.proposals.expiryDate, now),
         ))
         .returning();

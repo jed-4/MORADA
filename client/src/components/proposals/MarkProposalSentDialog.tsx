@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
-import { expiryFromDays } from "@shared/proposalExpiry";
+import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { format } from "date-fns";
 import type { Proposal } from "@shared/schema";
 
@@ -62,7 +62,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
     setSentOn(todayInput());
     // Only offer to set an expiry when the proposal does not already carry one,
     // the same rule the send dialog uses.
-    setValidDays(proposal.expiryDate ? "" : "30");
+    setValidDays(meaningfulDate(proposal.expiryDate) ? "" : "30");
     setNote("");
   }, [open, proposal.expiryDate]);
 
@@ -117,6 +117,9 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
   });
 
   const futureDated = !!sentAt && sentAt.getTime() > Date.now();
+  const existingExpiry = meaningfulDate(proposal.expiryDate);
+  // Valid-until may not come before the day it was sent — the server checks too.
+  const expiryProblem = sentAt ? expiryBeforeSentError(sentAt, expiresOn ?? existingExpiry) : null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -149,7 +152,15 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
             )}
           </div>
 
-          {!proposal.expiryDate && (
+          {existingExpiry && (
+            <p className={expiryProblem ? "text-sm text-destructive" : "text-sm text-muted-foreground"} data-testid="text-mark-sent-valid-until">
+              Pricing valid until {format(existingExpiry, "d MMM yyyy")}
+            </p>
+          )}
+          {expiryProblem && (
+            <p className="text-sm text-destructive" data-testid="text-mark-sent-expiry-error">{expiryProblem}</p>
+          )}
+          {!existingExpiry && (
             <div className="space-y-1.5">
               <Label htmlFor="mark-sent-valid">Pricing valid for</Label>
               <div className="flex items-center gap-2">
@@ -200,7 +211,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
           </Button>
           <Button
             onClick={() => markSentMutation.mutate()}
-            disabled={!pdfBlob || !sentAt || futureDated || markSentMutation.isPending}
+            disabled={!pdfBlob || !sentAt || futureDated || !!expiryProblem || markSentMutation.isPending}
             data-testid="button-mark-sent-confirm"
           >
             {markSentMutation.isPending ? (

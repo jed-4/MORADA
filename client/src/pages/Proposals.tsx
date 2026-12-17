@@ -60,7 +60,9 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { type Proposal, type Project, type FieldCategoryWithOptions } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
-import { format } from "date-fns";
+import { displayStatus, meaningfulDate } from "@shared/proposalExpiry";
+import { ProposalStatusChip } from "@/components/proposals/ProposalStatusChip";
+import { formatProposalDate } from "@/components/proposals/proposalFacts";
 import { revisionLabel, formatViewedTooltip } from "@/components/proposals/proposalDisplay";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -235,38 +237,6 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   }, [filteredFamilies]);
 
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'draft': return <FileText className="w-4 h-4" />;
-      case 'ready': return <Lock className="w-4 h-4" />;
-      case 'sent': return <Send className="w-4 h-4" />;
-      case 'accepted': return <CheckCircle className="w-4 h-4" />;
-      case 'rejected': return <XCircle className="w-4 h-4" />;
-      default: return <FileCheck className="w-4 h-4" />;
-    }
-  };
-
-  const getStatusBadgeVariant = (status: string) => {
-    const statusOption = proposalStatuses.find(s => s.key === status);
-    if (statusOption?.color) {
-      return "default";
-    }
-
-    switch (status) {
-      case 'draft': return "secondary";
-      case 'ready': return "outline";
-      case 'sent': return "default";
-      case 'accepted': return "default";
-      case 'rejected': return "destructive";
-      default: return "outline";
-    }
-  };
-
-  const getStatusColor = (status: string) => {
-    const statusOption = proposalStatuses.find(s => s.key === status);
-    return statusOption?.color || null;
-  };
-
   // proposals.totalAmount is CENTS. This used to hand the raw column to a
   // dollars formatter, which was invisible only because the column was always
   // 0 — now that send computes real totals it would overstate every figure by
@@ -326,7 +296,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       cols.push({
         id: "project",
         header: "Project",
-        accessorFn: (p) => projects.find(pr => pr.id === p.projectId)?.name || "",
+        accessorFn: (p) => projects.find(pr => pr.id === p.projectId)?.name || (p as Proposal & { projectName?: string }).projectName || "",
         cell: ({ row }) => {
           const project = projects.find(p => p.id === row.original.projectId);
           if (!project) return <span className="text-xs text-muted-foreground">—</span>;
@@ -392,10 +362,15 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       {
         id: "expiryDate",
         header: "Valid Until",
-        accessorFn: (p) => (p.expiryDate ? new Date(p.expiryDate).getTime() : 0),
+        accessorFn: (p) => meaningfulDate(p.expiryDate)?.getTime() ?? 0,
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">
-            {row.original.expiryDate ? format(new Date(row.original.expiryDate), 'MMM d, yyyy') : "—"}
+          // AU, with the year. A lapsed date reads amber — the quote can no
+          // longer be accepted — and the 1970 placeholder reads as no date.
+          <span
+            className={displayStatus(row.original) === "expired" ? "text-xs font-medium text-[#B7791F]" : "text-xs text-muted-foreground"}
+            data-testid={`text-proposal-valid-until-${row.original.id}`}
+          >
+            {formatProposalDate(row.original.expiryDate)}
           </span>
         ),
         size: 132,
@@ -404,10 +379,10 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       {
         id: "sentDate",
         header: "Sent",
-        accessorFn: (p) => (p.sentDate ? new Date(p.sentDate).getTime() : 0),
+        accessorFn: (p) => meaningfulDate(p.sentDate)?.getTime() ?? 0,
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.sentDate ? format(new Date(row.original.sentDate), 'MMM d, yyyy') : "—"}
+            {formatProposalDate(row.original.sentDate)}
           </span>
         ),
         size: 120,
@@ -416,10 +391,10 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       {
         id: "acceptedDate",
         header: "Accepted",
-        accessorFn: (p) => (p.acceptedDate ? new Date(p.acceptedDate).getTime() : 0),
+        accessorFn: (p) => meaningfulDate(p.acceptedDate)?.getTime() ?? 0,
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.acceptedDate ? format(new Date(row.original.acceptedDate), 'MMM d, yyyy') : "—"}
+            {formatProposalDate(row.original.acceptedDate)}
           </span>
         ),
         size: 120,
@@ -428,7 +403,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       {
         id: "status",
         header: "Status",
-        accessorFn: (p) => p.status,
+        accessorFn: (p) => displayStatus(p),
         enableSorting: false,
         // Presentational. The chevron used to open a status picker, which was
         // how you could mark a proposal accepted with no acceptance record;
@@ -436,25 +411,17 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         // promise something it cannot do. Archive moved to the actions column.
         cell: ({ row }) => {
           const proposal = row.original;
-          const statusColor = getStatusColor(proposal.status);
-          const statusOption = proposalStatuses.find((s) => s.key === proposal.status);
+          // A Sent/Ready proposal past its valid-until shows Expired even
+          // before the nightly sweep writes it; decided ones never do.
+          const shown = displayStatus(proposal);
+          const statusOption = proposalStatuses.find((s) => s.key === shown);
           return (
-            <Badge
-              variant={getStatusBadgeVariant(proposal.status)}
-              className="gap-1 px-2 py-0.5"
-              style={statusColor ? {
-                backgroundColor: `${statusColor}15`,
-                color: statusColor,
-                borderColor: `${statusColor}30`,
-              } : undefined}
+            <ProposalStatusChip
+              status={shown}
+              configuredLabel={statusOption?.name}
+              configuredColor={statusOption?.color}
               data-testid={`badge-proposal-status-${proposal.id}`}
-            >
-              {getStatusIcon(proposal.status)}
-              <span className="font-medium">
-                {statusOption?.name || (proposal.status === 'ready' ? 'Ready' : proposal.status)}
-              </span>
-            </Badge>
-          );
+            />          );
         },
         size: 140,
         meta: { defaultWidth: 140, headerLabel: "Status" } satisfies DataTableColumnMeta,
@@ -654,7 +621,14 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
     },
   ];
 
-  const familiesOnTab = (tab: typeof activeTab) => families.filter((f) => onTab(f.current, tab)).length;
+  /* Counted over the same project scope the list shows. It used to count every
+     family in the company, so a project page with 2 live proposals said
+     "Active 31". Search and the status filter are left out on purpose: the
+     count says how many are on the tab, not how many match what was typed. */
+  const familiesOnTab = (tab: typeof activeTab) =>
+    families.filter(
+      (f) => onTab(f.current, tab) && (selectedProject === "All" || f.current.projectId === selectedProject),
+    ).length;
 
   return (
     <div className="mdt-scope flex flex-col h-full min-h-0 bg-card">
