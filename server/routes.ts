@@ -11465,6 +11465,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Collapse / expand every group of an estimate at once (assemblies r1 §8):
+  // one request instead of one PATCH per group. Ownership is checked the same
+  // way as the single-group route. Opening and closing is view state, so like
+  // that route it's allowed on a locked or archived estimate (storage's
+  // updateEstimateGroup lets an isCollapsed-only change through) and it isn't
+  // recorded in History.
+  app.patch("/api/estimates/:id/groups/collapse", async (req, res) => {
+    try {
+      if (typeof req.body?.isCollapsed !== "boolean") {
+        return res.status(400).json({ error: "isCollapsed must be true or false" });
+      }
+      const estimate = await getOwnedEstimate(req, res, req.params.id, "Estimate not found");
+      if (!estimate) return;
+      const updated = await db
+        .update(schema.estimateGroups)
+        .set({ isCollapsed: req.body.isCollapsed, updatedAt: new Date() })
+        .where(eq(schema.estimateGroups.estimateId, req.params.id))
+        .returning({ id: schema.estimateGroups.id });
+      res.json({ count: updated.length });
+    } catch (error) {
+      console.error("[groups] collapse all:", error);
+      res.status(500).json({ error: "Failed to update groups" });
+    }
+  });
+
   app.patch("/api/estimate-groups/:id", async (req, res) => {
     try {
       const updateSchema = insertEstimateGroupSchema.partial();

@@ -20,6 +20,7 @@ import {
 } from "@shared/schema";
 import {
   assemblyLineFields,
+  assemblyPricingChanged,
   checkInputDefs,
   componentLineFields,
   componentQuantityOf,
@@ -55,42 +56,63 @@ export async function listAssemblies(
   companyId: string,
   opts: { includeArchived?: boolean } = {},
 ): Promise<AssemblyWithComponents[]> {
-  const rows = await db
-    .select()
+  // One round trip (assemblies r1): each assembly with its components joined
+  // on, rather than the assemblies and then their components one after the other.
+  const joined = await db
+    .select({ assembly: schema.assemblies, component: schema.assemblyComponents })
     .from(schema.assemblies)
+    .leftJoin(schema.assemblyComponents, eq(schema.assemblyComponents.assemblyId, schema.assemblies.id))
     .where(
       opts.includeArchived
         ? eq(schema.assemblies.companyId, companyId)
         : and(eq(schema.assemblies.companyId, companyId), eq(schema.assemblies.isArchived, false)),
     )
-    .orderBy(asc(schema.assemblies.name));
-  if (rows.length === 0) return [];
-  const components = await db
-    .select()
-    .from(schema.assemblyComponents)
-    .where(inArray(schema.assemblyComponents.assemblyId, rows.map((r) => r.id)))
-    .orderBy(asc(schema.assemblyComponents.order));
-  const byAssembly = new Map<string, schema.AssemblyComponent[]>();
-  for (const c of components) {
-    const list = byAssembly.get(c.assemblyId) ?? [];
-    list.push(c);
-    byAssembly.set(c.assemblyId, list);
+    .orderBy(asc(schema.assemblies.name), asc(schema.assemblies.id), asc(schema.assemblyComponents.order));
+  const byId = new Map<string, AssemblyWithComponents>();
+  for (const { assembly, component } of joined) {
+    let a = byId.get(assembly.id);
+    if (!a) {
+      a = { ...assembly, components: [] };
+      byId.set(assembly.id, a);
+    }
+    if (component) a.components.push(component);
   }
-  return rows.map((r) => ({ ...r, components: byAssembly.get(r.id) ?? [] }));
+  return Array.from(byId.values());
 }
 
 export async function getAssembly(id: string, companyId: string, tx: Db = db): Promise<AssemblyWithComponents | null> {
-  const [row] = await tx
-    .select()
+  const joined = await tx
+    .select({ assembly: schema.assemblies, component: schema.assemblyComponents })
     .from(schema.assemblies)
-    .where(and(eq(schema.assemblies.id, id), eq(schema.assemblies.companyId, companyId)));
-  if (!row) return null;
-  const components = await tx
-    .select()
-    .from(schema.assemblyComponents)
-    .where(eq(schema.assemblyComponents.assemblyId, id))
+    .leftJoin(schema.assemblyComponents, eq(schema.assemblyComponents.assemblyId, schema.assemblies.id))
+    .where(and(eq(schema.assemblies.id, id), eq(schema.assemblies.companyId, companyId)))
     .orderBy(asc(schema.assemblyComponents.order));
-  return { ...row, components };
+  if (joined.length === 0) return null;
+  return {
+    ...joined[0].assembly,
+    components: joined.map((r) => r.component).filter((c): c is schema.AssemblyComponent => !!c),
+  };
+}
+
+/**
+ * The company's first estimate unit (Field Settings → Estimate Units): what a
+ * new assembly, or a component with no unit, starts with. The Library has no
+ * unit list of its own (assemblies r1) — the old m2 / each defaults made doubles
+ * of the company's "m²" / "ea".
+ */
+export async function companyDefaultUnit(companyId: string): Promise<string> {
+  const [row] = await db
+    .select({ name: schema.fieldOptions.name })
+    .from(schema.fieldOptions)
+    .innerJoin(schema.fieldCategories, eq(schema.fieldCategories.id, schema.fieldOptions.categoryId))
+    .where(and(
+      eq(schema.fieldCategories.companyId, companyId),
+      eq(schema.fieldCategories.key, "estimate_item.unit"),
+      eq(schema.fieldOptions.isActive, true),
+    ))
+    .orderBy(asc(schema.fieldOptions.sortOrder), asc(schema.fieldOptions.name))
+    .limit(1);
+  return row?.name ?? "ea";
 }
 
 // ── Validation of foreign ids ────────────────────────────────────────────────
@@ -128,7 +150,7 @@ async function checkForeignIds(
  * component whose id is supplied. Estimate lines point at component ids for
  * provenance, so an edit must update in place rather than delete-and-recreate.
  */
-async function writeComponents(tx: Tx, assemblyId: string, next: AssemblyComponentInput[]): Promise<void> {
+async function writeComponents(tx: Tx, assemblyId: string, next: AssemblyComponentInput[], fallbackUnit: string): Promise<void> {
   const existing = await tx
     .select({ id: schema.assemblyComponents.id })
     .from(schema.assemblyComponents)
@@ -147,7 +169,7 @@ async function writeComponents(tx: Tx, assemblyId: string, next: AssemblyCompone
     name: c.name,
     type: c.type || "Material",
     priceListItemId: c.priceListItemId ?? null,
-    unitType: c.unitType || "each",
+    unitType: c.unitType || fallbackUnit,
     unitCostCents: c.unitCostCents ?? 0,
     qtyMode: c.qtyMode === "fixed" || c.qtyMode === "formula" ? c.qtyMode : "per_unit",
     qtyFactor: c.qtyFactor ?? 1,
@@ -863,6 +885,7 @@ export function registerAssemblyRoutes(
       ) ?? checkRecipes(input.quantityLabel, input.inputs ?? [], components);
       if (bad) return res.status(400).json({ error: bad });
 
+      const unitType = input.unitType || (await companyDefaultUnit(companyId));
       const id = await db.transaction(async (tx) => {
         const [row] = await tx
           .insert(schema.assemblies)
@@ -870,7 +893,7 @@ export function registerAssemblyRoutes(
             companyId,
             name: input.name,
             description: input.description ?? null,
-            unitType: input.unitType,
+            unitType,
             costCodeId: input.costCodeId ?? null,
             quantityLabel: input.quantityLabel?.trim() || null,
             inputs: input.inputs ?? [],
@@ -878,7 +901,7 @@ export function registerAssemblyRoutes(
           })
           .returning({ id: schema.assemblies.id });
         // New rows only — ids on a brand-new assembly mean nothing.
-        await writeComponents(tx, row.id, components.map(({ id: _id, ...c }) => c));
+        await writeComponents(tx, row.id, components.map(({ id: _id, ...c }) => c), unitType);
         return row.id;
       });
       res.status(201).json(await getAssembly(id, companyId));
@@ -919,13 +942,29 @@ export function registerAssemblyRoutes(
         if (input.isArchived !== undefined) set.isArchived = input.isArchived;
         if (input.quantityLabel !== undefined) set.quantityLabel = input.quantityLabel?.trim() || null;
         if (input.inputs !== undefined) set.inputs = input.inputs;
-        // Archiving is not a change to the recipe; everything else is.
-        const recipeChanged = Object.keys(input).some((k) => k !== "isArchived");
+        // Only a change to what it prices at, or how its quantities work, is a
+        // new version (assemblies r1) — not a rename, a description or archiving.
+        const recipeChanged = assemblyPricingChanged(
+          {
+            unitType: current.unitType,
+            costCodeId: current.costCodeId,
+            inputs: (current.inputs ?? []) as AssemblyInputDef[],
+            components: current.components,
+          },
+          {
+            ...(input.unitType !== undefined ? { unitType: input.unitType } : {}),
+            ...(input.costCodeId !== undefined ? { costCodeId: input.costCodeId ?? null } : {}),
+            ...(input.inputs !== undefined ? { inputs: input.inputs } : {}),
+            ...(input.components !== undefined
+              ? { components: input.components.map((c) => ({ ...c, unitType: c.unitType || input.unitType || current.unitType })) }
+              : {}),
+          },
+        );
         await tx
           .update(schema.assemblies)
           .set(recipeChanged ? { ...set, version: sql`${schema.assemblies.version} + 1` } : set)
           .where(and(eq(schema.assemblies.id, current.id), eq(schema.assemblies.companyId, companyId)));
-        if (input.components) await writeComponents(tx, current.id, input.components);
+        if (input.components) await writeComponents(tx, current.id, input.components, input.unitType || current.unitType);
       });
       res.json(await getAssembly(current.id, companyId));
     } catch (error: any) {
@@ -1032,7 +1071,7 @@ export function registerAssemblyRoutes(
         name: c.name,
         type: c.type || "Material",
         priceListItemId: c.priceListItemId ?? null,
-        unitType: c.unitType || "each",
+        unitType: c.unitType || null,
         unitCostCents: Math.max(0, dollarsToCents(c.unitCostExTax)),
         // Per unit of the line; with no line quantity to divide by, fixed.
         qtyMode: lineQty > 0 ? "per_unit" : "fixed",
@@ -1044,6 +1083,7 @@ export function registerAssemblyRoutes(
       const bad = await checkForeignIds(companyId, [line.costCode, ...components.map((c) => c.costCodeId)], components.map((c) => c.priceListItemId));
       if (bad) return res.status(400).json({ error: bad });
 
+      const assemblyUnit = line.unitType || (await companyDefaultUnit(companyId));
       const saved = await db.transaction(async (tx) => {
         const [row] = await tx
           .insert(schema.assemblies)
@@ -1051,12 +1091,12 @@ export function registerAssemblyRoutes(
             companyId,
             name,
             description: line.description ?? null,
-            unitType: line.unitType || "each",
+            unitType: assemblyUnit,
             costCodeId: line.costCode ?? null,
             createdBy: (req.user as any)?.id ?? null,
           })
           .returning();
-        await writeComponents(tx, row.id, components);
+        await writeComponents(tx, row.id, components, assemblyUnit);
         const made = await tx
           .select()
           .from(schema.assemblyComponents)

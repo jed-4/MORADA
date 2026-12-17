@@ -529,3 +529,105 @@ export function previewAssemblyCostExTax(
   }
   return round2(total);
 }
+
+// ── Showing an assembly (assemblies r1) ──────────────────────────────────────
+
+const NUMBER_ONLY = /^[0-9.,\s]+$/;
+
+/**
+ * An input's name as shown. A name that is only a number ("1") can't read as
+ * a name — "1 × 1" says nothing — so the line's own quantity shows as "Qty".
+ */
+export function shownInputLabel(label: string | null | undefined): string {
+  const l = mainInputLabel(label);
+  return NUMBER_ONLY.test(l) ? "Qty" : l;
+}
+
+/** True when an input is named with a bare number (shown as "Qty" instead). */
+export function hasNumberOnlyInputName(src: LabelSource): boolean {
+  return NUMBER_ONLY.test(mainInputLabel(src.mainLabel)) || src.inputs.some((i) => NUMBER_ONLY.test(i.label.trim()));
+}
+
+/** A factor as people write it: 4.5, 0.105, 1 — never 1.0000. */
+function plainNumber(n: number | null | undefined): string {
+  const v = round4(Number(n) || 0);
+  return String(v);
+}
+
+/**
+ * A component's quantity rule in words, with the inputs' names:
+ * "1 × Length", "4.5 × Length", "2 fixed", "Area × Thickness × 1.05".
+ */
+export function qtyRuleText(
+  c: { qtyMode: string | null | undefined; qtyFactor: number | null | undefined; qtyFormula?: string | null },
+  src: LabelSource,
+): string {
+  const main = shownInputLabel(src.mainLabel);
+  const mode = normaliseQtyMode(c.qtyMode);
+  if (mode === "fixed") return `${plainNumber(c.qtyFactor)} fixed`;
+  if (mode === "formula") {
+    const shown: LabelSource = {
+      mainLabel: main,
+      inputs: src.inputs.map((i, n) => ({ key: i.key, label: NUMBER_ONLY.test(i.label.trim()) ? `Input ${n + 2}` : i.label })),
+    };
+    return recipeToDisplay(c.qtyFormula, shown) || "—";
+  }
+  return `${plainNumber(c.qtyFactor)} × ${main}`;
+}
+
+/** What decides an assembly's price or quantities — the parts a version tracks. */
+export interface AssemblyPricingShape {
+  unitType: string;
+  costCodeId: string | null;
+  inputs: Array<{ key: string; defaultValue: number }>;
+  components: Array<{
+    id?: string | null;
+    type?: string | null;
+    unitType?: string | null;
+    unitCostCents: number;
+    qtyMode: string;
+    qtyFactor: number;
+    qtyFormula?: string | null;
+    wastagePercent?: number | null;
+    markupPercent?: number | null;
+    costCodeId?: string | null;
+  }>;
+}
+
+const componentSignature = (c: AssemblyPricingShape["components"][number]): string => {
+  const mode = normaliseQtyMode(c.qtyMode);
+  return JSON.stringify([
+    c.id ?? null,
+    c.type ?? "Material",
+    c.unitType ?? null,
+    Number(c.unitCostCents) || 0,
+    mode,
+    mode === "formula" ? null : Number(c.qtyFactor) || 0,
+    mode === "formula" ? canonicalRecipe(c.qtyFormula) : null,
+    Number(c.wastagePercent) || 0,
+    c.markupPercent === null || c.markupPercent === undefined ? null : Number(c.markupPercent),
+    c.costCodeId ?? null,
+  ]);
+};
+
+/**
+ * Does saving `patch` over `before` change what the assembly prices at or how
+ * its quantities work? Only then is the version bumped — and only then do
+ * estimates built from it show "update available". A rename, a new
+ * description or a renamed component (or input) is not a new version.
+ * Archiving isn't either.
+ */
+export function assemblyPricingChanged(before: AssemblyPricingShape, patch: Partial<AssemblyPricingShape>): boolean {
+  if (patch.unitType !== undefined && patch.unitType !== before.unitType) return true;
+  if (patch.costCodeId !== undefined && (patch.costCodeId ?? null) !== (before.costCodeId ?? null)) return true;
+  if (patch.inputs !== undefined) {
+    const sig = (xs: AssemblyPricingShape["inputs"]) =>
+      JSON.stringify(xs.map((i) => [i.key, Number(i.defaultValue) || 0]).sort());
+    if (sig(patch.inputs) !== sig(before.inputs ?? [])) return true;
+  }
+  if (patch.components !== undefined) {
+    const sig = (xs: AssemblyPricingShape["components"]) => xs.map(componentSignature).sort().join("\n");
+    if (sig(patch.components) !== sig(before.components)) return true;
+  }
+  return false;
+}

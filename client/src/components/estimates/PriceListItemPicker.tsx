@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Boxes, Tag } from "lucide-react";
+import { Layers, Tag } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -147,6 +147,8 @@ interface PriceListItemPickerProps {
    * instead of selecting everything. Enter still commits (no newlines).
    */
   multiline?: boolean;
+  /** A quiet line at the foot of the list, e.g. "Inserts into Framing". */
+  footerNote?: string;
   "data-testid"?: string;
 }
 
@@ -185,10 +187,16 @@ export function PriceListItemPicker({
   linked = false,
   preHighlight = true,
   multiline = false,
+  footerNote,
   "data-testid": testId,
 }: PriceListItemPickerProps) {
   const [debounced, setDebounced] = useState(value);
   const [open, setOpen] = useState(false);
+  // Assemblies r1 §5: nothing is looked up, and the list never opens, until
+  // someone types here. A picker that mounts holding a name (every component
+  // row of an assembly, a cell opened for editing) used to search the price
+  // list for it on load and pop its list open by itself.
+  const [typed, setTyped] = useState(false);
   const noHighlight = linked || !preHighlight ? -1 : 0;
   const [highlight, setHighlight] = useState(noHighlight);
   // The name the input opened with. A linked line opening on its own catalogue
@@ -207,7 +215,7 @@ export function PriceListItemPicker({
   }, [value]);
 
   const term = debounced.trim();
-  const enabled = term.length >= MIN_QUERY_LENGTH;
+  const enabled = typed && term.length >= MIN_QUERY_LENGTH;
 
   const { data: results = [] } = useQuery<PriceListLookupItem[]>({
     queryKey: ["/api/price-list/lookup", term],
@@ -363,7 +371,7 @@ export function PriceListItemPicker({
         <textarea
           {...fieldProps}
           rows={1}
-          onChange={e => { onChange(e.target.value); growToFit(e.target); }}
+          onChange={e => { setTyped(true); onChange(e.target.value); growToFit(e.target); }}
           onKeyDown={e => {
             // Enter commits, never a newline (the name is one line of text that wraps).
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) e.preventDefault();
@@ -380,7 +388,7 @@ export function PriceListItemPicker({
       ) : (
       <Input
         {...fieldProps}
-        onChange={e => onChange(e.target.value)}
+        onChange={e => { setTyped(true); onChange(e.target.value); }}
         onKeyDown={handleKeyDown}
         onFocus={e => {
           initialTermRef.current = e.target.value.trim();
@@ -446,6 +454,11 @@ export function PriceListItemPicker({
             );
           })}
         </ul>
+        {footerNote && (
+          <div className="border-t border-border px-3 py-2 text-[11px] text-muted-foreground" data-testid="price-list-footer-note">
+            {footerNote}
+          </div>
+        )}
         {hints && (
           <div className="flex gap-3 border-t border-border px-3 py-2 text-[11px] text-muted-foreground/80" data-testid="price-list-hints">
             <span>↑↓ choose</span>
@@ -584,21 +597,14 @@ function AssemblyOption({
       onClick={onPick}
       data-testid={`option-assembly-${assembly.id}`}
     >
-      <span className="flex min-w-0 flex-1 items-start gap-1.5">
-        <Boxes className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-        <span className="min-w-0">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate font-medium">{assembly.name}</span>
-            <span className="shrink-0 rounded bg-primary/10 px-1 py-px text-[10px] font-medium text-primary">Assembly</span>
-          </span>
-          <span className="block truncate text-[11px] text-muted-foreground">
-            {n} component{n === 1 ? "" : "s"}
-            {fixedExTax > 0 ? ` · + ${money(fixedExTax)} fixed` : ""}
-          </span>
-        </span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Assembly" />
+        <span className="truncate font-medium">{assembly.name}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">· {assembly.unitType}</span>
       </span>
-      <span className="shrink-0 whitespace-nowrap pt-0.5 text-[11px] text-muted-foreground">
+      <span className="shrink-0 whitespace-nowrap text-[11px] text-foreground tabular-nums">
         {money(perUnitExTax)} / {assembly.unitType}
+        {fixedExTax > 0 && <span className="text-muted-foreground"> + {money(fixedExTax)}</span>}
       </span>
     </li>
     </OptionTooltip>

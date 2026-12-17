@@ -45,7 +45,7 @@ import {
 } from "@/components/ui/select";
 import {
   MoreVertical, Plus, Edit, Copy, FileText, Trash2, Palette, ExternalLink,
-  ChevronRight, ChevronDown, Eye, Tag, ShoppingCart, GripVertical, Ruler, Boxes, RotateCcw, RefreshCw,
+  ChevronRight, ChevronDown, Eye, EyeOff, Tag, ShoppingCart, GripVertical, Ruler, Layers, RotateCcw, RefreshCw,
   FolderInput, ArrowUpToLine,
 } from "lucide-react";
 import { PriceListItemPicker } from "@/components/estimates/PriceListItemPicker";
@@ -325,7 +325,10 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const isEditing = editingCell?.itemId === item.id && editingCell?.field === cursorField;
     const isCursor =
       !isEditing && activeCell?.itemId === item.id && activeCell?.field === cursorField;
-    const isLocked = estimate?.isLocked;
+    // Assemblies r1 §2: an assembly's sub-lines are read-only in the grid —
+    // they follow the assembly line (its quantity) and the Library (its recipe).
+    const isAssemblyPart = isAssemblyComponentLine(item);
+    const isLocked = estimate?.isLocked || isAssemblyPart;
     // What a locked control says when you reach for it. A contracted estimate
     // is frozen deliberately, but it used to say so by going inert, which reads
     // as a broken cell rather than a rule — that is how this came in as a bug.
@@ -336,7 +339,9 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
     const isContractLock = estimate?.status === "contract";
     // r8 E3: an archived estimate is read-only; there's nothing to unlock.
     const isArchivedLock = estimateLifecycle(estimate?.status) === "archived";
-    const LOCKED_MSG = isArchivedLock
+    const LOCKED_MSG = isAssemblyPart && !estimate?.isLocked && !isArchivedLock
+      ? "Part of an assembly — it follows the assembly line's quantity."
+      : isArchivedLock
       ? "Archived · read-only"
       : isContractLock
       ? "Locked — this estimate is a contract."
@@ -650,23 +655,47 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   )}
                 </Button>
               )}
+              {isAssemblyLine(item) && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Layers className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" aria-label="Assembly" data-testid={`marker-assembly-${item.id}`} />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <p className="text-xs">Assembly — {subItems.length} sub-line{subItems.length === 1 ? "" : "s"}. Change the quantity and they follow.</p>
+                  </TooltipContent>
+                </Tooltip>
+              )}
               {/* Round 5 §9: one line as typed, ellipsis, the full text on hover. */}
               <span
-                className="font-medium truncate text-xs leading-[18px] flex-1 min-w-0 normal-case"
+                className={`${isAssemblyPart ? "font-normal" : "font-medium"} truncate text-xs leading-[18px] min-w-0 normal-case ${isAssemblyLine(item) && !isCollapsed && hasSubItems ? "" : "flex-1"}`}
                 title={plainName(item.name)}
                 data-testid={`text-item-name-${item.id}`}
               >
                 {plainName(item.name)}
               </span>
-              {isAssemblyLine(item) && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Boxes className="w-3 h-3 text-primary flex-shrink-0" data-testid={`marker-assembly-${item.id}`} />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    <p className="text-xs">Assembly — {subItems.length} components. Change the quantity and they rescale.</p>
-                  </TooltipContent>
-                </Tooltip>
+              {isAssemblyLine(item) && !isCollapsed && hasSubItems && (() => {
+                const shown = subItems.filter((s) => s.proposalVisible).length;
+                return (
+                  <span
+                    className="flex-1 min-w-0 truncate text-[10px] text-muted-foreground"
+                    title={`${subItems.length} sub-line${subItems.length === 1 ? "" : "s"} · ${shown === 0 ? "hidden on proposal" : `${shown} on proposal`}`}
+                    data-testid={`note-assembly-sublines-${item.id}`}
+                  >
+                    <span className="inline-flex items-center gap-1 rounded border border-border px-1 py-px">
+                      <EyeOff className="h-2.5 w-2.5" />
+                      {subItems.length} sub-line{subItems.length === 1 ? "" : "s"} · {shown === 0 ? "hidden on proposal" : `${shown} on proposal`}
+                    </span>
+                  </span>
+                );
+              })()}
+              {isAssemblyLine(item) && (item as any).assemblyVersion != null && (
+                <span
+                  className="flex-shrink-0 rounded bg-primary/10 px-1 text-[10px] font-medium leading-[16px] text-primary"
+                  title={`Built from version ${(item as any).assemblyVersion} of the assembly`}
+                  data-testid={`tag-assembly-version-${item.id}`}
+                >
+                  v{(item as any).assemblyVersion}
+                </span>
               )}
               {driftByItem?.has(item.id) && (
                 <button
@@ -1050,7 +1079,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                   title="Typed by hand, so it no longer follows the assembly. Click to follow it again."
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!isLocked) updateItemMutation.mutate({ itemId: item.id, data: { assemblyQtyOverridden: false } as any });
+                    if (!estimate?.isLocked) updateItemMutation.mutate({ itemId: item.id, data: { assemblyQtyOverridden: false } as any });
                   }}
                   data-testid={`button-reset-assembly-qty-${item.id}`}
                 >
@@ -1444,7 +1473,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
                       variant="ghost"
                       size="icon"
                       className={`h-6 w-6 ${item.notes ? 'text-primary' : 'text-muted-foreground/30'}`}
-                      title={isLocked ? (isContractLock ? 'Notes (read-only — this estimate is a contract)' : 'Notes (read-only — the estimate is locked)') : undefined}
+                      title={isLocked ? (isAssemblyPart && !estimate?.isLocked ? 'Notes (read-only — part of an assembly)' : isContractLock ? 'Notes (read-only — this estimate is a contract)' : 'Notes (read-only — the estimate is locked)') : undefined}
                       data-testid={`button-notes-${item.id}`}
                     >
                       <FileText className="w-4 h-4" />
@@ -1626,7 +1655,7 @@ export function renderEstimateItemWithSubItems(
                   data-testid={`button-save-as-assembly-${item.id}`}
                   disabled={estimate?.isLocked}
                 >
-                  <Boxes className="w-4 h-4 mr-2" />
+                  <Layers className="w-4 h-4 mr-2" />
                   Save as assembly
                 </DropdownMenuItem>
               )}
@@ -1723,7 +1752,7 @@ export function renderEstimateItemWithSubItems(
     if (!isCollapsed) {
       subItems.forEach((subItem, subIndex) => {
         rows.push(
-          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors`} isDraggable={!isLocked && !!ctx.subItemsDraggable} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { openLinePanel(subItem.id); } : undefined}>
+          <SortableRow key={subItem.id} id={subItem.id} className={`${buildRowBg(subItem, subIndex)} hover:bg-primary/5 transition-colors${isAssemblyComponentLine(subItem) ? " text-muted-foreground" : ""}`} isDraggable={!isLocked && !!ctx.subItemsDraggable && !isAssemblyComponentLine(subItem)} gridTemplate={effectiveGridTemplate} onDoubleClick={!isLocked ? () => { openLinePanel(subItem.id); } : undefined}>
             <div className="h-9 px-2 flex items-center" role="gridcell">
               <Checkbox
                 checked={selectedItems.has(subItem.id)}

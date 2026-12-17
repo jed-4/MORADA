@@ -2461,6 +2461,8 @@ export class MemStorage implements IStorage {
       { key: "tonne", name: "tonne", color: "#6B7280", isDefault: false },
       { key: "kg", name: "kg", color: "#6B7280", isDefault: false },
       { key: "set", name: "set", color: "#6B7280", isDefault: false },
+      // Lineal metres (assemblies r1): framing, skirting, edges are priced per lm.
+      { key: "lm", name: "lm", color: "#6B7280", isDefault: false },
     ];
 
     estimateItemUnitOptions.forEach((opt, index) => {
@@ -8792,22 +8794,55 @@ export class DbStorage implements IStorage {
 
       if (template[0]?.companyId) {
         await this.cloneFieldSettings(template[0].companyId, companyId, now);
-        return;
+      } else {
+        // First company on a fresh instance — fall back to the code definitions.
+        const defs = this.getDefaultCategoryDefinitions(now);
+        for (const def of defs) {
+          const [category] = await db.insert(schema.fieldCategories)
+            .values({ ...def, id: randomUUID(), companyId, createdAt: now, updatedAt: now })
+            .returning();
+          await this.ensureOptionsForCategory(category, now);
+        }
       }
-
-      // First company on a fresh instance — fall back to the code definitions.
-      const defs = this.getDefaultCategoryDefinitions(now);
-      for (const def of defs) {
-        const [category] = await db.insert(schema.fieldCategories)
-          .values({ ...def, id: randomUUID(), companyId, createdAt: now, updatedAt: now })
-          .returning();
-        await this.ensureOptionsForCategory(category, now);
-      }
+      await this.addNewCompanyUnitDefaults(companyId, now);
     } catch (err: any) {
       // Never block company creation on seeding — the settings screen can
       // re-seed, and a company with no options is recoverable.
       console.error(`[seed] field settings for company ${companyId} failed:`, err?.message || err);
     }
+  }
+
+  /**
+   * Units a NEW company starts with on top of the copied set (assemblies r1):
+   * "lm" (lineal metres) — framing, skirting and edges are priced per lm.
+   *
+   * Only ever called for a company being created. It is deliberately NOT in
+   * getRequiredOptionsForCategory: that list is re-applied to every existing
+   * company at startup, and an existing company's units are its own settings.
+   */
+  private async addNewCompanyUnitDefaults(companyId: string, now: Date): Promise<void> {
+    const [category] = await db.select().from(schema.fieldCategories)
+      .where(and(eq(schema.fieldCategories.companyId, companyId), eq(schema.fieldCategories.key, 'estimate_item.unit')))
+      .limit(1);
+    if (!category) return;
+    const options = await db.select({ key: schema.fieldOptions.key, sortOrder: schema.fieldOptions.sortOrder })
+      .from(schema.fieldOptions)
+      .where(eq(schema.fieldOptions.categoryId, category.id));
+    if (options.some((o) => o.key === 'lm')) return;
+    const nextOrder = options.reduce((max, o) => Math.max(max, o.sortOrder ?? 0), -1) + 1;
+    await db.insert(schema.fieldOptions).values({
+      id: randomUUID(),
+      companyId,
+      categoryId: category.id,
+      key: 'lm',
+      name: 'lm',
+      color: '#6B7280',
+      isDefault: false,
+      isActive: true,
+      sortOrder: nextOrder,
+      createdAt: now,
+      updatedAt: now,
+    });
   }
 
   /** Copy one company's field categories + options to another, with fresh ids. */

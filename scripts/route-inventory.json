@@ -803,6 +803,7 @@
     "server/routes.ts PATCH /api/estimates/:id",
     "server/routes.ts PATCH /api/estimates/:id/enotes/:categoryId",
     "server/routes.ts PATCH /api/estimates/:id/enotes/reorder",
+    "server/routes.ts PATCH /api/estimates/:id/groups/collapse",
     "server/routes.ts PATCH /api/field-categories/:id",
     "server/routes.ts PATCH /api/field-options/:id",
     "server/routes.ts PATCH /api/focus-blocks/:id",
