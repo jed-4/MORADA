@@ -88,7 +88,7 @@ import { FocalPointPicker, saveFocalPoint } from "@/components/FocalPointPicker"
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { nextCategory } from "./detailsProperties";
-import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers } from "./DetailsCells";
+import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers, TEAM_KEY, TEAM_STALE_MS } from "./DetailsCells";
 import { AddLineGhost } from "./AddLineGhost";
 import { CategoryHeader, CategoryRail, CategoryRailRow } from "./CategoryRail";
 import { ColumnHeader, PropertiesPanel, type ColumnActions, type NewProperty } from "./DetailsPropertyMenus";
@@ -619,6 +619,12 @@ export function prefetchDetails(estimateId: string) {
   }
   if (queryClient.getQueryData(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]) === undefined) {
     void queryClient.prefetchQuery({ queryKey: ["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY] });
+  }
+  // r1b §4: the people list (Person columns, "Done by" names) used to start
+  // only when the tab mounted, so the switch wasn't finished until it came
+  // back. Warm it with the rows; the sheet never waits on it either way.
+  if (queryClient.getQueryData([TEAM_KEY]) === undefined) {
+    void queryClient.prefetchQuery({ queryKey: [TEAM_KEY], staleTime: TEAM_STALE_MS });
   }
 }
 

@@ -20,6 +20,8 @@ import { cn } from "@/lib/utils";
 export interface PageCrumb {
   label: string;
   href?: string;
+  /** The record's name is still loading: draw a skeleton bar, not a label. */
+  pending?: boolean;
 }
 
 interface FrameState {
@@ -92,7 +94,9 @@ function PageCrumbs({ crumbs, meta }: { crumbs: PageCrumb[]; meta?: PageCrumbMet
     >
       {crumbs.map((c, i) => {
         const last = i === crumbs.length - 1;
-        const text = last ? (
+        const text = last && c.pending ? (
+          <span className="inline-block h-3 w-28 max-w-full animate-pulse rounded bg-muted" aria-label="Loading" data-testid="crumb-skeleton" />
+        ) : last ? (
           <span className="font-medium text-foreground truncate" data-testid="text-page-title">{c.label}</span>
         ) : c.href ? (
           <Link href={c.href} className="text-muted-foreground hover:text-foreground truncate">{c.label}</Link>

@@ -31,8 +31,16 @@ export function useCompanyDateFormat(): string {
 
 export interface TeamMember { id: string; displayName: string }
 
+export const TEAM_KEY = "/api/users/assignable";
+export const TEAM_STALE_MS = 5 * 60_000;
+
+/**
+ * The people a Person cell can name. Never a loading gate: cells draw
+ * without it and fill in names when it lands (r1b §4). prefetchDetails
+ * warms it with the Details rows.
+ */
 export function useTeamMembers(): TeamMember[] {
-  const { data = [] } = useQuery<TeamMember[]>({ queryKey: ["/api/users/assignable"], staleTime: 5 * 60_000 });
+  const { data = [] } = useQuery<TeamMember[]>({ queryKey: [TEAM_KEY], staleTime: TEAM_STALE_MS });
   return data;
 }
 
