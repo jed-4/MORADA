@@ -185,7 +185,7 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
               onCancel={clearAndLeave}
               hints
               preHighlight={false}
-              placeholder={resting ? ADD_LINE_PLACEHOLDER : "Add line…  type a name or pick from price list"}
+              placeholder={resting ? ADD_LINE_PLACEHOLDER : `${ADD_LINE_PLACEHOLDER}, or pick from the price list`}
               className="h-full w-full bg-transparent border-0 rounded-none shadow-none px-0 text-xs md:text-xs focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-[#aaa6a0] dark:placeholder:text-muted-foreground/70"
               data-testid={`input-add-line-name-${groupId}`}
             />

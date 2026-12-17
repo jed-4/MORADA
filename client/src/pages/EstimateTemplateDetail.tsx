@@ -14,6 +14,7 @@
  * blob, says so, retries once, then waits as "Not saved · Retry". Closing the
  * tab with anything unsaved warns.
  */
+import { TableSkeleton } from "@/components/estimates/TableSkeleton";
 import { useState, useMemo, useCallback, useRef, useSyncExternalStore } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -524,8 +525,13 @@ export default function EstimateTemplateDetail() {
 
   if (isLoading) {
     return (
-      <div className="h-full flex items-center justify-center">
-        <span className="text-sm text-muted-foreground">Loading template…</span>
+      // Round 9b §5.2: the same skeleton the Details and Labour editors show.
+      <div className="flex h-full flex-col" data-testid="estimate-template-loading">
+        <div className="border-b border-[#EFECE7] bg-card px-3 py-2.5 dark:border-[#36332F]">
+          <span className="block h-4 w-56 animate-pulse rounded bg-muted" />
+          <span className="mt-1.5 block h-3 w-40 animate-pulse rounded bg-muted" />
+        </div>
+        <TableSkeleton rows={10} testId="estimate-template-skeleton" />
       </div>
     );
   }

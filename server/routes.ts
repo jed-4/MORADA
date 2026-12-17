@@ -13,6 +13,7 @@ import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
 import { filterScopeItemsForRole } from "@shared/scopeVisibility";
 import { respondAuthStoreUnavailable } from "./authSession";
+import { sessionUser } from "./sessionPrefetch";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
 import { recordSiteArrival, recordSiteLeave, listSiteVisits } from "./services/siteVisits";
 import {
@@ -2635,7 +2636,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let dbUser = null;
         
         if (sessionUserId) {
-          dbUser = await storage.getUser(sessionUserId);
+          // Round 9b: the row read with the session (one trip), else a fresh read.
+          dbUser = await sessionUser(req, sessionUserId, (id) => storage.getUser(id));
         }
         
         // If no session user, try to find a user by email (for mobile app testing)
@@ -9700,11 +9702,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/estimates/:id", async (req, res) => {
     try {
-      const estimate = await storage.getEstimate(req.params.id);
-      if (!estimate) {
-        return res.status(404).json({ error: "Estimate not found" });
-      }
-      if (!(await enforceProjectCompany(req, res, estimate.projectId, "Estimate not found"))) return;
+      // Round 9b: the estimate and its project's company in ONE read (was a
+      // getEstimate then a getProject). Same answer: 404 unless it's ours.
+      const estimate = await getOwnedEstimate(req, res, req.params.id);
+      if (!estimate) return;
       res.json(estimate);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch estimate" });
@@ -11950,7 +11951,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // two-stage lock/freeze semantics intact.
       // Round 3 §3: admins only, and only from Review (also refuses a
       // contract — that unlocks only through Revert to Approved).
-      const verdict = estimateApprovePolicy(existing, { isAdmin: await callerIsAdmin(req) });
+      // Round 9b §4.4: read the status the way the chip does (a key that reads
+      // as Review — "REVIEW", or an option named Review — is Review).
+      const statusCategory = await storage.getFieldCategoryWithOptions("estimate.status", userCompanyId).catch(() => undefined);
+      const verdict = estimateApprovePolicy(existing, { isAdmin: await callerIsAdmin(req) }, statusCategory?.options ?? null);
       if (!verdict.ok) {
         return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
       }
@@ -12440,6 +12444,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(rows);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch e-notes" });
+    }
+  });
+
+  /**
+   * Round 9b §1.3: everything the Details tab opens on, in ONE request with
+   * ONE ownership check (it was six requests, each re-checking ownership).
+   * ?include= picks parts (default: all): rows, counts, layout, categoryState,
+   * status, templateSets. The old endpoints stay for everything else.
+   * layout and templateSets are team-only, as their own routes are: for a
+   * non-team caller they come back null. Reads only.
+   */
+  app.get("/api/estimates/:id/details", requireAuth, async (req, res) => {
+    try {
+      const companyId = getSessionCompanyId(req);
+      if (!companyId) return res.status(401).json({ error: "No company" });
+      const estimateId = req.params.id;
+      const { detailsBundleParts, isTeamCaller } = await import("@shared/detailsBundle");
+      const want = detailsBundleParts(req.query.include);
+      const team = isTeamCaller(req.user as any, process.env.NODE_ENV === "development");
+      const { loadEstimateLayoutById } = await import("./services/detailsLayout");
+      const skip = Promise.resolve(null);
+      // The reads run ALONGSIDE the ownership check (one round trip, not two).
+      // Nothing is sent unless the estimate is this company's. Reads only.
+      const parts = Promise.all([
+        want.rows ? storage.getEstimateEnotes(estimateId) : skip,
+        want.counts ? storage.getEnoteAttachmentCounts(estimateId) : skip,
+        want.layout && team ? loadEstimateLayoutById(estimateId, companyId) : skip,
+        want.categoryState
+          ? db.select({ groupName: schema.estimateDetailCategories.groupName, isRequired: schema.estimateDetailCategories.isRequired })
+              .from(schema.estimateDetailCategories)
+              .where(eq(schema.estimateDetailCategories.estimateId, estimateId))
+          : skip,
+        // The enote.status category and its options side by side (one trip, not two).
+        want.status
+          ? Promise.all([
+              storage.getFieldCategoryByKey("enote.status", companyId),
+              db.select({ option: schema.fieldOptions }).from(schema.fieldOptions)
+                .innerJoin(schema.fieldCategories, eq(schema.fieldCategories.id, schema.fieldOptions.categoryId))
+                .where(and(
+                  eq(schema.fieldCategories.key, "enote.status"),
+                  eq(schema.fieldCategories.companyId, companyId),
+                  eq(schema.fieldOptions.companyId, companyId),
+                  eq(schema.fieldOptions.isActive, true),
+                ))
+                .orderBy(schema.fieldOptions.sortOrder),
+            ]).then(([category, opts]) => (category ? { ...category, options: opts.map((o) => o.option) } : null))
+          : skip,
+        want.templateSets && team ? storage.getEnoteTemplateSets(companyId) : skip,
+      ]);
+      parts.catch(() => {}); // awaited below, or dropped when not owned
+      const estimate = await getOwnedEstimate(req, res, estimateId, "Estimate not found");
+      if (!estimate) return;
+      const [rows, attachmentCounts, layout, categoryState, enoteStatus, templateSets] = await parts;
+      res.json({ rows, attachmentCounts, layout, categoryState, enoteStatus, templateSets });
+    } catch (error) {
+      console.error("[details bundle]", error);
+      res.status(500).json({ error: "Failed to load Details" });
     }
   });
 

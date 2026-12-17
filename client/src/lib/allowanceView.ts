@@ -1,9 +1,11 @@
+import { pickCurrentEstimate } from "@shared/estimateStatus";
+
 // The Allowances page's view of a project, shared so every allowance picker
 // shows exactly the same rows in the same order.
 //
 // The Allowances page lists the PC/PS lines of ONE estimate — the one picked
-// in its estimate dropdown, remembered per project, defaulting to the working
-// estimate. /api/projects/:id/allowances returns the lines of EVERY estimate,
+// in its estimate dropdown, remembered per project, defaulting to the contract
+// estimate (else approved, else the latest working one). /api/projects/:id/allowances returns the lines of EVERY estimate,
 // so a picker that doesn't scope shows each allowance once per revision.
 
 export const ALLOWANCES_GROUP_ITEMS_KEY = "allowances-group-items";
@@ -15,7 +17,7 @@ export function selectedEstimateStorageKey(projectId: string): string {
 /** The estimate the Allowances page is showing for this project. */
 export function resolveAllowanceEstimateId(
   projectId: string | null | undefined,
-  estimates: Array<{ id: string; status?: string | null }>,
+  estimates: Array<{ id: string; status?: string | null; version?: number | null; updatedAt?: string | Date | null }>,
 ): string | null {
   if (!projectId || estimates.length === 0) return null;
   try {
@@ -24,7 +26,10 @@ export function resolveAllowanceEstimateId(
   } catch {
     /* ignore */
   }
-  return (estimates.find((e) => e.status === "working") ?? estimates[0]).id;
+  // Round 9b §4.6: "working" is an old status nothing has any more, so this
+  // always fell back to the first estimate. Now: contract, else approved, else
+  // the latest working estimate — the client portal's order.
+  return pickCurrentEstimate(estimates)?.id ?? null;
 }
 
 export function readGroupItemsPreference(): boolean {

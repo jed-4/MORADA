@@ -59,7 +59,13 @@ try {
   console.warn("[DB] could not parse DATABASE_URL for startup log");
 }
 
-export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// Round 9b: pool max 20 (pg's default was 10). An estimate page opens with
+// ~20 requests at once and the 11th queued behind the first ten. DATABASE_URL
+// is Neon's -pooler endpoint (PgBouncer, up to 10,000 client connections), so
+// 20 per server instance is far inside Neon's limit even with several Replit
+// autoscale instances running. DB_POOL_MAX overrides it.
+const poolMax = Number(process.env.DB_POOL_MAX) > 0 ? Number(process.env.DB_POOL_MAX) : 20;
+export const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: poolMax });
 
 // Retry transient Neon control-plane / connection errors. These are
 // short-lived infrastructure blips on Neon's side (control plane suspend/

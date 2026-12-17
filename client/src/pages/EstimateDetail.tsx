@@ -1,4 +1,7 @@
 import { usePageTitle } from "@/components/layout/PageFrame";
+import { useAfterFirstPaint } from "@/hooks/useAfterFirstPaint";
+import { useViewScrollMemory } from "@/components/estimates/useViewScrollMemory";
+import { chipMenuCustomStatuses } from "@shared/estimateStatusList";
 import React from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -79,11 +82,8 @@ import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import {
   ClientShowToggles,
   EstimateClientView,
-  EstimateScopeView,
   EstimateViewTabs,
-  ScopeSummaryText,
   useClientShow,
-  useScopeRows,
   viewHint,
 } from "@/components/estimates/EstimateViews";
 import type { EstimateViewMode } from "@shared/estimateViews";
@@ -390,11 +390,19 @@ export default function EstimateDetail() {
   });
   /** ⋮ → Estimate details: the estimate's settings, in a side panel over any tab. */
   const [detailsPanelOpen, setDetailsPanelOpen] = useState(false);
-  // Pricing | Scope | Client (revamp §4.2) — views of the Estimate tab.
-  // ?view=scope|client opens straight on one, so a link can be shared.
+  // Pricing | Client (revamp §4.2) — views of the Estimate tab.
+  // ?view=client opens straight on it, so a link can be shared.
   const [estimateView, setEstimateViewState] = useState<EstimateViewMode>(() => {
+    // Round 9b: ?view=scope (the removed Scope view) lands on Pricing.
     const v = urlParams.get('view');
-    return v === 'scope' || v === 'client' ? v : 'pricing';
+    if (v === 'scope') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('view');
+        window.history.replaceState(window.history.state, '', url.toString());
+      } catch { /* noop */ }
+    }
+    return v === 'client' ? 'client' : 'pricing';
   });
   const setEstimateView = (v: EstimateViewMode) => {
     setEstimateViewState(v);
@@ -617,16 +625,21 @@ export default function EstimateDetail() {
   // Phone (§4.5) is a read-only viewer: the grid's badge data (take-off,
   // selections, PO links) isn't read there at all (round 3 §16/§24).
   const isPhone = usePhoneWidth();
+  // Round 9b §1.4: what isn't on screen when the page opens (take-off,
+  // selections, PO links, proposals, drift, cost codes/categories, the
+  // checklist count) waits until the estimate and its lines have painted, so
+  // the requests the page is waiting on aren't queued behind them.
+  const afterFirstPaint = useAfterFirstPaint(isNewEstimate || (!!estimate?.id && !itemsLoading));
   /* This estimate's own take-off measurements: each estimate and revision has
      its own (migration 0153), so a line can only follow those. Read-only here:
      the numbers are the take-off's, and this page only references them. */
   const { data: takeoffMeasurements = EMPTY_LIST } = useQuery<TakeoffMeasurement[]>({
     queryKey: takeoffMeasurementsKey(projectId ?? "", effectiveEstimateId ?? null),
-    enabled: !!projectId && !!effectiveEstimateId && !isNewEstimate && !isPhone,
+    enabled: afterFirstPaint && !!projectId && !!effectiveEstimateId && !isNewEstimate && !isPhone,
   });
   const { data: takeoffCategories = EMPTY_LIST } = useQuery<TakeoffCategory[]>({
     queryKey: ["/api/projects", projectId, "takeoff/categories"],
-    enabled: !!projectId && !isPhone,
+    enabled: afterFirstPaint && !!projectId && !isPhone,
   });
 
   /* A formula is stored by id and shown by name. These three indexes are the
@@ -677,35 +690,49 @@ export default function EstimateDetail() {
     queryKey: ["/api/projects", projectId],
     enabled: !!projectId,
   });
-  // r9 §7: Labour is warmed the moment the page opens, from the project id in
-  // the URL — one GET, no writes — instead of after the estimate has loaded
-  // and the browser has gone idle (that wait was most of Labour's cold open).
-  useEffect(() => {
-    if (projectIdFromParams && !isNewEstimate) prefetchLabour(projectIdFromParams);
-  }, [projectIdFromParams, isNewEstimate]);
+  // Round 9b §1.4: Labour is warmed on hover of its tab, or just after the
+  // estimate has painted — no longer alongside the estimate request (r9 fired
+  // it at mount, where it competed with the request the whole page waits on).
+
   // Warm the Labour and Details tabs once the page is idle (reads only; never writes).
   // r7 C7: Details too, and only after the Estimate tab's own data has landed.
-  const estimateReadyForPrefetch = !!estimate?.id;
+  const estimateReadyForPrefetch = afterFirstPaint && !!estimate?.id;
   useEffect(() => {
     const pid = project?.id;
     if (!pid || !estimateReadyForPrefetch) return;
     const warm = () => {
-      prefetchLabour(pid); // no-op when the mount prefetch already has it
+      prefetchLabour(pid); // no-op when the hover prefetch already has it
       if (effectiveEstimateId && !isNewEstimate) prefetchDetails(effectiveEstimateId);
     };
     const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
-    const handle = ric ? ric(warm, { timeout: 4000 }) : window.setTimeout(warm, 2000);
+    const handle = ric ? ric(warm, { timeout: 1500 }) : window.setTimeout(warm, 600);
     return () => {
       const cic = (window as any).cancelIdleCallback as undefined | ((h: number) => void);
       if (ric && cic) cic(handle); else window.clearTimeout(handle);
     };
   }, [project?.id, estimateReadyForPrefetch, effectiveEstimateId, isNewEstimate]);
 
+  // Round 9b: the tab on screen when the page opens starts loading at once —
+  // its requests check ownership themselves, so they needn't wait for the
+  // estimate. (Labour does the same from the project id in the URL.)
+  const openingTabRef = useRef(estimateTab);
+  useEffect(() => {
+    if (openingTabRef.current === 'details' && effectiveEstimateId && !isNewEstimate) prefetchDetails(effectiveEstimateId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Round 9b: hovering a tab warms it (reads only).
+  const labourWarmId = project?.id ?? projectIdFromParams ?? null;
+  const warmTab = (tab: string) => {
+    if (tab === 'labour' && labourWarmId) return () => prefetchLabour(labourWarmId);
+    if (tab === 'details' && effectiveEstimateId && !isNewEstimate) return () => prefetchDetails(effectiveEstimateId);
+    return undefined;
+  };
+
   // Fetch project selections to detect which estimate items already have a linked selection
   const { data: projectSelections = EMPTY_LIST } = useQuery<Selection[]>({
     queryKey: ["/api/selections", projectId],
     queryFn: ({ signal }) => fetch(`/api/selections?projectId=${projectId}`, { credentials: "include", signal }).then(r => r.json()),
-    enabled: !!projectId && !isNewEstimate && !isPhone,
+    enabled: afterFirstPaint && !!projectId && !isNewEstimate && !isPhone,
   });
   // Map: estimateItemId -> selection (for items that have already been pushed to Selections)
   const selectionByEstimateItemId = useMemo(() => {
@@ -767,7 +794,7 @@ export default function EstimateDetail() {
   }
   const { data: poLinks = EMPTY_LIST } = useQuery<POLink[]>({
     queryKey: ["/api/estimates", effectiveEstimateId, "po-links"],
-    enabled: !!effectiveEstimateId && !isNewEstimate && !isPhone,
+    enabled: afterFirstPaint && !!effectiveEstimateId && !isNewEstimate && !isPhone,
   });
   const poLinkMap = useMemo(() => {
     const map = new Map<string, POLink[]>();
@@ -825,7 +852,7 @@ export default function EstimateDetail() {
       if (!res.ok) return { prices: [], assemblies: [] };
       return res.json();
     },
-    enabled: !!effectiveEstimateId && !!driftSignature,
+    enabled: afterFirstPaint && !!effectiveEstimateId && !!driftSignature,
     staleTime: 0,
   });
   const driftByItem = useMemo(() => {
@@ -897,11 +924,13 @@ export default function EstimateDetail() {
   // Fetch cost codes
   const { data: costCodes = EMPTY_LIST, isLoading: isLoadingCostCodes } = useQuery<CostCode[]>({
     queryKey: ["/api/cost-codes"],
+    enabled: afterFirstPaint,
   });
 
   // Fetch cost categories
   const { data: costCategories = EMPTY_LIST } = useQuery<CostCategory[]>({
     queryKey: ["/api/cost-categories"],
+    enabled: afterFirstPaint,
   });
 
   // Fetch estimate templates (for "Load from template" picker)
@@ -3361,7 +3390,6 @@ export default function EstimateDetail() {
 
   // The summary bar's figures, from the SAME items cache the rows render, so
   // an edit moves rows and totals together — no flash of the old server total.
-  const scopeView = useScopeRows(groups as any, items as any);
   const clientViewOptions = useMemo(() => ({
     projectMarkupPercent: estimate?.projectMarkupPercent,
     taxRate: estimate?.taxRate,
@@ -3370,10 +3398,36 @@ export default function EstimateDetail() {
     estimateId: estimate?.id,
     gstRule: gstRuleFor(estimate),
   }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id, estimate?.status, estimate?.legacyGst]);
+  // Round 9b §3: Pricing ↔ Client keeps your place (useViewScrollMemory).
+  const clientViewOpened = useRef(false);
+  if (estimateView === 'client') clientViewOpened.current = true;
+  const [clientScrollEl, setClientScrollEl] = useState<HTMLDivElement | null>(null);
+  const getViewScroller = useCallback(
+    (v: EstimateViewMode) => (v === 'client' ? clientScrollEl : gridEl.current),
+    [clientScrollEl],
+  );
+  const groupParent = useMemo(() => {
+    const m = new Map<string, string | null>();
+    for (const g of groups as any[]) m.set(g.id, g.parentGroupId ?? null);
+    return m;
+  }, [groups]);
+  const groupParentOf = useCallback((id: string) => groupParent.get(id), [groupParent]);
+  const groupOrder = useCallback(
+    () => Array.from(gridEl.current?.querySelectorAll<HTMLElement>('[data-view-anchor]') ?? []).map((h) => h.getAttribute('data-view-anchor')!),
+    [],
+  );
+  const { beforeSwitch } = useViewScrollMemory({
+    estimateId: effectiveEstimateId, view: estimateView, getScroller: getViewScroller, order: groupOrder, parentOf: groupParentOf,
+  });
+  const switchEstimateView = (v: EstimateViewMode) => {
+    if (v === estimateView) return;
+    beforeSwitch();
+    setEstimateView(v);
+  };
   // The client's name for the Client view's "Prepared for" line.
   const { data: clientContact } = useQuery<{ id: string; name: string }>({
     queryKey: ["/api/contacts", project?.clientId],
-    enabled: estimateView === 'client' && !!project?.clientId,
+    enabled: (estimateView === 'client' || clientViewOpened.current) && !!project?.clientId,
   });
 
   // Header Export PDF (§4.1) hands over to the proposal quoting this
@@ -3387,7 +3441,7 @@ export default function EstimateDetail() {
       const res = await fetch(`/api/proposals?projectId=${encodeURIComponent(headerProjectId!)}`, { credentials: "include", signal });
       return res.ok ? res.json() : [];
     },
-    enabled: !!headerProjectId && !!effectiveEstimateId && !isPhone,
+    enabled: afterFirstPaint && !!headerProjectId && !!effectiveEstimateId && !isPhone,
   });
   const linkedProposal = useMemo(
     () => (effectiveEstimateId ? pickLinkedProposal(projectProposals, effectiveEstimateId, estimateVersions.map(v => v.id)) : null),
@@ -4700,9 +4754,10 @@ export default function EstimateDetail() {
         const isArchived = lockState === "archived";
         const deleteBlocked = !estimateDeletePolicy(estimate, { isAdmin: true }).ok;
         const canDelete = !deleteBlocked && isAdminUser;
-        const extraStatuses = estimateStatuses.filter(
-          (o) => !getEstimateStatus(o.key) && !["working", "locked"].includes(o.key),
-        );
+        // Round 9b §4: the company's real custom statuses only — not the old
+        // keys, and not a custom option named like a built-in (that's "Pricing"
+        // twice; scripts/merge-duplicate-estimate-statuses.ts merges them).
+        const extraStatuses = chipMenuCustomStatuses(estimateStatuses);
         // Round 5 §4: no chip until the company's status names are in — a
         // renamed legacy key ("locked" = "Sent") used to flash "Draft" first.
         const pill = estimateStatusesFetched
@@ -4793,7 +4848,7 @@ export default function EstimateDetail() {
                         onSelect={() => key !== canonicalEstimateStatus(estimate.status) && statusMutation.mutate(key)}
                         data-testid={`status-option-${key}`}
                       >
-                        <EstimateStatusPill status={key} />
+                        <EstimateStatusPill status={key} options={estimateStatuses} />
                       </DropdownMenuItem>
                     ))}
                     {extraStatuses.map((o) => (
@@ -4841,7 +4896,7 @@ export default function EstimateDetail() {
                 />
               )}
               {effectiveEstimateId && projectId && (
-                <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={projectId} />
+                <EstimateChecklistPopover estimateId={effectiveEstimateId} projectId={projectId} ready={afterFirstPaint} />
               )}
               {effectiveEstimateId && (
                 <EstimateNotesPopover
@@ -4889,7 +4944,7 @@ export default function EstimateDetail() {
                       Approve is deliberate (round 3 §3): admins only, enabled
                       only from Review, then the confirm dialog with a tick. */}
                   {life === "draft" && isAdminUser && (() => {
-                    const inReview = canonicalEstimateStatus(estimate.status) === "review";
+                    const inReview = resolveEstimateStatusKey(estimate.status, estimateStatuses) === "review"; // r9b: normalised, as the route checks
                     return inReview ? (
                       <DropdownMenuItem
                         onSelect={() => afterMenu(() => setApproveDialogRevisionId(effectiveEstimateId ?? null))}
@@ -5086,8 +5141,8 @@ export default function EstimateDetail() {
               key={tab}
               onClick={() => setEstimateTab(tab)}
               // Labour warms on hover, so it opens without waiting.
-              onMouseEnter={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
-              onFocus={tab === 'labour' && project?.id ? () => prefetchLabour(project.id) : undefined}
+              onMouseEnter={warmTab(tab)}
+              onFocus={warmTab(tab)}
               className={
                 estimateTab === tab
                   ? 'h-6 px-2.5 text-xs font-medium rounded-[5px] bg-[#F1EFEA] dark:bg-[#36332F] text-foreground transition-colors'
@@ -5102,7 +5157,7 @@ export default function EstimateDetail() {
           {estimateTab === 'estimate' && (
             <>
               <div className="w-px h-4 bg-border mx-1.5 shrink-0" />
-              <EstimateViewTabs value={estimateView} onChange={setEstimateView} />
+              <EstimateViewTabs value={estimateView} onChange={switchEstimateView} />
               {estimateView !== 'pricing' && (
                 <span className="ml-2 text-[11.5px] text-muted-foreground/80 truncate hidden md:inline">{viewHint(estimateView)}</span>
               )}
@@ -5265,20 +5320,7 @@ export default function EstimateDetail() {
               )}
               {estimateView !== 'pricing' && (
                 <div className="flex items-center gap-2 shrink-0" data-testid="estimate-view-toolbar">
-            {estimateView === 'scope' && <ScopeSummaryText summary={scopeView.summary} />}
             {estimateView === 'client' && <ClientShowToggles show={clientShow} onChange={setClientShow} />}
-            {estimateView === 'scope' && (
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-                <Input
-                  placeholder="Search scope..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="h-6 w-44 pl-7 pr-3 text-xs bg-card border border-border rounded-md placeholder:text-muted-foreground"
-                  data-testid="input-search-scope"
-                />
-              </div>
-            )}
                 </div>
               )}
             </>
@@ -5316,8 +5358,10 @@ export default function EstimateDetail() {
         </div>
 
         <div className={estimateTab !== 'labour' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
-          {!visitedTabsRef.current.has('labour') ? null : project?.id ? (
-            <LabourEstimatePanel projectId={project.id} currentEstimateReadOnly={estimateReadOnly} />
+          {/* Round 9b: opened straight on Labour, it starts from the project id
+              in the URL — not after the estimate and then the project load. */}
+          {!visitedTabsRef.current.has('labour') ? null : (project?.id ?? projectIdFromParams) ? (
+            <LabourEstimatePanel projectId={(project?.id ?? projectIdFromParams)!} currentEstimateReadOnly={estimateReadOnly} />
           ) : (
             <TableSkeleton rows={6} testId="labour-skeleton" />
           )}
@@ -5335,11 +5379,12 @@ export default function EstimateDetail() {
         <div className={estimateTab !== 'estimate' ? 'hidden' : 'flex-1 flex flex-col min-h-0'}>
 
         {/* Scrollable content area — only this scrolls horizontally */}
-        {estimateView === 'scope' && (
-          <EstimateScopeView groups={groups as any} lines={items as any} search={searchQuery} onOpenLine={openLinePanel} />
-        )}
-        {estimateView === 'client' && estimate && (
+        {/* Round 9b §3: kept once opened (hidden on Pricing), so it keeps its
+            scroll and follows edits made on Pricing without a reload. */}
+        {(estimateView === 'client' || clientViewOpened.current) && estimate && (
+          <div className={estimateView !== 'client' ? 'hidden' : 'flex flex-1 min-h-0 flex-col'}>
           <EstimateClientView
+            scrollRef={setClientScrollEl}
             onOpenLine={openLinePanel}
             groups={groups as any}
             lines={items as any}
@@ -5351,6 +5396,7 @@ export default function EstimateDetail() {
             revLabel={`Rev ${String.fromCharCode(64 + (estimate.version ?? 1))}`}
             date={estimate.updatedAt}
           />
+          </div>
         )}
         <div className={estimateView !== 'pricing' ? 'hidden' : "flex flex-1 min-h-0"}>
         <div

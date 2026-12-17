@@ -65,6 +65,31 @@ export async function loadEstimateLayout(
 }
 
 /**
+ * Round 9b: loadEstimateLayout by estimate id — the template set is found
+ * through the estimate in the same query, so it needn't wait for the estimate
+ * row first. Same answer as loadEstimateLayout.
+ */
+export async function loadEstimateLayoutById(
+  estimateId: string,
+  companyId: string,
+): Promise<{ layout: DetailsLayout; source: LayoutSource }> {
+  const [company, set] = await Promise.all([
+    loadCompanyLayout(companyId),
+    db.select({ set: schema.enoteTemplateSets }).from(schema.estimates)
+      .innerJoin(schema.enoteTemplateSets, and(
+        eq(schema.enoteTemplateSets.id, schema.estimates.detailsTemplateSetId),
+        eq(schema.enoteTemplateSets.companyId, companyId),
+      ))
+      .where(eq(schema.estimates.id, estimateId))
+      .limit(1).then((r) => r[0]?.set),
+  ]);
+  if (set?.layout && parseLayout(set.layout)) {
+    return { layout: mergeTemplateLayout(set.layout, company), source: { kind: "template", setId: set.id, name: set.name } };
+  }
+  return { layout: company, source: { kind: "company" } };
+}
+
+/**
  * Save the company layout. Bands with made-up ids are created; bands missing
  * from the list are retired (their columns become ungrouped — the FK is SET
  * NULL and we clear it explicitly too). Returns the saved layout.

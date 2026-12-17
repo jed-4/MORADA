@@ -1,7 +1,6 @@
 /**
- * The estimate's two read-only views (revamp §4.2, Figma frames 3a / 3b):
+ * The estimate's read-only view (revamp §4.2, Figma frames 3a / 3b):
  *
- *  - SCOPE: what is and isn't included, no prices. Safe to hand to a trade.
  *  - CLIENT: the client-facing document. Section totals have the builder's
  *    margin folded in and sum EXACTLY to the estimate's Ex GST, then Subtotal,
  *    GST, Total and an allowances note.
@@ -46,11 +45,12 @@ export interface ViewLine extends HiddenMarginItemInput {
   proposalVisible?: boolean | null;
 }
 
-export type EstimateViewMode = "pricing" | "scope" | "client";
+// Round 9b: the Scope view is gone (estimates aren't shared with trades).
+// The project's own Scope page is a different thing and is unchanged.
+export type EstimateViewMode = "pricing" | "client";
 
 export const ESTIMATE_VIEW_TABS: { id: EstimateViewMode; label: string; hint: string }[] = [
   { id: "pricing", label: "Pricing", hint: "" },
-  { id: "scope", label: "Scope", hint: "What is and isn't included — no prices, safe to share with trades" },
   { id: "client", label: "Client", hint: "Client-facing preview — the figures the proposal prints" },
 ];
 
@@ -93,123 +93,6 @@ export function formatQty(quantity: number | null | undefined, unitType: string 
   const labels = UNIT_LABELS[key.toLowerCase()];
   if (!labels || labels[1] === "items") return `${n} ${key}`;
   return `${n} ${q === 1 ? labels[0] : labels[1]}`;
-}
-
-// ───────────────────────────── scope view ─────────────────────────────
-
-export type ScopeTag = "included" | "excluded" | "pc" | "ps";
-
-export const SCOPE_TAG_LABEL: Record<ScopeTag, string> = {
-  included: "Included",
-  excluded: "Excluded",
-  pc: "PC",
-  ps: "PS",
-};
-
-/**
- * Tags for one line (frame 3a). Excluded wins outright. A Provisional Sum is
- * an estimate of work not yet defined, so it reads "PS" alone; a Prime Cost
- * item is included at an allowance, so it reads "Included · PC".
- */
-export function scopeTags(item: { shownAs?: string | null; allowance?: string | null }): ScopeTag[] {
-  if (item.shownAs === "excluded") return ["excluded"];
-  if (item.allowance === "Provisional Sum") return ["ps"];
-  if (item.allowance === "Prime Cost") return ["included", "pc"];
-  return ["included"];
-}
-
-export type ScopeRow =
-  | { kind: "section"; id: string; number: string; name: string; itemCount: number }
-  | { kind: "subgroup"; id: string; number: string; name: string; depth: number }
-  | {
-      kind: "line";
-      id: string;
-      number: string;
-      name: string;
-      description: string | null;
-      qty: string;
-      tags: ScopeTag[];
-      depth: number;
-    };
-
-export interface ScopeSummary {
-  lineCount: number;
-  exclusionCount: number;
-  allowanceCount: number;
-}
-
-/**
- * Every row of the scope view in tree order: a section header per top-level
- * group, then its lines, then its sub-groups (each with their own lines), with
- * outline numbers like 5.2.1. Top-level numbers match the grid's # column;
- * below that one counter runs through lines and sub-groups together. Lines
- * with no group come last under "Other items".
- */
-export function buildScopeRows(groups: ViewGroup[], lines: ViewLine[]): { rows: ScopeRow[]; summary: ScopeSummary } {
-  const numbers = outlineNumbers(groups);
-  const rows: ScopeRow[] = [];
-  const childrenOf = (parentItemId: string) =>
-    lines.filter((l) => l.parentItemId === parentItemId).sort(compareTreeRows);
-
-  const countUnder = (groupId: string, seen = new Set<string>()): number => {
-    if (seen.has(groupId)) return 0;
-    seen.add(groupId);
-    let n = lines.filter((l) => l.groupId === groupId).length;
-    for (const g of containerSiblings(groups, "group", groupId)) n += countUnder(g.id, seen);
-    return n;
-  };
-
-  const pushLine = (l: ViewLine, number: string, depth: number) => {
-    const tags = scopeTags(l);
-    rows.push({
-      kind: "line",
-      id: l.id,
-      number,
-      name: plainName(l.name),
-      description: htmlToLinesText(l.description) || null,
-      qty: tags[0] === "excluded" ? "—" : formatQty(l.quantity, l.unitType, l.type),
-      tags,
-      depth,
-    });
-    childrenOf(l.id).forEach((c, i) => pushLine(c, `${number}.${i + 1}`, depth + 1));
-  };
-
-  // One counter per container, in display order (lines, then sub-groups), so
-  // a group holding both never gives a line and a sub-group the same number.
-  const walk = (groupId: string, prefix: string, depth: number, seen: Set<string>) => {
-    if (seen.has(groupId)) return;
-    seen.add(groupId);
-    let k = 0;
-    for (const l of containerSiblings(lines, "line", groupId)) pushLine(l, `${prefix}.${++k}`, depth);
-    for (const sub of containerSiblings(groups, "group", groupId)) {
-      const n = `${prefix}.${++k}`;
-      rows.push({ kind: "subgroup", id: sub.id, number: n, name: plainName((sub as ViewGroup).name), depth });
-      walk(sub.id, n, depth + 1, seen);
-    }
-  };
-
-  const seen = new Set<string>();
-  for (const top of containerSiblings(groups, "group", null)) {
-    const n = numbers.get(top.id) ?? "";
-    rows.push({ kind: "section", id: top.id, number: n, name: plainName((top as ViewGroup).name), itemCount: countUnder(top.id) });
-    walk(top.id, n, 0, seen);
-  }
-
-  const ungrouped = containerSiblings(lines, "line", null);
-  if (ungrouped.length) {
-    rows.push({ kind: "section", id: "__ungrouped", number: "—", name: "Other items", itemCount: ungrouped.length });
-    ungrouped.forEach((l, i) => pushLine(l, String(i + 1), 0));
-  }
-
-  let lineCount = 0;
-  let exclusionCount = 0;
-  let allowanceCount = 0;
-  for (const l of lines) {
-    lineCount++;
-    if (l.shownAs === "excluded") exclusionCount++;
-    else if (l.allowance === "Prime Cost" || l.allowance === "Provisional Sum") allowanceCount++;
-  }
-  return { rows, summary: { lineCount, exclusionCount, allowanceCount } };
 }
 
 // ───────────────────────────── client view ─────────────────────────────

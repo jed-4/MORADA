@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/estimates/TableSkeleton";
 import { useState, useRef, useMemo, useEffect, useCallback, type ReactNode } from "react";
 import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
 import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
@@ -584,7 +585,7 @@ export default function EstimateTemplates() {
   });
 
   // Labour Hours tab queries — fetch all at once, filter client-side by selectedGroup
-  const { data: allLabourTemplates = [] } = useQuery<LabourTemplate[]>({
+  const { data: allLabourTemplates = [], isLoading: allLabourTemplatesLoading } = useQuery<LabourTemplate[]>({
     queryKey: ["/api/labour-task-templates"],
     queryFn: () => fetch("/api/labour-task-templates", { credentials: "include" }).then(r => r.json()),
     enabled: activeTab === 'labour' || activeTab === 'enotes',
@@ -682,7 +683,7 @@ export default function EstimateTemplates() {
   });
 
   // E-Notes tab queries — always load so group panel works in both Labour and E-Notes
-  const { data: enoteTemplates = [] } = useQuery<EnoteTemplate[]>({
+  const { data: enoteTemplates = [], isLoading: enoteTemplatesLoading } = useQuery<EnoteTemplate[]>({
     queryKey: ["/api/enote-templates"],
     enabled: activeTab === 'labour' || activeTab === 'enotes',
   });
@@ -834,7 +835,7 @@ export default function EstimateTemplates() {
   // That is why it looked like a single open template: it was.
   const [openDetailsSet, setOpenDetailsSet] = useState<{ id: string | null; name: string } | null>(null);
 
-  const { data: openDetailsRows = [] } = useQuery<EnoteTemplate[]>({
+  const { data: openDetailsRows = [], isLoading: openDetailsRowsLoading } = useQuery<EnoteTemplate[]>({
     queryKey: ["/api/enote-template-sets", openDetailsSet?.id, "rows"],
     queryFn: () =>
       fetch(`/api/enote-template-sets/${openDetailsSet!.id}/rows`, { credentials: "include" }).then(r => r.json()),
@@ -846,6 +847,9 @@ export default function EstimateTemplates() {
     ? (openDetailsRows as any[])
     : (enoteTemplates as any[]).filter((t: any) => !t.templateSetId);
   detailsRowsRef.current = detailsRows;
+  // Round 9b §5.2: while the open template's rows load, the editor shows a
+  // skeleton and a grey count — never "0 categories · 0 items".
+  const detailsRowsLoading = openDetailsSet?.id ? openDetailsRowsLoading : enoteTemplatesLoading;
 
   /** The company's own Details columns — the same set the estimate's list uses. */
   const { data: detailFieldDefs = [] } = useQuery<any[]>({
@@ -1025,7 +1029,7 @@ export default function EstimateTemplates() {
     enabled: activeTab === 'labour',
   });
 
-  const { data: openLabourRows = [] } = useQuery<LabourTemplate[]>({
+  const { data: openLabourRows = [], isLoading: openLabourRowsLoading } = useQuery<LabourTemplate[]>({
     queryKey: ["/api/labour-template-sets", openLabourSet?.id, "rows"],
     queryFn: () =>
       fetch(`/api/labour-template-sets/${openLabourSet!.id}/rows`, { credentials: "include" }).then(r => r.json()),
@@ -1037,6 +1041,7 @@ export default function EstimateTemplates() {
     : (allLabourTemplates as any[]).filter((t: any) => !t.templateSetId);
 
   labourRowsRef.current = labourRows;
+  const labourRowsLoading = openLabourSet?.id ? openLabourRowsLoading : allLabourTemplatesLoading;
 
   const pasteLabourRowsMutation = useMutation({
     mutationFn: (rows: Array<{ description: string; numMen: number; hoursPerMan: number }>) =>
@@ -2135,7 +2140,7 @@ export default function EstimateTemplates() {
   /** Hides the rail's Not required section while "Hide not required" is on. */
   const HIDE_NOT_REQUIRED = "[&_[data-testid$='-not-required-toggle']]:hidden";
 
-  const templateTitleBar = (prefix: string, set: { id: string | null; name: string }, createdAt: string | null | undefined, categories: number, items: number, onBack: () => void) => (
+  const templateTitleBar = (prefix: string, set: { id: string | null; name: string }, createdAt: string | null | undefined, categories: number, items: number, onBack: () => void, loading = false) => (
     <div className="flex flex-shrink-0 items-start gap-2 border-b border-[#EFECE7] bg-card px-3 py-2.5 dark:border-[#36332F]" data-testid={`${prefix}-title-bar`}>
       <Button variant="ghost" size="icon" className="mt-px h-6 w-6 flex-shrink-0" onClick={onBack} aria-label="Back to the templates" data-testid={prefix === "labour-template" ? "button-labour-back" : "button-details-back"}>
         <ArrowLeft className="h-3.5 w-3.5" />
@@ -2146,6 +2151,9 @@ export default function EstimateTemplates() {
           <TemplateBadge className="flex-shrink-0" />
           {!set.id && <Badge variant="outline" className="flex-shrink-0 text-[10px]">Unsaved list</Badge>}
         </div>
+        {loading ? (
+          <span className="mt-1.5 block h-3 w-40 animate-pulse rounded bg-muted" aria-label="Loading" data-testid={`${prefix}-meta-loading`} />
+        ) : (
         <p className="mt-0.5 truncate text-[12px] text-[#898680]" data-testid={`${prefix}-meta`}>
           {templateMetaLine({
             kind: "Estimate template",
@@ -2153,6 +2161,7 @@ export default function EstimateTemplates() {
             createdAt: createdAt ?? null,
           })}
         </p>
+        )}
       </div>
     </div>
   );
@@ -2201,6 +2210,12 @@ export default function EstimateTemplates() {
       <Button size="icon" variant="ghost" className="h-7 w-7 flex-shrink-0" onClick={onAdd} disabled={!newGroupName.trim()} aria-label="Add category">
         <Plus className="h-3 w-3" />
       </Button>
+    </div>
+  );
+
+  const railLoading = (
+    <div className="space-y-1.5 px-2 py-2" data-testid="groups-loading">
+      {Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-6 animate-pulse rounded bg-muted" />)}
     </div>
   );
 
@@ -2503,13 +2518,14 @@ export default function EstimateTemplates() {
             labourGroups.length,
             labourRows.filter((t: any) => t.description).length,
             closeTemplateSet,
+            labourRowsLoading,
           )}
           <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Drag to reorder — the order is shared by the whole company. */}
           <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
             <CategoryRail
               requiredCount={labourGroups.length}
-              emptyRequired={railEmpty}
+              emptyRequired={labourRowsLoading ? railLoading : railEmpty}
               notRequiredCount={0}
               notRequiredOpen={notRequiredOpen && !hideNotRequired}
               onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
@@ -2517,6 +2533,7 @@ export default function EstimateTemplates() {
               notRequiredChildren={null}
               footer={canEdit ? newCategoryFooter(addLabourCategory, "labour-template-new-category") : undefined}
               testIdPrefix="labour-template"
+              loading={labourRowsLoading}
               className={hideNotRequired ? HIDE_NOT_REQUIRED : undefined}
             >
               <SortableContext items={labourGroups} strategy={verticalListSortingStrategy}>
@@ -2527,7 +2544,9 @@ export default function EstimateTemplates() {
 
           {/* RIGHT: the selected category's tasks (or the search results) */}
           <section ref={labourPasteRef} className="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="labour-template-sheet">
-            {!selectedGroup && !editorSearching ? (
+            {labourRowsLoading ? (
+              <TableSkeleton rows={8} testId="labour-template-sheet-skeleton" />
+            ) : !selectedGroup && !editorSearching ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <Clock className="w-8 h-8 text-muted-foreground/40" />
                 <p className="text-xs">Select a category to manage its labour hours</p>
@@ -2807,13 +2826,14 @@ export default function EstimateTemplates() {
             detailsGroups.length,
             detailsRows.filter((t: any) => t.categoryName).length,
             closeTemplateSet,
+            detailsRowsLoading,
           )}
           <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Drag to reorder — the order is shared by the whole company. */}
           <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
             <CategoryRail
               requiredCount={detailsRequiredGroups.length}
-              emptyRequired={detailsGroups.length === 0
+              emptyRequired={detailsRowsLoading ? railLoading : detailsGroups.length === 0
                 ? railEmpty
                 : <div className="px-2 py-1.5 text-xs text-[#898680]">No category has an item that Starts as Required yet</div>}
               notRequiredCount={hideNotRequired ? 0 : detailsNotRequiredGroups.length}
@@ -2827,6 +2847,7 @@ export default function EstimateTemplates() {
               )}
               footer={canEdit ? newCategoryFooter(addDetailsCategory, "details-template-new-category") : undefined}
               testIdPrefix="details-template"
+              loading={detailsRowsLoading}
               className={hideNotRequired ? HIDE_NOT_REQUIRED : undefined}
             >
               <SortableContext items={detailsRequiredGroups} strategy={verticalListSortingStrategy}>
@@ -2837,7 +2858,9 @@ export default function EstimateTemplates() {
 
           {/* RIGHT: the selected category's items (or the search results) */}
           <section ref={detailsPasteRef} className="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="details-template-sheet">
-            {(!selectedGroup || detailsGroupHidden(selectedGroup)) && !editorSearching ? (
+            {detailsRowsLoading ? (
+              <TableSkeleton rows={8} testId="details-template-sheet-skeleton" />
+            ) : (!selectedGroup || detailsGroupHidden(selectedGroup)) && !editorSearching ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <StickyNote className="w-8 h-8 text-muted-foreground/40" />
                 <p className="text-xs">Select a category to manage its items</p>

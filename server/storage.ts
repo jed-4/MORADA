@@ -229,6 +229,13 @@ import { syncInvoicesForItemsQuietly } from "./services/invoiceScheduleSync";
 // Thrown by createProposalRevision when the parent proposal is in a state that
 // disallows revision (e.g. still draft, already superseded). Routes catch this
 // to map to HTTP 400 instead of 500.
+/** Round 9b: a refused Estimate Statuses write. `status` is the HTTP status to answer with. */
+export class StatusRuleError extends Error {
+  status = 400;
+  code = "STATUS_RULE";
+  constructor(message: string) { super(message); this.name = "StatusRuleError"; }
+}
+
 export class InvalidProposalStateError extends Error {
   readonly code = 'INVALID_STATE';
   constructor(message: string) {
@@ -15977,7 +15984,31 @@ export class DbStorage implements IStorage {
     return option;
   }
   
+  /**
+   * Round 9b §4: writes to Estimate Statuses follow shared/estimateStatusList
+   * — built-ins can't be rekeyed or deleted, and a custom status can't take a
+   * built-in's name. Throws a StatusRuleError (status 400) when refused.
+   */
+  private async assertEstimateStatusWrite(
+    categoryId: string,
+    companyId: string,
+    write: { key?: string | null; name?: string | null },
+    existing: FieldOption | null,
+  ): Promise<void> {
+    const [category] = await db.select({ key: schema.fieldCategories.key }).from(schema.fieldCategories)
+      .where(eq(schema.fieldCategories.id, categoryId)).limit(1);
+    if (category?.key !== 'estimate.status') return;
+    const { estimateStatusOptionWriteError } = await import("@shared/estimateStatusList");
+    const siblings = await db.select().from(schema.fieldOptions)
+      .where(and(eq(schema.fieldOptions.categoryId, categoryId), eq(schema.fieldOptions.companyId, companyId)));
+    const refusal = estimateStatusOptionWriteError(write, existing, siblings as any);
+    if (refusal) throw new StatusRuleError(refusal);
+  }
+
   async createFieldOption(option: InsertFieldOption): Promise<FieldOption> {
+    if (option.categoryId && (option as any).companyId) {
+      await this.assertEstimateStatusWrite(String((option as any).categoryId), String((option as any).companyId), { key: (option as any).key, name: (option as any).name }, null);
+    }
     const [created] = await db.insert(schema.fieldOptions)
       .values({
         ...option,
@@ -15991,6 +16022,10 @@ export class DbStorage implements IStorage {
   
   async updateFieldOption(id: string, option: Partial<InsertFieldOption>, companyId: string): Promise<FieldOption | undefined> {
     const { companyId: _ignored, ...safe } = option as any;
+    if (safe.key !== undefined || safe.name !== undefined) {
+      const existing = await this.getFieldOption(id, companyId);
+      if (existing) await this.assertEstimateStatusWrite(existing.categoryId, companyId, { key: safe.key, name: safe.name }, existing);
+    }
     const [updated] = await db.update(schema.fieldOptions)
       .set({
         ...safe,
@@ -16036,6 +16071,12 @@ export class DbStorage implements IStorage {
     const category = await db.select().from(schema.fieldCategories)
       .where(eq(schema.fieldCategories.id, option.categoryId))
       .limit(1);
+    // Round 9b §4: a built-in estimate status is never deleted (its name and
+    // colour can be changed instead).
+    if (category[0]?.key === 'estimate.status') {
+      const { isBuiltinStatusKey } = await import("@shared/estimateStatusList");
+      if (isBuiltinStatusKey(option.key)) throw new StatusRuleError("Built-in statuses can't be deleted.");
+    }
     const isSeeded = category.length > 0
       && this.getRequiredOptionsForCategory(category[0].key, category[0].id)
         .some((o: any) => o.key === option.key);

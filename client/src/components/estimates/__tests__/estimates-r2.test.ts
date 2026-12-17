@@ -186,12 +186,12 @@ test("every entry point opens the panel", () => {
   assert.match(row, /onDoubleClick=\{\(\) => openLinePanel\(item\.id\)\}/);
   assert.ok((row.match(/openLinePanel\(/g) ?? []).length >= 3);
   assert.ok(!row.includes("setIsEditDialogOpen"));
-  // Enter on a row, ⋮ Edit Group, deep link, Scope + Client views.
+  // Enter on a row, ⋮ Edit Group, deep link, Client view (Scope removed in 9b).
   assert.match(page, /openLinePanelRef\.current\(/);
   assert.match(page, /const handleEditGroup = [^\n]*openGroupPanel|openGroupPanel\(groupId\)/);
   assert.match(page, /searchParams?\.get\(['"]line['"]\)|get\('line'\)|get\("line"\)/);
-  assert.match(page, /<EstimateScopeView[^>]*onOpenLine=\{openLinePanel\}/);
-  assert.match(page, /<EstimateClientView\s+onOpenLine=\{openLinePanel\}/);
+  assert.ok(!page.includes("EstimateScopeView"));
+  assert.match(page, /<EstimateClientView\s+(scrollRef=\{setClientScrollEl\}\s+)?onOpenLine=\{openLinePanel\}/);
 });
 
 test("panel: save states and the group Parent picker", () => {
