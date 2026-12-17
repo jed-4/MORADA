@@ -98,7 +98,6 @@ import { ImportEstimateItemsDialog } from "@/components/estimates/ImportEstimate
 import { exportEstimateRows, downloadBlankImportTemplate, type EstimateExportRow } from "@/lib/estimateSpreadsheet";
 import { formatGroupPath } from "@shared/import";
 import { BulkEditDropdown } from "@/components/estimates/BulkEditDropdown";
-import { AssemblyPickerDialog } from "@/components/estimates/AssemblyPickerDialog";
 import { componentQuantityOf, isAssemblyLine, mergeInputEdits } from "@shared/assemblies";
 import { SHEET_TOTAL_HEADER, sheetTotals } from "@shared/estimateSheetTotals";
 import type { AssemblyDrift, PriceDrift } from "@shared/assemblyDrift";
@@ -344,6 +343,9 @@ const EMPTY_LIST: never[] = [];
 
 // Note: SortableGroupRow removed - EstimateGroupCard now handles all group rendering with CSS Grid
 
+/** An API refusal as a sentence: "423: This estimate is locked…" → "This estimate is locked…". */
+const refusalText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^\d{3}:\s*/, "");
+
 export default function EstimateDetail() {
   const { id, estimateId, projectId: projectIdFromParams } = useParams<EstimateDetailParams>();
   const [location, setLocation] = useLocation();
@@ -477,8 +479,11 @@ export default function EstimateDetail() {
   // to capture the new item's real id before the query refetch replaces it.
   const pendingInlineAddRef = React.useRef<boolean>(false);
 
-  // State to track collapsed parent items
-  const [collapsedItems, setCollapsedItems] = useState<Set<string>>(new Set());
+  // State to track collapsed parent items. Assembly lines are the other way
+  // round (assemblies r1 §2): their sub-lines start closed and `openAssemblies`
+  // holds the ones opened. Both are view state only — nothing is saved.
+  const [userCollapsedItems, setCollapsedItems] = useState<Set<string>>(new Set());
+  const [openAssemblies, setOpenAssemblies] = useState<Set<string>>(new Set());
   
   // State to hide add-line rows in groups
   const [hideAddLines, setHideAddLines] = useState(false);
@@ -1076,8 +1081,6 @@ export default function EstimateDetail() {
   const narrowed = searchActive || lineStatusFiltered;
   useEffect(() => { if (!narrowed) setSearchCollapsed(new Set()); }, [narrowed]);
 
-  // Assembly picker (AssemblyPickerDialog)
-  const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   
   // Undo / redo / History popover: server-side history (revamp PR 4).
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -2558,8 +2561,36 @@ export default function EstimateDetail() {
         description: `${n} component${n === 1 ? "" : "s"} under this line, hidden from the client. Change its quantity and they rescale.`,
       });
     },
-    onError: (e: Error) => toast({ title: "Couldn't add the assembly", description: e.message, variant: "destructive" }),
+    onError: (e: Error) => toast({ title: "Couldn't add the assembly", description: refusalText(e), variant: "destructive" }),
   });
+  /**
+   * Assemblies r1 §1: an assembly picked in a group's "+ Add line" search goes
+   * into THAT group, at the foot where the row is — one assembly line with its
+   * components under it. A locked or archived estimate answers 423; the toast
+   * says why (and the row keeps what was typed).
+   */
+  const handleAddLineAssembly = async (groupId: string, assembly: AssemblyWithComponents) => {
+    if (!effectiveEstimateId) return;
+    try {
+      const lines = await apiRequest(`/api/estimates/${effectiveEstimateId}/assemblies`, "POST", {
+        assemblyId: assembly.id,
+        groupId,
+        quantity: 1,
+      }) as unknown[];
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId] });
+      queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "history"] });
+      const n = Math.max(0, (lines?.length ?? 1) - 1);
+      toast({
+        title: `${assembly.name} added`,
+        description: `${n} sub-line${n === 1 ? "" : "s"}, hidden on the proposal. Set its quantity and they follow.`,
+      });
+    } catch (e) {
+      toast({ title: "Couldn't add the assembly", description: refusalText(e), variant: "destructive" });
+      throw e;
+    }
+  };
   const handleAssemblySelect = (item: EstimateItem, assembly: AssemblyWithComponents) => {
     setEditingCell(null);
     setEditingValue('');
@@ -3138,13 +3169,9 @@ export default function EstimateDetail() {
       }
     );
     
-    // Fire API calls in parallel (fire-and-forget with error handling)
-    const updatePromises = groups.map(group => 
-      apiRequest(`/api/estimate-groups/${group.id}`, "PATCH", { isCollapsed: targetState })
-    );
-    
+    // One request for every group (assemblies r1 §8), not a PATCH per group.
     try {
-      await Promise.all(updatePromises);
+      await apiRequest(`/api/estimates/${effectiveEstimateId}/groups/collapse`, "PATCH", { isCollapsed: targetState });
     } catch (error: any) {
       // Rollback optimistic update on failure
       queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "groups"] });
@@ -3633,8 +3660,25 @@ export default function EstimateDetail() {
   const getSubItems = (parentItemId: string): EstimateItem[] =>
     subItemsByParent.get(parentItemId) ?? NO_SUB_ITEMS;
 
+  /** Assembly lines: their sub-lines start closed until opened (assemblies r1 §2). */
+  const assemblyLineIds = useMemo(() => new Set(items.filter(i => isAssemblyLine(i)).map(i => i.id)), [items]);
+  const collapsedItems = useMemo(() => {
+    if (assemblyLineIds.size === 0) return userCollapsedItems;
+    const closed = new Set(userCollapsedItems);
+    assemblyLineIds.forEach(id => { if (!openAssemblies.has(id)) closed.add(id); });
+    return closed;
+  }, [userCollapsedItems, openAssemblies, assemblyLineIds]);
+
   // Toggle parent item collapse
   const handleToggleItemCollapse = (itemId: string) => {
+    if (assemblyLineIds.has(itemId)) {
+      setOpenAssemblies(prev => {
+        const next = new Set(prev);
+        next.has(itemId) ? next.delete(itemId) : next.add(itemId);
+        return next;
+      });
+      return;
+    }
     setCollapsedItems(prev => {
       const newSet = new Set(prev);
       if (newSet.has(itemId)) {
@@ -5010,9 +5054,6 @@ export default function EstimateDetail() {
                       <DropdownMenuItem disabled={estimateReadOnly} onSelect={() => afterMenu(() => setIsTemplatePickerOpen(true))} data-testid="button-load-template">
                         <LayoutTemplate className="mr-2 h-3.5 w-3.5" /> Load from template
                       </DropdownMenuItem>
-                      <DropdownMenuItem disabled={estimateReadOnly} onSelect={() => afterMenu(() => setIsCatalogOpen(true))} data-testid="button-open-catalog">
-                        <Package className="mr-2 h-3.5 w-3.5" /> Add assembly
-                      </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setHideAddLines(v => !v)} data-testid="button-toggle-add-lines">
                         {hideAddLines ? <Eye className="mr-2 h-3.5 w-3.5" /> : <EyeOff className="mr-2 h-3.5 w-3.5" />}
                         {hideAddLines ? 'Show "Add line" rows' : 'Hide "Add line" rows'}
@@ -5172,6 +5213,7 @@ export default function EstimateDetail() {
                         <button
                           className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
                           onClick={handleToggleAllGroups}
+                          aria-label={groups.some(group => !group.isCollapsed) ? 'Collapse all groups' : 'Expand all groups'}
                           data-testid="button-toggle-all-groups"
                         >
                           {groups.some(group => !group.isCollapsed) ? (
@@ -5187,15 +5229,30 @@ export default function EstimateDetail() {
                 )}
                 {/* Updates available: catalogue prices or Library recipes moved on. */}
                 {driftCount > 0 && (
-                  <button
-                    className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate"
-                    onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
-                    title="Prices or assemblies in the Library have changed since these lines were priced"
-                    data-testid="button-drift-review"
-                  >
-                    <RefreshCw className="h-3 w-3 text-amber" />
-                    {driftCount} update{driftCount === 1 ? "" : "s"}
-                  </button>
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        {/* A span so the tooltip still shows over the disabled button. */}
+                        <span className="inline-flex" tabIndex={estimateReadOnly ? 0 : -1}>
+                          <button
+                            className="h-6 px-2 text-xs border rounded-md flex items-center gap-1 bg-amber-light text-foreground border-amber/40 hover-elevate disabled:opacity-60 disabled:pointer-events-none"
+                            onClick={() => { setDriftFocus(null); setDriftOpen(true); }}
+                            disabled={estimateReadOnly}
+                            aria-disabled={estimateReadOnly}
+                            data-testid="button-drift-review"
+                          >
+                            <RefreshCw className="h-3 w-3 text-amber" />
+                            {driftCount} update{driftCount === 1 ? "" : "s"}
+                          </button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {estimateReadOnly
+                          ? "Unlock the estimate to update assemblies"
+                          : "Prices or assemblies in the Library have changed since these lines were priced"}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
                 )}
                 
                 {/* Search Input */}
@@ -5446,13 +5503,6 @@ export default function EstimateDetail() {
                         disabled: estimateReadOnly,
                         "data-testid": "button-load-template-empty",
                       },
-                      {
-                        label: "Assembly",
-                        onClick: () => setIsCatalogOpen(true),
-                        icon: Package,
-                        disabled: estimateReadOnly,
-                        "data-testid": "button-open-catalog",
-                      },
                     ]}
                     variant="inline"
                     className="py-16"
@@ -5539,6 +5589,8 @@ export default function EstimateDetail() {
                                       visibleCols={rowCols}
                                       units={estimateUnitNames}
                                       onCreate={handleAddLineRowCreate}
+                                      onPickAssembly={estimateReadOnly ? undefined : handleAddLineAssembly}
+                                      groupName={groups.find(g => g.id === groupId)?.name}
                                       onPasteLines={pasteLinesInto}
                                       onFocusRow={() => setActiveCell(null)}
                                       resting
@@ -6770,15 +6822,6 @@ export default function EstimateDetail() {
         estimateName={estimate?.name || ""}
       />
       
-      {/* Assemblies: pick one from the Library and drop it in as one line with its components. */}
-      {effectiveEstimateId && !isNewEstimate && (
-        <AssemblyPickerDialog
-          open={isCatalogOpen}
-          onOpenChange={setIsCatalogOpen}
-          estimateId={effectiveEstimateId}
-          groups={groups}
-        />
-      )}
       
       {/* Floating bulk action pill — shared with the template page */}
       <EstimateSelectionBar

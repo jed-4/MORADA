@@ -20,6 +20,7 @@ import { AddLinePrompt, ADD_LINE_PLACEHOLDER } from "@/components/estimates/AddL
 import { PriceListItemPicker, priceListItemToLineFields, type PriceListLookupItem } from "@/components/estimates/PriceListItemPicker";
 import { isLineBlock, parseSheetNumber } from "@/components/estimates/pasteLines";
 import type { ColumnConfig } from "@/components/estimates/estimateGridRow";
+import type { AssemblyWithComponents } from "@shared/schema";
 
 export interface AddLineFields {
   name: string;
@@ -61,11 +62,19 @@ export interface AddLineRowProps {
    * empty, puts it back. Hidden on a phone. POs / variations leave it off.
    */
   resting?: boolean;
+  /**
+   * Assemblies r1 §1: assemblies list first in this row's search; picking one
+   * puts it into THIS group, at the foot where the row is. Leave out where a
+   * line can't be an assembly (POs, variations).
+   */
+  onPickAssembly?: (groupId: string, assembly: AssemblyWithComponents) => Promise<void>;
+  /** The group's name, for the list's "Inserts into …" note. */
+  groupName?: string;
 }
 
 const blank = { name: "", quantity: "", unitType: "", unitCostExTax: "" };
 
-export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCols, units, onCreate, onPasteLines, onFocusRow, resting }: AddLineRowProps) {
+export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCols, units, onCreate, onPasteLines, onFocusRow, resting, onPickAssembly, groupName }: AddLineRowProps) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Record<Field, string>>(blank);
@@ -119,6 +128,25 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
   };
 
   const next = (f: Field) => fields[fields.indexOf(f) + 1];
+
+  const pickAssembly = async (assembly: AssemblyWithComponents) => {
+    if (!onPickAssembly || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await onPickAssembly(groupId, assembly);
+      setValues(blank);
+      setPicked({});
+      pickRef.current = null;
+      setRound((r) => r + 1);
+      requestAnimationFrame(() => focusField("name"));
+    } catch {
+      // The page has said why (a toast); the typed text stays so nothing is lost.
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
 
   const onFieldKey = (f: Field) => (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
@@ -176,6 +204,8 @@ export function AddLineRow({ groupId, gridTemplate, tableWidth, fluid, visibleCo
               value={values.name}
               onChange={(v) => { set("name", v); if (picked.priceListItemId) setPicked({}); }}
               onSelect={onPick}
+              onSelectAssembly={onPickAssembly ? (a) => void pickAssembly(a) : undefined}
+              footerNote={onPickAssembly && groupName ? `Inserts into ${groupName}` : undefined}
               onAccept={(via) => {
                 // ↑/↓ + Enter picks and adds; Tab picks and moves on to Qty.
                 if (via === "enter") { const p = pickRef.current; pickRef.current = null; void create(p ?? undefined); }

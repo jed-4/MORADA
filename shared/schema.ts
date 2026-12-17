@@ -8331,7 +8331,9 @@ export const assemblyComponentInputSchema = z.object({
   name: z.string().trim().min(1, "Every component needs a name"),
   type: z.string().default("Material"),
   priceListItemId: z.string().nullable().optional(),
-  unitType: z.string().trim().min(1).default("each"),
+  // No default of its own (assemblies r1): left out, the server uses the
+  // assembly's unit, which comes from Field Settings → Estimate Units.
+  unitType: z.string().trim().min(1).nullable().optional(),
   unitCostCents: z.number().int("Cost must be whole cents").min(0).default(0),
   qtyMode: z.enum(["per_unit", "fixed", "formula"]).default("per_unit"),
   qtyFactor: z.number().min(0).default(1),
@@ -8344,7 +8346,8 @@ export const assemblyComponentInputSchema = z.object({
 export const assemblyInputSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
   description: z.string().nullable().optional(),
-  unitType: z.string().trim().min(1).default("m2"),
+  // Left out on create, the server uses the company's first estimate unit.
+  unitType: z.string().trim().min(1).optional(),
   costCodeId: z.string().nullable().optional(),
   isArchived: z.boolean().optional(),
   quantityLabel: z.string().trim().max(40).nullable().optional(),
