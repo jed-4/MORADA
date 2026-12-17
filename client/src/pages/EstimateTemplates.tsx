@@ -1,10 +1,17 @@
 import { useState, useRef, useMemo, useEffect, useCallback, type ReactNode } from "react";
 import { parseLabourPaste, describeRoles, MAX_PASTE_ROWS } from "@/lib/parseLabourPaste";
 import { parseDetailsPaste, describeDetailsRoles } from "@/lib/parseDetailsPaste";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
-import { PageToolbar } from "@/components/layout/PageToolbar";
+import { PageToolbar, ToolbarSearchInput } from "@/components/layout/PageToolbar";
+import { CategoryRail, CategoryRailRow, CategoryHeader, type RailStatus } from "@/components/estimates/CategoryRail";
+import { AddLineGhost } from "@/components/estimates/AddLineGhost";
+import { TemplateBadge, TemplateMoreMenu, templateMetaLine, downloadTemplateCsv } from "@/components/estimates/TemplateChrome";
+import { ToastAction } from "@/components/ui/toast";
+import { usePermission } from "@/hooks/use-permission";
+import { templateItemStartsRequired } from "@shared/detailCategory";
+import { labourHours, formatHours } from "@shared/labourRules";
 import { MoradaPageHeader } from "@/components/morada-data-table";
 import {
   MoradaDataTable,
@@ -24,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -68,7 +76,6 @@ import {
   Tag,
   Plus,
   Search,
-  MoreVertical,
   Edit3,
   Trash2,
   Copy,
@@ -80,12 +87,12 @@ import {
   StickyNote,
   ArrowLeft,
   Clock,
-  Columns3,
   X,
   CopyPlus,
   FolderInput,
   Pencil as PencilIcon,
   Star,
+  MoreHorizontal,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { DetailColumnsForm } from "@/components/estimates/DetailColumnsForm";
@@ -258,6 +265,212 @@ const bySortOrder = <T extends { sortOrder?: number }>(rows: T[]) =>
     .sort((a, b) => ((a[0].sortOrder ?? 0) - (b[0].sortOrder ?? 0)) || (a[1] - b[1]))
     .map(([r]) => r);
 
+/**
+ * r9: where a Details template group sits in the rail. A group is in the
+ * Required section when at least one of its items "Starts as Required", the
+ * same split the estimate makes once the template is applied. Placeholder rows
+ * (no item name) only hold an empty group open and don't count.
+ */
+function detailsTemplateGroupStatus(rows: Array<{ categoryName?: string | null; isRequired?: boolean | null }>): RailStatus {
+  return rows.some(r => r.categoryName && templateItemStartsRequired(r.isRequired)) ? "open" : "not_required";
+}
+
+/**
+ * An always-there text box (a template's own text column): saves on blur, and
+ * on unmount if you navigated away while it still had unsaved text.
+ */
+function BlurTextCell({ value, onCommit, disabled, className, placeholder }: {
+  value: string;
+  onCommit: (next: string) => void;
+  disabled?: boolean;
+  className?: string;
+  placeholder?: string;
+}) {
+  const [draft, setDraft] = useState(value);
+  const focused = useRef(false);
+  const draftRef = useRef(value);
+  draftRef.current = draft;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
+  useEffect(() => () => {
+    if (focused.current && draftRef.current !== valueRef.current) commitRef.current(draftRef.current);
+  }, []);
+  return (
+    <Input
+      value={draft}
+      disabled={disabled}
+      placeholder={placeholder}
+      onFocus={() => { focused.current = true; }}
+      onChange={e => setDraft(e.target.value)}
+      onBlur={() => { focused.current = false; if (draft !== value) onCommit(draft); }}
+      className={className}
+    />
+  );
+}
+
+/** Mutation scope per template row: TanStack v5 runs a scope's mutations one at a time. */
+const enoteRowScope = (id: string) => `enote-template-row-${id}`;
+const labourRowScope = (id: string) => `labour-template-row-${id}`;
+
+/**
+ * One queue per template row (keyed by the scope above): a row's saves go to
+ * the server one at a time, in the order they were made, so two quick edits
+ * to one row can never land out of order or overwrite each other. Different
+ * rows still save in parallel.
+ */
+const rowQueues = new Map<string, Promise<unknown>>();
+function queueForRow<T>(scope: string, run: () => Promise<T>): Promise<T> {
+  const prev = rowQueues.get(scope) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(run);
+  rowQueues.set(scope, next);
+  const clear = () => { if (rowQueues.get(scope) === next) rowQueues.delete(scope); };
+  next.then(clear, clear);
+  return next;
+}
+
+/** One inline save on one template row. `customField` sets a single key of customFields. */
+type RowPatch = { id: string; data: Record<string, any>; customField?: { key: string; value: unknown } };
+const patchTouches = (p: RowPatch) => [...Object.keys(p.data), ...(p.customField ? [`customFields.${p.customField.key}`] : [])];
+const applyRowPatch = (row: any, p: RowPatch) => {
+  const next = { ...row, ...p.data };
+  if (p.customField) next.customFields = { ...(row.customFields ?? {}), [p.customField.key]: p.customField.value };
+  return next;
+};
+
+const SAVE_FAILED_TITLE = "Couldn't save — your change is kept, try again";
+
+/**
+ * The inline-cell save for a Details or Labour template row.
+ *  - Optimistic: every cache the row can be on screen from (the company list
+ *    AND the open template's own rows) is cancelled, then patched.
+ *  - Serialised per row (queueForRow); customFields is built from the latest
+ *    cached row when the request is SENT, never from the row the cell rendered.
+ *  - A failure says so (destructive toast with Try again) and never rolls the
+ *    list back to a snapshot — that would wipe edits made since. The caches are
+ *    refetched once nothing else is saving, and the failed value is put back on
+ *    top so it stays visible for the retry.
+ *  - Nothing reports "saved" until the server answered OK.
+ */
+function useTemplateRowSave({ mutationKey, url, scopeOf, cacheKeys, invalidate }: {
+  mutationKey: string[];
+  url: (id: string) => string;
+  scopeOf: (id: string) => string;
+  cacheKeys: () => unknown[][];
+  invalidate: () => Promise<unknown>;
+}) {
+  const { toast } = useToast();
+  const failed = useRef<RowPatch[]>([]);
+  const retry = useRef<(p: RowPatch) => void>(() => undefined);
+  const patchCaches = (p: RowPatch) => {
+    for (const key of cacheKeys()) {
+      queryClient.setQueryData<any[]>(key, old => (Array.isArray(old) ? old.map(r => (r.id === p.id ? applyRowPatch(r, p) : r)) : old));
+    }
+  };
+  const latestRow = (id: string) => {
+    for (const key of cacheKeys()) {
+      const hit = queryClient.getQueryData<any[]>(key)?.find?.(r => r.id === id);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const mutation = useMutation({
+    mutationKey,
+    mutationFn: (p: RowPatch) => queueForRow(scopeOf(p.id), () => {
+      const body: Record<string, any> = { ...p.data };
+      if (p.customField) {
+        // Read at send time: earlier edits to this row are already saved (same
+        // queue) and later ones are already in the cache.
+        const row = latestRow(p.id);
+        body.customFields = { ...(row?.customFields ?? {}), [p.customField.key]: p.customField.value };
+      }
+      return apiRequest(url(p.id), "PATCH", body);
+    }),
+    onMutate: async (p: RowPatch) => {
+      // Covers the open template's rows key too, so an in-flight refetch can't
+      // land over this optimistic value.
+      await Promise.all(cacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchCaches(p);
+    },
+    onSuccess: (_d, p) => {
+      const done = new Set(patchTouches(p));
+      failed.current = failed.current.filter(f => f.id !== p.id || !patchTouches(f).some(k => done.has(k)));
+    },
+    onError: (_e, p) => {
+      failed.current.push(p);
+      toast({
+        title: SAVE_FAILED_TITLE,
+        variant: "destructive",
+        action: (
+          <ToastAction altText="Try again" onClick={() => { failed.current = failed.current.filter(f => f !== p); retry.current(p); }}>
+            Try again
+          </ToastAction>
+        ),
+      });
+    },
+    onSettled: async () => {
+      // Refetch once this row-save burst is over (this one still counts).
+      if (queryClient.isMutating({ mutationKey }) > 1) return;
+      await invalidate();
+      failed.current.forEach(patchCaches);
+    },
+  });
+  retry.current = mutation.mutate;
+  return mutation;
+}
+
+/**
+ * An inline edit box that commits on blur / Enter, puts the text back on Esc,
+ * and — so a value typed and then navigated away from isn't lost — commits on
+ * unmount too if it was never settled. Unchanged text sends nothing.
+ */
+function EditCell({ initial, onCommit, onDone, className, testId }: {
+  initial: string;
+  onCommit: (value: string) => void;
+  onDone: () => void;
+  className?: string;
+  testId?: string;
+}) {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(initial);
+  latest.current = value;
+  const initialRef = useRef(initial);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  const settled = useRef(false);
+  const finish = (save: boolean) => {
+    if (settled.current) return;
+    settled.current = true;
+    if (save && latest.current !== initialRef.current) commitRef.current(latest.current);
+    onDone();
+  };
+  useEffect(() => {
+    settled.current = false;
+    return () => {
+      // Unmounted mid-edit (closed the template, switched tab, left the page).
+      if (settled.current) return;
+      settled.current = true;
+      if (latest.current !== initialRef.current) commitRef.current(latest.current);
+    };
+  }, []);
+  return (
+    <Input
+      autoFocus
+      value={value}
+      onChange={e => setValue(e.target.value)}
+      onBlur={() => finish(true)}
+      onKeyDown={e => {
+        if (e.key === "Enter") finish(true);
+        else if (e.key === "Escape") finish(false);
+      }}
+      className={className}
+      data-testid={testId}
+    />
+  );
+}
+
 interface TemplateItem {
   groupName?: string;
   name: string;
@@ -324,16 +537,17 @@ export default function EstimateTemplates() {
   // Shared group state (Labour + E-Notes)
   const [selectedGroup, setSelectedGroup] = useState<string>("");
   const [newGroupName, setNewGroupName] = useState("");
+  // r9 template editor (Details + Labour): toolbar search, the ⋮ menu's
+  // "Hide not required", the rail's Not required section, Properties panel.
+  const [editorSearch, setEditorSearch] = useState("");
+  const [hideNotRequired, setHideNotRequired] = useState(false);
+  const [notRequiredOpen, setNotRequiredOpen] = useState(false);
+  const [detailsColumnsOpen, setDetailsColumnsOpen] = useState(false);
   // Labour Hours tab state
   const [editingLabourCell, setEditingLabourCell] = useState<{ id: string; field: string } | null>(null);
-  const [labourEditValue, setLabourEditValue] = useState("");
-  const [newLabourDesc, setNewLabourDesc] = useState("");
-  const [newLabourSubHeading, setNewLabourSubHeading] = useState("");
   const [hiddenSubHeadings, setHiddenSubHeadings] = useState<Set<string>>(new Set());
   // E-Notes tab state
   const [editingEnoteCell, setEditingEnoteCell] = useState<{ id: string; field: string } | null>(null);
-  const [enoteEditValue, setEnoteEditValue] = useState("");
-  const [newEnoteCategory, setNewEnoteCategory] = useState("");
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -380,6 +594,10 @@ export default function EstimateTemplates() {
      state itself lives further down with the rest of the labour tab, and a ref
      keeps these callbacks from having to be re-created on every change. */
   const openLabourSetRef = useRef<string | null>(null);
+  /** Same, for the Details tab (its paste and its row caches). */
+  const openDetailsSetRef = useRef<string | null>(null);
+  /** The open Details template's rows, for the group-wide rename/delete. */
+  const detailsRowsRef = useRef<any[]>([]);
   /** The open template's rows, for the group-wide rename/delete above. */
   const labourRowsRef = useRef<any[]>([]);
 
@@ -432,24 +650,34 @@ export default function EstimateTemplates() {
     queryClient.invalidateQueries({ queryKey: ["/api/labour-template-sets"] });
   };
 
-  const updateLabourTemplateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: Partial<LabourTemplate> }) =>
-      apiRequest(`/api/labour-task-templates/${id}`, "PATCH", data),
-    onMutate: async ({ id, data }) => {
-      await queryClient.cancelQueries({ queryKey: ["/api/labour-task-templates"] });
-      return patchLabourCaches(rows => rows.map(t => (t.id === id ? { ...t, ...data } : t)));
-    },
-    onError: (_e, _v, ctx) => restoreLabourCaches(ctx),
-    onSettled: () => invalidateLabourCaches(),
+  /** The caches a labour template row can be on screen from: company list + the open template's rows. */
+  const labourRowCacheKeys = () => [
+    ["/api/labour-task-templates"],
+    ["/api/labour-template-sets", openLabourSetRef.current, "rows"],
+  ];
+
+  // Inline saves on a labour template row: patch + cancel both caches,
+  // serialised per row (scope labour-template-row-<id>), toast on failure.
+  const updateLabourTemplateMutation = useTemplateRowSave({
+    mutationKey: ["labour-template-row"],
+    url: id => `/api/labour-task-templates/${id}`,
+    scopeOf: labourRowScope,
+    cacheKeys: labourRowCacheKeys,
+    invalidate: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates"] }),
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-template-sets"] }),
+    ]),
   });
 
   const deleteLabourTemplateMutation = useMutation({
-    mutationFn: (id: string) => apiRequest(`/api/labour-task-templates/${id}`, "DELETE"),
-    onMutate: async (id) => patchLabourCaches(rows => rows.filter(t => t.id !== id)),
-    onError: (_e, _v, ctx) => {
-      restoreLabourCaches(ctx);
-      toast({ title: "Couldn't delete that row", variant: "destructive" });
+    mutationFn: (id: string) => queueForRow(labourRowScope(id), () => apiRequest(`/api/labour-task-templates/${id}`, "DELETE")),
+    onMutate: async (id) => {
+      await Promise.all(labourRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchLabourCaches(rows => rows.filter(t => t.id !== id));
     },
+    // No snapshot rollback (it would undo edits made since): the refetch in
+    // onSettled brings the row back.
+    onError: () => toast({ title: "Couldn't delete that row", description: "It's back in the list. Try again.", variant: "destructive" }),
     onSettled: () => invalidateLabourCaches(),
   });
 
@@ -463,8 +691,11 @@ export default function EstimateTemplates() {
     mutationFn: (data: { groupName: string; categoryName: string; brainstormNotes?: string }) =>
       // templateSetId is null unless a saved template is open, so the Labour
       // tab's group box keeps writing to the unsaved list exactly as before.
+      // r9: a new item starts Not required unless it's marked. The column
+      // defaults to true, so say false explicitly.
       apiRequest("/api/enote-templates", "POST", {
         ...data,
+        isRequired: false,
         templateSetId: openDetailsSet?.id ?? null,
         sortOrder: enoteTemplates.length,
       }),
@@ -475,32 +706,39 @@ export default function EstimateTemplates() {
     onError: () => toast({ title: "Failed to add Detail template", variant: "destructive" }),
   });
 
-  const updateEnoteTemplateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: Partial<EnoteTemplate> }) =>
-      apiRequest(`/api/enote-templates/${id}`, "PATCH", data),
-    onMutate: async ({ id, data }) => {
-      await queryClient.cancelQueries({ queryKey: ["/api/enote-templates"] });
-      const prev = queryClient.getQueryData<EnoteTemplate[]>(["/api/enote-templates"]);
-      queryClient.setQueryData<EnoteTemplate[]>(["/api/enote-templates"], old =>
-        old?.map(t => t.id === id ? { ...t, ...data } : t) ?? []
-      );
-      return { prev };
-    },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/enote-templates"], ctx?.prev),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] }),
+  /** The caches a Details template row can be on screen from: company list + the open template's rows. */
+  const enoteRowCacheKeys = () => [
+    ["/api/enote-templates"],
+    ["/api/enote-template-sets", openDetailsSetRef.current, "rows"],
+  ];
+  const invalidateEnoteCaches = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] }),
+    // Prefix-matched: the open template's rows and the list's counts.
+    queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] }),
+  ]);
+
+  // Inline saves on a Details template row. The rows on screen in an open
+  // template come from ["/api/enote-template-sets", id, "rows"]; this used to
+  // patch only ["/api/enote-templates"], so edits didn't show and custom
+  // fields overwrote each other. Scope: enote-template-row-<id>.
+  const updateEnoteTemplateMutation = useTemplateRowSave({
+    mutationKey: ["enote-template-row"],
+    url: id => `/api/enote-templates/${id}`,
+    scopeOf: enoteRowScope,
+    cacheKeys: enoteRowCacheKeys,
+    invalidate: invalidateEnoteCaches,
   });
 
   const deleteEnoteTemplateMutation = useMutation({
-    mutationFn: (id: string) => apiRequest(`/api/enote-templates/${id}`, "DELETE"),
+    mutationFn: (id: string) => queueForRow(enoteRowScope(id), () => apiRequest(`/api/enote-templates/${id}`, "DELETE")),
     onMutate: async (id) => {
-      const prev = queryClient.getQueryData<EnoteTemplate[]>(["/api/enote-templates"]);
-      queryClient.setQueryData<EnoteTemplate[]>(["/api/enote-templates"], old =>
-        old?.filter(t => t.id !== id) ?? []
-      );
-      return { prev };
+      await Promise.all(enoteRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      for (const key of enoteRowCacheKeys()) {
+        queryClient.setQueryData<any[]>(key, old => (Array.isArray(old) ? old.filter(t => t.id !== id) : old));
+      }
     },
-    onError: (_e, _v, ctx) => queryClient.setQueryData(["/api/enote-templates"], ctx?.prev),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/enote-templates"] }),
+    onError: () => toast({ title: "Couldn't delete that row", description: "It's back in the list. Try again.", variant: "destructive" }),
+    onSettled: () => invalidateEnoteCaches(),
   });
 
   // ── Named Template Sets (saved from estimates) ──────────────────────────────
@@ -515,8 +753,7 @@ export default function EstimateTemplates() {
       queryClient.invalidateQueries({ queryKey: ["/api/enote-template-sets"] });
       // Drop straight into the new one — creating a template and then having to
       // find it in the list is a pointless extra step.
-      setOpenDetailsSet({ id: set.id, name: set.name });
-      setSelectedGroup("");
+      openTemplateSet("enotes", { id: set.id, name: set.name });
     },
     onError: () => toast({ title: "Failed to create template", variant: "destructive" }),
   });
@@ -608,14 +845,21 @@ export default function EstimateTemplates() {
   const detailsRows: any[] = openDetailsSet?.id
     ? (openDetailsRows as any[])
     : (enoteTemplates as any[]).filter((t: any) => !t.templateSetId);
+  detailsRowsRef.current = detailsRows;
 
   /** The company's own Details columns — the same set the estimate's list uses. */
   const { data: detailFieldDefs = [] } = useQuery<any[]>({
     queryKey: ["/api/detail-field-defs"],
   });
+  /**
+   * The company's OWN columns on the template grid. Built-in definitions
+   * (Required, RFI, Done…) map to real columns, not customFields — Required is
+   * the grid's own "Starts as Required" column below.
+   */
+  const templateFieldDefs = useMemo(() => detailFieldDefs.filter((d: any) => !d.builtinKey), [detailFieldDefs]);
   const detailsGridTemplate = useMemo(
-    () => ["38px", "1fr", "1fr", ...detailFieldDefs.map((d: any) => (d.type === "checkbox" ? "64px" : "140px")), "32px"].join(" "),
-    [detailFieldDefs],
+    () => ["38px", "1fr", "1fr", "112px", ...templateFieldDefs.map((d: any) => (d.type === "checkbox" ? "64px" : "140px")), "32px"].join(" "),
+    [templateFieldDefs],
   );
 
   // Columns are company-wide, so adding one here adds it to every estimate's
@@ -671,7 +915,7 @@ export default function EstimateTemplates() {
   });
 
   const handleDetailsItemDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
+    if (!over || active.id === over.id || editorSearch.trim()) return;
     const ids = detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => t.id as string);
     const from = ids.indexOf(String(active.id));
     const to = ids.indexOf(String(over.id));
@@ -686,8 +930,6 @@ export default function EstimateTemplates() {
   const [openLabourSet, setOpenLabourSet] = useState<{ id: string | null; name: string } | null>(null);
 
   openLabourSetRef.current = openLabourSet?.id ?? null;
-  /** Same, for the Details tab's paste — see pasteDetailsRowsMutation. */
-  const openDetailsSetRef = useRef<string | null>(null);
   openDetailsSetRef.current = openDetailsSet?.id ?? null;
 
   /* Renaming and deleting a group. The panel had neither — a group could be
@@ -697,31 +939,84 @@ export default function EstimateTemplates() {
   const [labourGroupRenameValue, setLabourGroupRenameValue] = useState("");
   const [labourGroupToDelete, setLabourGroupToDelete] = useState<string | null>(null);
 
+  // One request each (bulk-action "move" / "delete"), not one per row: a
+  // half-applied rename used to leave a group split in two.
   const renameLabourGroupMutation = useMutation({
     mutationFn: async ({ from, to }: { from: string; to: string }) => {
-      const rows = (labourRowsRef.current ?? []).filter((t: any) => t.categoryName === from);
-      await Promise.all(rows.map((t: any) =>
-        apiRequest(`/api/labour-task-templates/${t.id}`, "PATCH", { categoryName: to })));
+      const ids = bySortOrder((labourRowsRef.current ?? []).filter((t: any) => t.categoryName === from)).map((t: any) => t.id);
+      if (ids.length === 0) return null;
+      return apiRequest("/api/labour-task-templates/bulk-action", "POST", { action: "move", ids, categoryName: to });
     },
-    onMutate: ({ from, to }) =>
-      patchLabourCaches(rows => rows.map(t => (t.categoryName === from ? { ...t, categoryName: to } : t))),
-    onError: (_e, _v, ctx) => {
-      restoreLabourCaches(ctx);
-      toast({ title: "Couldn't rename that group", variant: "destructive" });
+    onMutate: async ({ from, to }) => {
+      await Promise.all(labourRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchLabourCaches(rows => rows.map(t => (t.categoryName === from ? { ...t, categoryName: to } : t)));
     },
+    onError: () => toast({ title: "Couldn't rename that category", description: "Nothing was changed. Try again.", variant: "destructive" }),
     onSettled: () => invalidateLabourCaches(),
   });
 
   const deleteLabourGroupMutation = useMutation({
     mutationFn: async (group: string) => {
-      const rows = (labourRowsRef.current ?? []).filter((t: any) => t.categoryName === group);
-      await Promise.all(rows.map((t: any) => apiRequest(`/api/labour-task-templates/${t.id}`, "DELETE")));
+      const ids = (labourRowsRef.current ?? []).filter((t: any) => t.categoryName === group).map((t: any) => t.id);
+      if (ids.length === 0) return null;
+      return apiRequest("/api/labour-task-templates/bulk-action", "POST", { action: "delete", ids });
     },
-    onMutate: (group) => patchLabourCaches(rows => rows.filter(t => t.categoryName !== group)),
-    onError: (_e, _v, ctx) => {
-      restoreLabourCaches(ctx);
-      toast({ title: "Couldn't delete that group", variant: "destructive" });
+    onMutate: async (group) => {
+      await Promise.all(labourRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchLabourCaches(rows => rows.filter(t => t.categoryName !== group));
     },
+    onError: () => toast({ title: "Couldn't delete that category", description: "Nothing was deleted. Try again.", variant: "destructive" }),
+    onSettled: () => invalidateLabourCaches(),
+  });
+
+  /* The same two for a Details template's groups (the rail had neither). */
+  const [renamingDetailsGroup, setRenamingDetailsGroup] = useState<string | null>(null);
+  const [detailsGroupRenameValue, setDetailsGroupRenameValue] = useState("");
+  const [detailsGroupToDelete, setDetailsGroupToDelete] = useState<string | null>(null);
+  const patchEnoteCaches = (mutator: (rows: any[]) => any[]) => {
+    for (const key of enoteRowCacheKeys()) {
+      queryClient.setQueryData<any[]>(key, old => (Array.isArray(old) ? mutator(old) : old));
+    }
+  };
+
+  const renameDetailsGroupMutation = useMutation({
+    mutationFn: async ({ from, to }: { from: string; to: string }) => {
+      const ids = bySortOrder((detailsRowsRef.current ?? []).filter((t: any) => t.groupName === from)).map((t: any) => t.id);
+      if (ids.length === 0) return null;
+      return apiRequest("/api/enote-templates/bulk-action", "POST", { action: "move", ids, groupName: to });
+    },
+    onMutate: async ({ from, to }) => {
+      await Promise.all(enoteRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchEnoteCaches(rows => rows.map(t => (t.groupName === from ? { ...t, groupName: to } : t)));
+    },
+    onError: () => toast({ title: "Couldn't rename that category", description: "Nothing was changed. Try again.", variant: "destructive" }),
+    onSettled: () => invalidateEnoteCaches(),
+  });
+
+  const deleteDetailsGroupMutation = useMutation({
+    mutationFn: async (group: string) => {
+      const ids = (detailsRowsRef.current ?? []).filter((t: any) => t.groupName === group).map((t: any) => t.id);
+      if (ids.length === 0) return null;
+      return apiRequest("/api/enote-templates/bulk-action", "POST", { action: "delete", ids });
+    },
+    onMutate: async (group) => {
+      await Promise.all(enoteRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      patchEnoteCaches(rows => rows.filter(t => t.groupName !== group));
+    },
+    onError: () => toast({ title: "Couldn't delete that category", description: "Nothing was deleted. Try again.", variant: "destructive" }),
+    onSettled: () => invalidateEnoteCaches(),
+  });
+
+  /* A sub-heading renamed across its rows: one bulk "update", not a PATCH per row. */
+  const renameSubHeadingMutation = useMutation({
+    mutationFn: ({ ids, to }: { ids: string[]; to: string }) =>
+      apiRequest("/api/labour-task-templates/bulk-action", "POST", { action: "update", ids, changes: { subHeading: to || null } }),
+    onMutate: async ({ ids, to }) => {
+      await Promise.all(labourRowCacheKeys().map(key => queryClient.cancelQueries({ queryKey: key })));
+      const set = new Set(ids);
+      patchLabourCaches(rows => rows.map(t => (set.has(t.id) ? { ...t, subHeading: to || null } : t)));
+    },
+    onError: () => toast({ title: SAVE_FAILED_TITLE, variant: "destructive" }),
     onSettled: () => invalidateLabourCaches(),
   });
 
@@ -816,7 +1111,9 @@ export default function EstimateTemplates() {
   const pasteDetailsRowsMutation = useMutation({
     mutationFn: (rows: Array<{ categoryName: string; brainstormNotes: string; isRequired: boolean }>) =>
       apiRequest("/api/enote-templates/bulk", "POST", {
-        rows,
+        // r9: pasted items start Not required, like typed ones. The server
+        // only makes a row optional on an explicit false.
+        rows: rows.map(r => ({ ...r, isRequired: false })),
         groupName: selectedGroupRef.current,
         templateSetId: openDetailsSetRef.current,
       }),
@@ -925,7 +1222,8 @@ export default function EstimateTemplates() {
   });
 
   const handleLabourItemDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
+    // Search results span categories: there is no one order to write.
+    if (!over || active.id === over.id || editorSearch.trim()) return;
     const ids = labourGroupTasks.map((t: any) => t.id as string);
     const from = ids.indexOf(String(active.id));
     const to = ids.indexOf(String(over.id));
@@ -942,14 +1240,64 @@ export default function EstimateTemplates() {
   const [tplNote, setTplNote] = useState<string | null>(null);
   useEffect(() => { setTplNote(null); }, [tplSel]);
   const clearTplSel = useCallback(() => { setTplSel(new Set()); tplLastIdx.current = null; }, []);
-  useEffect(() => { clearTplSel(); }, [activeTab, selectedGroup, openLabourSet?.id, openDetailsSet?.id, clearTplSel]);
+  useEffect(() => { clearTplSel(); }, [activeTab, selectedGroup, openLabourSet?.id, openDetailsSet?.id, editorSearch, hideNotRequired, clearTplSel]);
+
+  // ── r9 template editor: rail status, search, Hide not required ────────────
+  const editorQuery = editorSearch.trim().toLowerCase();
+  const editorSearching = editorQuery.length > 0;
+  /** Details: Required when a group has an item that Starts as Required, as on the estimate. */
+  const detailsStatusOf = useMemo(() => {
+    const map = new Map<string, RailStatus>();
+    detailsGroups.forEach(g => map.set(g, detailsTemplateGroupStatus(detailsRows.filter((t: any) => t.groupName === g))));
+    return map;
+  }, [detailsGroups, detailsRows]);
+  const detailsRequiredGroups = detailsGroups.filter(g => detailsStatusOf.get(g) !== "not_required");
+  const detailsNotRequiredGroups = detailsGroups.filter(g => detailsStatusOf.get(g) === "not_required");
+  /**
+   * An open template always shows a category, as Details on an estimate does:
+   * the first Required one, else the first Not required one (opening that
+   * section). Selection only — nothing is written.
+   */
+  useEffect(() => {
+    const groups = activeTab === "labour" && openLabourSet ? labourGroups
+      : activeTab === "enotes" && openDetailsSet ? detailsGroups : null;
+    if (!groups || groups.length === 0) return;
+    if (selectedGroup && groups.includes(selectedGroup)) return;
+    if (activeTab === "labour") { setSelectedGroup(groups[0]); return; }
+    const firstRequired = detailsRequiredGroups[0];
+    if (firstRequired) { setSelectedGroup(firstRequired); return; }
+    if (hideNotRequired) return;
+    setSelectedGroup(detailsNotRequiredGroups[0] ?? groups[0]);
+    setNotRequiredOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, openLabourSet?.id, openDetailsSet?.id, labourGroups, detailsGroups, detailsStatusOf, selectedGroup, hideNotRequired]);
+  /** Hidden by the ⋮ menu's "Hide not required": the group is left out of the rail and the sheet. */
+  const detailsGroupHidden = (g: string) => hideNotRequired && detailsStatusOf.get(g) === "not_required";
+  const detailsVisibleItems = useMemo(() => {
+    if (!editorSearching) return detailsGroupHidden(selectedGroup) ? [] : detailsGroupItems.filter((t: any) => t.categoryName);
+    const order = new Map(detailsGroups.map((g, i) => [g, i]));
+    return bySortOrder(detailsRows.filter((t: any) =>
+      t.categoryName && !detailsGroupHidden(t.groupName)
+      && `${t.categoryName} ${t.brainstormNotes ?? ""}`.toLowerCase().includes(editorQuery)))
+      .sort((a: any, b: any) => (order.get(a.groupName) ?? 0) - (order.get(b.groupName) ?? 0));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorSearching, editorQuery, detailsGroupItems, detailsRows, detailsGroups, selectedGroup, hideNotRequired, detailsStatusOf]);
+  /** Labour templates have no Required flag (labour_task_templates has none), so every category is Required. */
+  const labourVisibleTasks = useMemo(() => {
+    if (!editorSearching) return labourGroupTasks;
+    const order = new Map(labourGroups.map((g, i) => [g, i]));
+    return bySortOrder(labourRows.filter((t: any) =>
+      t.description && `${t.description} ${t.subHeading ?? ""}`.toLowerCase().includes(editorQuery)))
+      .sort((a: any, b: any) => (order.get(a.categoryName) ?? 0) - (order.get(b.categoryName) ?? 0));
+  }, [editorSearching, editorQuery, labourGroupTasks, labourRows, labourGroups]);
+
   const tplVisibleIds = useMemo<string[]>(
     () => activeTab === 'labour'
-      ? labourGroupTasks.map((t: any) => t.id)
+      ? labourVisibleTasks.map((t: any) => t.id)
       : activeTab === 'enotes'
-        ? detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => t.id)
+        ? detailsVisibleItems.map((t: any) => t.id)
         : [],
-    [activeTab, labourGroupTasks, detailsGroupItems],
+    [activeTab, labourVisibleTasks, detailsVisibleItems],
   );
   const tplSelectedIds = useMemo(() => tplVisibleIds.filter(id => tplSel.has(id)), [tplVisibleIds, tplSel]);
   const tplSelectProps = (idx: number) => ({
@@ -1043,8 +1391,7 @@ export default function EstimateTemplates() {
     mutationFn: (name: string) => apiRequest("/api/labour-template-sets", "POST", { name }),
     onSuccess: (set: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/labour-template-sets"] });
-      setOpenLabourSet({ id: set.id, name: set.name });
-      setSelectedGroup("");
+      openTemplateSet("labour", { id: set.id, name: set.name });
     },
     onError: () => toast({ title: "Failed to create template", variant: "destructive" }),
   });
@@ -1698,6 +2045,272 @@ export default function EstimateTemplates() {
     if (name?.trim()) createSetMutation.mutate(name.trim());
   };
 
+  // ── r9 template editor (Figma frame 5) ─────────────────────────────────────
+  /**
+   * Editing a template is a page of its own as far as the breadcrumb goes:
+   * Templates › Estimate templates › <name>. The open set rides in the URL
+   * (?set=) so the middle crumb — and the browser's Back — return to the list.
+   */
+  const urlSearch = useSearch();
+  const hasSetParam = new URLSearchParams(urlSearch).has("set");
+  const listHref = (tab: typeof activeTab) => `/estimate-templates?tab=${tab === "enotes" ? "details" : tab}`;
+  const resetEditor = () => {
+    setSelectedGroup("");
+    setEditorSearch("");
+    setNotRequiredOpen(false);
+    setRenamingLabourGroup(null);
+    setRenamingDetailsGroup(null);
+  };
+  const openTemplateSet = (kind: "labour" | "enotes", set: { id: string | null; name: string }) => {
+    if (kind === "labour") setOpenLabourSet(set); else setOpenDetailsSet(set);
+    resetEditor();
+    navigate(`${listHref(kind)}&set=${encodeURIComponent(set.id ?? "unsaved")}`);
+  };
+  const closeTemplateSet = () => {
+    setOpenLabourSet(null);
+    setOpenDetailsSet(null);
+    resetEditor();
+    if (hasSetParam) navigate(listHref(activeTab));
+  };
+  useEffect(() => {
+    // The crumb (or Back) took ?set= off the URL: show the list again.
+    if (!hasSetParam && (openLabourSet || openDetailsSet)) {
+      setOpenLabourSet(null);
+      setOpenDetailsSet(null);
+      resetEditor();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasSetParam]);
+  // A refresh or a shared link lands with ?set=<id> and nothing open: open it
+  // once the sets have loaded. An id that isn't there falls back to the list.
+  const setParam = new URLSearchParams(urlSearch).get("set");
+  useEffect(() => {
+    if (!setParam || setParam === "unsaved") return;
+    if (activeTab === "labour" && !openLabourSet) {
+      const s = (labourTemplateSets as any[]).find(x => x.id === setParam);
+      if (s) setOpenLabourSet({ id: s.id, name: s.name });
+    } else if (activeTab === "enotes" && !openDetailsSet) {
+      const s = (enoteTemplateSets as any[]).find(x => x.id === setParam);
+      if (s) setOpenDetailsSet({ id: s.id, name: s.name });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setParam, activeTab, labourTemplateSets, enoteTemplateSets]);
+  const openEditorSet = activeTab === "labour" ? openLabourSet : activeTab === "enotes" ? openDetailsSet : null;
+
+  /**
+   * No client-side gate existed on this page; the server's requireTemplateManage
+   * (estimates.templates.manage, edit) is what decides. Use the same check so
+   * the editor doesn't offer edits the server will refuse.
+   */
+  const canEdit = usePermission("estimates.templates.manage", "edit");
+
+  const selectEditorGroup = (g: string) => { setEditorSearch(""); setSelectedGroup(g); };
+  const toggleHideNotRequired = () => {
+    setHideNotRequired(h => {
+      const next = !h;
+      if (next && activeTab === "enotes" && detailsStatusOf.get(selectedGroup) === "not_required") setSelectedGroup("");
+      return next;
+    });
+  };
+  const addLabourCategory = () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    if (!labourGroups.includes(name)) addLabourTemplateMutation.mutate({ description: "", categoryName: name });
+    selectEditorGroup(name);
+    setNewGroupName("");
+  };
+  const addDetailsCategory = () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    // The placeholder row holds the empty group open (isRequired: false, so
+    // a new category sits under Not required until an item is marked).
+    if (!detailsGroups.includes(name)) {
+      addEnoteTemplateMutation.mutate({ groupName: name, categoryName: "" });
+      setNotRequiredOpen(true);
+    }
+    selectEditorGroup(name);
+    setNewGroupName("");
+  };
+
+  /** Hides the rail's Not required section while "Hide not required" is on. */
+  const HIDE_NOT_REQUIRED = "[&_[data-testid$='-not-required-toggle']]:hidden";
+
+  const templateTitleBar = (prefix: string, set: { id: string | null; name: string }, createdAt: string | null | undefined, categories: number, items: number, onBack: () => void) => (
+    <div className="flex flex-shrink-0 items-start gap-2 border-b border-[#EFECE7] bg-card px-3 py-2.5 dark:border-[#36332F]" data-testid={`${prefix}-title-bar`}>
+      <Button variant="ghost" size="icon" className="mt-px h-6 w-6 flex-shrink-0" onClick={onBack} aria-label="Back to the templates" data-testid={prefix === "labour-template" ? "button-labour-back" : "button-details-back"}>
+        <ArrowLeft className="h-3.5 w-3.5" />
+      </Button>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="truncate text-[15px] font-semibold text-[#2C2825] dark:text-foreground" data-testid={`${prefix}-name`}>{set.name}</h1>
+          <TemplateBadge className="flex-shrink-0" />
+          {!set.id && <Badge variant="outline" className="flex-shrink-0 text-[10px]">Unsaved list</Badge>}
+        </div>
+        <p className="mt-0.5 truncate text-[12px] text-[#898680]" data-testid={`${prefix}-meta`}>
+          {templateMetaLine({
+            kind: "Estimate template",
+            counts: [[categories, "category", "categories"], [items, "item"]],
+            createdAt: createdAt ?? null,
+          })}
+        </p>
+      </div>
+    </div>
+  );
+
+  const railMenu = (group: string, testIdBase: string, onRename: () => void, onDelete: () => void) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => e.stopPropagation()}
+          className="flex h-6 w-6 items-center justify-center rounded text-[#898680] hover:bg-[#E9E5DF] dark:hover:bg-[#36332F]"
+          aria-label={`Options for ${group}`}
+          data-testid={`button-${testIdBase}-menu-${group}`}
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuItem onClick={onRename} data-testid={`menu-rename-${testIdBase}-${group}`}>
+          <Edit3 className="mr-2 h-4 w-4" /> Rename category
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onDelete} className="text-destructive" data-testid={`menu-delete-${testIdBase}-${group}`}>
+          <Trash2 className="mr-2 h-4 w-4" /> Delete category
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const railRenameBox = (group: string, testId: string, onCommit: (next: string) => void, onDone: () => void) => (
+    <div className="px-1 py-0.5" onPointerDown={e => e.stopPropagation()}>
+      <EditCell initial={group} onCommit={onCommit} onDone={onDone} className="h-7 text-xs" testId={testId} />
+    </div>
+  );
+
+  const newCategoryFooter = (onAdd: () => void, testId: string) => (
+    <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">
+      <Input
+        value={newGroupName}
+        onChange={e => setNewGroupName(e.target.value)}
+        onKeyDown={e => { if (e.key === "Enter") onAdd(); }}
+        placeholder="New category…"
+        className="h-7 border-0 bg-transparent text-xs shadow-none focus-visible:ring-0"
+        data-testid={testId}
+      />
+      <Button size="icon" variant="ghost" className="h-7 w-7 flex-shrink-0" onClick={onAdd} disabled={!newGroupName.trim()} aria-label="Add category">
+        <Plus className="h-3 w-3" />
+      </Button>
+    </div>
+  );
+
+  const railEmpty = (
+    <div className="space-y-1.5 px-2 py-2" data-testid="groups-empty-state">
+      <p className="text-xs font-medium text-foreground">No categories yet</p>
+      {canEdit && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Type a name in <span className="font-medium text-foreground">New category…</span> at the
+          bottom of this panel and press <kbd className="rounded border border-border bg-muted px-1 py-0.5 text-[10px] font-medium">Enter</kbd>.
+        </p>
+      )}
+    </div>
+  );
+
+  const labourHoursOf = (g: string) => labourHours(labourRows.filter((t: any) => t.categoryName === g));
+  const labourCountOf = (g: string) => labourRows.filter((t: any) => t.categoryName === g && t.description).length;
+  const labourRailRow = (group: string) => {
+    if (renamingLabourGroup === group) {
+      return (
+        <SortableGroupRow key={group} id={group}>
+          {railRenameBox(group, `input-rename-labour-group-${group}`, raw => {
+            const next = raw.trim();
+            if (!next || next === group) return;
+            renameLabourGroupMutation.mutate({ from: group, to: next });
+            if (selectedGroup === group) setSelectedGroup(next);
+          }, () => setRenamingLabourGroup(null))}
+        </SortableGroupRow>
+      );
+    }
+    const hrs = labourHoursOf(group);
+    return (
+      <SortableGroupRow key={group} id={group}>
+        <CategoryRailRow
+          name={group}
+          status="open"
+          right={hrs > 0 ? `${formatHours(hrs)} h` : String(labourCountOf(group))}
+          selected={!editorSearching && selectedGroup === group}
+          onSelect={() => selectEditorGroup(group)}
+          testId={`labour-group-${group}`}
+          menu={canEdit ? railMenu(group, "labour-group",
+            () => setRenamingLabourGroup(group),
+            () => setLabourGroupToDelete(group)) : undefined}
+        />
+      </SortableGroupRow>
+    );
+  };
+
+  const detailsCountOf = (g: string) => detailsRows.filter((t: any) => t.groupName === g && t.categoryName).length;
+  const detailsRailRow = (group: string) => {
+    if (renamingDetailsGroup === group) {
+      return (
+        <SortableGroupRow key={group} id={group}>
+          {railRenameBox(group, `input-rename-details-group-${group}`, raw => {
+            const next = raw.trim();
+            if (!next || next === group) return;
+            renameDetailsGroupMutation.mutate({ from: group, to: next });
+            if (selectedGroup === group) setSelectedGroup(next);
+          }, () => setRenamingDetailsGroup(null))}
+        </SortableGroupRow>
+      );
+    }
+    return (
+      <SortableGroupRow key={group} id={group}>
+        <CategoryRailRow
+          name={group}
+          status={detailsStatusOf.get(group) ?? "not_required"}
+          right={String(detailsCountOf(group))}
+          selected={!editorSearching && selectedGroup === group}
+          onSelect={() => selectEditorGroup(group)}
+          testId={`details-group-${group}`}
+          menu={canEdit ? railMenu(group, "details-group",
+            () => setRenamingDetailsGroup(group),
+            () => setDetailsGroupToDelete(group)) : undefined}
+        />
+      </SortableGroupRow>
+    );
+  };
+
+  /** The Details Properties panel: the company's own columns (was the "Columns" button). */
+  const detailsColumnsPanel = (
+    <>
+      {templateFieldDefs.length === 0 ? (
+        <div className="pb-2 text-[11px] text-muted-foreground">No columns of your own yet.</div>
+      ) : (
+        <div className="space-y-0.5 pb-2">
+          {templateFieldDefs.map((d: any) => (
+            <div key={d.id} className="flex items-center gap-2 rounded px-1 py-0.5 hover-elevate">
+              <span className="flex-1 truncate text-xs">{d.label}</span>
+              {canEdit && (
+                <button
+                  className="flex-shrink-0 text-muted-foreground/50 hover:text-destructive"
+                  onClick={() => removeDetailFieldDef.mutate(d.id)}
+                  title="Remove this column"
+                  data-testid={`remove-detail-column-${d.id}`}>
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {canEdit && (
+        <div className="border-t border-border pt-2">
+          <DetailColumnsForm onAdd={(label, type, options) => addDetailFieldDef.mutate({ label, type, options })} />
+        </div>
+      )}
+    </>
+  );
+
   const getCategoryColor = (category: string | null) => {
     switch (category?.toLowerCase()) {
       case "residential": return "bg-status-success-bg text-status-success";
@@ -1709,7 +2322,12 @@ export default function EstimateTemplates() {
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="page-estimate-templates">
-      <MoradaPageHeader crumbs={[{ label: "Templates", href: "/templates" }]} title={"Estimate templates"} />
+      <MoradaPageHeader
+        crumbs={openEditorSet
+          ? [{ label: "Templates", href: "/templates" }, { label: "Estimate templates", href: listHref(activeTab) }]
+          : [{ label: "Templates", href: "/templates" }]}
+        title={openEditorSet ? openEditorSet.name : "Estimate templates"}
+      />
 
       {(() => {
         const tabs = (
@@ -1725,7 +2343,60 @@ export default function EstimateTemplates() {
         );
         const editing = (activeTab === "labour" && openLabourSet) || (activeTab === "enotes" && openDetailsSet);
         if (editing) {
-          return <PageToolbar tabs={tabs} testId="toolbar-templates" />;
+          // r9: a template editor keeps Search and the ⋮ (Properties lives
+          // there); the estimate's save / review / client chrome stays off.
+          const prefix = activeTab === "labour" ? "labour-template" : "details-template";
+          return (
+            <PageToolbar
+              tabs={tabs}
+              search={<ToolbarSearchInput value={editorSearch} onChange={setEditorSearch} placeholder="Search items…" testId={`${prefix}-search`} />}
+              right={activeTab === "enotes" ? (
+                <>
+                  {/* The Details Status pill's options live in Field Settings. */}
+                  <button type="button" className="h-6 rounded-md px-2 text-xs text-[#6B6561] hover:bg-[#F2EFEA] dark:text-[#A39E98] dark:hover:bg-[#2A2724]"
+                    onClick={() => navigate("/field-settings?category=enote.status")}
+                    data-testid="button-details-status-options">
+                    Status options
+                  </button>
+                  <Popover open={detailsColumnsOpen} onOpenChange={setDetailsColumnsOpen}>
+                    <PopoverAnchor asChild>
+                      <span className="flex items-center">
+                        <TemplateMoreMenu
+                          testIdPrefix="details-template"
+                          // Opened after the menu has closed and handed focus back.
+                          onProperties={() => setTimeout(() => setDetailsColumnsOpen(true), 0)}
+                          hideNotRequired={hideNotRequired}
+                          onToggleHideNotRequired={toggleHideNotRequired}
+                          onExport={() => downloadTemplateCsv(openEditorSet?.name ?? "Details template",
+                            ["Category", "Item", "Default notes", "Starts as Required"],
+                            bySortOrder(detailsRows.filter((t: any) => t.categoryName))
+                              .sort((a: any, b: any) => detailsGroups.indexOf(a.groupName) - detailsGroups.indexOf(b.groupName))
+                              .map((t: any) => [t.groupName, t.categoryName, t.brainstormNotes ?? "", t.isRequired === true ? "Yes" : "No"]))}
+                        />
+                      </span>
+                    </PopoverAnchor>
+                    {/* A Popover rather than a menu: it holds a form. */}
+                    <PopoverContent align="end" className="w-56 p-2" onOpenAutoFocus={e => e.preventDefault()} onFocusOutside={e => e.preventDefault()} data-testid="details-template-properties">
+                      <div className="pb-1.5 text-[11px] font-medium uppercase tracking-wide text-[#898680]">Columns</div>
+                      {detailsColumnsPanel}
+                    </PopoverContent>
+                  </Popover>
+                </>
+              ) : (
+                <TemplateMoreMenu
+                  testIdPrefix="labour-template"
+                  hideNotRequired={hideNotRequired}
+                  onToggleHideNotRequired={toggleHideNotRequired}
+                  onExport={() => downloadTemplateCsv(openEditorSet?.name ?? "Labour template",
+                    ["Category", "Sub-heading", "Task", "No. men", "Hours per man", "Total hours"],
+                    bySortOrder(labourRows.filter((t: any) => t.description))
+                      .sort((a: any, b: any) => labourGroups.indexOf(a.categoryName) - labourGroups.indexOf(b.categoryName))
+                      .map((t: any) => [t.categoryName, t.subHeading ?? "", t.description, t.numMen ?? 0, t.hoursPerMan ?? 0, (Number(t.numMen) || 0) * (Number(t.hoursPerMan) || 0)]))}
+                />
+              )}
+              testId="toolbar-templates"
+            />
+          );
         }
         const bar = { left: tabs, testIdPrefix: "templates" };
         if (activeTab === "labour") {
@@ -1814,7 +2485,7 @@ export default function EstimateTemplates() {
                   <Trash2 className="h-4 w-4 mr-2" />Delete
                 </DropdownMenuItem>
               ) : null}
-              onRowClick={(t) => { setOpenLabourSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
+              onRowClick={(t) => openTemplateSet("labour", { id: t.id, name: t.name })}
               onAdd={newLabourTemplate}
               addLabel="New template"
               mobileCard={{ title: (t) => t.name, meta: (t) => <span>{t.count} {t.count === 1 ? "task" : "tasks"}</span> }}
@@ -1822,166 +2493,54 @@ export default function EstimateTemplates() {
           )}
         </div>
       )}
-      {/* Labour Hours Tab — split panel */}
+      {/* Labour Hours Tab — the template editor (r9: shared rail, header, add line) */}
       {activeTab === 'labour' && openLabourSet && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-9 flex items-center gap-2 px-3 border-b border-border flex-shrink-0 bg-muted/10">
-            <Button variant="ghost" size="icon" className="h-6 w-6 flex-shrink-0"
-              onClick={() => { setOpenLabourSet(null); setSelectedGroup(""); }}
-              data-testid="button-labour-back">
-              <ArrowLeft className="h-3.5 w-3.5" />
-            </Button>
-            <span className="text-xs font-semibold truncate">{openLabourSet.name}</span>
-            {!openLabourSet.id && (
-              <Badge variant="outline" className="text-[10px] flex-shrink-0">Unsaved list</Badge>
-            )}
-          </div>
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-testid="labour-template-editor">
+          {templateTitleBar(
+            "labour-template",
+            openLabourSet,
+            labourTemplateSets.find((s: any) => s.id === openLabourSet.id)?.createdAt,
+            labourGroups.length,
+            labourRows.filter((t: any) => t.description).length,
+            closeTemplateSet,
+          )}
           <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* LEFT: Groups panel */}
-          <div className="w-52 flex-shrink-0 border-r border-border flex flex-col bg-muted/20">
-            <div className="px-3 py-2 border-b border-border/50 flex items-center justify-between flex-shrink-0">
-              <span className="text-data font-semibold uppercase tracking-wider text-muted-foreground">Groups</span>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              {labourGroups.length === 0 && (
-                <div className="px-3 py-4 space-y-1.5" data-testid="groups-empty-state">
-                  {/* The only control that can break the deadlock is the "New
-                      group…" box pinned to the BOTTOM of this panel, under a
-                      tall empty column. Saying "No groups yet" and nothing else
-                      read as a dead end, so point at it and say what to press. */}
-                  <p className="text-xs font-medium text-foreground">No groups yet</p>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    Type a name in <span className="font-medium text-foreground">New group…</span> at the
-                    bottom of this panel and press <kbd className="px-1 py-0.5 rounded border border-border bg-muted text-[10px] font-medium">Enter</kbd>.
-                  </p>
-                </div>
-              )}
-              {/* Drag to reorder — the order is shared by the whole company. */}
-              <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
+          {/* Drag to reorder — the order is shared by the whole company. */}
+          <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
+            <CategoryRail
+              requiredCount={labourGroups.length}
+              emptyRequired={railEmpty}
+              notRequiredCount={0}
+              notRequiredOpen={notRequiredOpen && !hideNotRequired}
+              onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
+              notRequiredNote="A labour template has no Not required categories: each one is set up on the job."
+              notRequiredChildren={null}
+              footer={canEdit ? newCategoryFooter(addLabourCategory, "labour-template-new-category") : undefined}
+              testIdPrefix="labour-template"
+              className={hideNotRequired ? HIDE_NOT_REQUIRED : undefined}
+            >
               <SortableContext items={labourGroups} strategy={verticalListSortingStrategy}>
-              {labourGroups.map(group => {
-                const isSelected = selectedGroup === group;
-                // Counts this template's tasks, not every template's. The
-                // Required / Not req. badge is gone: it was read off the Details
-                // rows this tab used to borrow its groups from, and means
-                // nothing now labour has its own.
-                const labourCount = labourRows.filter((t: any) => t.categoryName === group && t.description).length;
-                const renaming = renamingLabourGroup === group;
-                return (
-                  <SortableGroupRow key={group} id={group}>
-                  <div className={`group/lgroup flex items-center border-b border-border/20 ${isSelected ? 'bg-primary/15' : ''}`}>
-                  {renaming ? (
-                    <Input
-                      autoFocus
-                      value={labourGroupRenameValue}
-                      onChange={e => setLabourGroupRenameValue(e.target.value)}
-                      onPointerDown={e => e.stopPropagation()}
-                      onBlur={() => {
-                        const next = labourGroupRenameValue.trim();
-                        if (next && next !== group) {
-                          renameLabourGroupMutation.mutate({ from: group, to: next });
-                          if (selectedGroup === group) setSelectedGroup(next);
-                        }
-                        setRenamingLabourGroup(null);
-                      }}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') { setRenamingLabourGroup(null); return; }
-                        if (e.key !== 'Enter') return;
-                        const next = labourGroupRenameValue.trim();
-                        if (next && next !== group) {
-                          renameLabourGroupMutation.mutate({ from: group, to: next });
-                          if (selectedGroup === group) setSelectedGroup(next);
-                        }
-                        setRenamingLabourGroup(null);
-                      }}
-                      className="h-7 text-xs m-1.5"
-                      data-testid={`input-rename-labour-group-${group}`}
-                    />
-                  ) : (
-                    <>
-                      <button onClick={() => setSelectedGroup(group)}
-                        data-testid={`labour-group-${group}`}
-                        title="Drag to reorder"
-                        className={`flex-1 min-w-0 text-left px-3 py-2 flex flex-col gap-0.5 transition-colors hover-elevate cursor-grab active:cursor-grabbing ${isSelected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
-                        <span className="text-xs font-medium truncate w-full">{group}</span>
-                        <span className="text-data text-muted-foreground">
-                          {labourCount} task{labourCount !== 1 ? 's' : ''}
-                        </span>
-                      </button>
-                      {/* Rename / delete. Outside the drag button, and with
-                          pointerdown stopped, or dnd-kit swallows the click. */}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            onPointerDown={e => e.stopPropagation()}
-                            onClick={e => e.stopPropagation()}
-                            className="h-6 w-6 mr-1 flex-shrink-0 flex items-center justify-center rounded text-muted-foreground hover-elevate opacity-0 group-hover/lgroup:opacity-100 focus-visible:opacity-100"
-                            aria-label={`Options for ${group}`}
-                            data-testid={`button-labour-group-menu-${group}`}
-                          >
-                            <MoreVertical className="w-3 h-3" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            onClick={() => { setRenamingLabourGroup(group); setLabourGroupRenameValue(group); }}
-                            data-testid={`menu-rename-labour-group-${group}`}
-                          >
-                            <Edit3 className="h-4 w-4 mr-2" /> Rename group
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => setLabourGroupToDelete(group)}
-                            className="text-destructive"
-                            data-testid={`menu-delete-labour-group-${group}`}
-                          >
-                            <Trash2 className="h-4 w-4 mr-2" /> Delete group
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </>
-                  )}
-                  </div>
-                  </SortableGroupRow>
-                );
-              })}
+                {labourGroups.map(labourRailRow)}
               </SortableContext>
-              </DndContext>
-            </div>
-            {/* Add new group */}
-            <div className="border-t border-border/50 p-2 flex-shrink-0 flex gap-1">
-              <Input placeholder="New group…" value={newGroupName} onChange={e => setNewGroupName(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && newGroupName.trim()) {
-                    addLabourTemplateMutation.mutate({ description: "", categoryName: newGroupName.trim() });
-                    setSelectedGroup(newGroupName.trim());
-                    setNewGroupName("");
-                  }
-                }}
-                className="h-6 text-xs flex-1" />
-              <button
-                onClick={() => {
-                  if (newGroupName.trim()) {
-                    addLabourTemplateMutation.mutate({ description: "", categoryName: newGroupName.trim() });
-                    setSelectedGroup(newGroupName.trim());
-                    setNewGroupName("");
-                  }
-                }}
-                className="h-6 w-6 flex items-center justify-center border rounded text-muted-foreground hover-elevate flex-shrink-0"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
+            </CategoryRail>
+          </DndContext>
 
-          {/* RIGHT: Items for selected group */}
-          <div ref={labourPasteRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
-            {!selectedGroup ? (
+          {/* RIGHT: the selected category's tasks (or the search results) */}
+          <section ref={labourPasteRef} className="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="labour-template-sheet">
+            {!selectedGroup && !editorSearching ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <Clock className="w-8 h-8 text-muted-foreground/40" />
-                <p className="text-xs">Select a group to manage its labour hours</p>
+                <p className="text-xs">Select a category to manage its labour hours</p>
               </div>
             ) : (
               <>
+                <CategoryHeader
+                  testIdPrefix="labour-template"
+                  title={editorSearching ? `Search: ${editorSearch.trim()}` : selectedGroup}
+                  chip={editorSearching
+                    ? `${labourVisibleTasks.length} item${labourVisibleTasks.length === 1 ? "" : "s"}`
+                    : `${formatHours(labourHours(labourGroupTasks))} hrs`}
+                />
                 {/* Column headers */}
                 <div className="grid px-4 py-1.5 text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/30 border-b border-border/50 flex-shrink-0"
                   style={{ gridTemplateColumns: "38px 1fr 90px 70px 80px 32px" }}>
@@ -1994,45 +2553,30 @@ export default function EstimateTemplates() {
                 </div>
                 <div className="flex-1 overflow-y-auto">
                   {(() => {
-                    const items = labourGroupTasks;
+                    const items = labourVisibleTasks;
                     if (items.length === 0) return (
-                      <div className="flex items-center justify-center h-24 text-xs text-muted-foreground italic">
-                        No items yet — add one below
+                      <div className="flex items-center justify-center h-16 text-xs text-muted-foreground italic">
+                        {editorSearching ? "No items match" : canEdit ? "No items yet — add one below" : "No items yet"}
                       </div>
                     );
                     // Group by subHeading to render separator rows
                     const rendered: ReactNode[] = [];
                     let lastSubHeading: string | null | undefined = undefined;
-                    items.forEach((t, ti) => {
+                    items.forEach((t: any, ti: number) => {
                       const sh = t.subHeading || "";
                       if (sh !== lastSubHeading) {
                         lastSubHeading = sh;
                         if (sh) {
                           rendered.push(
-                            <div key={`sh-${sh}`} className="flex items-center gap-2 px-4 py-1 bg-muted/40 border-b border-border/30">
+                            <div key={`sh-${t.categoryName}-${sh}-${ti}`} className="flex items-center gap-2 px-4 py-1 bg-muted/40 border-b border-border/30">
                               {editingLabourCell?.id === `sh-${sh}` ? (
-                                <Input autoFocus value={labourEditValue} onChange={e => setLabourEditValue(e.target.value)}
-                                  onBlur={() => {
-                                    // rename all items in this subHeading
-                                    items.filter(i => i.subHeading === sh).forEach(i =>
-                                      updateLabourTemplateMutation.mutate({ id: i.id, data: { subHeading: labourEditValue } })
-                                    );
-                                    setEditingLabourCell(null);
-                                  }}
-                                  onKeyDown={e => {
-                                    if (e.key === 'Enter' || e.key === 'Escape') {
-                                      if (e.key === 'Enter') {
-                                        items.filter(i => i.subHeading === sh).forEach(i =>
-                                          updateLabourTemplateMutation.mutate({ id: i.id, data: { subHeading: labourEditValue } })
-                                        );
-                                      }
-                                      setEditingLabourCell(null);
-                                    }
-                                  }}
+                                <EditCell initial={sh}
+                                  onCommit={v => renameSubHeadingMutation.mutate({ ids: items.filter((i: any) => i.subHeading === sh).map((i: any) => i.id), to: v })}
+                                  onDone={() => setEditingLabourCell(null)}
                                   className="h-5 text-xs focus-visible:ring-0 border-primary flex-1" />
                               ) : (
-                                <span className="text-data font-semibold uppercase tracking-wider text-muted-foreground cursor-pointer hover:text-foreground"
-                                  onClick={() => { setEditingLabourCell({ id: `sh-${sh}`, field: 'subHeading' }); setLabourEditValue(sh); }}>
+                                <span className={`text-data font-semibold uppercase tracking-wider text-muted-foreground ${canEdit ? "cursor-pointer hover:text-foreground" : ""}`}
+                                  onClick={() => { if (canEdit) setEditingLabourCell({ id: `sh-${sh}`, field: 'subHeading' }); }}>
                                   {sh}
                                 </span>
                               )}
@@ -2040,6 +2584,10 @@ export default function EstimateTemplates() {
                           );
                         }
                       }
+                      const editing = (field: string) => canEdit && editingLabourCell?.id === t.id && editingLabourCell?.field === field;
+                      const startEdit = (field: string) => { if (canEdit) setEditingLabourCell({ id: t.id, field }); };
+                      const save = (data: Partial<LabourTemplate>) => updateLabourTemplateMutation.mutate({ id: t.id, data });
+                      const done = () => setEditingLabourCell(null);
                       rendered.push(
                         <SortableItemRow key={t.id} id={t.id} select={tplSelectProps(ti)} className="grid items-center border-b border-border/10 group/lrow min-h-[34px] pl-1 pr-4"
                           style={{ gridTemplateColumns: "38px 1fr 90px 70px 80px 32px" }}>
@@ -2047,66 +2595,57 @@ export default function EstimateTemplates() {
                           {handle}
                           {/* Description */}
                           <div className="pr-2 py-0.5">
-                            {editingLabourCell?.id === t.id && editingLabourCell?.field === 'description' ? (
-                              <Input autoFocus value={labourEditValue} onChange={e => setLabourEditValue(e.target.value)}
-                                onBlur={() => { updateLabourTemplateMutation.mutate({ id: t.id, data: { description: labourEditValue } }); setEditingLabourCell(null); }}
-                                onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateLabourTemplateMutation.mutate({ id: t.id, data: { description: labourEditValue } }); setEditingLabourCell(null); } }}
+                            {editing('description') ? (
+                              <EditCell initial={t.description ?? ""} onCommit={v => save({ description: v })} onDone={done}
                                 className="h-6 text-sm focus-visible:ring-0 border-primary" />
                             ) : (
-                              <span className="text-sm cursor-pointer hover:text-foreground truncate block"
-                                onClick={() => { setEditingLabourCell({ id: t.id, field: 'description' }); setLabourEditValue(t.description); }}>
+                              <span className="text-sm cursor-pointer hover:text-foreground truncate block" onClick={() => startEdit('description')}>
                                 {t.description || <span className="text-muted-foreground italic text-xs">Click to edit…</span>}
                               </span>
                             )}
                           </div>
                           {/* Sub-heading */}
                           <div className="pr-2 py-0.5">
-                            {editingLabourCell?.id === t.id && editingLabourCell?.field === 'subHeading' ? (
-                              <Input autoFocus value={labourEditValue} onChange={e => setLabourEditValue(e.target.value)}
-                                onBlur={() => { updateLabourTemplateMutation.mutate({ id: t.id, data: { subHeading: labourEditValue || null } }); setEditingLabourCell(null); }}
-                                onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateLabourTemplateMutation.mutate({ id: t.id, data: { subHeading: labourEditValue || null } }); setEditingLabourCell(null); } }}
+                            {editing('subHeading') ? (
+                              <EditCell initial={t.subHeading ?? ""} onCommit={v => save({ subHeading: (v || null) as any })} onDone={done}
                                 className="h-6 text-xs focus-visible:ring-0 border-primary" />
                             ) : (
-                              <span className="text-xs cursor-pointer text-muted-foreground hover:text-foreground truncate block"
-                                onClick={() => { setEditingLabourCell({ id: t.id, field: 'subHeading' }); setLabourEditValue(t.subHeading || ""); }}>
+                              <span className="text-xs cursor-pointer text-muted-foreground hover:text-foreground truncate block" onClick={() => startEdit('subHeading')}>
                                 {t.subHeading || <span className="italic text-data">—</span>}
                               </span>
                             )}
                           </div>
                           {/* No. Men */}
                           <div className="flex justify-center">
-                            {editingLabourCell?.id === t.id && editingLabourCell?.field === 'numMen' ? (
-                              <Input autoFocus value={labourEditValue} onChange={e => setLabourEditValue(e.target.value)}
-                                onBlur={() => { updateLabourTemplateMutation.mutate({ id: t.id, data: { numMen: parseFloat(labourEditValue) || 1 } }); setEditingLabourCell(null); }}
-                                onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateLabourTemplateMutation.mutate({ id: t.id, data: { numMen: parseFloat(labourEditValue) || 1 } }); setEditingLabourCell(null); } }}
+                            {editing('numMen') ? (
+                              <EditCell initial={String(t.numMen)} onCommit={v => save({ numMen: parseFloat(v) || 1 })} onDone={done}
                                 className="h-6 text-sm text-center focus-visible:ring-0 border-primary w-14" />
                             ) : (
-                              <span className="text-sm cursor-pointer text-center w-full"
-                                onClick={() => { setEditingLabourCell({ id: t.id, field: 'numMen' }); setLabourEditValue(String(t.numMen)); }}>
+                              <span className="text-sm cursor-pointer text-center w-full" onClick={() => startEdit('numMen')}>
                                 {t.numMen}
                               </span>
                             )}
                           </div>
                           {/* Hrs/Man */}
                           <div className="flex justify-center">
-                            {editingLabourCell?.id === t.id && editingLabourCell?.field === 'hoursPerMan' ? (
-                              <Input autoFocus value={labourEditValue} onChange={e => setLabourEditValue(e.target.value)}
-                                onBlur={() => { updateLabourTemplateMutation.mutate({ id: t.id, data: { hoursPerMan: parseFloat(labourEditValue) || 0 } }); setEditingLabourCell(null); }}
-                                onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateLabourTemplateMutation.mutate({ id: t.id, data: { hoursPerMan: parseFloat(labourEditValue) || 0 } }); setEditingLabourCell(null); } }}
+                            {editing('hoursPerMan') ? (
+                              <EditCell initial={String(t.hoursPerMan)} onCommit={v => save({ hoursPerMan: parseFloat(v) || 0 })} onDone={done}
                                 className="h-6 text-sm text-center focus-visible:ring-0 border-primary w-20" />
                             ) : (
-                              <span className="text-sm cursor-pointer text-center w-full"
-                                onClick={() => { setEditingLabourCell({ id: t.id, field: 'hoursPerMan' }); setLabourEditValue(String(t.hoursPerMan)); }}>
+                              <span className="text-sm cursor-pointer text-center w-full" onClick={() => startEdit('hoursPerMan')}>
                                 {t.hoursPerMan}
                               </span>
                             )}
                           </div>
                           {/* Delete */}
                           <div className="flex justify-center opacity-0 group-hover/lrow:opacity-100 transition-opacity">
-                            <button onClick={() => deleteLabourTemplateMutation.mutate(t.id)}
-                              className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded">
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+                            {canEdit && (
+                              <button onClick={() => deleteLabourTemplateMutation.mutate(t.id)}
+                                aria-label="Delete row"
+                                className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded">
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                           </>)}
                         </SortableItemRow>
@@ -2120,9 +2659,27 @@ export default function EstimateTemplates() {
                       </DndContext>
                     );
                   })()}
+                  {/* r9 §2: the shared "+ Add line" row, indented to the Description column. */}
+                  {!editorSearching && selectedGroup && tplSelectedIds.length === 0 && (
+                    <div className="flex items-center gap-3 py-1 pl-10 pr-2" data-testid="labour-template-ghost-row">
+                      <AddLineGhost
+                        resetKey={selectedGroup}
+                        onAdd={description => addLabourTemplateMutation.mutate({ description, categoryName: selectedGroup })}
+                        onPasteLines={lines => pasteLabourRowsMutation.mutate(lines.map(description => ({ description, numMen: 1, hoursPerMan: 0 })))}
+                        readOnly={!canEdit}
+                        className="max-w-[560px]"
+                        testId="labour-template-add-line"
+                      />
+                      {canEdit && (
+                        <span className="text-[11px] text-[#A39E98] whitespace-nowrap" data-testid="labour-paste-hint">
+                          or paste from a spreadsheet
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {/* Selection bar — stands in for the add row while tasks are ticked */}
-                {tplSelectedIds.length > 0 ? (
+                {/* Selection bar — while tasks are ticked */}
+                {tplSelectedIds.length > 0 && canEdit && (
                   <BulkSelectionBar
                     count={tplSelectedIds.length}
                     noun="task"
@@ -2145,25 +2702,10 @@ export default function EstimateTemplates() {
                       <CopyPlus className="w-3 h-3" /> Duplicate
                     </Button>
                   </BulkSelectionBar>
-                ) : (
-                <div className="flex items-center gap-2 px-4 py-2 border-t border-border/30 flex-shrink-0">
-                  <Input placeholder="Description…" value={newLabourDesc} onChange={e => setNewLabourDesc(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter' && newLabourDesc.trim()) { addLabourTemplateMutation.mutate({ description: newLabourDesc.trim(), categoryName: selectedGroup, subHeading: newLabourSubHeading || undefined }); setNewLabourDesc(""); } }}
-                    className="h-7 text-sm flex-1" />
-                  <Input placeholder="Sub-heading (optional)" value={newLabourSubHeading} onChange={e => setNewLabourSubHeading(e.target.value)}
-                    className="h-7 text-xs w-36" />
-                  <Button size="sm" variant="outline" className="h-7 px-3 text-xs"
-                    onClick={() => { if (newLabourDesc.trim()) { addLabourTemplateMutation.mutate({ description: newLabourDesc.trim(), categoryName: selectedGroup, subHeading: newLabourSubHeading || undefined }); setNewLabourDesc(""); } }}>
-                    <Plus className="w-3 h-3 mr-1" />Add
-                  </Button>
-                  <span className="text-[11px] text-muted-foreground whitespace-nowrap" data-testid="labour-paste-hint">
-                    or paste from a spreadsheet
-                  </span>
-                </div>
                 )}
               </>
             )}
-          </div>
+          </section>
         </div>
         </div>
       )}
@@ -2195,7 +2737,7 @@ export default function EstimateTemplates() {
               }}
               data-testid="button-confirm-delete-labour-group"
             >
-              Delete group
+              Delete category
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -2247,7 +2789,7 @@ export default function EstimateTemplates() {
                   </DropdownMenuItem>
                 </>
               ) : null}
-              onRowClick={(t) => { setOpenDetailsSet({ id: t.id, name: t.name }); setSelectedGroup(""); }}
+              onRowClick={(t) => openTemplateSet("enotes", { id: t.id, name: t.name })}
               onAdd={newDetailsTemplate}
               addLabel="New template"
               mobileCard={{ title: (t) => t.name, meta: (t) => <span>{t.count} {t.count === 1 ? "category" : "categories"}</span> }}
@@ -2255,173 +2797,145 @@ export default function EstimateTemplates() {
           )}
         </div>
       )}
-      {/* E-Notes Tab — split panel mirroring Labour layout */}
+      {/* Details Tab — the template editor (r9: shared rail, header, add line) */}
       {activeTab === 'enotes' && openDetailsSet && (
-        <div className="flex-1 flex min-h-0 overflow-hidden flex-col">
-          {/* Which template you are editing, and the way back to the list */}
-          <div className="h-9 flex items-center gap-2 px-3 border-b border-border flex-shrink-0 bg-muted/10">
-            <Button variant="ghost" size="icon" className="h-6 w-6 flex-shrink-0"
-              onClick={() => { setOpenDetailsSet(null); setSelectedGroup(""); }}
-              data-testid="button-details-back">
-              <ArrowLeft className="h-3.5 w-3.5" />
-            </Button>
-            <span className="text-xs font-semibold truncate">{openDetailsSet.name}</span>
-            {!openDetailsSet.id && (
-              <Badge variant="outline" className="text-[10px] flex-shrink-0">Unsaved list</Badge>
-            )}
-          </div>
+        <div className="flex-1 flex min-h-0 overflow-hidden flex-col" data-testid="details-template-editor">
+          {templateTitleBar(
+            "details-template",
+            openDetailsSet,
+            enoteTemplateSets.find(s => s.id === openDetailsSet.id)?.createdAt,
+            detailsGroups.length,
+            detailsRows.filter((t: any) => t.categoryName).length,
+            closeTemplateSet,
+          )}
           <div className="flex flex-1 min-h-0 overflow-hidden">
-          {/* LEFT: Groups panel */}
-          <div className="w-52 flex-shrink-0 border-r border-border flex flex-col bg-muted/20">
-            <div className="px-3 py-2 border-b border-border/50 flex items-center justify-between flex-shrink-0">
-              <span className="text-data font-semibold uppercase tracking-wider text-muted-foreground">Groups</span>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              {detailsGroups.length === 0 && (
-                <div className="px-3 py-4 space-y-1.5" data-testid="groups-empty-state">
-                  {/* The only control that can break the deadlock is the "New
-                      group…" box pinned to the BOTTOM of this panel, under a
-                      tall empty column. Saying "No groups yet" and nothing else
-                      read as a dead end, so point at it and say what to press. */}
-                  <p className="text-xs font-medium text-foreground">No groups yet</p>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    Type a name in <span className="font-medium text-foreground">New group…</span> at the
-                    bottom of this panel and press <kbd className="px-1 py-0.5 rounded border border-border bg-muted text-[10px] font-medium">Enter</kbd>.
-                  </p>
-                </div>
+          {/* Drag to reorder — the order is shared by the whole company. */}
+          <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
+            <CategoryRail
+              requiredCount={detailsRequiredGroups.length}
+              emptyRequired={detailsGroups.length === 0
+                ? railEmpty
+                : <div className="px-2 py-1.5 text-xs text-[#898680]">No category has an item that Starts as Required yet</div>}
+              notRequiredCount={hideNotRequired ? 0 : detailsNotRequiredGroups.length}
+              notRequiredOpen={notRequiredOpen && !hideNotRequired}
+              onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
+              notRequiredNote="Categories with no item that Starts as Required. They start Not required on a job."
+              notRequiredChildren={hideNotRequired ? null : (
+                <SortableContext items={detailsNotRequiredGroups} strategy={verticalListSortingStrategy}>
+                  {detailsNotRequiredGroups.map(detailsRailRow)}
+                </SortableContext>
               )}
-              {/* Drag to reorder — the order is shared by the whole company. */}
-              <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
-              <SortableContext items={detailsGroups} strategy={verticalListSortingStrategy}>
-              {detailsGroups.map(group => {
-                const isSelected = selectedGroup === group;
-                const enoteCount = detailsRows.filter((t: any) => t.groupName === group && t.categoryName).length;
-                return (
-                  <SortableGroupRow key={group} id={group}>
-                  <button onClick={() => setSelectedGroup(group)}
-                    data-testid={`details-group-${group}`}
-                    title="Drag to reorder"
-                    className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 border-b border-border/20 transition-colors hover-elevate cursor-grab active:cursor-grabbing ${isSelected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
-                    <div className="flex items-center justify-between gap-1 w-full">
-                      <span className="text-xs font-medium truncate">{group}</span>
-                    </div>
-                    {enoteCount > 0 && <span className="text-data text-muted-foreground">{enoteCount} categor{enoteCount !== 1 ? 'ies' : 'y'}</span>}
-                  </button>
-                  </SortableGroupRow>
-                );
-              })}
+              footer={canEdit ? newCategoryFooter(addDetailsCategory, "details-template-new-category") : undefined}
+              testIdPrefix="details-template"
+              className={hideNotRequired ? HIDE_NOT_REQUIRED : undefined}
+            >
+              <SortableContext items={detailsRequiredGroups} strategy={verticalListSortingStrategy}>
+                {detailsRequiredGroups.map(detailsRailRow)}
               </SortableContext>
-              </DndContext>
-            </div>
-            {/* Add new group */}
-            <div className="border-t border-border/50 p-2 flex-shrink-0 flex gap-1">
-              <Input placeholder="New group…" value={newGroupName} onChange={e => setNewGroupName(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && newGroupName.trim()) {
-                    addEnoteTemplateMutation.mutate({ groupName: newGroupName.trim(), categoryName: "" });
-                    setSelectedGroup(newGroupName.trim());
-                    setNewGroupName("");
-                  }
-                }}
-                className="h-6 text-xs flex-1" />
-              <button
-                onClick={() => {
-                  if (newGroupName.trim()) {
-                    addEnoteTemplateMutation.mutate({ groupName: newGroupName.trim(), categoryName: "" });
-                    setSelectedGroup(newGroupName.trim());
-                    setNewGroupName("");
-                  }
-                }}
-                className="h-6 w-6 flex items-center justify-center border rounded text-muted-foreground hover-elevate flex-shrink-0"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
+            </CategoryRail>
+          </DndContext>
 
-          {/* RIGHT: Categories for selected group */}
-          <div ref={detailsPasteRef} className="flex-1 flex flex-col min-h-0 overflow-hidden">
-            {!selectedGroup ? (
+          {/* RIGHT: the selected category's items (or the search results) */}
+          <section ref={detailsPasteRef} className="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="details-template-sheet">
+            {(!selectedGroup || detailsGroupHidden(selectedGroup)) && !editorSearching ? (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground flex-col gap-2">
                 <StickyNote className="w-8 h-8 text-muted-foreground/40" />
-                <p className="text-xs">Select a group to manage its Details categories</p>
+                <p className="text-xs">Select a category to manage its items</p>
               </div>
             ) : (
               <>
+                <CategoryHeader
+                  testIdPrefix="details-template"
+                  title={editorSearching ? `Search: ${editorSearch.trim()}` : selectedGroup}
+                  muted={!editorSearching && detailsStatusOf.get(selectedGroup) === "not_required"}
+                  chip={`${detailsVisibleItems.length} item${detailsVisibleItems.length === 1 ? "" : "s"}`}
+                />
                 {/* Column headers */}
                 <div className="grid px-4 py-1.5 text-data font-medium text-muted-foreground uppercase tracking-wide bg-muted/30 border-b border-border/50 flex-shrink-0"
                   style={{ gridTemplateColumns: detailsGridTemplate }}>
                   {tplSelectAllBox}
-                  <span>Category</span>
+                  <span>Item</span>
                   <span>Default Notes</span>
+                  {/* r9: whether the item is Required on a job made from this template. */}
+                  <span className="text-center" title="Ticked: the item is Required on a new estimate. Unticked: it starts Not required." data-testid="details-template-col-starts-required">Starts as Required</span>
                   {/* The company's own columns, the same set the estimate's
                       Details list shows — so a template can carry them too. */}
-                  {detailFieldDefs.map((d: any) => <span key={d.id}>{d.label}</span>)}
+                  {templateFieldDefs.map((d: any) => <span key={d.id}>{d.label}</span>)}
                   <span />
                 </div>
                 <div className="flex-1 overflow-y-auto">
-                  {detailsGroupItems.filter((t: any) => t.categoryName).length === 0 && (
-                    <div className="flex items-center justify-center h-24 text-xs text-muted-foreground italic">
-                      No categories yet — add one below
+                  {detailsVisibleItems.length === 0 && (
+                    <div className="flex items-center justify-center h-16 text-xs text-muted-foreground italic">
+                      {editorSearching ? "No items match" : canEdit ? "No items yet — add one below" : "No items yet"}
                     </div>
                   )}
                   <DndContext sensors={groupDragSensors} collisionDetection={closestCenter} onDragEnd={handleDetailsItemDragEnd}>
-                  <SortableContext items={detailsGroupItems.filter((t: any) => t.categoryName).map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
-                  {detailsGroupItems.filter((t: any) => t.categoryName).map((t: any, ti: number) => (
+                  <SortableContext items={detailsVisibleItems.map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
+                  {detailsVisibleItems.map((t: any, ti: number) => {
+                    const editing = (field: string) => canEdit && editingEnoteCell?.id === t.id && editingEnoteCell?.field === field;
+                    const startEdit = (field: string) => { if (canEdit) setEditingEnoteCell({ id: t.id, field }); };
+                    const done = () => setEditingEnoteCell(null);
+                    return (
                     <SortableItemRow key={t.id} id={t.id} select={tplSelectProps(ti)} className="grid items-center border-b border-border/10 group/erow min-h-[34px] pl-1 pr-4"
                       style={{ gridTemplateColumns: detailsGridTemplate }}>
                       {handle => (<>
                       {handle}
-                      {/* Category */}
+                      {/* Item */}
                       <div className="pr-2 py-0.5">
-                        {editingEnoteCell?.id === t.id && editingEnoteCell.field === 'categoryName' ? (
-                          <Input autoFocus value={enoteEditValue} onChange={e => setEnoteEditValue(e.target.value)}
-                            onBlur={() => { updateEnoteTemplateMutation.mutate({ id: t.id, data: { categoryName: enoteEditValue } }); setEditingEnoteCell(null); }}
-                            onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateEnoteTemplateMutation.mutate({ id: t.id, data: { categoryName: enoteEditValue } }); setEditingEnoteCell(null); } }}
+                        {editing('categoryName') ? (
+                          <EditCell initial={t.categoryName ?? ""}
+                            onCommit={v => { if (v.trim()) updateEnoteTemplateMutation.mutate({ id: t.id, data: { categoryName: v.trim() } }); }}
+                            onDone={done}
                             className="h-6 text-xs focus-visible:ring-0 border-primary" />
                         ) : (
-                          <span className="text-sm cursor-pointer hover:text-foreground truncate block"
-                            onClick={() => { setEditingEnoteCell({ id: t.id, field: 'categoryName' }); setEnoteEditValue(t.categoryName); }}>
+                          <span className="text-sm cursor-pointer hover:text-foreground truncate block" onClick={() => startEdit('categoryName')}>
                             {t.categoryName || <span className="italic text-muted-foreground text-xs">Click to edit…</span>}
+                            {editorSearching && <span className="ml-1.5 text-[11px] text-[#898680]">· {t.groupName}</span>}
                           </span>
                         )}
                       </div>
                       {/* Notes */}
                       <div className="pr-2 py-0.5">
-                        {editingEnoteCell?.id === t.id && editingEnoteCell.field === 'brainstormNotes' ? (
-                          <Input autoFocus value={enoteEditValue} onChange={e => setEnoteEditValue(e.target.value)}
-                            onBlur={() => { updateEnoteTemplateMutation.mutate({ id: t.id, data: { brainstormNotes: enoteEditValue } }); setEditingEnoteCell(null); }}
-                            onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Enter') updateEnoteTemplateMutation.mutate({ id: t.id, data: { brainstormNotes: enoteEditValue } }); setEditingEnoteCell(null); } }}
+                        {editing('brainstormNotes') ? (
+                          <EditCell initial={t.brainstormNotes ?? ""}
+                            onCommit={v => updateEnoteTemplateMutation.mutate({ id: t.id, data: { brainstormNotes: v } })}
+                            onDone={done}
                             className="h-6 text-xs focus-visible:ring-0 border-primary" />
                         ) : (
-                          <span className="text-xs cursor-pointer hover:text-foreground truncate block text-muted-foreground"
-                            onClick={() => { setEditingEnoteCell({ id: t.id, field: 'brainstormNotes' }); setEnoteEditValue(t.brainstormNotes ?? ""); }}>
-                            {t.brainstormNotes || <span className="italic">Click to add notes…</span>}
+                          <span className="text-xs cursor-pointer hover:text-foreground truncate block text-muted-foreground" onClick={() => startEdit('brainstormNotes')}>
+                            {t.brainstormNotes || <span className="italic">{canEdit ? "Click to add notes…" : "—"}</span>}
                           </span>
                         )}
                       </div>
+                      {/* Starts as Required — PATCH /api/enote-templates/:id { isRequired } */}
+                      <div className="pr-2 py-0.5 flex justify-center">
+                        <Checkbox
+                          checked={templateItemStartsRequired(t.isRequired)}
+                          disabled={!canEdit}
+                          onCheckedChange={x => updateEnoteTemplateMutation.mutate({ id: t.id, data: { isRequired: x === true } })}
+                          aria-label={`${t.categoryName}: starts as Required`}
+                          data-testid={`details-template-starts-required-${t.id}`}
+                        />
+                      </div>
                       {/* The company's own columns. A template row stores the
                           same customFields shape an estimate row does, so what
-                          is set here is what the job starts with. */}
-                      {detailFieldDefs.map((d: any) => {
-                        const vals = (t.customFields ?? {}) as Record<string, any>;
-                        const v = vals[d.id];
+                          is set here is what the job starts with. One key per
+                          save, merged into the latest row when it's sent. */}
+                      {templateFieldDefs.map((d: any) => {
+                        const v = ((t.customFields ?? {}) as Record<string, any>)[d.id];
                         const save = (next: any) =>
-                          updateEnoteTemplateMutation.mutate({
-                            id: t.id,
-                            data: { customFields: { ...vals, [d.id]: next } } as any,
-                          });
+                          updateEnoteTemplateMutation.mutate({ id: t.id, data: {}, customField: { key: d.id, value: next } });
                         if (d.type === "checkbox") {
                           return (
                             <div key={d.id} className="pr-2 py-0.5 flex justify-center">
-                              <Checkbox checked={v === true} onCheckedChange={x => save(!!x)} />
+                              <Checkbox checked={v === true} disabled={!canEdit} onCheckedChange={x => save(!!x)} />
                             </div>
                           );
                         }
                         if (d.type === "date") {
                           return (
                             <div key={d.id} className="pr-2 py-0.5">
-                              <input type="date" value={typeof v === "string" ? v : ""}
+                              <input type="date" value={typeof v === "string" ? v : ""} disabled={!canEdit}
                                 onChange={e => save(e.target.value || null)}
                                 className="w-full bg-transparent text-xs outline-none" />
                             </div>
@@ -2431,7 +2945,7 @@ export default function EstimateTemplates() {
                           const options: string[] = Array.isArray(d.options) ? d.options : [];
                           return (
                             <div key={d.id} className="pr-2 py-0.5">
-                              <select value={typeof v === "string" ? v : ""}
+                              <select value={typeof v === "string" ? v : ""} disabled={!canEdit}
                                 onChange={e => save(e.target.value || null)}
                                 className="w-full bg-transparent text-xs outline-none cursor-pointer">
                                 <option value="">—</option>
@@ -2443,9 +2957,10 @@ export default function EstimateTemplates() {
                         }
                         return (
                           <div key={d.id} className="pr-2 py-0.5">
-                            <Input
-                              defaultValue={typeof v === "string" ? v : ""}
-                              onBlur={e => { if (e.target.value !== (v ?? "")) save(e.target.value || null); }}
+                            <BlurTextCell
+                              value={typeof v === "string" ? v : ""}
+                              disabled={!canEdit}
+                              onCommit={next => save(next || null)}
                               className="h-6 text-xs focus-visible:ring-0 border-transparent hover:border-border"
                               placeholder="—"
                             />
@@ -2454,19 +2969,37 @@ export default function EstimateTemplates() {
                       })}
                       {/* Delete */}
                       <div className="flex justify-center opacity-0 group-hover/erow:opacity-100 transition-opacity">
-                        <button onClick={() => deleteEnoteTemplateMutation.mutate(t.id)}
-                          className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded">
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        {canEdit && (
+                          <button onClick={() => deleteEnoteTemplateMutation.mutate(t.id)}
+                            aria-label="Delete row"
+                            className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-destructive rounded">
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                       </>)}
                     </SortableItemRow>
-                  ))}
+                    );
+                  })}
                   </SortableContext>
                   </DndContext>
+                  {/* r9 §2: the shared "+ Add line" row, indented to the Item column. */}
+                  {!editorSearching && selectedGroup && tplSelectedIds.length === 0 && (
+                    <div className="flex items-center gap-3 py-1 pl-10 pr-2" data-testid="details-template-ghost-row">
+                      <AddLineGhost
+                        resetKey={selectedGroup}
+                        // New items start Not required (isRequired: false) — see the mutations.
+                        onAdd={name => addEnoteTemplateMutation.mutate({ groupName: selectedGroup, categoryName: name })}
+                        onPasteLines={lines => pasteDetailsRowsMutation.mutate(lines.map(categoryName => ({ categoryName, brainstormNotes: "", isRequired: false })))}
+                        readOnly={!canEdit}
+                        className="max-w-[560px]"
+                        testId="details-template-add-line"
+                      />
+                    </div>
+                  )}
                 </div>
-                {/* Selection bar — stands in for the add row while rows are ticked */}
-                {tplSelectedIds.length > 0 ? (
+                {/* Selection bar — while rows are ticked */}
+                {tplSelectedIds.length > 0 && canEdit && (
                   <BulkSelectionBar
                     count={tplSelectedIds.length}
                     noun="row"
@@ -2483,66 +3016,46 @@ export default function EstimateTemplates() {
                       <CopyPlus className="w-3 h-3" /> Duplicate
                     </Button>
                   </BulkSelectionBar>
-                ) : (
-                <div className="flex items-center gap-2 px-4 py-2 border-t border-border/30 flex-shrink-0">
-                  <Input placeholder="Category name…" value={newEnoteCategory} onChange={e => setNewEnoteCategory(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter' && newEnoteCategory.trim()) { addEnoteTemplateMutation.mutate({ groupName: selectedGroup, categoryName: newEnoteCategory.trim() }); setNewEnoteCategory(""); } }}
-                    className="h-7 text-sm flex-1" />
-                  <Button size="sm" variant="outline" className="h-7 px-3 text-xs"
-                    onClick={() => { if (newEnoteCategory.trim()) { addEnoteTemplateMutation.mutate({ groupName: selectedGroup, categoryName: newEnoteCategory.trim() }); setNewEnoteCategory(""); } }}>
-                    <Plus className="w-3 h-3 mr-1" />Add
-                  </Button>
-                  {/* The same columns the estimate's Details list offers, managed
-                      from here as well so a template can be built out in one go. */}
-                  {/* A Popover rather than a DropdownMenu: this holds a form,
-                      and a menu's keyboard handling is built for items. */}
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button size="sm" variant="outline" className="h-7 px-3 text-xs" data-testid="button-details-template-columns">
-                        <Columns3 className="w-3 h-3 mr-1" />Columns
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent align="end" className="w-52 p-2" onOpenAutoFocus={e => e.preventDefault()}>
-                      {detailFieldDefs.length === 0 ? (
-                        <div className="text-[11px] text-muted-foreground pb-2">No columns of your own yet.</div>
-                      ) : (
-                        <div className="pb-2 space-y-0.5">
-                          {detailFieldDefs.map((d: any) => (
-                            <div key={d.id} className="flex items-center gap-2 px-1 py-0.5 rounded hover-elevate">
-                              <span className="flex-1 text-xs truncate">{d.label}</span>
-                              <button
-                                className="text-muted-foreground/50 hover:text-destructive flex-shrink-0"
-                                onClick={() => removeDetailFieldDef.mutate(d.id)}
-                                title="Remove this column"
-                                data-testid={`remove-detail-column-${d.id}`}>
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      <div className="border-t border-border pt-2">
-                        <DetailColumnsForm
-                          onAdd={(label, type, options) => addDetailFieldDef.mutate({ label, type, options })}
-                        />
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                  {/* The Details Status pill's options live in Field Settings. */}
-                  <Button size="sm" variant="outline" className="h-7 px-3 text-xs"
-                    onClick={() => navigate("/field-settings?category=enote.status")}
-                    data-testid="button-details-status-options">
-                    Status options
-                  </Button>
-                </div>
                 )}
               </>
             )}
+          </section>
           </div>
-          </div>
-
         </div>
       )}
+
+      {/* Deleting a Details category takes its items with it, so it says how many. */}
+      <AlertDialog open={!!detailsGroupToDelete} onOpenChange={(open) => !open && setDetailsGroupToDelete(null)}>
+        <AlertDialogContent data-testid="dialog-delete-details-group">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{detailsGroupToDelete}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {(() => {
+                const n = detailsRows.filter((t: any) => t.groupName === detailsGroupToDelete && t.categoryName).length;
+                return n === 0
+                  ? "The category is empty, so nothing else goes with it."
+                  : `Its ${n} item${n === 1 ? "" : "s"} will be deleted from this template too. This cannot be undone.`;
+              })()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-cancel-delete-details-group">Keep it</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (detailsGroupToDelete) {
+                  deleteDetailsGroupMutation.mutate(detailsGroupToDelete);
+                  if (selectedGroup === detailsGroupToDelete) setSelectedGroup("");
+                }
+                setDetailsGroupToDelete(null);
+              }}
+              data-testid="button-confirm-delete-details-group"
+            >
+              Delete category
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Estimate Items Tab */}
       {activeTab === 'items' && (

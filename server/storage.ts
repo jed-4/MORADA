@@ -1,5 +1,6 @@
 import { labourRowTotal } from "@shared/labourRules";
 import { assertEstimateNotArchived } from "@shared/estimateStatus";
+import { templateItemStartsRequired } from "@shared/detailCategory";
 import { 
   type User, type InsertUser, 
   type Note, type InsertNote,
@@ -13530,9 +13531,10 @@ export class DbStorage implements IStorage {
         // The company's own Details columns carry across, so a job starts with
         // whatever the template set on each row (migration 0100).
         customFields: t.customFields ?? {},
-        // 0178: the template's Required is kept. A template row that isn't
-        // required starts unreviewed (null), which reads as not required.
-        required: t.isRequired === true ? true : null,
+        // Round 9 §1: "Starts as Required" template items load Required; the
+        // rest load Not required (explicit false — null would read as required).
+        // Only rows created here; existing rows on the estimate are untouched.
+        required: templateItemStartsRequired(t.isRequired),
         rfiRequired: t.rfiRequired === true,
         rfqRequired: t.rfqRequired === true,
         labourRequired: t.labourRequired === true,

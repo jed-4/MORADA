@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
@@ -30,7 +30,10 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import NotionEditor from "@/components/NotionEditor";
-import { useToast } from "@/hooks/use-toast";
+import { useToast, toast as toastFn } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
+import { templateSaveQueue, type TemplateItemsSaveQueue, type TemplateSaveStatus } from "@/components/estimates/TemplateItemsSaveQueue";
+import { parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "@/components/scope/scopeTemplateSave";
 import { Checkbox } from "@/components/ui/checkbox";
 import { 
   ArrowLeft, 
@@ -381,68 +384,58 @@ export default function ScopeTemplateDetail() {
     queryKey: ["/api/projects"],
   });
 
-  const updateMutation = useMutation({
-    mutationFn: async (data: Partial<ScopeTemplate>) => {
-      return await apiRequest(`/api/scope-templates/${params.templateId}`, "PATCH", data);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/scope-templates", params.templateId] });
-      queryClient.invalidateQueries({ queryKey: ["/api/scope-templates"] });
-    },
-    onError: () => {
-      toast({
-        title: "Error",
-        description: "Failed to update template.",
+  // ── Saving (round 9 follow-up) ─────────────────────────────────────────────
+  // Every change is an updater on the LATEST cached template: it shows at once
+  // and the complete state goes through one save queue per template — one
+  // PATCH at a time, newest state only, failed edits kept with a Retry.
+  // Nothing says "saved" until the server has confirmed it.
+  const detailKey = ["/api/scope-templates", params.templateId];
+  const [saveStatus, setSaveStatus] = useState<TemplateSaveStatus>("idle");
+  const saveQueue = useMemo(() => {
+    if (!params.templateId) return null;
+    const id = params.templateId;
+    const q: TemplateItemsSaveQueue<ScopeTemplateBlob> = templateSaveQueue<ScopeTemplateBlob>(`scope-template:${id}`, () => ({
+      send: (blob) => apiRequest(`/api/scope-templates/${id}`, "PATCH", blob),
+      onRetrying: () => toastFn({
+        title: "Couldn't save — your changes are kept; retrying",
         variant: "destructive",
-      });
-    },
-  });
+      }),
+      onGaveUp: () => toastFn({
+        title: "Couldn't save — your changes are kept",
+        description: "Check your connection, then try again.",
+        variant: "destructive",
+        action: <ToastAction altText="Retry" onClick={() => { void q.retry(); }}>Retry</ToastAction>,
+      }),
+      // The cache already holds what was sent; only the list needs the new name / updatedAt.
+      onDrained: () => { queryClient.invalidateQueries({ queryKey: ["/api/scope-templates"], exact: true }); },
+    }));
+    return q;
+  }, [params.templateId]);
+  useEffect(() => {
+    if (!saveQueue) return;
+    setSaveStatus(saveQueue.getStatus());
+    return saveQueue.subscribe(() => setSaveStatus(saveQueue.getStatus()));
+  }, [saveQueue]);
 
-  const DEFAULT_STAGE: TemplateStage = {
-    id: 'stage-general',
-    name: 'General',
-    sortOrder: 0,
+  /** Apply a change to the newest cached template, show it, and queue the full state. */
+  const commitTemplate = (change: (cur: ScopeTemplateBlob) => Partial<ScopeTemplateBlob>) => {
+    const cached = queryClient.getQueryData<ScopeTemplate>(detailKey);
+    if (!cached || !saveQueue) return;
+    const cur = scopeTemplateBlob(cached as any);
+    const next: ScopeTemplateBlob = { ...cur, ...change(cur) };
+    // A refetch landing now would put the old copy back over this edit.
+    void queryClient.cancelQueries({ queryKey: detailKey, exact: true });
+    queryClient.setQueryData<ScopeTemplate>(detailKey, {
+      ...cached,
+      name: next.name,
+      category: next.category,
+      description: next.description,
+      templateData: next.templateData as any,
+    });
+    void saveQueue.push(next);
   };
 
-  const parseTemplateData = (): TemplateData => {
-    let rawData = template?.templateData as any;
-    
-    if (!rawData) {
-      return { stages: [DEFAULT_STAGE], items: [] };
-    }
-    
-    if (rawData.templateData && typeof rawData.templateData === 'object') {
-      rawData = rawData.templateData;
-    }
-    
-    if (Array.isArray(rawData)) {
-      const oldItems = rawData as any[];
-      const stageNames = [...new Set(oldItems.map(item => item.stage || 'General'))];
-      if (stageNames.length === 0) stageNames.push('General');
-      const stages: TemplateStage[] = stageNames.map((name, idx) => ({
-        id: `stage-${name.toLowerCase().replace(/\s+/g, '-')}`,
-        name,
-        sortOrder: idx,
-      }));
-      const items: TemplateItem[] = oldItems.map(item => ({
-        ...item,
-        stageId: stages.find(s => s.name === (item.stage || 'General'))?.id,
-      }));
-      return { stages, items };
-    }
-    
-    const data = rawData as TemplateData;
-    const stages = [...(data?.stages || [])];
-    const items = data?.items || [];
-    
-    if (stages.length === 0) {
-      stages.push({ ...DEFAULT_STAGE });
-    }
-    
-    return { stages, items };
-  };
-
-  const templateData = parseTemplateData();
+  const templateData = parseScopeTemplateData(template?.templateData) as unknown as TemplateData;
   const stages = [...templateData.stages].sort((a, b) => a.sortOrder - b.sortOrder);
   const items = templateData.items;
 
@@ -452,9 +445,9 @@ export default function ScopeTemplateDetail() {
     }
   }, [template?.id]);
 
-  const saveTemplateData = (newData: TemplateData) => {
-    updateMutation.mutate({ templateData: newData as unknown as Record<string, unknown> });
-  };
+  /** Structural edits: each one starts from the newest stages + items, never a render-time copy. */
+  const updateTemplateData = (fn: (d: TemplateData) => TemplateData) =>
+    commitTemplate(cur => ({ templateData: fn(cur.templateData as unknown as TemplateData) as any }));
 
   const getItemsByStage = (stageId: string) => {
     return items.filter(item => item.stageId === stageId)
@@ -472,29 +465,18 @@ export default function ScopeTemplateDetail() {
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-
-    const activeItem = items.find(item => item.id === active.id);
-    const overItem = items.find(item => item.id === over.id);
-    
-    if (!activeItem || !overItem) return;
-    
-    if (activeItem.stageId !== overItem.stageId) {
-      return;
-    }
-
-    const stageId = activeItem.stageId;
-    const stageItems = items.filter(item => item.stageId === stageId);
-    const otherItems = items.filter(item => item.stageId !== stageId);
-    
-    const oldIndex = stageItems.findIndex(item => item.id === active.id);
-    const newIndex = stageItems.findIndex(item => item.id === over.id);
-
-    const reorderedStageItems = arrayMove(stageItems, oldIndex, newIndex).map((item, idx) => ({
-      ...item,
-      sortOrder: idx,
-    }));
-
-    saveTemplateData({ stages, items: [...otherItems, ...reorderedStageItems] });
+    updateTemplateData(d => {
+      const activeItem = d.items.find(item => item.id === active.id);
+      const overItem = d.items.find(item => item.id === over.id);
+      if (!activeItem || !overItem || activeItem.stageId !== overItem.stageId) return d;
+      const stageItems = d.items.filter(item => item.stageId === activeItem.stageId)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const otherItems = d.items.filter(item => item.stageId !== activeItem.stageId);
+      const oldIndex = stageItems.findIndex(item => item.id === active.id);
+      const newIndex = stageItems.findIndex(item => item.id === over.id);
+      const reordered = arrayMove(stageItems, oldIndex, newIndex).map((item, idx) => ({ ...item, sortOrder: idx }));
+      return { ...d, items: [...otherItems, ...reordered] };
+    });
   };
 
   const handleAddStage = () => {
@@ -506,45 +488,33 @@ export default function ScopeTemplateDetail() {
       });
       return;
     }
-
     const newStage: TemplateStage = {
       id: `stage-${Date.now()}`,
       name: newStageName.trim(),
-      sortOrder: stages.length,
+      sortOrder: 0,
     };
-
-    saveTemplateData({ stages: [...stages, newStage], items });
+    updateTemplateData(d => ({ ...d, stages: [...d.stages, { ...newStage, sortOrder: d.stages.length }] }));
     setExpandedStages(prev => new Set([...prev, newStage.id]));
     setAddStageDialogOpen(false);
     setNewStageName("");
-    toast({ title: "Stage added" });
   };
 
   const handleRenameStage = (stageId: string) => {
-    if (!editingStageName.trim()) {
-      setEditingStageId(null);
-      return;
-    }
-
-    const newStages = stages.map(stage =>
-      stage.id === stageId ? { ...stage, name: editingStageName.trim() } : stage
-    );
-
-    saveTemplateData({ stages: newStages, items });
+    const name = editingStageName.trim();
     setEditingStageId(null);
     setEditingStageName("");
+    if (!name) return;
+    updateTemplateData(d => ({ ...d, stages: d.stages.map(stage => (stage.id === stageId ? { ...stage, name } : stage)) }));
   };
 
   // Stage type: only changes what Load Template copies into a project group
   // created from this one. Nothing in the template is removed.
   const handleChangeStageType = (stageId: string, type: StageCrewType) => {
-    const newStages = stages.map(stage => (stage.id === stageId ? { ...stage, type } : stage));
-    saveTemplateData({ stages: newStages, items });
+    updateTemplateData(d => ({ ...d, stages: d.stages.map(stage => (stage.id === stageId ? { ...stage, type } : stage)) }));
   };
 
   const handleDeleteStage = (stageId: string) => {
-    const stageItems = getItemsByStage(stageId);
-    if (stageItems.length > 0) {
+    if (getItemsByStage(stageId).length > 0) {
       toast({
         title: "Cannot delete stage",
         description: "Stage must be empty before deleting. Move or delete items first.",
@@ -552,12 +522,12 @@ export default function ScopeTemplateDetail() {
       });
       return;
     }
-
-    const newStages = stages.filter(stage => stage.id !== stageId)
-      .map((stage, idx) => ({ ...stage, sortOrder: idx }));
-
-    saveTemplateData({ stages: newStages, items });
-    toast({ title: "Stage deleted" });
+    updateTemplateData(d => ({
+      ...d,
+      stages: d.stages.filter(stage => stage.id !== stageId)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((stage, idx) => ({ ...stage, sortOrder: idx })),
+    }));
   };
 
   const handleAddItem = () => {
@@ -580,19 +550,19 @@ export default function ScopeTemplateDetail() {
       return;
     }
 
-    const stageItems = getItemsByStage(targetStageId);
-    const newItemData: TemplateItem = {
+    const base: Omit<TemplateItem, "sortOrder"> = {
       id: crypto.randomUUID(),
       title: newItem.title.trim(),
       description: newItem.description?.trim(),
       itemType: newItem.itemType,
       stageId: targetStageId,
-      sortOrder: stageItems.length,
       ...(newItem.itemType === 'checklist' ? { checklistItems: newItem.checklistItems || [] } : {}),
       ...(normItemCrewTag(newItem.crewType) ? { crewType: normItemCrewTag(newItem.crewType) } : {}),
     };
-
-    saveTemplateData({ stages, items: [...items, newItemData] });
+    updateTemplateData(d => ({
+      ...d,
+      items: [...d.items, { ...base, sortOrder: d.items.filter(i => i.stageId === targetStageId).length } as TemplateItem],
+    }));
     setAddItemDialogOpen(false);
     setAddingToStageId(null);
     setNewItem({
@@ -603,7 +573,6 @@ export default function ScopeTemplateDetail() {
       checklistItems: [],
       crewType: null,
     });
-    toast({ title: "Item added" });
   };
 
   const handleEditItem = (item: TemplateItem) => {
@@ -613,27 +582,49 @@ export default function ScopeTemplateDetail() {
 
   const handleSaveEdit = () => {
     if (!editingItem) return;
-
-    const updatedItems = items.map(item => 
-      item.id === editingItem.id 
-        ? { ...editingItem, quantity: item.quantity, rate: item.rate } 
-        : item
-    );
-
-    saveTemplateData({ stages, items: updatedItems });
+    const edited = editingItem;
+    updateTemplateData(d => ({
+      ...d,
+      items: d.items.map(item => (item.id === edited.id ? { ...edited, quantity: item.quantity, rate: item.rate } : item)),
+    }));
     setEditDialogOpen(false);
     setEditingItem(null);
-    toast({ title: "Item updated" });
   };
 
   const handleChangeLines = (itemId: string, lines: Array<{ id: string; text: string }>) => {
-    const updatedItems = items.map(item => (item.id === itemId ? { ...item, checklistItems: lines } : item));
-    saveTemplateData({ stages, items: updatedItems });
+    updateTemplateData(d => ({ ...d, items: d.items.map(item => (item.id === itemId ? { ...item, checklistItems: lines } : item)) }));
   };
 
   const handleDeleteItem = (itemId: string) => {
-    const updatedItems = items.filter(item => item.id !== itemId);
-    saveTemplateData({ stages, items: updatedItems });
+    updateTemplateData(d => ({ ...d, items: d.items.filter(item => item.id !== itemId) }));
+  };
+
+  // Settings: typed into a local draft, saved once when you leave the field.
+  const [settingsDraft, setSettingsDraft] = useState({ name: "", category: "", description: "" });
+  useEffect(() => {
+    if (settingsDialogOpen && template) {
+      setSettingsDraft({ name: template.name ?? "", category: template.category ?? "", description: template.description ?? "" });
+    }
+    // Only when the dialog opens: a save landing while it is open must not reset what you are typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsDialogOpen]);
+  const saveSetting = (field: "name" | "category" | "description") => {
+    const cached = queryClient.getQueryData<ScopeTemplate>(detailKey);
+    if (!cached) return;
+    const change = settingsChange(field, settingsDraft[field], scopeTemplateBlob(cached as any));
+    if (change) commitTemplate(() => change);
+    else if (field === "name") setSettingsDraft(d => ({ ...d, name: cached.name ?? "" }));
+  };
+  /** Closing the dialog (Done, Esc, outside click) saves whatever is still typed — Esc skips the field's blur. */
+  const closeSettings = () => {
+    const cached = queryClient.getQueryData<ScopeTemplate>(detailKey);
+    if (cached) {
+      const cur = scopeTemplateBlob(cached as any);
+      const change = (["name", "category", "description"] as const)
+        .reduce<Partial<ScopeTemplateBlob>>((acc, f) => ({ ...acc, ...(settingsChange(f, settingsDraft[f], cur) ?? {}) }), {});
+      if (Object.keys(change).length > 0) commitTemplate(() => change);
+    }
+    setSettingsDialogOpen(false);
   };
 
   // Filter and selection functions
@@ -823,6 +814,22 @@ export default function ScopeTemplateDetail() {
         <Badge variant="outline" className="text-xs">
           {items.length} {items.length === 1 ? 'item' : 'items'}
         </Badge>
+        {/* Never "Saved": only what is still going, or what failed and is kept. */}
+        <div className="ml-auto pr-1 text-xs">
+          {(saveStatus === "saving" || saveStatus === "retrying") && (
+            <span className="text-[#898680]" data-testid="scope-template-saving">Saving…</span>
+          )}
+          {saveStatus === "failed" && (
+            <button
+              type="button"
+              className="rounded-md px-1.5 py-0.5 font-medium text-[#AE3737] hover:bg-[#F9EFEC] dark:hover:bg-[#3A2A28]"
+              onClick={() => { void saveQueue?.retry(); }}
+              data-testid="scope-template-retry"
+            >
+              Not saved · Retry
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Header Row 2 - Actions */}
@@ -1164,11 +1171,10 @@ export default function ScopeTemplateDetail() {
             </Button>
             <Button
               onClick={handleAddStage}
-              disabled={updateMutation.isPending}
               className="bg-primary hover:bg-primary/90"
               data-testid="button-confirm-add-stage"
             >
-              {updateMutation.isPending ? "Adding..." : "Add Stage"}
+              Add Stage
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1267,11 +1273,10 @@ export default function ScopeTemplateDetail() {
             </Button>
             <Button
               onClick={handleAddItem}
-              disabled={updateMutation.isPending}
               className="bg-primary hover:bg-primary/90"
               data-testid="button-confirm-add"
             >
-              {updateMutation.isPending ? "Adding..." : "Add Item"}
+              Add Item
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1369,18 +1374,17 @@ export default function ScopeTemplateDetail() {
             </Button>
             <Button
               onClick={handleSaveEdit}
-              disabled={updateMutation.isPending}
               className="bg-primary hover:bg-primary/90"
               data-testid="button-save-edit"
             >
-              {updateMutation.isPending ? "Saving..." : "Save Changes"}
+              Save Changes
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Settings Dialog */}
-      <Dialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen}>
+      <Dialog open={settingsDialogOpen} onOpenChange={(o) => (o ? setSettingsDialogOpen(true) : closeSettings())}>
         <DialogContent data-testid="dialog-settings">
           <DialogHeader>
             <DialogTitle>Template Settings</DialogTitle>
@@ -1392,16 +1396,18 @@ export default function ScopeTemplateDetail() {
             <div className="space-y-2">
               <Label>Template Name</Label>
               <Input
-                value={template.name}
-                onChange={(e) => updateMutation.mutate({ name: e.target.value })}
+                value={settingsDraft.name}
+                onChange={(e) => setSettingsDraft(d => ({ ...d, name: e.target.value }))}
+                onBlur={() => saveSetting("name")}
                 data-testid="input-settings-name"
               />
             </div>
             <div className="space-y-2">
               <Label>Category</Label>
               <Input
-                value={template.category || ""}
-                onChange={(e) => updateMutation.mutate({ category: e.target.value })}
+                value={settingsDraft.category}
+                onChange={(e) => setSettingsDraft(d => ({ ...d, category: e.target.value }))}
+                onBlur={() => saveSetting("category")}
                 placeholder="e.g., Residential, Commercial"
                 data-testid="input-settings-category"
               />
@@ -1409,8 +1415,9 @@ export default function ScopeTemplateDetail() {
             <div className="space-y-2">
               <Label>Description</Label>
               <Textarea
-                value={template.description || ""}
-                onChange={(e) => updateMutation.mutate({ description: e.target.value })}
+                value={settingsDraft.description}
+                onChange={(e) => setSettingsDraft(d => ({ ...d, description: e.target.value }))}
+                onBlur={() => saveSetting("description")}
                 placeholder="Describe this template..."
                 rows={3}
                 data-testid="input-settings-description"
@@ -1418,7 +1425,7 @@ export default function ScopeTemplateDetail() {
             </div>
           </div>
           <DialogFooter>
-            <Button onClick={() => setSettingsDialogOpen(false)}>
+            <Button onClick={closeSettings}>
               Done
             </Button>
           </DialogFooter>

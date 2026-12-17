@@ -102,3 +102,33 @@ export function pastedItemLines(text: string, max = 500): string[] {
     .filter(Boolean)
     .slice(0, max);
 }
+
+/**
+ * Round 9 §1.3: a Details group's state follows its items. A group with a
+ * stored flag (r8, 0181) keeps it until someone ticks an item, then the flag
+ * is brought into line with the items:
+ *  - an item ticked Required in a group stored Not required → the group is Required;
+ *  - the last Required item unticked in a group stored Required → Not required.
+ * Returns the flag to store, or null when nothing needs writing. Opening a
+ * group never calls this, so existing estimates keep their saved state.
+ */
+export function groupFlagAfterItemTick(
+  rowsAfter: NamedTickRow[],
+  flag: boolean | null | undefined,
+  tickedRequired: boolean,
+): boolean | null {
+  if (typeof flag !== "boolean") return null; // no stored flag: already derived from items
+  if (tickedRequired && flag === false) return true;
+  if (!tickedRequired && flag === true && !inferredDetailRequired(rowsAfter)) return false;
+  return null;
+}
+
+/**
+ * Round 9 §1.4: the Required state a Details item starts with when it comes
+ * from a template. "Starts as Required" (enote_templates.is_required) loads
+ * Required; everything else loads Not required (false, not null, so it reads
+ * as Not required under the r8 "null = required" rule).
+ */
+export function templateItemStartsRequired(isRequired: boolean | null | undefined): boolean {
+  return isRequired === true;
+}

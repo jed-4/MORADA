@@ -10,6 +10,30 @@ import { formatAuDateTime, formatUpdated } from "@shared/estimateDates";
 import type { EstimateMoneyCents } from "@shared/estimateMoney";
 import { formatCents } from "@shared/money";
 import type { PhoneGroup } from "./phoneViewModel";
+import { PhoneDetailsList } from "./PhoneDetailsList";
+import { PhoneLabourList } from "./PhoneLabourList";
+
+export type PhoneTab = "estimate" | "details" | "labour";
+export const PHONE_TABS: { key: PhoneTab; label: string }[] = [
+  { key: "estimate", label: "Estimate" },
+  { key: "details", label: "Details" },
+  { key: "labour", label: "Labour" },
+];
+
+/** The phone's tab from the desktop's ?tab= value (takeoff and anything else → Estimate). */
+export function phoneTabOf(t: string | null | undefined): PhoneTab {
+  return t === "details" || t === "labour" ? t : "estimate";
+}
+
+/** Keep ?tab= in step (replaceState, no history entry), the same param the desktop reads. */
+function writeTabParam(t: PhoneTab) {
+  try {
+    const url = new URL(window.location.href);
+    if (t === "estimate") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", t);
+    window.history.replaceState(window.history.state, "", url.toString());
+  } catch { /* noop */ }
+}
 
 export const PHONE_MAX_WIDTH = 640;
 
@@ -30,6 +54,7 @@ export function usePhoneWidth(): boolean {
 
 export function EstimatePhoneView({
   name, projectName, revLabel, status, statusReady = true, money, updatedAt, groups, onBack,
+  estimateId, projectId, tab: tabProp, onTabChange,
 }: {
   name: string;
   projectName: string | null;
@@ -42,7 +67,19 @@ export function EstimatePhoneView({
   updatedAt: string | Date | null | undefined;
   groups: PhoneGroup[];
   onBack: () => void;
+  estimateId: string;
+  projectId: string | null | undefined;
+  /** The page's tab (EstimateDetail's estimateTab, seeded from ?tab=). */
+  tab?: string;
+  onTabChange?: (t: PhoneTab) => void;
 }) {
+  const [localTab, setLocalTab] = useState<PhoneTab>(() => phoneTabOf(tabProp ?? (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("tab") : null)));
+  const tab = tabProp !== undefined ? phoneTabOf(tabProp) : localTab;
+  const selectTab = (t: PhoneTab) => {
+    setLocalTab(t);
+    onTabChange?.(t);
+    writeTabParam(t);
+  };
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   // The shared status list (round 3 §12): Pricing / Review / Sent read right too.
@@ -89,7 +126,28 @@ export function EstimatePhoneView({
           </div>
         </div>
 
-        <div className="border-t border-border bg-card">
+        {/* Round 9 (Figma 4b): Estimate · Details · Labour, under the header. */}
+        <div className="flex min-w-0 items-end gap-5 overflow-x-auto border-b border-[#E5E2DC] px-4 dark:border-[#36332F]" role="tablist" data-testid="phone-tabs">
+          {PHONE_TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => selectTab(t.key)}
+              className={`-mb-px flex-shrink-0 whitespace-nowrap border-b-2 pb-2 pt-1.5 text-[13px] ${tab === t.key ? "border-[#87749A] font-medium text-[#2C2825] dark:text-foreground" : "border-transparent text-[#6B6561] dark:text-[#A39E98]"}`}
+              data-testid={`phone-tab-${t.key}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {tab === "details" && <PhoneDetailsList estimateId={estimateId} />}
+        {tab === "labour" && (projectId
+          ? <PhoneLabourList projectId={projectId} />
+          : <p className="px-4 py-8 text-center text-[13px] text-[#6B6561] dark:text-[#A39E98]" data-testid="phone-labour-empty">No labour yet — open on desktop to set it up.</p>)}
+        {tab === "estimate" && (
+        <div className="bg-card" data-testid="phone-estimate-groups">
           {groups.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">Nothing in this estimate yet.</p>}
           {groups.map((g) => {
             const isOpen = open.has(g.id);
@@ -135,6 +193,7 @@ export function EstimatePhoneView({
             );
           })}
         </div>
+        )}
         {/* In the flow, after the list (round 3 §22) — it never sits over a row. */}
         <div className="flex items-center gap-2 px-4 py-4 pb-24 text-xs text-muted-foreground" data-testid="text-phone-footer">
           <Monitor className="w-3.5 h-3.5" /> View only on phone — edit on desktop

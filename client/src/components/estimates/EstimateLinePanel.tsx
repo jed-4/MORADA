@@ -63,6 +63,14 @@ export interface LinePanelLine extends PanelLine {
 export interface LinePanelLink { id: string; number: string; label: string | null; status: string; href: string }
 export interface PanelGroupOption { id: string; label: string; depth: number }
 export interface PanelStatusOption { key: string; name: string }
+/**
+ * Panel fields a caller can leave out (round 9: the estimate items TEMPLATE
+ * has no supplier, POs, notes thread, workflow status, labour tracking, RFQ,
+ * selection or attachment). The estimate page passes none, so it is unchanged.
+ */
+export type LinePanelOmittableField =
+  | "supplier" | "links" | "notes" | "status" | "trackLabourHours"
+  | "requestForQuote" | "isSelection" | "attachment";
 
 /** Returns false when the save failed, so the field keeps what was typed. */
 export type PanelSave = (data: Record<string, unknown>) => Promise<boolean>;
@@ -212,6 +220,8 @@ export function EstimateLinePanel({
   onBlocked,
   onClose,
   onClickAway,
+  omitFields,
+  typeOptions,
 }: {
   line: LinePanelLine;
   lines: PanelLine[];
@@ -236,8 +246,18 @@ export function EstimateLinePanel({
   onBlocked: (reason: string) => void;
   onClose: () => void;
   onClickAway?: () => void;
+  /** Optional: fields to leave out. Default none (the estimate page). */
+  omitFields?: LinePanelOmittableField[];
+  /**
+   * Optional: the Type choices, as the caller stores them. Default the
+   * estimate's (material / labour / equipment).
+   */
+  typeOptions?: Array<{ value: string; label: string }>;
 }) {
   const { state, save } = usePanelSave(onSave);
+  const omit = new Set<LinePanelOmittableField>(omitFields ?? []);
+  const types = typeOptions ?? LINE_TYPE_OPTIONS;
+  const defaultType = types[0]?.value ?? "material";
   const money = panelMoney(line, lines, taxRate);
   const isParent = money.rollup;
   const isComponent = !!line.parentItemId;
@@ -341,11 +361,13 @@ export function EstimateLinePanel({
             data-testid="select-panel-cost-code"
           />
         </Field>
+        {!omit.has("supplier") && (
         <Field label="Supplier">
           {supplierName ? (
             <span className="flex items-center gap-1.5 truncate" data-testid="text-panel-supplier"><Package className="w-3.5 h-3.5 text-muted-foreground shrink-0" />{supplierName}</span>
           ) : <span className="text-muted-foreground">—</span>}
         </Field>
+        )}
         <Field label="Price list">
           {source === "none" ? (
             <span className="text-muted-foreground">Typed in</span>
@@ -368,6 +390,7 @@ export function EstimateLinePanel({
             </span>
           )}
         </Field>
+        {!omit.has("links") && (
         <Field label="PO / RFQ">
           {links.length === 0 ? <span className="text-muted-foreground">—</span> : (
             <span className="flex flex-col gap-0.5 min-w-0">
@@ -380,12 +403,15 @@ export function EstimateLinePanel({
             </span>
           )}
         </Field>
+        )}
       </dl>
 
       <PanelRichArea key={`d-${line.id}`} label="Description / scope" value={line.description ?? ""} disabled={locked} testId="input-panel-description"
         onCommit={(v) => v !== (line.description ?? "") && save({ description: v })} />
+      {!omit.has("notes") && (
       <PanelArea key={`n-${line.id}`} label="Notes" value={line.notes ?? ""} disabled={locked} testId="input-panel-notes"
         onCommit={(v) => v !== (line.notes ?? "") && save({ notes: v })} />
+      )}
 
       {/* What the old centre modal also held. */}
       <div className="px-4 py-3 border-b border-[#EFECE7] dark:border-[#36332F]">
@@ -404,13 +430,14 @@ export function EstimateLinePanel({
           )}
           <Field label="Type">
             <PanelSelect
-              value={line.type || "material"}
+              value={line.type || defaultType}
               disabled={locked}
               testId="select-panel-type"
-              onChange={(v) => { if (v !== (line.type || "material")) void save(v === "labour" ? { type: v } : { type: v, trackLabourHours: false }); }}
-              options={LINE_TYPE_OPTIONS}
+              onChange={(v) => { if (v !== (line.type || defaultType)) void save(v === "labour" || omit.has("trackLabourHours") ? { type: v } : { type: v, trackLabourHours: false }); }}
+              options={types}
             />
           </Field>
+          {!omit.has("status") && (
           <Field label="Status">
             <PanelSelect
               value={status}
@@ -423,7 +450,8 @@ export function EstimateLinePanel({
               ]}
             />
           </Field>
-          {line.type === "labour" && (
+          )}
+          {line.type === "labour" && !omit.has("trackLabourHours") && (
             <Field label="Labour hours">
               <PanelCheck checked={!!line.trackLabourHours} disabled={locked} testId="check-panel-track-hours" label="Track against timesheets"
                 onChange={(v) => void save({ trackLabourHours: v })} />
@@ -449,18 +477,24 @@ export function EstimateLinePanel({
               options={SHOWN_AS_OPTIONS}
             />
           </Field>
+          {!omit.has("requestForQuote") && (
           <Field label="Quote">
             <PanelCheck checked={!!line.requestForQuote} disabled={locked} testId="check-panel-rfq" label="Request for quote"
               onChange={(v) => void save({ requestForQuote: v })} />
           </Field>
+          )}
+          {!omit.has("isSelection") && (
           <Field label="Selection">
             <PanelCheck checked={!!line.isSelection} disabled={locked} testId="check-panel-selection" label="Link to Selections"
               onChange={(v) => void save({ isSelection: v })} />
           </Field>
+          )}
+          {!omit.has("attachment") && (
           <Field label="Attachment">
             <PanelText key={`a-${line.id}`} value={line.attachmentUrl ?? ""} disabled={locked} placeholder="Paste a link" testId="input-panel-attachment"
               onCommit={(v) => v.trim() !== (line.attachmentUrl ?? "") && save({ attachmentUrl: v.trim() })} />
           </Field>
+          )}
         </dl>
       </div>
 
