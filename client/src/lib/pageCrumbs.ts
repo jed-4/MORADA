@@ -110,6 +110,13 @@ const label = (seg: string) => LABELS[seg] ?? seg.replace(/-/g, " ").replace(/^\
 /** What the last crumb says on a detail page (/bills/:id) until the page names it. */
 const DETAIL = "Details";
 
+/**
+ * Detail pages that always name their record with usePageTitle. Until the
+ * name arrives their last crumb is a skeleton bar, so "Details" never flashes
+ * (r1b §3). Only add a route here if its page sets a title in every state.
+ */
+const NAMED_DETAIL = new Set(["assemblies"]);
+
 export function useDefaultCrumbs(path: string): PageCrumb[] {
   const segs = path.split("?")[0].split("/").filter(Boolean);
   const projectId = segs[0] === "projects" ? segs[1] : undefined;
@@ -153,7 +160,12 @@ export function useDefaultCrumbs(path: string): PageCrumb[] {
   }
 
   if (segs.length === 1) return [...parent, { label: label(first) }];
-  return [...parent, { label: label(first), href: `/${first}` }, { label: second === "new" ? "New" : DETAIL }];
+  if (second === "new") return [...parent, { label: label(first), href: `/${first}` }, { label: "New" }];
+  return [
+    ...parent,
+    { label: label(first), href: `/${first}` },
+    NAMED_DETAIL.has(first) ? { label: "", pending: true } : { label: DETAIL },
+  ];
 }
 
 const PHASE_LABELS: Record<string, string> = {

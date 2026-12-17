@@ -14,7 +14,7 @@ import {
   PriceListItemPicker, lookupItemExGstCents, unitCarriesToEstimate, type PriceListLookupItem,
 } from "@/components/estimates/PriceListItemPicker";
 import { usePageTitle } from "@/components/layout/PageFrame";
-import { PageToolbar, ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
+import { ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
 import {
   MoradaDataTable, useMoradaTableState,
   type MoradaColumn, type MoradaGroupOption, type MoradaSortOption,
@@ -319,8 +319,9 @@ export default function AssemblyDetail() {
   );
   const costCodeLabels = useCostCodeLabels();
 
-  // r1 §3: the crumb names the assembly — never the frame's default "Details".
-  usePageTitle(assembly?.name || fromList?.name || "Assembly");
+  // r1 §3 / r1b §3: the crumb names the assembly. Until the name arrives the
+  // frame draws a skeleton bar in its place, never "Details" or a stand-in.
+  usePageTitle(assembly?.name || fromList?.name || (!isLoading && !assembly ? "Not found" : null));
 
   const [editing, setEditing] = useState(() => new URLSearchParams(search).get("edit") === "1");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -639,8 +640,10 @@ export default function AssemblyDetail() {
     label: "Type",
     key: (r) => (COMPONENT_TYPES as readonly string[]).includes(r.type) ? r.type : "Material",
     groupLabel: groupLabelOf,
+    // r1b §2: only types that have a row. The order still follows
+    // COMPONENT_TYPES; an empty type takes no space in view or edit.
     allKeys: () => [...COMPONENT_TYPES],
-    keepEmpty: true,
+    keepEmpty: false,
     summary: (_key, rows) => {
       if (rows.length === 0) return <span className={FAINT}>none</span>;
       const { perUnitExTax: per, fixedExTax: fixed } = assemblyRateBreakdown(rows, d?.inputs ?? []);
@@ -674,9 +677,9 @@ export default function AssemblyDetail() {
     }
     return (
       <div className="flex h-full flex-col" data-testid="assembly-loading">
-        <div className="flex h-[34px] items-center gap-2 border-b border-[hsl(var(--sheet-border))] px-2.5">
-          <Skeleton className="h-4 w-48" />
-          <Skeleton className="h-4 w-16" />
+        <div className="flex items-center gap-2.5 border-b border-[hsl(var(--sheet-border))] px-4 pb-3 pt-3.5">
+          <Skeleton className="h-[26px] w-56 max-w-[60%]" />
+          <Skeleton className="h-5 w-16" />
         </div>
         <div className="space-y-3 p-4">
           <Skeleton className="h-14 w-full" />
@@ -700,22 +703,28 @@ export default function AssemblyDetail() {
   const componentCount = d.components.filter((c) => c.name.trim()).length;
   const totalRow: Row = { ...blankComponent(unit), key: "__total", __total: true };
 
-  // ── Toolbar ─────────────────────────────────────────────────────────────
+  // ── Header (r1b §1) ─────────────────────────────────────────────────────
+  // The name is the page title: 20px semibold at the top of the sheet with
+  // the Version chip beside it. Edit and ⋮ stay right-aligned; a long name
+  // wraps instead of pushing them off a phone.
   const toolbar = (
-    <PageToolbar
-      testId="assembly-toolbar"
-      search={
-        <div className="flex min-w-0 items-center gap-2">
-          <Layers className={cn("h-3.5 w-3.5 flex-shrink-0", FAINT)} />
-          <span className="truncate text-[13px] font-semibold text-foreground" data-testid="text-assembly-title">{d.name || "Untitled"}</span>
-          <span className={cn("flex-shrink-0 rounded px-1.5 text-[11px] leading-[18px] text-[#6B6561] dark:text-[#A39E98]", TINT)} data-testid="chip-assembly-version">
-            Version {assembly.version}
-          </span>
-          {assembly.isArchived && <span className="flex-shrink-0 rounded bg-muted px-1 text-[10px] leading-[16px] text-muted-foreground">Archived</span>}
-        </div>
-      }
-      action={
-        <>
+    <header
+      className={cn("flex flex-shrink-0 items-start gap-3 border-b border-[hsl(var(--sheet-border))]", isMobile ? "px-3 pb-2.5 pt-3" : "px-4 pb-3 pt-3.5")}
+      data-testid="assembly-toolbar"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <h1
+          className={cn("min-w-0 break-words font-semibold leading-tight tracking-[-0.01em] text-[#2C2825] dark:text-[#F5F3EF]", isMobile ? "text-[20px]" : "text-[22px]")}
+          data-testid="text-assembly-title"
+        >
+          {d.name || "Untitled"}
+        </h1>
+        <span className={cn("flex-shrink-0 rounded px-1.5 text-[11px] leading-[20px] text-[#6B6561] dark:text-[#A39E98]", TINT)} data-testid="chip-assembly-version">
+          Version {assembly.version}
+        </span>
+        {assembly.isArchived && <span className="flex-shrink-0 rounded bg-muted px-1.5 text-[11px] leading-[20px] text-muted-foreground" data-testid="chip-assembly-archived">Archived</span>}
+      </div>
+      <div className="flex flex-shrink-0 items-center gap-1.5 pt-0.5">
           {editing ? (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-primary/10 px-2 text-xs font-medium text-primary" data-testid="pill-editing">
               <span className="h-1.5 w-1.5 rounded-full bg-primary" />Editing
@@ -743,9 +752,8 @@ export default function AssemblyDetail() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        </>
-      }
-    />
+      </div>
+    </header>
   );
 
   // ── Summary strip ───────────────────────────────────────────────────────
@@ -883,14 +891,54 @@ export default function AssemblyDetail() {
     </section>
   );
 
+  // ── Adding a component (r1b §2) ─────────────────────────────────────────
+  // Empty types are hidden, so the type is picked when adding; the group
+  // appears as soon as it has a row. From view mode this starts editing.
+  const addComponent = (type: string) => {
+    if (!editing) setEditing(true);
+    update((x) => ({ ...x, components: [...x.components, blankComponent(x.unitType, type)] }));
+  };
+  const addComponentMenu = (primary = false) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs",
+            primary
+              ? "bg-primary font-medium text-primary-foreground hover:bg-primary/90"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+          data-testid={primary ? "button-add-first-component" : "button-add-component"}
+        >
+          <Plus className="h-3.5 w-3.5" />Add component
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {COMPONENT_TYPES.map((t) => (
+          <DropdownMenuItem key={t} onClick={() => addComponent(t)} data-testid={`menu-add-component-${t.toLowerCase()}`}>
+            {groupLabelOf(t)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  const noComponents = d.components.length === 0;
+  const componentsEmpty = (
+    <div className={cn("flex flex-col items-center gap-2 rounded-lg border px-4 py-8 text-center", HAIR)} data-testid="assembly-components-empty">
+      <Layers className={cn("h-5 w-5", FAINT)} />
+      <div className="text-[13px] font-medium text-foreground">No components yet</div>
+      <div className={cn("max-w-[320px] text-xs", FAINT)}>Add the materials, labour and other costs that one {d.unitType} of this assembly takes.</div>
+      {addComponentMenu(true)}
+    </div>
+  );
+
   // ── Phone components (frame E): cards, never a sideways-scrolling table ──
-  const phoneComponents = (
+  const phoneComponents = noComponents ? componentsEmpty : (
     <div className="space-y-3" data-testid="assembly-component-cards">
       {COMPONENT_TYPES.map((type) => {
         const rows = d.components.filter((c) => ((COMPONENT_TYPES as readonly string[]).includes(c.type) ? c.type : "Material") === type);
-        if (rows.length === 0 && !editing) {
-          return <div key={type} className={cn("px-1 text-xs", FAINT)}>› {groupLabelOf(type)} — none</div>;
-        }
+        if (rows.length === 0) return null; // r1b §2: empty types take no space
         return (
           <div key={type} className="space-y-1.5">
             <div className="flex items-center justify-between px-1 text-xs font-semibold">
@@ -964,6 +1012,7 @@ export default function AssemblyDetail() {
           </div>
         );
       })}
+      {editing && <div>{addComponentMenu()}</div>}
       <div className={cn("flex items-center justify-between rounded-lg border px-3 py-2 text-[13px] font-semibold", HAIR, TINT)}>
         <span>Total per {d.unitType}</span>
         <span className="tabular-nums">{assemblyMoney(perUnitExTax)} / {d.unitType}</span>
@@ -1002,7 +1051,8 @@ export default function AssemblyDetail() {
               <div className="text-[13px] font-semibold">Components <span className={cn("ml-1 font-normal", FAINT)}>{componentCount}</span></div>
               <div className={cn("text-[11px]", FAINT)}>Costs shown per 1 {d.unitType} of assembly · ex GST, before your margin</div>
             </div>
-            {isMobile ? phoneComponents : (
+            {isMobile ? phoneComponents : noComponents ? componentsEmpty : (
+              <>
               <MoradaDataTable
                 rows={d.components as Row[]}
                 rowKey={(r) => r.key}
@@ -1016,12 +1066,10 @@ export default function AssemblyDetail() {
                 onAdd={editing ? (groupKey) => update((x) => ({ ...x, components: [...x.components, blankComponent(x.unitType, groupKey ?? "Material")] })) : undefined}
                 addLabel="Add component"
                 testId="assembly-components-table"
-                emptyState={
-                  <div className={cn("px-3 py-6 text-center text-xs", FAINT)}>
-                    No components yet. {editing ? "Add what one " + d.unitType + " of this assembly takes." : "Edit to add what one " + d.unitType + " takes."}
-                  </div>
-                }
+                emptyState={componentsEmpty}
               />
+              {editing && <div className="pt-1.5">{addComponentMenu()}</div>}
+              </>
             )}
           </section>
         </div>

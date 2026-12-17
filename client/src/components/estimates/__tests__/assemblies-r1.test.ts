@@ -97,7 +97,8 @@ test("opens in view mode; Edit gives Save / Cancel; leaving with edits asks", ()
   assert.match(detail, /title="Leave without saving\?"/);
 });
 test("the crumb names the assembly, never Details", () => {
-  assert.match(detail, /usePageTitle\(assembly\?\.name \|\| fromList\?\.name \|\| "Assembly"\)/);
+  // r1b §3: no stand-in name while loading — the frame draws a skeleton.
+  assert.match(detail, /usePageTitle\(assembly\?\.name \|\| fromList\?\.name \|\| \(!isLoading && !assembly \? "Not found" : null\)\)/);
 });
 test("qty rules read in words with the input's name", () => {
   const src = { mainLabel: "Length", inputs: [] };
