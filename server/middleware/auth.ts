@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { storage } from '../storage';
 import { respondAuthStoreUnavailable } from '../authSession';
 import { User, Company } from '@shared/schema';
+import { sessionUser } from '../sessionPrefetch';
 
 // Extend Express Request and Session to include user
 declare global {
@@ -92,7 +93,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     let user: User | undefined;
     try {
-      user = await storage.getUser(req.session.userId);
+      // Round 9b: the row read with the session, when it's the same user.
+      user = await sessionUser(req, req.session.userId, (id) => storage.getUser(id));
     } catch (error) {
       // Database trouble, not a signed-out user: 503 so the client retries
       // instead of treating it as a sign-out. See server/authSession.ts.

@@ -1,3 +1,4 @@
+import { builtinStatusRows } from "@shared/estimateStatusList";
 import { cn } from "@/lib/utils";
 import { ESTIMATE_STATUSES, canonicalEstimateStatus, getEstimateStatus, resolveEstimateStatusKey, titleCaseStatus, type EstimateStatusTone } from "@shared/estimateStatus";
 import { resolveStatusChip, type FieldStatusOption } from "@/lib/statusChip";
@@ -73,10 +74,13 @@ export function EstimateStatusPill({
   const tid = testId ?? `pill-estimate-status-${def?.key ?? status ?? "draft"}`;
 
   if (def) {
+    // Round 9b §4: a built-in keeps its key and tone; the company may rename it
+    // and give its dot a colour (Field Settings → Estimate Statuses).
+    const own = options ? builtinStatusRows(options).find((r) => r.key === def.key) : null;
     return (
       <span className={cn(base, toneClass(def.tone))} data-testid={tid} data-status={def.key}>
-        {dotFor(def.tone)}
-        {def.label}
+        {dotFor(def.tone, own?.color ?? undefined)}
+        {own?.label ?? def.label}
       </span>
     );
   }

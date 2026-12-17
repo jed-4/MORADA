@@ -89,6 +89,7 @@ import { PageTabs, ToolbarIconButton, ToolbarPrimaryButton } from "@/components/
 import { dollarsToCents, formatCents } from "@shared/money";
 import { formatAuDate, formatAuDateTime, formatUpdated } from "@shared/estimateDates";
 import { ESTIMATE_STATUSES, canonicalEstimateStatus, estimateLifecycle, getEstimateStatus, resolveEstimateStatusKey } from "@shared/estimateStatus";
+import { builtinStatusLabel } from "@shared/estimateStatusList";
 import {
   ALL_ESTIMATES_VIEW_PREF_KEY,
   ESTIMATE_LIST_TABS,
@@ -621,7 +622,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     }
     const known = STATUS_FILTER_OPTIONS.map((o) => ({
       key: o.key,
-      label: o.label,
+      label: builtinStatusLabel(o.key, estimateStatuses) ?? o.label, // r9b: the company's name for it
       count: counts.get(o.key) ?? 0,
       dotClass: ESTIMATE_STATUS_DOT_CLASS[getEstimateStatus(o.key)?.tone ?? "neutral"],
     }));
@@ -698,7 +699,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
     // Field Settings' legacy stages. Archived has its own tab, not a column.
     const configured = ESTIMATE_STATUSES
       .filter((st) => st.key !== ARCHIVED_STATUS)
-      .map((st, i) => ({ id: `status-${st.key}`, key: st.key, name: st.label, color: null, isActive: true, sortOrder: i })) as unknown as FieldOption[];
+      .map((st, i) => ({ id: `status-${st.key}`, key: st.key, name: builtinStatusLabel(st.key, estimateStatuses) ?? st.label, color: null, isActive: true, sortOrder: i })) as unknown as FieldOption[];
     const known = new Set(configured.map((s) => s.key));
 
     const orphanKeys = Array.from(
@@ -872,7 +873,7 @@ export default function EstimatesView({ projectId, embedded }: EstimatesViewProp
   // One status source (§12): the shared list first, Field Settings only for a
   // status a company added.
   const statusLabel = (k: string) =>
-    getEstimateStatus(k)?.label || estimateStatuses.find((s) => s.key === k)?.name || (k ? k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "No status");
+    (getEstimateStatus(k) ? builtinStatusLabel(getEstimateStatus(k)!.key, estimateStatuses) : null) || estimateStatuses.find((s) => s.key === k)?.name || (k ? k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "No status");
   const statusRank = (k: string) => {
     const i = ESTIMATE_STATUSES.findIndex((s) => s.key === canonicalEstimateStatus(k));
     return i >= 0 ? i : 100 + (estimateStatuses.find((s) => s.key === k)?.sortOrder ?? 0);
@@ -1212,13 +1213,13 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
         onClick={onToggleCollapsed}
         aria-expanded={false}
         className="flex w-10 flex-shrink-0 flex-col items-center gap-2 rounded-lg py-3 text-[12px] text-[#898680] hover:bg-[#F1EFEA] dark:text-[#A39E98] dark:hover:bg-[#2C2825]"
-        title={`Show ${def?.label ?? status.name}`}
+        title={`Show ${status.name ?? def?.label}`}
         data-testid={`kanban-column-${status.key}`}
         data-collapsed="true"
       >
         <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
         <span className="[writing-mode:vertical-rl]">
-          {def?.label ?? status.name} · <span className="tabular-nums" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
+          {status.name ?? def?.label} · <span className="tabular-nums" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
         </span>
       </button>
     );
@@ -1233,7 +1234,7 @@ function KanbanColumn({ status, estimates, projects, cardWidth, isHighlighted, r
       >
         <div className="flex h-9 items-center gap-2 border-b border-[#E5E2DC] dark:border-[#36332F] px-3" data-testid={`kanban-column-status-${status.key}`}>
           <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: dot ?? status.color ?? "#898680" }} />
-          <span className="text-[12.5px] font-semibold text-[#2C2825] dark:text-foreground">{def?.label ?? status.name}</span>
+          <span className="text-[12.5px] font-semibold text-[#2C2825] dark:text-foreground">{status.name ?? def?.label}</span>
           <span className="text-[12px] tabular-nums text-[#898680]" data-testid={`kanban-column-count-${status.key}`}>{estimates.length}</span>
           {isArchivedColumn && onToggleCollapsed && (
             <button type="button" onClick={onToggleCollapsed} className="ml-auto text-[11px] text-[#898680] hover:text-foreground" data-testid="kanban-archived-collapse">

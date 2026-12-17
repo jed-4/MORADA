@@ -445,7 +445,7 @@ async function main() {
     // resolving the acting user from it for impersonation to work in dev.
     const devBlock = routes.slice(routes.indexOf("DEVELOPMENT-ONLY BYPASSES"), routes.indexOf("PRODUCTION - Require authentication"));
     assert.match(devBlock, /const sessionUserId = \(req\.session as any\)\?\.userId;/);
-    assert.match(devBlock, /dbUser = await storage\.getUser\(sessionUserId\)/);
+    assert.match(devBlock, /dbUser = await (storage\.getUser\(sessionUserId\)|sessionUser\(req, sessionUserId, \(id\) => storage\.getUser\(id\)\))/);
     assert.match(devBlock, /dbUser: dbUser/);
   });
 
@@ -474,7 +474,7 @@ async function main() {
   await check("identity only changes through switchSessionIdentity, and the store is guarded", () => {
     const imp = read("../impersonation.ts");
     assert.match(imp, /session\.identityEpoch = newIdentityEpoch\(\);\s*allowIdentitySwitch\(req\.sessionID, session\.identityEpoch\);\s*await saveSession\(req\);/);
-    assert.match(read("../auth.ts"), /tableName: 'sessions',\s*\}\);[\s\S]{0,200}guardSessionIdentity\(sessionStore\);/);
+    assert.match(read("../auth.ts"), /tableName: 'sessions',[\s\S]{0,200}\}\);[\s\S]{0,200}guardSessionIdentity\(sessionStore\);/);
     const swaps = imp.match(/switchSessionIdentity\(req, \(session\) => \{/g) ?? [];
     assert.strictEqual(swaps.length, 2, "start and end both switch identity via a new id");
     // The only direct userId write left is the deactivated-staff path, which destroys the session.

@@ -360,6 +360,7 @@ export const EstimateGroupCard: React.FC<EstimateGroupCardProps> = ({
         }
         data-testid={`row-group-${group.id}`}
         data-group-header-id={group.id}
+        data-view-anchor={group.id}
       >
         {/* Drag handle — only on GROUP-ROW hover (not when hovering the group's items) */}
         {!isLocked && (

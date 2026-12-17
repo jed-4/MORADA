@@ -1,4 +1,5 @@
 import { TemplateStatusesSection } from "@/pages/TaskSettings";
+import { EstimateStatusSettings } from "@/components/estimates/EstimateStatusSettings";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -872,9 +873,10 @@ export default function FieldSettings() {
   }, [isCreateDialogOpen]);
 
   return (
-    <div className="flex h-full min-h-0 bg-background">
-      {/* Left Sidebar - Categories */}
-      <div className="w-64 min-w-0 overflow-x-hidden overflow-y-auto border-r bg-card">
+    <div className="flex h-full min-h-0 flex-col bg-background md:flex-row">
+      {/* Left Sidebar - Categories. Round 9b: on a phone it sits above the
+          list (a short scrolling strip) instead of squeezing it to nothing. */}
+      <div className="max-h-[38vh] w-full min-w-0 shrink-0 overflow-x-hidden overflow-y-auto border-b bg-card md:max-h-none md:w-64 md:border-b-0 md:border-r">
         <div className="p-6">
           <Button
             variant="ghost"
@@ -989,9 +991,9 @@ export default function FieldSettings() {
       </div>
 
       {/* Main Content - Options for Selected Category */}
-      <div className="flex-1 overflow-hidden">
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="h-full overflow-y-auto">
-          <div className="p-8">
+          <div className="p-4 md:p-8">
             {showTemplateStatuses ? (
               <TemplateStatusesSection />
             ) : showSupplierLabels ? (
@@ -1298,6 +1300,9 @@ export default function FieldSettings() {
                   </AlertDialogContent>
                 </AlertDialog>
               </div>
+            ) : selectedCategory?.key === 'estimate.status' ? (
+              // Round 9b §4: the same list the estimate chip reads, built-ins locked.
+              <EstimateStatusSettings />
             ) : selectedCategory ? (
               <div className="space-y-6">
                 {/* Page Header */}

@@ -1,3 +1,4 @@
+import { resolveAllowanceEstimateId } from "@/lib/allowanceView";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState, useMemo, useEffect } from "react";
@@ -337,20 +338,14 @@ export default function Allowances() {
     setSelectedEstimateId(null);
   }, [projectId]);
 
-  // Initialise selected estimate from localStorage or default to working
+  // Initialise from the saved choice, else contract → approved → latest
+  // working (round 9b §4.6, the client portal's order — it looked for the old
+  // "working" status before, so it always fell back to the first estimate).
+  // Only a choice the person makes is saved; the default isn't.
   useEffect(() => {
     if (estimates.length > 0 && !selectedEstimateId) {
-      const storageKey = `allowances-selected-estimate-${projectId}`;
-      const stored = localStorage.getItem(storageKey);
-      const exists = stored && estimates.some((e) => e.id === stored);
-      if (exists) {
-        setSelectedEstimateId(stored);
-      } else {
-        const working = estimates.find((e) => e.status === "working");
-        const defId = working?.id || estimates[0].id;
-        setSelectedEstimateId(defId);
-        localStorage.setItem(storageKey, defId);
-      }
+      const id = resolveAllowanceEstimateId(projectId, estimates as any);
+      if (id) setSelectedEstimateId(id);
     }
   }, [estimates, selectedEstimateId, projectId]);
 

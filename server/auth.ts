@@ -10,6 +10,7 @@ import { registerAppleAuthRoutes } from './appleAuth';
 import { registerAccountDeletionRoutes } from './accountDeletion';
 import { impersonationExpiry, impersonationReadOnlyGuard } from './impersonation';
 import { guardSessionIdentity } from './sessionIdentityGuard';
+import { installSessionPrefetch, attachPrefetchedAuth, refreshSessionWhenDue, sessionUser } from './sessionPrefetch';
 import * as Sentry from '@sentry/node';
 import { createIsAuthenticated, logSignedOut, type SignedOutEvent } from './authSession';
 
@@ -38,17 +39,24 @@ export const sessionMiddleware = (() => {
     createTableIfMissing: false,
     ttl: sessionTtl,
     tableName: 'sessions',
+    // Round 9b: no expiry write on every request (see refreshSessionWhenDue).
+    disableTouch: true,
   });
   // "View as client" changes who a session is; a request already in flight
   // must not write the old identity back (see sessionIdentityGuard.ts).
   guardSessionIdentity(sessionStore);
+  // Round 9b: the session, its user and the company plan in one read.
+  installSessionPrefetch(sessionStore);
 
   return session({
     secret: sessionSecret,
     store: sessionStore,
-    resave: true,
+    // Round 9b: a request that doesn't change the session doesn't write it.
+    // The expiry still slides: refreshSessionWhenDue re-saves a signed-in
+    // session (and re-sends its cookie) at most once every 5 minutes.
+    resave: false,
     saveUninitialized: true,
-    rolling: true,
+    rolling: false,
     cookie: {
       httpOnly: true,
       // On Replit (always HTTPS via proxy) and in production, SameSite=None +
@@ -84,6 +92,8 @@ export async function setupAuth(app: Express) {
   app.set('trust proxy', 1);
   app.use(mobileSessionMiddleware);
   app.use(sessionMiddleware);
+  app.use(attachPrefetchedAuth);
+  app.use(refreshSessionWhenDue);
   // "View as client" is read-only: refuse every write while a staff admin is
   // viewing as a client. Here, directly after the session, so it runs ahead
   // of every route — the login routes below included. The 30-minute timeout
@@ -561,7 +571,7 @@ function reportSignedOut(event: SignedOutEvent): void {
   });
 }
 
-export const isAuthenticated: RequestHandler = createIsAuthenticated((id) => storage.getUser(id), {
+export const isAuthenticated: RequestHandler = createIsAuthenticated((id, req) => sessionUser(req, id, (uid) => storage.getUser(uid)), {
   sessionSecret: process.env.SESSION_SECRET,
   onSignedOut: reportSignedOut,
 });

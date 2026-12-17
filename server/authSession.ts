@@ -162,7 +162,7 @@ export type IsAuthenticatedOptions = {
  *   lookup THROWS (DB trouble) → 503, session left alone
  */
 export function createIsAuthenticated(
-  getUser: (id: string) => Promise<SessionUser | undefined | null>,
+  getUser: (id: string, req?: Request) => Promise<SessionUser | undefined | null>,
   options: IsAuthenticatedOptions = {},
 ): RequestHandler {
   const report = (event: SignedOutEvent) => {
@@ -183,7 +183,7 @@ export function createIsAuthenticated(
 
     let user: SessionUser | undefined | null;
     try {
-      user = await getUser(userId);
+      user = await getUser(userId, req);
     } catch (error) {
       console.error("[Auth] Could not load the signed-in user (answering 503, not 401):", error);
       return respondAuthStoreUnavailable(res);

@@ -308,11 +308,18 @@ export function estimateRestorePolicy(
 
 export const APPROVE_NEEDS_REVIEW_MESSAGE = "Move to Review to approve";
 
+/**
+ * Round 9b §4.4: Approve reads the NORMALISED status — the same answer the
+ * chip, board and filters give (resolveEstimateStatusKey) — so an estimate
+ * whose stored key reads as Review ("REVIEW", or a Field Settings option
+ * named Review) can be approved, not only the literal "review".
+ */
 export function estimateApprovePolicy(
   estimate: { status?: string | null },
   caller: { isAdmin: boolean },
+  statusOptions?: readonly { key: string; name?: string | null }[] | null,
 ): PolicyResult {
-  const s = canonicalEstimateStatus(estimate.status);
+  const s = resolveEstimateStatusKey(estimate.status, statusOptions);
   if (s === "contract") {
     return { ok: false, status: 409, code: "ALREADY_CONTRACT", error: "This estimate is locked as the contract. Revert it to Approved first." };
   }
@@ -340,4 +347,26 @@ export function estimateLockState(e: { isLocked?: boolean | null; status?: strin
   if (life === "contract") return "contract";
   if (life === "archived") return "archived";
   return e.isLocked === true ? "locked" : "unlocked";
+}
+
+/**
+ * Round 9b §4.6: the estimate a project page shows when nobody has picked one
+ * — the same order the client portal uses (server/clientProjections.ts):
+ * the contract estimate, else an approved one, else the latest working
+ * (non-archived) estimate, else the first. Statuses are read the normalised
+ * way, so "Contracted" or a legacy "contracted" count as the contract.
+ */
+export function pickCurrentEstimate<T extends { id: string; status?: string | null; version?: number | null; updatedAt?: string | Date | null; createdAt?: string | Date | null }>(
+  estimates: readonly T[],
+): T | null {
+  if (estimates.length === 0) return null;
+  const byLife = (life: EstimateLifecycle) => estimates.filter((e) => estimateLifecycle(e.status) === life);
+  const latest = (list: readonly T[]) =>
+    list.slice().sort((a, b) => {
+      const v = (b.version ?? 0) - (a.version ?? 0);
+      if (v !== 0) return v;
+      const t = (x: T) => new Date((x.updatedAt ?? x.createdAt ?? 0) as any).getTime() || 0;
+      return t(b) - t(a);
+    })[0] ?? null;
+  return latest(byLife("contract")) ?? latest(byLife("approved")) ?? latest(byLife("draft")) ?? estimates[0];
 }

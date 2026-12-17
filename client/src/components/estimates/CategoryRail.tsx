@@ -163,6 +163,7 @@ export function CategoryRail({
   footer,
   testIdPrefix,
   className,
+  loading = false,
 }: {
   requiredLabel?: string;
   requiredCount: number;
@@ -183,7 +184,10 @@ export function CategoryRail({
   footer?: ReactNode;
   testIdPrefix: string;
   className?: string;
+  /** Round 9b: still loading — no counts (never a placeholder "0"). */
+  loading?: boolean;
 }) {
+  const count = (n: number) => (loading ? null : <> · {n}</>);
   return (
     <nav
       className={cn("flex flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]", className)}
@@ -194,7 +198,7 @@ export function CategoryRail({
       {top}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <div className="flex items-center justify-between px-2 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-[#898680]" data-testid={`${testIdPrefix}-rail-required-head`}>
-          <span>{requiredLabel} · {requiredCount}</span>
+          <span>{requiredLabel}{count(requiredCount)}</span>
           {requiredRight !== undefined && <span className="tabular-nums normal-case tracking-normal">{requiredRight}</span>}
         </div>
         {requiredCount === 0 && emptyRequired}
@@ -207,7 +211,7 @@ export function CategoryRail({
           data-testid={`${testIdPrefix}-not-required-toggle`}
         >
           <ChevronRight className={cn("h-3 w-3 transition-transform", notRequiredOpen && "rotate-90")} />
-          <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()} · {notRequiredCount}</span>
+          <span className="flex-1 text-left">Not {requiredLabel.toLowerCase()}{count(notRequiredCount)}</span>
         </button>
         {notRequiredOpen && (
           <>

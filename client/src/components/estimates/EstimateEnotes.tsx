@@ -572,17 +572,54 @@ const isLockedError = (e: unknown) => String((e as Error)?.message ?? "").starts
 /** r9 §5: Details belong to this revision (Labour is the one shared across revisions). */
 const DETAILS_INFO = "This revision's Details. Each revision keeps its own copy.";
 
+const detailsKeys = (estimateId: string) => ({
+  rows: ["/api/estimates", estimateId, "enotes"],
+  counts: ["/api/estimates", estimateId, "enotes", "attachment-counts"],
+  layout: ["/api/estimates", estimateId, "details-layout"],
+  categoryState: ["/api/estimates", estimateId, "enotes", "category-state"],
+  status: ["/api/field-categories/by-key/enote.status"],
+  templateSets: ["/api/enote-template-sets"],
+});
+
+/**
+ * Round 9b §1.3: the Details tab in ONE request. The parts land in the same
+ * cache entries their own queries (and every save's invalidation) use, so the
+ * sheet works exactly as before; only the cold open changed. A later refetch
+ * of the rows (after a save) asks for the rows alone.
+ */
+async function fetchDetailsRows(estimateId: string): Promise<EnoteRow[]> {
+  const keys = detailsKeys(estimateId);
+  const warm = queryClient.getQueryData(keys.layout) !== undefined;
+  const include = warm ? "rows" : "";
+  const b = await fetchJson<{
+    rows: EnoteRow[] | null;
+    attachmentCounts: Record<string, number> | null;
+    layout: LayoutResponse | null;
+    categoryState: CategoryState[] | null;
+    enoteStatus: { options?: FieldOption[] } | null;
+    templateSets: Array<{ id: string; name: string; isDefault?: boolean }> | null;
+  }>(`/api/estimates/${estimateId}/details${include ? `?include=${include}` : ""}`);
+  if (!warm) {
+    if (b.attachmentCounts) queryClient.setQueryData(keys.counts, b.attachmentCounts);
+    if (b.layout) queryClient.setQueryData(keys.layout, b.layout);
+    if (b.categoryState) queryClient.setQueryData(keys.categoryState, b.categoryState);
+    queryClient.setQueryData(keys.status, b.enoteStatus ?? null);
+    if (b.templateSets && queryClient.getQueryData(keys.templateSets) === undefined) {
+      queryClient.setQueryData(keys.templateSets, b.templateSets);
+    }
+  }
+  return b.rows ?? [];
+}
+
 export function prefetchDetails(estimateId: string) {
   if (!estimateId) return;
-  const warm = (queryKey: unknown[], queryFn?: () => Promise<unknown>, staleTime?: number) => {
-    if (queryClient.getQueryData(queryKey) !== undefined) return;
-    void queryClient.prefetchQuery({ queryKey, ...(queryFn ? { queryFn } : {}), ...(staleTime ? { staleTime } : {}) });
-  };
-  warm(["/api/estimates", estimateId, "enotes"], () => fetchJson<EnoteRow[]>(`/api/estimates/${estimateId}/enotes`));
-  warm(["/api/estimates", estimateId, "enotes", "attachment-counts"], () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`));
-  warm(["/api/estimates", estimateId, "details-layout"], () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`), 60_000);
-  warm(["/api/estimates", estimateId, "enotes", "category-state"], () => fetchJson<CategoryState[]>(`/api/estimates/${estimateId}/enotes/category-state`));
-  warm(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]);
+  const keys = detailsKeys(estimateId);
+  if (queryClient.getQueryData(keys.rows) === undefined) {
+    void queryClient.prefetchQuery({ queryKey: keys.rows, queryFn: () => fetchDetailsRows(estimateId) });
+  }
+  if (queryClient.getQueryData(["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY]) === undefined) {
+    void queryClient.prefetchQuery({ queryKey: ["/api/user-view-preferences", DETAILS_SHEET_PREF_KEY] });
+  }
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
@@ -631,25 +668,30 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
 
   // ── Data: every query starts at once (no waterfall) ─────────────────────────
   const enotesKey = ["/api/estimates", estimateId, "enotes"];
-  const { data: enotes = [], isLoading, isError: enotesError, refetch: refetchEnotes } = useQuery<EnoteRow[]>({
+  // Round 9b §1.3: the rows query brings everything below in the same trip;
+  // the others only fetch on their own after a save invalidates them.
+  const { data: enotes = [], isLoading, isFetched: detailsLoaded, isError: enotesError, refetch: refetchEnotes } = useQuery<EnoteRow[]>({
     queryKey: enotesKey,
-    queryFn: () => fetchJson<EnoteRow[]>(`/api/estimates/${estimateId}/enotes`),
+    queryFn: () => fetchDetailsRows(estimateId),
   });
   const { data: serverCounts = {} } = useQuery<Record<string, number>>({
     queryKey: ["/api/estimates", estimateId, "enotes", "attachment-counts"],
     queryFn: () => fetchJson<Record<string, number>>(`/api/estimates/${estimateId}/enotes/attachment-counts`),
+    enabled: detailsLoaded,
   });
   const layoutKey = ["/api/estimates", estimateId, "details-layout"];
   const { data: layoutData } = useQuery<LayoutResponse>({
     queryKey: layoutKey,
     queryFn: () => fetchJson<LayoutResponse>(`/api/estimates/${estimateId}/details-layout`),
     staleTime: 60_000,
+    enabled: detailsLoaded,
   });
   const layout = useMemo(() => layoutData?.layout ?? defaultLayout(), [layoutData]);
   const catStateKey = ["/api/estimates", estimateId, "enotes", "category-state"];
   const { data: catState = [] } = useQuery<CategoryState[]>({
     queryKey: catStateKey,
     queryFn: () => fetchJson<CategoryState[]>(`/api/estimates/${estimateId}/enotes/category-state`),
+    enabled: detailsLoaded,
   });
   const catFlags = useMemo(() => new Map(catState.map(c => [c.groupName, c.isRequired])), [catState]);
   const source = layoutData?.source ?? { kind: "company" as const };
@@ -660,10 +702,12 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
       const r = await fetch("/api/field-categories/by-key/enote.status", { credentials: "include" });
       return r.ok ? r.json() : null;
     },
+    enabled: detailsLoaded,
   });
   const enoteStatusOptions = statusCategory?.options ?? [];
   const { data: templateSets = [] } = useQuery<Array<{ id: string; name: string; isDefault?: boolean }>>({
     queryKey: ["/api/enote-template-sets"],
+    enabled: detailsLoaded,
   });
   const allKeys = useMemo(() => layout.columns.map(c => c.key), [layout]);
   const [pref, setPref] = useDetailsUserPref(allKeys);
@@ -1818,7 +1862,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
                             <div className={cn("min-w-0 flex-1 self-stretch px-1.5 py-[7px]", CELL_RING)}>
                               <InlineText
                                 value={row.categoryName}
-                                placeholder="Item name…"
+                                placeholder="Item name"
                                 disabled={sheetReadOnly}
                                 onCommit={name => update(row.id, { categoryName: name })}
                                 onEmpty={() => askDeleteBlank(row)}

@@ -393,7 +393,7 @@ function SortableTaskRow({
           title={task.description || undefined}
           data-testid={`labour-description-${task.id}`}
         >
-          {task.description || <span className="text-[#898680]">Item name…</span>}
+          {task.description || <span className="text-[#898680]">Item name</span>}
         </span>
       )}
     </div>
@@ -2055,7 +2055,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                             <InlineText
                               value=""
                               autoFocus
-                              placeholder="Type an item and press Enter"
+                              placeholder="Item name"
                               keepAfterCommit={false}
                               onCommit={t => insertBelow(task.id, [t])}
                               onPasteLines={lines => insertBelow(task.id, lines)}

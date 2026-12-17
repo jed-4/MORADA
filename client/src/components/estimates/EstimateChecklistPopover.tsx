@@ -54,6 +54,8 @@ interface ChecklistItem {
 interface EstimateChecklistPopoverProps {
   estimateId: string;
   projectId: string;
+  /** Round 9b: false until the estimate has painted — the count waits (opening it reads at once). */
+  ready?: boolean;
 }
 
 /** Every checklist query the Checklists pages read — page, detail and widgets. */
@@ -303,7 +305,7 @@ function TemplateList({
   );
 }
 
-export function EstimateChecklistPopover({ estimateId: _estimateId, projectId }: EstimateChecklistPopoverProps) {
+export function EstimateChecklistPopover({ estimateId: _estimateId, projectId, ready = true }: EstimateChecklistPopoverProps) {
   const { toast } = useToast();
   const { user } = useAuth();
   // The Checklists page has no permission gate on ticking or adding — anyone
@@ -321,7 +323,7 @@ export function EstimateChecklistPopover({ estimateId: _estimateId, projectId }:
       if (!res.ok) throw new Error("Failed to fetch checklists");
       return res.json();
     },
-    enabled: !!projectId,
+    enabled: !!projectId && (ready || isOpen),
   });
 
   const { data: templates = [], isLoading: templatesLoading } = useQuery<ChecklistTemplateLike[]>({

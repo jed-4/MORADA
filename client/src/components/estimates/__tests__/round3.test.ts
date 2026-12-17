@@ -24,7 +24,7 @@ import {
 } from "../estimateListModel";
 import { emptyHistoryText, isApplePlatform, undoShortcutLabel } from "../historyShortcut";
 import { buildPhoneGroups } from "../phoneViewModel";
-import { buildScopeRows, formatQty } from "../../../../../shared/estimateViews";
+import { formatQty } from "../../../../../shared/estimateViews";
 import { htmlToLinesText, plainName } from "../../../../../shared/notePreview";
 
 let passed = 0;
@@ -90,18 +90,6 @@ test("names and descriptions decode entities and drop tags", () => {
   assert.equal(plainName("Plain & simple"), "Plain & simple");
   assert.equal(htmlToLinesText("<p>Line one &amp; more</p><p>Line&nbsp;two</p>"), "Line one & more\nLine two");
   assert.equal(htmlToLinesText("a<br>b<br/><br>c"), "a\nb\nc");
-});
-
-test("Scope rows come out decoded", () => {
-  const rows = buildScopeRows(
-    [{ id: "g", name: "Prelims &amp; Site", parentGroupId: null, position: "a" } as any],
-    [{ id: "l", groupId: "g", name: "Levy&#39;s", description: "<p>Fee&nbsp;&amp; bond</p>", quantity: 1, unitType: "ea", unitCostExTax: 10 } as any],
-    {} as any,
-  );
-  const text = JSON.stringify(rows);
-  assert.doesNotMatch(text, /&amp;|&nbsp;|&#39;|<p>/);
-  assert.match(text, /Prelims & Site/);
-  assert.match(text, /Fee & bond/);
 });
 
 test("the PDF estimate section prints decoded names", () => {
@@ -230,7 +218,7 @@ test('phone group count reads like desktop: "2 items · 1 subgroup"', () => {
 test("phone: proposals aren't asked for, and the read is cancellable", () => {
   const d = read("client/src/pages/EstimateDetail.tsx");
   assert.match(d, /queryFn: async \(\{ signal \}\)[\s\S]{0,200}signal \}\)/);
-  assert.match(d, /enabled: !!headerProjectId && !!effectiveEstimateId && !isPhone/);
+  assert.match(d, /enabled: (afterFirstPaint && )?!!headerProjectId && !!effectiveEstimateId && !isPhone/);
 });
 
 console.log(`\nround 3: ${passed} passed, ${failed} failed`);

@@ -1,3 +1,4 @@
+import { sessionUser } from "../sessionPrefetch";
 import type { Request, Response, NextFunction } from "express";
 import { storage } from "../storage";
 import { respondAuthStoreUnavailable } from "../authSession";
@@ -843,7 +844,7 @@ async function resolveActingUser(req: Request): Promise<User | null> {
 
   const sessionUserId = (req.session as any)?.userId;
   if (sessionUserId) {
-    return (await storage.getUser(sessionUserId)) ?? null;
+    return (await sessionUser(req, sessionUserId, (id) => storage.getUser(id))) ?? null;
   }
   return null;
 }

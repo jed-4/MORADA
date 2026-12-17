@@ -1,9 +1,9 @@
 /**
- * Scope + Client views (revamp §4.2). Run with:
+ * Client view (revamp §4.2). The Scope view was removed in round 9b. Run with:
  *   npx tsx server/__tests__/estimate-views.test.ts
  */
 import assert from "node:assert/strict";
-import { buildClientDocument, buildScopeRows, formatQty, scopeTags, type ViewGroup, type ViewLine } from "../../shared/estimateViews";
+import { buildClientDocument, formatQty, type ViewGroup, type ViewLine } from "../../shared/estimateViews";
 import { estimateMoneyCents } from "../../shared/estimateMoney";
 
 let passed = 0;
@@ -42,35 +42,6 @@ test("formatQty", () => {
   assert.equal(formatQty(2.5, "hr"), "2.5 hrs");
   assert.equal(formatQty(1, "set"), "1 set");
   assert.equal(formatQty(3, "bags"), "3 bags");
-});
-
-test("scope tags", () => {
-  assert.deepEqual(scopeTags({ shownAs: "excluded", allowance: "Prime Cost" }), ["excluded"]);
-  assert.deepEqual(scopeTags({ allowance: "Provisional Sum" }), ["ps"]);
-  assert.deepEqual(scopeTags({ allowance: "Prime Cost" }), ["included", "pc"]);
-  assert.deepEqual(scopeTags({ shownAs: "price" }), ["included"]);
-});
-
-test("scope rows: tree order with outline numbers", () => {
-  const { rows, summary } = buildScopeRows(groups, lines);
-  const flat = rows.map((r) => `${r.kind}:${r.number}:${r.kind === "section" || r.kind === "subgroup" ? r.name : r.id}`);
-  assert.deepEqual(flat, [
-    "section:1:Preliminaries", "line:1.1:site",
-    "section:2:Plumbing", "line:2.1:drain", "line:2.2:rain", "subgroup:2.3:Hot water", "line:2.3.1:heater", "line:2.3.2:taps",
-    "section:3:Flooring", "line:3.1:carpet", "line:3.2:hidden-line",
-    "section:4:Internal", "line:4.1:internal",
-    "section:—:Other items", "line:1:loose",
-  ]);
-  const plumbing = rows.find((r) => r.id === "plumb");
-  assert.equal(plumbing && plumbing.kind === "section" && plumbing.itemCount, 4);
-  const rain = rows.find((r) => r.id === "rain");
-  assert.equal(rain && rain.kind === "line" && rain.qty, "—");
-  assert.deepEqual(summary, { lineCount: 9, exclusionCount: 1, allowanceCount: 2 });
-});
-
-test("scope rows carry no money", () => {
-  const { rows } = buildScopeRows(groups, lines);
-  for (const r of rows) assert.ok(!JSON.stringify(r).match(/Cents|\$/), JSON.stringify(r));
 });
 
 test("client: sections sum EXACTLY to Ex GST, and Ex GST matches the summary bar", () => {
