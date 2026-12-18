@@ -45,11 +45,12 @@ import {
   Lock as LockIcon,
   Settings2,
   ChevronRight,
+  ListChecks,
 } from "lucide-react";
 import { CategoryRequiredChip, CategoryStatusChip } from "@/components/estimates/CategoryChips";
-import { COMPUTED_COL, InlineText } from "@/components/estimates/InlineCells";
+import { COMPUTED_COL } from "@/components/estimates/InlineCells";
 import { AddLineGhost } from "@/components/estimates/AddLineGhost";
-import { CategoryHeader, CategoryRail, CategoryRailRow } from "@/components/estimates/CategoryRail";
+import { CategoryHeader, CategoryRail, CategoryRailRow, RailBulkButtons, railBulkActions, useRailSelection } from "@/components/estimates/CategoryRail";
 import { labourCategoryRequired, labourCategoryStatus, labourJobTotal } from "@shared/detailCategory";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -91,6 +92,7 @@ import { useResizableColumns, ColResizeHandle } from "@/components/useResizableC
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { BulkSelectionBar, selectAllState } from "@/components/estimates/BulkSelectionBar";
 import { labourRowCounts, labourRowTotal, labourHours, labourStatusOf, formatHours, LABOUR_STATUS_LABEL } from "@shared/labourRules";
+import { insertRowNumber } from "@/components/estimates/labourRules";
 import { cn } from "@/lib/utils";
 
 
@@ -172,6 +174,9 @@ function SortableCategoryItem({
   onCopyToTemplate,
   readOnly = false,
   statusLabel,
+  onSetRequired,
+  onSelectMultiple,
+  checkbox,
 }: {
   cat: CategoryWithHours;
   isSelected: boolean;
@@ -181,8 +186,14 @@ function SortableCategoryItem({
   onCopyToTemplate: () => void;
   readOnly?: boolean;
   statusLabel: (key: string) => string;
+  /** r10 §1: ⋮ → Mark not required / Mark required. */
+  onSetRequired?: (required: boolean) => void;
+  /** r10 §1: ⋮ → Select multiple (starts with this category ticked). */
+  onSelectMultiple?: () => void;
+  /** r10 §1: select mode is on. */
+  checkbox?: { checked: boolean; onToggle: () => void };
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: cat.id, disabled: readOnly });
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: cat.id, disabled: readOnly || !!checkbox });
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 };
   const isNotRequired = !labourCategoryRequired(cat);
   const dot = isNotRequired ? "not_required" : labourCategoryStatus(cat.status);
@@ -199,6 +210,7 @@ function SortableCategoryItem({
         onStatusClick={!readOnly && !isNotRequired ? onStatusCycle : undefined}
         statusTitle={readOnly || isNotRequired ? statusLabel(dot) : `${statusLabel(dot)} — click to change`}
         statusTestId={`labour-status-${cat.id}`}
+        checkbox={checkbox}
         leading={
           <div
             {...attributes}
@@ -219,7 +231,27 @@ function SortableCategoryItem({
                 <MoreVertical className="w-3 h-3" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuContent align="end" className="w-48">
+              {onSetRequired && (
+                isNotRequired ? (
+                  <DropdownMenuItem onClick={e => { e.stopPropagation(); onSetRequired(true); }} data-testid={`labour-category-required-${cat.id}`}>
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-2" />
+                    Mark required
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onClick={e => { e.stopPropagation(); onSetRequired(false); }} data-testid={`labour-category-not-required-${cat.id}`}>
+                    <MinusCircle className="w-3.5 h-3.5 mr-2" />
+                    Mark not required
+                  </DropdownMenuItem>
+                )
+              )}
+              {onSelectMultiple && (
+                <DropdownMenuItem onClick={e => { e.stopPropagation(); onSelectMultiple(); }} data-testid={`labour-category-select-multiple-${cat.id}`}>
+                  <ListChecks className="w-3.5 h-3.5 mr-2" />
+                  Select multiple
+                </DropdownMenuItem>
+              )}
+              {(onSetRequired || onSelectMultiple) && <DropdownMenuSeparator />}
               <DropdownMenuItem onClick={e => { e.stopPropagation(); onCopyToTemplate(); }}>
                 <Copy className="w-3.5 h-3.5 mr-2" />
                 Copy to Template
@@ -233,6 +265,98 @@ function SortableCategoryItem({
           </DropdownMenu>
         ) : undefined}
       />
+    </div>
+  );
+}
+
+// ─── Insert-below row (r10 §3) ──────────────────────────────────────────────
+
+export interface InsertRowValues { description: string; numMen: number; hoursPerMan: number }
+
+
+/**
+ * The blank row the hover "+" opens under a task. It has real Item, No. men
+ * and Hours inputs, so Tab moves across the new row (Item → No. men → Hours)
+ * instead of saving and dropping focus onto the next row. It saves ONCE, when
+ * focus leaves the row or on Enter; Escape or an empty name drops it. Pasting
+ * several lines into Item still inserts one row per line.
+ */
+function LabourInsertRow({
+  cols,
+  gridTemplate,
+  computedClass,
+  onCommit,
+  onPasteLines,
+  onCancel,
+}: {
+  cols: { key: string }[];
+  gridTemplate: string;
+  computedClass: string;
+  onCommit: (values: InsertRowValues) => void;
+  onPasteLines: (lines: string[]) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [men, setMen] = useState("1");
+  const [hours, setHours] = useState("");
+  const done = useRef(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const finish = () => {
+    if (done.current) return; // one save, however focus leaves
+    done.current = true;
+    const description = name.trim();
+    if (!description) { onCancel(); return; }
+    onCommit({ description, numMen: insertRowNumber(men, 1), hoursPerMan: insertRowNumber(hours, 0) });
+  };
+  const keys = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(); }
+    else if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); }
+  };
+  const box = "block w-full min-w-0 border-0 bg-transparent p-0 text-sm leading-5 outline-none focus:outline-none focus:ring-0";
+  const cell = "self-stretch flex items-center px-2 focus-within:shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]";
+  return (
+    <div
+      ref={rowRef}
+      className="grid items-stretch border-b border-[#EFECE7] bg-[#F6F3EE] dark:border-[#2E2B28] dark:bg-[#24221F] min-h-[36px]"
+      style={{ gridTemplateColumns: `24px ${gridTemplate}` }}
+      // Saves when focus leaves the whole row, not when it moves between its cells.
+      onBlur={e => { if (!rowRef.current?.contains(e.relatedTarget as Node | null)) finish(); }}
+      data-testid="labour-insert-row"
+    >
+      <div />
+      {cols.map(c => c.key === "description" ? (
+        <div key={c.key} className={cn(cell, "py-[7px]")}>
+          <input
+            autoFocus
+            value={name}
+            placeholder="Item name"
+            onChange={e => setName(e.target.value)}
+            onKeyDown={keys}
+            onPaste={e => {
+              const lines = e.clipboardData.getData("text").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+              if (lines.length > 1) { e.preventDefault(); done.current = true; onPasteLines(lines); }
+            }}
+            aria-label="New item below"
+            className={box}
+            data-testid="labour-insert-input"
+          />
+        </div>
+      ) : c.key === "numMen" || c.key === "hoursPerMan" ? (
+        <div key={c.key} className={cn(cell, "justify-end")}>
+          <input
+            inputMode="decimal"
+            value={c.key === "numMen" ? men : hours}
+            placeholder={c.key === "numMen" ? "1" : "0"}
+            onChange={e => (c.key === "numMen" ? setMen : setHours)(e.target.value)}
+            onFocus={e => e.target.select()}
+            onKeyDown={keys}
+            aria-label={c.key === "numMen" ? "No. men" : "Hours"}
+            className={cn(box, "text-right tabular-nums")}
+            data-testid={c.key === "numMen" ? "labour-insert-num-men" : "labour-insert-hours"}
+          />
+        </div>
+      ) : <div key={c.key} className={c.key === "totalHours" ? computedClass : undefined} />)}
+      <div />
     </div>
   );
 }
@@ -872,6 +996,38 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] }),
   });
 
+  /**
+   * r10 §1: the rail's bulk Mark not required / Mark required — ONE request
+   * for the whole selection, drawn at once, one toast.
+   */
+  const railSelection = useRailSelection();
+  const bulkRequiredMutation = useMutation({
+    mutationFn: ({ ids, isRequired }: { ids: string[]; isRequired: boolean }) =>
+      apiRequest(`/api/labour-estimates/${estimate!.id}/categories/required`, "PATCH", { ids, isRequired }) as Promise<{ count: number }>,
+    onMutate: async ({ ids, isRequired }) => {
+      const key = ["/api/labour-estimates", estimate?.id, "categories"];
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<CategoryWithHours[]>(key);
+      const set = new Set(ids);
+      queryClient.setQueryData<CategoryWithHours[]>(key, old => old?.map(c => !set.has(c.id) ? c : {
+        ...c,
+        isRequired,
+        ...(isRequired && c.status === 'not_required' ? { status: 'not_complete' } : {}),
+      }) ?? []);
+      return { prev };
+    },
+    onSuccess: (res, { ids, isRequired }) => {
+      const n = res?.count ?? ids.length;
+      const what = `${n} categor${n === 1 ? "y" : "ies"}`;
+      toast({ title: isRequired ? `${what} back in the job total` : `${what} marked not required` });
+    },
+    onError: (_e, _v, ctx) => {
+      queryClient.setQueryData(["/api/labour-estimates", estimate?.id, "categories"], ctx?.prev);
+      toast({ title: "Couldn't change those categories", description: "They've been put back. Check your connection and try again.", variant: "destructive" });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-estimates", estimate?.id, "categories"] }),
+  });
+
   const addCategoryMutation = useMutation({
     mutationFn: (name: string) => apiRequest(`/api/labour-estimates/${estimate!.id}/categories`, "POST", { name }),
     onSuccess: (newCat: CategoryWithHours) => {
@@ -971,10 +1127,10 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
    * request per row. The rows show in place straight away.
    */
   const insertBelowMutation = useMutation({
-    mutationFn: async ({ anchorId, names }: { anchorId: string; names: string[]; pendingIds: string[] }) => {
+    mutationFn: async ({ anchorId, rows }: { anchorId: string; rows: InsertRowValues[]; pendingIds: string[] }) => {
       const key = ["/api/labour-estimate-categories", effectiveCatId, "tasks"];
       const created = await apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks/bulk`, "POST", {
-        rows: names.map(description => ({ description, numMen: 1, hoursPerMan: 0 })),
+        rows,
       }) as LabourEstimateTask[];
       const current = (queryClient.getQueryData<LabourEstimateTask[]>(key) ?? [])
         .filter(t => !String(t.id).startsWith(PENDING_PREFIX));
@@ -985,12 +1141,12 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
       });
       return order.map((t, i) => ({ ...t, sortOrder: i }));
     },
-    onMutate: ({ anchorId, names, pendingIds }) => {
+    onMutate: ({ anchorId, rows, pendingIds }) => {
       const key = ["/api/labour-estimate-categories", effectiveCatId, "tasks"];
       const prev = queryClient.getQueryData<LabourEstimateTask[]>(key);
-      const optimistic = names.map((description, i) => ({
-        id: pendingIds[i], categoryId: effectiveCatId, description, subHeading: null,
-        numMen: 1, hoursPerMan: 0, totalHours: 0, sortOrder: 0,
+      const optimistic = rows.map((r, i) => ({
+        id: pendingIds[i], categoryId: effectiveCatId, description: r.description, subHeading: null,
+        numMen: r.numMen, hoursPerMan: r.hoursPerMan, totalHours: r.numMen * r.hoursPerMan, sortOrder: 0,
       })) as unknown as LabourEstimateTask[];
       const list = prev ?? [];
       const at = list.findIndex(t => t.id === anchorId);
@@ -1008,11 +1164,14 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
       toast({ title: "Couldn't insert the row", variant: "destructive" });
     },
   });
-  const insertBelow = (anchorId: string, names: string[]) => {
-    const clean = names.map(n => n.trim()).filter(Boolean);
+  const insertBelow = (anchorId: string, input: (string | InsertRowValues)[]) => {
+    const rows = input
+      .map(r => (typeof r === "string" ? { description: r, numMen: 1, hoursPerMan: 0 } : r))
+      .map(r => ({ ...r, description: r.description.trim() }))
+      .filter(r => r.description);
     setInsertAfterId(null);
-    if (!clean.length || rowReadOnly) return; // r8 D6: blanks are never saved
-    insertBelowMutation.mutate({ anchorId, names: clean, pendingIds: clean.map(() => `${PENDING_PREFIX}${crypto.randomUUID()}`) });
+    if (!rows.length || rowReadOnly) return; // r8 D6: blanks are never saved
+    insertBelowMutation.mutate({ anchorId, rows, pendingIds: rows.map(() => `${PENDING_PREFIX}${crypto.randomUUID()}`) });
   };
 
   const pasteTasksMutation = useMutation({
@@ -1329,6 +1488,25 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
     onError: () => toast({ title: "Failed to copy to template", variant: "destructive" }),
   });
 
+  /**
+   * r10 §2: the bulk bar's Copy to Template — every ticked task in ONE request
+   * (POST /api/labour-task-templates/bulk, which checks
+   * estimates.templates.manage), one toast.
+   */
+  const copyTasksToTemplateMutation = useMutation({
+    mutationFn: ({ categoryName, rows }: { categoryName: string; rows: TaskLike[] }) =>
+      apiRequest(`/api/labour-task-templates/bulk`, "POST", {
+        categoryName,
+        rows: rows.map(t => ({ description: t.description, subHeading: t.subHeading ?? null, numMen: t.numMen, hoursPerMan: t.hoursPerMan })),
+      }) as Promise<unknown[]>,
+    onSuccess: (created, { categoryName, rows }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates", categoryName] });
+      const n = Array.isArray(created) ? created.length : rows.length;
+      toast({ title: `${n} task${n === 1 ? "" : "s"} copied to template`, description: `Added to the "${categoryName}" Labour template.` });
+    },
+    onError: () => toast({ title: "Couldn't copy those tasks to the template", variant: "destructive" }),
+  });
+
   const copyCategoryToTemplateMutation = useMutation({
     mutationFn: (cat: CategoryWithHours) =>
       apiRequest(`/api/labour-estimate-categories/${cat.id}/copy-to-template`, "POST", { categoryName: cat.name }),
@@ -1566,6 +1744,27 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
     });
     toast({ title: required ? `${cat.name} is back in the job total` : `${cat.name} marked not required` });
   };
+  // r10 §1: rail select mode (project Labour only, never when read-only).
+  const railEditable = mode === 'project' && !labourReadOnly;
+  const railSelecting = railEditable && railSelection.active;
+  const catRequiredById = (id: string) => {
+    const c = categories.find(x => x.id === id);
+    return c ? labourCategoryRequired(c) : true;
+  };
+  const railBulk = railBulkActions(railSelection.selected, catRequiredById);
+  const applyBulkRequired = (isRequired: boolean) => {
+    const ids = isRequired ? railBulk.toShow : railBulk.toHide;
+    if (!railSelecting || ids.length === 0) return;
+    bulkRequiredMutation.mutate({ ids, isRequired });
+    railSelection.cancel();
+    // Hidden ones go into the collapsed "Not required" group at the bottom.
+    if (!isRequired) setNotRequiredOpen(false);
+  };
+  const railItemExtras = (cat: CategoryWithHours) => ({
+    onSetRequired: railEditable ? (required: boolean) => setCategoryRequired(cat, required) : undefined,
+    onSelectMultiple: railEditable ? () => railSelection.start(cat.id) : undefined,
+    checkbox: railSelecting ? { checked: railSelection.selected.has(cat.id), onToggle: () => railSelection.toggle(cat.id) } : undefined,
+  });
   const toggleCategoryStatus = (cat: CategoryWithHours) => {
     if (labourReadOnly || !labourCategoryRequired(cat)) return;
     updateCategoryMutation.mutate({ catId: cat.id, data: { status: labourCategoryStatus(cat.status) === 'complete' ? 'not_complete' : 'complete' } });
@@ -1722,6 +1921,22 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
           notRequiredOpen={notRequiredOpen}
           onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
           notRequiredNote="Left out of the job total. Click to review or mark Required."
+          selection={railSelecting ? {
+            count: railSelection.selected.size,
+            onSelectAll: () => railSelection.setAll(categories.map(c => c.id)),
+            onClear: () => railSelection.setAll([]),
+            onCancel: railSelection.cancel,
+            actions: (
+              <RailBulkButtons
+                hideCount={railBulk.toHide.length}
+                showCount={railBulk.toShow.length}
+                busy={bulkRequiredMutation.isPending}
+                onHide={() => applyBulkRequired(false)}
+                onShow={() => applyBulkRequired(true)}
+                testIdPrefix="labour"
+              />
+            ),
+          } : null}
           notRequiredChildren={
             <SortableContext items={notRequiredCats.map(c => c.id)} strategy={verticalListSortingStrategy}>
               {notRequiredCats.map(cat => (
@@ -1735,6 +1950,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                   readOnly={labourReadOnly}
                   statusLabel={statusLabel}
                   onStatusCycle={() => undefined}
+                  {...railItemExtras(cat)}
                 />
               ))}
             </SortableContext>
@@ -1816,6 +2032,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                 readOnly={labourReadOnly}
                 statusLabel={statusLabel}
                 onStatusCycle={() => toggleCategoryStatus(cat)}
+                {...railItemExtras(cat)}
               />
             ))}
           </SortableContext>
@@ -2048,26 +2265,15 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                     {insertAfterId === task.id && (
                       // r8b: a blank row straight under the one it was asked for. Nothing
                       // is saved unless something is typed; leaving it empty drops it.
-                      <div className="grid items-stretch border-b border-[#EFECE7] bg-[#F6F3EE] dark:border-[#2E2B28] dark:bg-[#24221F] min-h-[36px]" style={{ gridTemplateColumns: `24px ${taskCols.gridTemplate}` }} data-testid="labour-insert-row">
-                        <div />
-                        {taskCols.cols.map(c => c.key === 'description' ? (
-                          <div key={c.key} className="self-stretch px-2 py-[7px] shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]">
-                            <InlineText
-                              value=""
-                              autoFocus
-                              placeholder="Item name"
-                              keepAfterCommit={false}
-                              onCommit={t => insertBelow(task.id, [t])}
-                              onPasteLines={lines => insertBelow(task.id, lines)}
-                              onLeave={() => setInsertAfterId(id => (id === task.id ? null : id))}
-                              ariaLabel="New item below"
-                              className="text-sm leading-5"
-                              testId="labour-insert-input"
-                            />
-                          </div>
-                        ) : <div key={c.key} className={c.key === 'totalHours' ? COMPUTED_COL : undefined} />)}
-                        <div />
-                      </div>
+                      // r10 §3: real No. men / Hours inputs, so Tab moves across it.
+                      <LabourInsertRow
+                        cols={taskCols.cols}
+                        gridTemplate={taskCols.gridTemplate}
+                        computedClass={COMPUTED_COL}
+                        onCommit={v => insertBelow(task.id, [v])}
+                        onPasteLines={lines => insertBelow(task.id, lines)}
+                        onCancel={() => setInsertAfterId(id => (id === task.id ? null : id))}
+                      />
                     )}
                     </React.Fragment>
                   ))}
@@ -2140,6 +2346,19 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
               >
                 <CopyPlus className="w-3 h-3" /> Duplicate
               </Button>
+              {mode === 'project' && canManageTemplates && !rowReadOnly && selectedCat && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  onClick={() => copyTasksToTemplateMutation.mutate({ categoryName: selectedCat.name, rows: selectedTaskList.filter(t => t.description?.trim()) })}
+                  disabled={copyTasksToTemplateMutation.isPending || !selectedTaskList.some(t => t.description?.trim())}
+                  title={`Add the ticked tasks to the "${selectedCat.name}" Labour template`}
+                  data-testid="bulk-copy-to-template"
+                >
+                  <Copy className="w-3 h-3" /> Copy to Template
+                </Button>
+              )}
             </BulkSelectionBar>
           ) : null}
 

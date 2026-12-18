@@ -23,7 +23,7 @@ import TakeoffColorPicker from "./TakeoffColorPicker";
 import { SaveTemplateModal, LoadTemplateModal } from "./TakeoffTemplatesModal";
 import { unitForType } from "./useTakeoffGeometry";
 import { takeoffTypeLabel } from "@shared/takeoffTypes";
-import { useTakeoffScope, measurementsKey as scopedMeasurementsKey } from "./takeoffScope";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, invalidateTakeoffReads } from "./takeoffScope";
 import { useHealWallTotals } from "./useHealWallTotals";
 
 /** The unit a row shows: its own if it fits what the item measures, else the honest one. */
@@ -65,8 +65,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
       return await apiRequest(`/api/projects/${projectId}/takeoff/measurements/${id}`, "PATCH", data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: measurementsKey });
-      queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/pages"] });
+      invalidateTakeoffReads(projectId);
     },
     onError: (e: any) => toast({ title: "Update failed", description: e?.message, variant: "destructive" }),
   });
@@ -74,8 +73,7 @@ export default function TakeoffMeasurementsTab({ projectId }: Props) {
   const deleteMeasurement = useMutation({
     mutationFn: async (id: string) => apiRequest(`/api/projects/${projectId}/takeoff/measurements/${id}`, "DELETE"),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: measurementsKey });
-      queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/pages"] });
+      invalidateTakeoffReads(projectId);
       toast({ title: "Deleted" });
     },
   });

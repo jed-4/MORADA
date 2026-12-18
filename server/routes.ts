@@ -12784,6 +12784,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   /**
+   * r10 §1: set Required on several Details categories in ONE statement (rail
+   * "Select multiple"). Same upsert as the single PUT; the 423 gate covers
+   * locked/archived.
+   */
+  app.put("/api/estimates/:id/enotes/category-state/bulk", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedEstimate(req, res, req.params.id, "Estimate not found"))) return;
+      if (typeof req.body?.isRequired !== "boolean") return res.status(400).json({ error: "isRequired must be true or false" });
+      const names: string[] = Array.from(new Set<string>(
+        (Array.isArray(req.body?.groupNames) ? req.body.groupNames : [])
+          .map((n: unknown) => String(n ?? "").trim().slice(0, 200))
+          .filter(Boolean),
+      )).slice(0, 1000);
+      if (names.length === 0) return res.status(400).json({ error: "No categories selected" });
+      const rows = await db.insert(schema.estimateDetailCategories)
+        .values(names.map(groupName => ({ estimateId: req.params.id, groupName, isRequired: req.body.isRequired })))
+        .onConflictDoUpdate({
+          target: [schema.estimateDetailCategories.estimateId, schema.estimateDetailCategories.groupName],
+          set: { isRequired: req.body.isRequired, updatedAt: new Date() },
+        })
+        .returning({ groupName: schema.estimateDetailCategories.groupName, isRequired: schema.estimateDetailCategories.isRequired });
+      res.json(rows);
+    } catch (error) {
+      console.error("[details] bulk category-state:", error);
+      res.status(500).json({ error: "Failed to save the categories" });
+    }
+  });
+
+  /**
    * Round 8 fast entry: several items into one category in ONE request (a
    * paste of many lines). Blank names are dropped; nothing is created for them.
    */
@@ -12993,6 +13022,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ error: "Failed to delete category" });
+    }
+  });
+
+  /**
+   * r10 §1: mark several Labour categories required / not required in ONE
+   * request (rail "Select multiple"). Only ids in this labour estimate change.
+   * Same rule as the single PATCH from the rail: back to required, a
+   * not_required status becomes not_complete. Locked jobs get the 423 gate.
+   * Registered before /:catId so "required" is never read as an id.
+   */
+  app.patch("/api/labour-estimates/:id/categories/required", requireAuth, async (req, res) => {
+    try {
+      if (!(await getOwnedLabourEstimate(req, res, req.params.id))) return;
+      if (typeof req.body?.isRequired !== "boolean") return res.status(400).json({ error: "isRequired must be true or false" });
+      const ids: string[] = Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((x: unknown): x is string => typeof x === "string").slice(0, 1000)
+        : [];
+      if (ids.length === 0) return res.status(400).json({ error: "No categories selected" });
+      const t = schema.labourEstimateCategories;
+      const set: Record<string, any> = { isRequired: req.body.isRequired };
+      if (req.body.isRequired) set.status = sql`case when ${t.status} = 'not_required' then 'not_complete' else ${t.status} end`;
+      const updated = await db.update(t).set(set)
+        .where(and(eq(t.labourEstimateId, req.params.id), inArray(t.id, ids)))
+        .returning({ id: t.id });
+      res.json({ count: updated.length });
+    } catch (error) {
+      console.error("[labour] bulk required:", error);
+      res.status(500).json({ error: "Failed to update the categories" });
     }
   });
 

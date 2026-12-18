@@ -237,7 +237,7 @@ import { EstimateChecklistPopover } from "@/components/estimates/EstimateCheckli
 import EstimateEnotes, { prefetchDetails } from "@/components/estimates/EstimateEnotes";
 import { LabourEstimatePanel, prefetchLabour } from "@/pages/LabourEstimate";
 import Takeoff from "@/pages/Takeoff";
-import { measurementsKey as takeoffMeasurementsKey } from "@/components/takeoff/takeoffScope";
+import { measurementsKey as takeoffMeasurementsKey, invalidateTakeoffReads } from "@/components/takeoff/takeoffScope";
 
 interface EstimateDetailParams {
   id?: string;
@@ -423,18 +423,6 @@ export default function EstimateDetail() {
   // Details puts its toolbar on the tab row (round 7 A1): this is where it goes.
   const [detailsToolbarSlot, setDetailsToolbarSlot] = useState<HTMLDivElement | null>(null);
   visitedTabsRef.current.add(estimateTab);
-  /* Measuring on the Takeoff tab changes lines here on the server — a
-     re-measure re-prices them, a new item links lines that were waiting for
-     it — and this page's queries never go stale on their own. Coming back to
-     the estimate is when to look again. */
-  const lastTabRef = useRef(estimateTab);
-  useEffect(() => {
-    const cameFrom = lastTabRef.current;
-    lastTabRef.current = estimateTab;
-    if (estimateTab !== 'estimate' || cameFrom !== 'takeoff' || !effectiveEstimateId) return;
-    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
-    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
-  }, [estimateTab, effectiveEstimateId]);
   const [editingName, setEditingName] = useState("");
   const [isEditingMarkup, setIsEditingMarkup] = useState(false);
   const [editingMarkup, setEditingMarkup] = useState("");
@@ -627,6 +615,21 @@ export default function EstimateDetail() {
 
   // Fetch project details
   const projectId = isNewEstimate ? effectiveProjectId : estimate?.projectId;
+  /* Measuring on the Takeoff tab changes lines here on the server — a
+     re-measure re-prices them, a new item links lines that were waiting for
+     it — and this page's queries never go stale on their own. Coming back to
+     the estimate is when to look again. */
+  const lastTabRef = useRef(estimateTab);
+  useEffect(() => {
+    const cameFrom = lastTabRef.current;
+    lastTabRef.current = estimateTab;
+    if (estimateTab !== 'estimate' || cameFrom !== 'takeoff' || !effectiveEstimateId) return;
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "items"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/estimates", effectiveEstimateId, "summary"] });
+    // r10 §4: and the take-off itself, so a measurement made there is
+    // pickable here straight away (it used to need a reload).
+    invalidateTakeoffReads(projectId);
+  }, [estimateTab, effectiveEstimateId, projectId]);
   // Phone (§4.5) is a read-only viewer: the grid's badge data (take-off,
   // selections, PO links) isn't read there at all (round 3 §16/§24).
   const isPhone = usePhoneWidth();
