@@ -23,6 +23,9 @@ const viewer = read("client/src/components/takeoff/TakeoffPlanViewer.tsx");
 const mtab = read("client/src/components/takeoff/TakeoffMeasurementsTab.tsx");
 const checklist = read("client/src/components/estimates/EstimateChecklistPopover.tsx");
 const gate = read("server/services/detailsLayout.ts");
+const ghost = read("client/src/components/estimates/AddLineGhost.tsx");
+const linePanel = read("client/src/components/estimates/EstimateLinePanel.tsx");
+const detailsPanel = read("client/src/components/estimates/EstimateDetailsTab.tsx");
 
 const slice = (src: string, start: string, end: string) => {
   const i = src.indexOf(start);
@@ -113,13 +116,13 @@ test("one request for every ticked task, one toast, needs templates.manage, hidd
 console.log("3. Labour insert row: Tab across");
 test("the insert row has real No. men and Hours inputs after Item", () => {
   const row = slice(labour, "function LabourInsertRow(", "// ─── Sortable task row");
-  assert.match(row, /data-testid="labour-insert-input"/);
-  assert.match(row, /"labour-insert-num-men"/);
-  assert.match(row, /"labour-insert-hours"/);
+  assert.match(row, /testIdPrefix = "labour-insert"/);
+  assert.match(row, /`\$\{testIdPrefix\}-input`/);
+  assert.match(row, /`\$\{testIdPrefix\}-num-men`/);
+  assert.match(row, /`\$\{testIdPrefix\}-hours`/);
   // Moving between its own cells doesn't save; leaving the row does, once.
-  assert.match(row, /if \(!rowRef\.current\?\.contains\(e\.relatedTarget as Node \| null\)\) finish\(\);/);
+  assert.match(row, /if \(!rowRef\.current\?\.contains\(e\.relatedTarget as Node \| null\)\) finish\("leave"\);/);
   assert.match(row, /if \(done\.current\) return;/);
-  assert.match(row, /e\.key === "Enter"/);
   assert.match(row, /e\.key === "Escape"/);
 });
 test("the saved row carries the typed No. men / Hours", () => {
@@ -129,7 +132,49 @@ test("the saved row carries the typed No. men / Hours", () => {
   assert.equal(insertRowNumber("-3", 0), 0);
   assert.equal(insertRowNumber("1,5", 0), 15);
   assert.match(labour, /numMen: insertRowNumber\(men, 1\), hoursPerMan: insertRowNumber\(hours, 0\)/);
-  assert.match(labour, /onCommit=\{v => insertBelow\(task\.id, \[v\]\)\}/);
+  assert.match(labour, /onCommit=\{\(v, exit\) => \{ insertBelow\(task\.id, \[v\]\); if \(exit === "down"\) goDownFrom\(task\.id\); \}\}/);
+});
+test("Enter as well as Tab moves across: Item → No. men → Hours, then saves and goes down", () => {
+  const row = slice(labour, "function LabourInsertRow(", "// ─── Sortable task row");
+  assert.match(row, /const forward = e\.key === "Enter" \|\| \(e\.key === "Tab" && !e\.shiftKey\);/);
+  assert.match(row, /if \(field === "name"\) \{[\s\S]*across\(menRef\);/);
+  assert.match(row, /else if \(field === "men"\) across\(hoursRef\);/);
+  assert.match(row, /else finish\("down"\);/);
+  // The next cell's value is selected, for fast overwrite.
+  assert.match(row, /to\.current\?\.select\(\);/);
+  // Shift+Tab is the browser's own step back — not intercepted.
+  assert.match(row, /if \(!forward \|\| e\.nativeEvent\.isComposing\) return;/);
+});
+test("the bottom + Add line opens the same row; Enter in Hours saves and opens a fresh line", () => {
+  assert.match(ghost, /editor\?: \(api: \{ close: \(\) => void \}\) => ReactNode;/);
+  assert.match(ghost, /if \(editor\) return <>\{editor\(\{ close: \(\) => setEditing\(null\) \}\)\}<\/>;/);
+  const bottom = slice(labour, 'data-testid="labour-ghost-row"', "</div>");
+  assert.match(bottom, /<AddLineGhost/);
+  assert.match(bottom, /testIdPrefix="labour-add-line"/);
+  assert.match(bottom, /nameTestId="labour-add-line-input"/);
+  assert.match(bottom, /onCommit=\{\(v, exit\) => \{ addEntry\(v\); if \(exit === "down"\) setAppendSeq\(n => n \+ 1\); else close\(\); \}\}/);
+  const add = slice(labour, "const addEntry = ", "const goDownFrom");
+  assert.match(add, /numMen: v\.numMen, hoursPerMan: v\.hoursPerMan/);
+  assert.match(labour, /numMen: data\.numMen \?\? 1,/);
+});
+test("inline: after saving, focus carries on in the next row (or the bottom line)", () => {
+  const down = slice(labour, "const goDownFrom = ", "const addRow = ");
+  assert.match(down, /startEdit\(next\.id, 'description'/);
+  assert.match(down, /labour-add-line-input/);
+});
+
+console.log("6. Estimate side panel overlay");
+test("line, group and details panels overlay the right edge; the table never reflows", () => {
+  assert.match(linePanel, /export function panelOverlayClass/);
+  const cls = slice(linePanel, "export function panelOverlayClass", "\n}\n");
+  assert.match(cls, /absolute right-0 top-0 bottom-0 z-30/);
+  assert.match(cls, /border-l border-\[#E5E2DC\]/);
+  assert.match(cls, /dark:border-\[#36332F\]/);
+  assert.match(cls, /shadow-\[/);
+  assert.doesNotMatch(cls, /shrink-0|bg-black|backdrop/);
+  assert.match(linePanel, /className=\{className \?\? panelOverlayClass\(\)\}/);
+  assert.match(detailsPanel, /className=\{panelOverlayClass\("w-\[380px\]"\)\}/);
+  assert.match(page, /"relative flex flex-1 min-h-0"/);
 });
 
 console.log("4. Takeoff → Estimate");

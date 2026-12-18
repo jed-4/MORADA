@@ -24,7 +24,7 @@ import { formatAuDateTime } from "@shared/estimateDates";
 import { estimateLifecycle } from "@shared/estimateStatus";
 import { parsePercent, readOnlyNote } from "./estimateDetailsModel";
 import { cleanDescriptionHtml, toEditorHtml } from "@/lib/descriptionHtml";
-import { PanelShell } from "./EstimateLinePanel";
+import { PanelShell, panelOverlayClass } from "./EstimateLinePanel";
 import type { PanelSaveState } from "./panelModel";
 
 const LABEL = "w-[120px] shrink-0 pt-[5px] text-[13px] text-[#6B6561] dark:text-[#A39E98]";
@@ -194,7 +194,7 @@ export function EstimateDetailsPanel(p: EstimateDetailsTabProps) {
       onClose={p.onClose}
       saveState={saveState}
       head={null}
-      className="absolute right-0 top-0 bottom-0 z-30 w-[380px] max-w-full border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto flex flex-col shadow-[-8px_0_24px_-12px_rgba(44,40,37,0.18)] max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"
+      className={panelOverlayClass("w-[380px]")}
     >
       <div className="px-4 py-3" data-testid="estimate-details-tab">
         {note && (

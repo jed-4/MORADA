@@ -5458,7 +5458,8 @@ export default function EstimateDetail() {
           />
           </div>
         )}
-        <div className={estimateView !== 'pricing' ? 'hidden' : "flex flex-1 min-h-0"}>
+        {/* r10: `relative` so the line / group panel overlays the table (never squeezes it). */}
+        <div className={estimateView !== 'pricing' ? 'hidden' : "relative flex flex-1 min-h-0"}>
         <div
           ref={gridScrollRef}
           className="flex-1 min-w-0 overflow-auto min-h-0 dt-autohide-scrollbar focus:outline-none bg-[#F9F6F1] dark:bg-[#1C1A19]"

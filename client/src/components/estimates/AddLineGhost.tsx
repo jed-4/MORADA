@@ -12,7 +12,7 @@
  * Blanks are never saved. Hidden on a phone and when the sheet is read-only
  * (locked / archived / no permission) — the caller passes `readOnly`.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -32,6 +32,7 @@ export function AddLineGhost({
   onNav,
   resetKey,
   inputProps,
+  editor,
 }: {
   /** Called with the trimmed name; never with a blank. */
   onAdd: (name: string) => void;
@@ -48,6 +49,12 @@ export function AddLineGhost({
   resetKey?: string;
   /** Extra data-* attributes for the input (a page-wide paste handler's marker). */
   inputProps?: Record<string, string>;
+  /**
+   * r10: open as the caller's own editor instead of the one-cell name input
+   * (Labour opens a whole Item / No. men / Hours row). Same resting
+   * "+ Add line"; `close` drops back to it.
+   */
+  editor?: (api: { close: () => void }) => ReactNode;
 }) {
   const isMobile = useIsMobile();
   const [editing, setEditing] = useState<string | null>(null);
@@ -65,6 +72,7 @@ export function AddLineGhost({
       />
     );
   }
+  if (editor) return <>{editor({ close: () => setEditing(null) })}</>;
   return (
     <div className={cn("min-w-0 flex-1 rounded-sm bg-card px-1.5 py-[5px] shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]", CELL_RING, className)} data-testid={`${testId}-editing`}>
       <InlineText

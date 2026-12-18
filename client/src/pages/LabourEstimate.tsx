@@ -281,6 +281,14 @@ export interface InsertRowValues { description: string; numMen: number; hoursPer
  * focus leaves the row or on Enter; Escape or an empty name drops it. Pasting
  * several lines into Item still inserts one row per line.
  */
+/**
+ * r10: the Labour entry row — Item, No. men, Hours — used by the hover "+"
+ * insert line and by "+ Add line" at the bottom. Enter or Tab moves across
+ * (Item → No. men → Hours); Enter or Tab in Hours saves and moves down.
+ * Shift+Tab goes back. Leaving the row saves what's typed; a blank Item saves
+ * nothing. One save per row, however focus leaves.
+ */
+export type EntryRowExit = "down" | "leave";
 function LabourInsertRow({
   cols,
   gridTemplate,
@@ -288,29 +296,49 @@ function LabourInsertRow({
   onCommit,
   onPasteLines,
   onCancel,
+  testIdPrefix = "labour-insert",
+  nameTestId,
+  nameProps,
 }: {
   cols: { key: string }[];
   gridTemplate: string;
   computedClass: string;
-  onCommit: (values: InsertRowValues) => void;
-  onPasteLines: (lines: string[]) => void;
+  onCommit: (values: InsertRowValues, exit: EntryRowExit) => void;
+  /** Several lines pasted into Item. Left out = the page-wide paste handler takes it. */
+  onPasteLines?: (lines: string[]) => void;
   onCancel: () => void;
+  testIdPrefix?: string;
+  nameTestId?: string;
+  nameProps?: Record<string, string>;
 }) {
   const [name, setName] = useState("");
   const [men, setMen] = useState("1");
   const [hours, setHours] = useState("");
   const done = useRef(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const finish = () => {
+  const menRef = useRef<HTMLInputElement>(null);
+  const hoursRef = useRef<HTMLInputElement>(null);
+  const finish = (exit: EntryRowExit) => {
     if (done.current) return; // one save, however focus leaves
     done.current = true;
     const description = name.trim();
     if (!description) { onCancel(); return; }
-    onCommit({ description, numMen: insertRowNumber(men, 1), hoursPerMan: insertRowNumber(hours, 0) });
+    onCommit({ description, numMen: insertRowNumber(men, 1), hoursPerMan: insertRowNumber(hours, 0) }, exit);
   };
-  const keys = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") { e.preventDefault(); finish(); }
-    else if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); }
+  const across = (to: React.RefObject<HTMLInputElement>) => {
+    to.current?.focus();
+    to.current?.select();
+  };
+  const keys = (field: "name" | "men" | "hours") => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") { e.preventDefault(); done.current = true; onCancel(); return; }
+    const forward = e.key === "Enter" || (e.key === "Tab" && !e.shiftKey);
+    if (!forward || e.nativeEvent.isComposing) return; // Shift+Tab: the browser steps back
+    e.preventDefault();
+    if (field === "name") {
+      if (e.key === "Enter" && !name.trim()) { finish("leave"); return; } // Enter on a blank line closes it
+      across(menRef);
+    } else if (field === "men") across(hoursRef);
+    else finish("down");
   };
   const box = "block w-full min-w-0 border-0 bg-transparent p-0 text-sm leading-5 outline-none focus:outline-none focus:ring-0";
   const cell = "self-stretch flex items-center px-2 focus-within:shadow-[inset_0_0_0_1.5px_hsl(var(--primary))]";
@@ -320,8 +348,8 @@ function LabourInsertRow({
       className="grid items-stretch border-b border-[#EFECE7] bg-[#F6F3EE] dark:border-[#2E2B28] dark:bg-[#24221F] min-h-[36px]"
       style={{ gridTemplateColumns: `24px ${gridTemplate}` }}
       // Saves when focus leaves the whole row, not when it moves between its cells.
-      onBlur={e => { if (!rowRef.current?.contains(e.relatedTarget as Node | null)) finish(); }}
-      data-testid="labour-insert-row"
+      onBlur={e => { if (!rowRef.current?.contains(e.relatedTarget as Node | null)) finish("leave"); }}
+      data-testid={`${testIdPrefix}-row`}
     >
       <div />
       {cols.map(c => c.key === "description" ? (
@@ -331,28 +359,31 @@ function LabourInsertRow({
             value={name}
             placeholder="Item name"
             onChange={e => setName(e.target.value)}
-            onKeyDown={keys}
+            onKeyDown={keys("name")}
             onPaste={e => {
+              if (!onPasteLines) return;
               const lines = e.clipboardData.getData("text").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
               if (lines.length > 1) { e.preventDefault(); done.current = true; onPasteLines(lines); }
             }}
-            aria-label="New item below"
+            aria-label="New item"
             className={box}
-            data-testid="labour-insert-input"
+            data-testid={nameTestId ?? `${testIdPrefix}-input`}
+            {...nameProps}
           />
         </div>
       ) : c.key === "numMen" || c.key === "hoursPerMan" ? (
         <div key={c.key} className={cn(cell, "justify-end")}>
           <input
+            ref={c.key === "numMen" ? menRef : hoursRef}
             inputMode="decimal"
             value={c.key === "numMen" ? men : hours}
             placeholder={c.key === "numMen" ? "1" : "0"}
             onChange={e => (c.key === "numMen" ? setMen : setHours)(e.target.value)}
             onFocus={e => e.target.select()}
-            onKeyDown={keys}
+            onKeyDown={keys(c.key === "numMen" ? "men" : "hours")}
             aria-label={c.key === "numMen" ? "No. men" : "Hours"}
             className={cn(box, "text-right tabular-nums")}
-            data-testid={c.key === "numMen" ? "labour-insert-num-men" : "labour-insert-hours"}
+            data-testid={c.key === "numMen" ? `${testIdPrefix}-num-men` : `${testIdPrefix}-hours`}
           />
         </div>
       ) : <div key={c.key} className={c.key === "totalHours" ? computedClass : undefined} />)}
@@ -1086,7 +1117,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
   });
 
   const addTaskMutation = useMutation({
-    mutationFn: (data: { description: string; sortOrder?: number }) =>
+    mutationFn: (data: { description: string; sortOrder?: number; numMen?: number; hoursPerMan?: number }) =>
       apiRequest(`/api/labour-estimate-categories/${effectiveCatId}/tasks`, "POST", data),
     // Show the row straight away. The database is in us-east-1 and this is used
     // from AU, so POST-then-refetch is two round trips — the row took about
@@ -1102,9 +1133,9 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
         categoryId: effectiveCatId,
         description: data.description,
         subHeading: null,
-        numMen: 1,
-        hoursPerMan: 0,
-        totalHours: 0,
+        numMen: data.numMen ?? 1,
+        hoursPerMan: data.hoursPerMan ?? 0,
+        totalHours: (data.numMen ?? 1) * (data.hoursPerMan ?? 0),
         sortOrder: data.sortOrder ?? (prev?.length ?? 0),
       } as unknown as LabourEstimateTask;
       queryClient.setQueryData<LabourEstimateTask[]>(key, [...(prev ?? []), optimistic]);
@@ -1433,7 +1464,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
 
   // Template mutations
   const addTemplateMutation = useMutation({
-    mutationFn: (data: { description: string; categoryName: string; sortOrder?: number }) =>
+    mutationFn: (data: { description: string; categoryName: string; sortOrder?: number; numMen?: number; hoursPerMan?: number }) =>
       apiRequest(`/api/labour-task-templates`, "POST", data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/labour-task-templates", selectedCat?.name] }),
   });
@@ -1660,15 +1691,41 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
 
   // ── Add row ────────────────────────────────────────────────────────────────
 
+  /** r10: the bottom entry row — a whole line (name, men, hours) in one add. */
+  const [appendSeq, setAppendSeq] = useState(0);
+  // After the last row, even when sort orders have gaps (a deleted row) — never tied with one.
+  const nextSortOrder = (list: readonly object[]) =>
+    list.reduce<number>((m, t) => Math.max(m, Number((t as { sortOrder?: number | null }).sortOrder ?? -1) + 1), list.length);
+  const addEntry = (v: InsertRowValues) => {
+    if (!selectedCat || rowReadOnly) return;
+    const description = v.description.trim();
+    if (!description) return; // r8 D6: blanks are never saved
+    if (mode === 'template') {
+      addTemplateMutation.mutate({ description, numMen: v.numMen, hoursPerMan: v.hoursPerMan, categoryName: selectedCat.name, sortOrder: nextSortOrder(templateTasks) });
+    } else {
+      addTaskMutation.mutate({ description, numMen: v.numMen, hoursPerMan: v.hoursPerMan, sortOrder: nextSortOrder(tasks) });
+    }
+  };
+  /** r10: after the inline "+" row saves with Enter, carry on in the next row's Item (or the bottom line). */
+  const goDownFrom = (anchorId: string) => {
+    const list = activeTasks;
+    const next = list[list.findIndex(t => t.id === anchorId) + 1];
+    requestAnimationFrame(() => {
+      if (next && !String(next.id).startsWith(PENDING_PREFIX)) { startEdit(next.id, 'description', next.description ?? ''); return; }
+      const root = taskListRef.current;
+      const input = root?.querySelector<HTMLElement>('[data-testid="labour-add-line-input"]');
+      if (input) input.focus(); else root?.querySelector<HTMLElement>('[data-testid="labour-add-line"]')?.click();
+    });
+  };
   const addRow = (text?: string) => {
     if (!selectedCat || rowReadOnly) return;
     const desc = (text ?? newRowDesc).trim();
     // r8 D6: blank rows are never saved.
     if (!desc) return;
     if (mode === 'template') {
-      addTemplateMutation.mutate({ description: desc, categoryName: selectedCat.name, sortOrder: templateTasks.length });
+      addTemplateMutation.mutate({ description: desc, categoryName: selectedCat.name, sortOrder: nextSortOrder(templateTasks) });
     } else {
-      addTaskMutation.mutate({ description: desc, sortOrder: tasks.length });
+      addTaskMutation.mutate({ description: desc, sortOrder: nextSortOrder(tasks) });
     }
     setNewRowDesc("");
   };
@@ -2270,7 +2327,7 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                         cols={taskCols.cols}
                         gridTemplate={taskCols.gridTemplate}
                         computedClass={COMPUTED_COL}
-                        onCommit={v => insertBelow(task.id, [v])}
+                        onCommit={(v, exit) => { insertBelow(task.id, [v]); if (exit === "down") goDownFrom(task.id); }}
                         onPasteLines={lines => insertBelow(task.id, lines)}
                         onCancel={() => setInsertAfterId(id => (id === task.id ? null : id))}
                       />
@@ -2281,7 +2338,8 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
               </DndContext>
               {!rowReadOnly && (
                 // r9 §2: the shared "+ Add line" row, indented to the Items column; no cell borders.
-                <div className="flex items-center py-1 pl-8 pr-2" data-testid="labour-ghost-row">
+                // r10: it opens as a full Item / No. men / Hours row (the padding goes while it's open).
+                <div className="flex items-center py-1 pl-8 pr-2 has-[[data-testid=labour-add-line-row]]:block has-[[data-testid=labour-add-line-row]]:p-0" data-testid="labour-ghost-row">
                   <AddLineGhost
                     resetKey={effectiveCatId ?? ""}
                     onAdd={t => addRow(t)}
@@ -2289,6 +2347,20 @@ export function LabourEstimatePanel({ projectId, currentEstimateReadOnly = false
                     inputProps={{ "data-labour-add-item": "true" }}
                     className="max-w-[560px]"
                     testId="labour-add-line"
+                    editor={({ close }) => (
+                      <LabourInsertRow
+                        key={appendSeq}
+                        cols={taskCols.cols}
+                        gridTemplate={taskCols.gridTemplate}
+                        computedClass={COMPUTED_COL}
+                        testIdPrefix="labour-add-line"
+                        nameTestId="labour-add-line-input"
+                        nameProps={{ "data-labour-add-item": "true" }}
+                        // Enter / Tab in Hours: saved, and a fresh line opens below for the next one.
+                        onCommit={(v, exit) => { addEntry(v); if (exit === "down") setAppendSeq(n => n + 1); else close(); }}
+                        onCancel={close}
+                      />
+                    )}
                   />
                 </div>
               )}

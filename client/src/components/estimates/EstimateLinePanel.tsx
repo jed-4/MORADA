@@ -20,6 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { DescriptionEditor } from "./DescriptionEditor";
+import { cn } from "@/lib/utils";
 import { Link } from "wouter";
 import { formatDistanceToNow } from "date-fns";
 import { ArrowLeft, FileText, Lock, Package, Tag, X } from "lucide-react";
@@ -93,9 +94,25 @@ export function usePanelSave(save: PanelSave) {
 
 // ───────────────────────────── shell ─────────────────────────────
 
+/**
+ * r10: the side panels are an overlay drawer on the right edge — the table
+ * behind never moves or reflows when one opens or closes. No backdrop: the
+ * table still scrolls and takes clicks. The parent must be `relative`. Full
+ * screen on a phone, as before.
+ */
+export function panelOverlayClass(width: string = "w-[340px]") {
+  return cn(
+    "absolute right-0 top-0 bottom-0 z-30 max-w-full flex flex-col min-h-0 overflow-y-auto",
+    width,
+    "border-l border-[#E5E2DC] bg-card shadow-[-8px_0_24px_-12px_rgba(44,40,37,0.18)]",
+    "dark:border-[#36332F] dark:bg-[#282623] dark:shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.5)]",
+    "max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0 max-[640px]:shadow-none",
+  );
+}
+
 export function PanelShell({ label, testId, kicker, onClose, onClickAway, saveState, readOnlyReason, head, children, className }: {
   label: string; testId: string; kicker: ReactNode; onClose: () => void;
-  /** Replaces the default docked 300px layout (the estimate details panel floats). */
+  /** Replaces the default overlay drawer (panelOverlayClass()). */
   className?: string;
   /** A press outside the panel (round 5 §7). Defaults to onClose. */
   onClickAway?: () => void;
@@ -143,7 +160,7 @@ export function PanelShell({ label, testId, kicker, onClose, onClickAway, saveSt
   return (
     <aside
       ref={asideRef}
-      className={className ?? "w-[300px] shrink-0 border-l border-[#E5E2DC] dark:border-[#36332F] bg-card overflow-y-auto min-h-0 flex flex-col max-[640px]:fixed max-[640px]:inset-0 max-[640px]:z-50 max-[640px]:w-full max-[640px]:border-l-0"}
+      className={className ?? panelOverlayClass()}
       aria-label={label}
       data-testid={testId}
     >
