@@ -17,6 +17,7 @@
  *    return to the state it was actually in — a client who had already opened
  *    it goes back to "viewed", not "sent", or the view tracking silently lies.
  */
+import { z } from "zod";
 import type { Proposal } from "./schema";
 
 /** Last instant of the given local day. */
@@ -47,9 +48,10 @@ export interface ExpiryCandidate {
 export function isLapsed(proposal: ExpiryCandidate, now: Date = new Date()): boolean {
   if (proposal.isArchived) return false;
   if (!LAPSABLE.has(String(proposal.status ?? ""))) return false;
-  if (!proposal.expiryDate) return false;
-  const expiry = typeof proposal.expiryDate === "string" ? new Date(proposal.expiryDate) : proposal.expiryDate;
-  if (Number.isNaN(expiry.getTime())) return false;
+  // meaningfulDate also drops the legacy 1970 placeholder: a cleared date
+  // must not read as a quote that lapsed fifty years ago.
+  const expiry = meaningfulDate(proposal.expiryDate);
+  if (!expiry) return false;
   return now > expiry;
 }
 
@@ -77,3 +79,86 @@ export function daysUntilExpiry(expiryDate: Date | string | null | undefined, no
   if (Number.isNaN(d.getTime())) return null;
   return Math.ceil((d.getTime() - now.getTime()) / 86400000);
 }
+
+/**
+ * A stored date that is really "no date".
+ *
+ * Before #363, clearing a date picker went through `z.coerce.date()`, which
+ * turns `null` into `new Date(null)` — 1 January 1970. A few legacy rows still
+ * hold that value (PROP-2026-0001 and -0002 on Lighthouse's book). Nothing in
+ * this app dates a proposal before 1971, so anything earlier is read as unset:
+ * shown as "—", never treated as an expiry that has passed. The rows
+ * themselves are left alone — see the read-only query in the r1 PR.
+ */
+export function isEpochPlaceholder(value: Date | string | null | undefined): boolean {
+  if (value == null || value === "") return false;
+  const d = typeof value === "string" ? new Date(value) : value;
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getFullYear() < 1971;
+}
+
+/** A real date, or null for unset / unparseable / the 1970 placeholder. */
+export function meaningfulDate(value: Date | string | null | undefined): Date | null {
+  if (value == null || value === "") return null;
+  const d = typeof value === "string" ? new Date(value) : new Date(value.getTime());
+  if (Number.isNaN(d.getTime())) return null;
+  if (isEpochPlaceholder(d)) return null;
+  return d;
+}
+
+/**
+ * Why a send would leave the proposal already out of date, or null if it is fine.
+ *
+ * "Valid until" earlier than "sent" (PROP-2026-0021) hands the client a quote
+ * that lapsed before it reached them. Compared by day: expiry dates are stored
+ * at the end of their day, so a proposal sent and expiring on the same day is
+ * valid for the rest of it.
+ */
+export function expiryBeforeSentError(
+  sentAt: Date | string | null | undefined,
+  expiryDate: Date | string | null | undefined,
+): string | null {
+  const sent = meaningfulDate(sentAt);
+  const expiry = meaningfulDate(expiryDate);
+  if (!sent || !expiry) return null;
+  if (endOfDay(expiry).getTime() < sent.getTime()) {
+    return "\"Valid until\" is before the date it was sent. Pick a later date so the client receives a quote that is still open.";
+  }
+  return null;
+}
+
+/**
+ * The status to show for a proposal, given today's date.
+ *
+ * The server sweep (expireLapsedProposals) flips sent/viewed proposals to
+ * "expired" on its own schedule, so between sweeps a lapsed quote would still
+ * read "Sent". A Ready proposal is never swept — it has not gone out, and
+ * flipping it would take away its Unlock — but a Ready quote whose pricing has
+ * already run out is not ready to send either (45 Pheasant Point, PROP-2026-0008).
+ * Both show as Expired here. Decided, draft and archived proposals are untouched.
+ */
+const DISPLAY_LAPSABLE = new Set(["sent", "viewed", "ready"]);
+
+export function displayStatus(
+  proposal: ExpiryCandidate,
+  now: Date = new Date(),
+): string {
+  const status = String(proposal.status ?? "");
+  if (proposal.isArchived) return status;
+  if (!DISPLAY_LAPSABLE.has(status)) return status;
+  const expiry = meaningfulDate(proposal.expiryDate);
+  if (!expiry) return status;
+  return now > expiry ? "expired" : status;
+}
+
+/**
+ * An optional date in a request body that cannot become 1 January 1970.
+ *
+ * `z.coerce.date().optional()` lets `null` through to `new Date(null)`, which
+ * is the epoch — how PROP-2026-0001/-0002 ended up "sent" in 1970. Here null
+ * and "" mean "not given", exactly like a missing key.
+ */
+export const optionalProposalDate = z.preprocess(
+  (v) => (v === null || v === "" ? undefined : v),
+  z.coerce.date().optional(),
+);

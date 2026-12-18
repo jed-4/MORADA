@@ -18,7 +18,7 @@ import { Loader2, Plus, Send, X, AlertTriangle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
 import { formatCents } from "@shared/money";
-import { expiryFromDays } from "@shared/proposalExpiry";
+import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { proposalFileName } from "@/components/proposals/proposalDisplay";
 import { format } from "date-fns";
 import type { Contact, Proposal } from "@shared/schema";
@@ -103,7 +103,7 @@ export function SendProposalDialog({
     // from a previous send or pre-ticked.
     setChase(false);
     // Only offer to set an expiry when the proposal does not already carry one.
-    setValidDays(proposal.expiryDate ? "" : "30");
+    setValidDays(meaningfulDate(proposal.expiryDate) ? "" : "30");
   }, [open, suggested, companyName, proposal.proposalNumber, proposal.name]);
 
   const addRecipient = () => {
@@ -175,6 +175,10 @@ export function SendProposalDialog({
     },
   });
 
+  // A 1970 placeholder (a date cleared before #363) is no date at all.
+  const existingExpiry = meaningfulDate(proposal.expiryDate);
+  // The server refuses the same thing; saying so here saves the round trip.
+  const expiryProblem = existingExpiry ? expiryBeforeSentError(new Date(), existingExpiry) : null;
   // Parsed once: an empty or junk value means "no expiry", never day zero.
   const parsedDays = Number.parseInt(validDays, 10);
   const expiresOn =
@@ -275,7 +279,18 @@ export function SendProposalDialog({
             />
           </div>
 
-          {!proposal.expiryDate && (
+          {existingExpiry && (
+            <div className="space-y-1" data-testid="text-send-valid-until">
+              <Label>Pricing valid until</Label>
+              <p className={expiryProblem ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+                {expiryProblem
+                  ? `${format(existingExpiry, "d MMM yyyy")} has already passed. Give it a later date in the proposal's Details before sending.`
+                  : `${format(existingExpiry, "d MMM yyyy")} — change it in the proposal's Details.`}
+              </p>
+            </div>
+          )}
+
+          {!existingExpiry && (
             <div className="space-y-2">
               <Label htmlFor="valid-days">Pricing valid for</Label>
               <div className="flex items-center gap-2">
@@ -353,7 +368,7 @@ export function SendProposalDialog({
           </Button>
           <Button
             onClick={() => sendMutation.mutate()}
-            disabled={!canSend}
+            disabled={!canSend || !!expiryProblem}
             data-testid="button-confirm-send"
           >
             {sendMutation.isPending ? (

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@/hooks/use-auth';
 import { pdf } from '@react-pdf/renderer';
@@ -19,7 +19,7 @@ import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, CheckCircle2, LayoutTemplate, CornerDownRight } from 'lucide-react';
+import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, CheckCircle2, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useLocation } from 'wouter';
@@ -27,6 +27,13 @@ import { format as formatDate } from 'date-fns';
 import type { Proposal, ProposalSection, Project, ProposalPaymentMilestone, ProposalAcceptance, ProposalItem, Contact, Estimate, EstimateGroup, EstimateItem, InsertProposal } from '@shared/schema';
 import { ProposalDocument } from './pdf/ProposalDocument';
 import { PDFPreview } from './PDFPreview';
+import { useProposalPdf, useProposalEstimates } from './useProposalPdf';
+import { ProposalSectionList } from './ProposalSectionList';
+import { ProposalSidePanel, type SidePanelTab } from './ProposalSidePanel';
+import { ProposalInfoSheet } from './ProposalInfoSheet';
+import { ProposalStatusChip, RevisionChip } from './ProposalStatusChip';
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from './proposalFacts';
+import { displayStatus } from '@shared/proposalExpiry';
 import { AllowanceColumnsEditor, EstimateEditor, TermsTemplatePicker, TextStyleEditor } from './SectionEditor';
 import { ImportedPdfEditor } from './ImportedPdfEditor';
 import { CoverTemplatePicker } from './CoverTemplatePicker';
@@ -107,10 +114,11 @@ const SECTION_TYPE_LABELS: Record<string, string> = {
   custom: "Custom Section",
 };
 
-interface SortableSectionItemProps {
+interface SectionEditorProps {
   section: ProposalSection;
   onSectionUpdate: (sectionId: string, updates: Partial<ProposalSection>) => void;
-  value: string;
+  /** Back to the list. */
+  onBack: () => void;
   projectId: string;
   project?: Project;
   client?: Contact;
@@ -130,20 +138,14 @@ interface SortableSectionItemProps {
   canMilestones?: boolean;
 }
 
-function SortableSectionItem({ section, onSectionUpdate, value, projectId, project, client, hasPaymentSchedule, canJoinPrevious, previousSectionName, joinsPrevious, printsNothing, documentStyle, canMilestones = true }: SortableSectionItemProps) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-  } = useSortable({ id: section.id });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-  };
-
+/**
+ * One section's editor, across the full height of the side panel.
+ *
+ * This used to accordion-open inside its row in the list, which squeezed a
+ * rich-text editor between two neighbours in a 340px column. It now replaces
+ * the list while open, with the way back pinned at the top.
+ */
+function SectionEditor({ section, onSectionUpdate, onBack, projectId, project, client, hasPaymentSchedule, canJoinPrevious, previousSectionName, joinsPrevious, printsNothing, documentStyle, canMilestones = true }: SectionEditorProps) {
   const [localName, setLocalName] = useState(section.name);
   const sectionDescriptionHtml = (section as ProposalSection & { descriptionHtml?: string | null }).descriptionHtml;
   const [localDescriptionHtml, setLocalDescriptionHtml] = useState<string>(
@@ -258,72 +260,38 @@ function SortableSectionItem({ section, onSectionUpdate, value, projectId, proje
   };
 
   return (
-    <div ref={setNodeRef} style={style} className={cn("group/section", joinsPrevious && "pl-4 relative")}>
-      {/* A joined section is indented under the one that opened the sheet, so
-          the page structure is legible from the list without opening ten
-          editors to find out. */}
-      {joinsPrevious && (
-        <CornerDownRight
-          className="absolute left-0.5 top-3 w-3 h-3 text-muted-foreground/60"
-          aria-hidden="true"
-        />
-      )}
-      <AccordionItem
-        value={value}
-        className={cn(
-          "border border-border rounded-md mb-1 bg-card transition-colors",
-          !localIsEnabled && "opacity-60",
-          joinsPrevious ? "border-dashed border-border/70" : "",
-          "hover:border-primary/40",
-        )}
-      >
-        <div className="flex items-center gap-1.5 px-2">
-          <div
-            {...attributes}
-            {...listeners}
-            className="cursor-grab active:cursor-grabbing py-2 opacity-0 group-hover/section:opacity-100 transition-opacity"
-            aria-label="Reorder section"
-            data-testid={`drag-handle-${section.id}`}
+    <div className="flex flex-col" data-testid={`section-editor-${section.id}`}>
+        <div className="sticky top-0 z-10 -mx-3 flex h-10 items-center gap-2 border-b border-[#EFECE7] bg-card px-3 dark:border-[#36332F]">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+            data-testid="button-back-to-sections"
           >
-            <GripVertical className="w-3.5 h-3.5 text-muted-foreground" />
-          </div>
-          {/* One line per section. The type badge used to sit under the name
-              repeating it almost verbatim — "Cover Page" above "COVER PAGE" —
-              and pushed every row to ~72px, so ten sections never fit on
-              screen. It is only shown where it adds something: a renamed or
-              custom section, where the name no longer says what the section is. */}
-          <div className="flex-1 min-w-0 py-2 flex items-baseline gap-2">
-            <p className={`text-sm truncate ${localIsEnabled ? "font-medium" : "text-muted-foreground"}`}>
-              {section.name}
-            </p>
-            {section.name?.trim().toLowerCase() !== sectionTypeLabel.toLowerCase() && (
-              <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70 shrink-0">
-                {sectionTypeLabel}
-              </span>
-            )}
-            {/* A switch reading ON above a section that prints nothing is worse
-                than the blank page the suppression was avoiding. */}
-            {printsNothing && (
-              <span className="text-[10px] uppercase tracking-wide text-amber shrink-0">
-                Not printing
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 py-2">
-            <Switch
-              checked={localIsEnabled}
-              onCheckedChange={handleToggleEnabled}
-              onClick={(e) => e.stopPropagation()}
-              className="scale-90"
-              data-testid={`switch-section-enabled-${section.id}`}
-            />
-            <AccordionTrigger className="hover:no-underline px-1.5" />
-          </div>
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Sections
+          </button>
+          <div className="flex-1" />
+          {printsNothing && (
+            <span className="text-[9px] font-medium uppercase tracking-wide text-amber">Not printing</span>
+          )}
+          {joinsPrevious && (
+            <CornerDownRight className="h-3 w-3 text-muted-foreground/60" aria-label="Continues on the previous page" />
+          )}
+          <span className="text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
+            {sectionTypeLabel}
+          </span>
+          <Switch
+            checked={localIsEnabled}
+            onCheckedChange={handleToggleEnabled}
+            className="scale-90"
+            aria-label={localIsEnabled ? 'Leave this section out' : 'Include this section'}
+            data-testid={`switch-section-enabled-${section.id}`}
+          />
         </div>
-        <AccordionContent className="px-4 pb-4">
-          <div className="space-y-4 pt-2">
+          <div className="space-y-4 pt-4">
             <div className="space-y-2">
-              <Label htmlFor={`section-name-${section.id}`}>Section Name</Label>
+              <Label htmlFor={`section-name-${section.id}`}>Section title</Label>
               <Input
                 id={`section-name-${section.id}`}
                 value={localName}
@@ -632,8 +600,10 @@ function SortableSectionItem({ section, onSectionUpdate, value, projectId, proje
             )}
 
             {/* Page furniture, at the foot of every section's editor. */}
+            <div className="rounded-md border border-[#E9E9E7] bg-[#F6F3EE]/60 px-3 py-2.5 space-y-3 dark:border-[#36332F] dark:bg-[#24221F]" data-testid={`box-section-options-${section.id}`}>
+            <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Show / hide options</p>
             {canJoinPrevious && (
-              <div className="flex items-center justify-between border-t pt-3">
+              <div className="flex items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <Label htmlFor={`new-page-${section.id}`} className="text-xs">Start on a new page</Label>
                   <p className="text-xs text-muted-foreground">
@@ -654,7 +624,7 @@ function SortableSectionItem({ section, onSectionUpdate, value, projectId, proje
             {/* Undefined means "whatever Layout says"; the switch sets an
                 explicit override. A joined section shares the sheet's footer,
                 so the setting belongs to whichever section opened it. */}
-            <div className="flex items-center justify-between border-t pt-3">
+            <div className="flex items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <Label htmlFor={`show-footer-${section.id}`} className="text-xs">Show footer</Label>
                 <p className="text-xs text-muted-foreground">
@@ -673,12 +643,11 @@ function SortableSectionItem({ section, onSectionUpdate, value, projectId, proje
                 data-testid={`switch-section-footer-${section.id}`}
               />
             </div>
+            </div>
 
             {/* No Save button — edits persist on their own. See the autosave
                 effect above for why this used to lose work. */}
           </div>
-        </AccordionContent>
-      </AccordionItem>
     </div>
   );
 }
@@ -947,9 +916,25 @@ function ProposalTemplateBar({ proposal, sections, mode = 'menu', onApplyStandar
             client — but nothing ever said so, and a template finished after
             the proposal was built simply never arrived. */}
         {movedOn && (
-          <p className="text-xs text-amber-foreground" data-testid="text-template-moved-on">
-            "{stamp?.name}" has changed since this proposal was created. Pick it again below to
-            bring those changes in.
+          <div
+            className="rounded-md border border-amber/50 bg-amber-light px-2.5 py-2 space-y-1"
+            data-testid="text-template-moved-on"
+          >
+            <p className="flex items-center gap-1.5 text-xs font-medium text-[#8A5A12] dark:text-amber">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              Template changed
+            </p>
+            <p className="text-xs text-[#8A5A12]/90 dark:text-amber/90">
+              "{stamp?.name}" was updated
+              {sourceTemplate?.updatedAt ? ` on ${formatDate(new Date(sourceTemplate.updatedAt), 'd MMM yyyy')}` : ''}
+              {' '}after this proposal was created. This draft keeps its current sections unless
+              you pick the template again below.
+            </p>
+          </div>
+        )}
+        {stamp?.name && !movedOn && (
+          <p className="text-[11px] text-muted-foreground" data-testid="text-template-built-from">
+            Built from "{stamp.name}"
           </p>
         )}
         <Select
@@ -1142,8 +1127,6 @@ export function ProposalBuilder({
   const { toast } = useToast();
   const [sidebarTab, setSidebarTab] = useState<'sections' | 'layout'>('sections');
   const [showPreview, setShowPreview] = useState(true);
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   /*
    * What this document can do.
    *
@@ -1162,12 +1145,10 @@ export function ProposalBuilder({
    */
   const can = source.can;
 
-  const [isGenerating, setIsGenerating] = useState(false);
   const [isRevisionHistoryOpen, setIsRevisionHistoryOpen] = useState(false);
   const [isSendOpen, setIsSendOpen] = useState(false);
   const [isMarkSentOpen, setIsMarkSentOpen] = useState(false);
   const [isRemindersOpen, setIsRemindersOpen] = useState(false);
-  const pdfUrlRef = useRef<string | null>(null);
 
   // Sibling revisions for the toolbar's "Revision history" drawer.
   const revisionParentId = proposal.parentProposalId || proposal.id;
@@ -1241,21 +1222,6 @@ export function ProposalBuilder({
   const orderedRevisions = [...revisionSiblings].sort((a, b) => (a.version || 1) - (b.version || 1));
   const isSuperseded = proposal.status === 'superseded';
   const isDraft = (proposal.status ?? 'draft') === 'draft';
-  // Arrived from the estimate's "Send to client" (?send=1): open the send
-  // dialog once the PDF exists. It only OPENS the dialog — the email still
-  // goes out only when someone presses Send in it. The flag is dropped from
-  // the URL so a reload doesn't reopen it.
-  const sendRequested = useRef(
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('send') === '1',
-  );
-  useEffect(() => {
-    if (!sendRequested.current || !pdfBlob) return;
-    sendRequested.current = false;
-    const url = new URL(window.location.href);
-    url.searchParams.delete('send');
-    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-    if (can.send && isDraft) setIsSendOpen(true);
-  }, [pdfBlob, can.send, isDraft]);
   // Soft lock: a sent proposal stays editable, but the client is holding a
   // frozen copy, so edits made here no longer reach them. The banner says so
   // and offers the revision that would.
@@ -1265,71 +1231,29 @@ export function ProposalBuilder({
   const isReady = isProposalReady(proposal.status);
   const isLocked = !isProposalEditable(proposal.status);
   const isExpired = proposal.status === 'expired';
-  const [pdfEstimatesData, setPdfEstimatesData] = useState<Record<string, {
-    estimate: Estimate;
-    groups: EstimateGroup[];
-    items: EstimateItem[];
-  }>>({});
-
-  // Hydrate estimate data so the download path renders the same content as
-  // the live preview (revision-aware). This runs whenever section estimate
-  // links change so the next download click has fresh data ready.
-  const sectionEstimateIdsKey = sections
-    .filter((s) => s.sectionType === 'estimate')
-    .map((s) => {
-      const c = (s.content as Record<string, unknown> | null) ?? {};
-      return (typeof c.estimateId === 'string' && c.estimateId) || proposal.estimateId || '';
-    })
-    .filter(Boolean)
-    .join(',');
-  useEffect(() => {
-    let cancelled = false;
-    const ids = Array.from(new Set(sectionEstimateIdsKey.split(',').filter(Boolean)));
-    if (ids.length === 0) {
-      setPdfEstimatesData({});
-      return;
-    }
-    (async () => {
-      const map: Record<string, { estimate: Estimate; groups: EstimateGroup[]; items: EstimateItem[] }> = {};
-      await Promise.all(
-        ids.map(async (id) => {
-          try {
-            const res = await fetch(`/api/estimates/${id}/full`);
-            if (res.ok) map[id] = (await res.json()) as { estimate: Estimate; groups: EstimateGroup[]; items: EstimateItem[] };
-          } catch {
-            // Non-fatal — download will skip estimate sections without data.
-          }
-        }),
-      );
-      if (!cancelled) setPdfEstimatesData(map);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [sectionEstimateIdsKey]);
 
   // Fetch payment milestones for PDF rendering
-  const { data: milestones = NO_MILESTONES } = useQuery<ProposalPaymentMilestone[]>({
+  const { data: milestones = NO_MILESTONES, isFetched: milestonesFetched } = useQuery<ProposalPaymentMilestone[]>({
     queryKey: ['/api/proposals', proposal.id, 'milestones'],
     enabled: can.milestones && !!proposal.id,
   });
 
   // Fetch the project's client contact so cover-page placeholders + PDF can
   // auto-fill the client name when the user leaves it blank.
-  const { data: client } = useQuery<Contact>({
+  const { data: client, isFetched: clientFetched } = useQuery<Contact>({
     queryKey: ['/api/contacts', project?.clientId],
     enabled: !!project?.clientId,
   });
 
   // Fetch latest accepted/rejected acceptance for embedding signature into PDF
-  const { data: latestAcceptance = null } = useQuery<ProposalAcceptance | null>({
+  const { data: latestAcceptance = null, isFetched: acceptanceFetched } = useQuery<ProposalAcceptance | null>({
     queryKey: ['/api/proposals', proposal.id, 'latest-acceptance'],
     enabled: can.send && !!proposal.id,
   });
 
   // Fetch proposal line items so the AllowancesSection can render real
   // section-linked items rather than a stale legacy content blob.
-  const { data: proposalItems = NO_PROPOSAL_ITEMS } = useQuery<ProposalItem[]>({
+  const { data: proposalItems = NO_PROPOSAL_ITEMS, isFetched: itemsFetched } = useQuery<ProposalItem[]>({
     queryKey: ['/api/proposals', proposal.id, 'items'],
     enabled: can.linkEstimate && !!proposal.id,
   });
@@ -1350,156 +1274,159 @@ export function ProposalBuilder({
     })
   );
 
-  useEffect(() => {
-    let isCancelled = false;
-    
-    async function generatePdf() {
-      if (!showPreview) {
-        // Clear PDF when preview is hidden
-        if (pdfUrlRef.current) {
-          URL.revokeObjectURL(pdfUrlRef.current);
-          pdfUrlRef.current = null;
-        }
-        setPdfUrl(null);
-        return;
+  // Every estimate the document prints: a section's own pick, else the
+  // proposal-level link. One shared cache — see useProposalEstimates.
+  const sectionEstimateIds = useMemo(
+    () =>
+      sections
+        .filter((s) => s.sectionType === 'estimate')
+        .map((s) => {
+          const c = (s.content as Record<string, unknown> | null) ?? {};
+          return typeof c.estimateId === 'string' && c.estimateId
+            ? (c.estimateId as string)
+            : (proposal.estimateId || '');
+        })
+        .filter(Boolean),
+    [sections, proposal.estimateId],
+  );
+  const { data: estimatesDataMap, settled: estimatesSettled } = useProposalEstimates(sectionEstimateIds);
+
+  /*
+   * A sent (or accepted, declined, expired) proposal whose PDF was frozen at
+   * send time shows THAT file — the one the client was emailed — streamed from
+   * storage in a second or two, rather than rebuilding a lookalike in the
+   * browser for 50. Only legacy proposals sent before the PDF was stored, and
+   * Ready ones (not sent, so nothing frozen yet), still build.
+   */
+  const hasSentPdf =
+    (proposal as Proposal & { hasSentPdf?: boolean }).hasSentPdf ?? !!proposal.sentPdfPath;
+  const frozenPdfUrl =
+    source.kind === 'proposal' && isLocked && !isReady && hasSentPdf
+      ? `/api/proposals/${proposal.id}/frozen-pdf`
+      : null;
+
+  // Build only once everything the document reads has arrived — otherwise the
+  // first build prints blanks and the next input to land throws it away.
+  const inputsReady =
+    estimatesSettled &&
+    (!can.milestones || milestonesFetched) &&
+    (!project?.clientId || clientFetched) &&
+    (!can.send || acceptanceFetched) &&
+    (!can.linkEstimate || itemsFetched);
+
+  const buildPdf = async (): Promise<Blob> => {
+    const blob = await pdf(
+      <ProposalDocument
+        proposal={proposal}
+        sections={sections}
+        project={project}
+        client={client}
+        companyLogo={companyLogo}
+        companyName={companyName}
+        companyPhone={companyPhone}
+        primaryColor={primaryColor}
+        brandColor={brandColor}
+        companySecondaryColor={companySecondaryColor}
+        /* A template has no estimate, so its money sections would all be
+           blank — the sections a builder most needs to see while laying one
+           out. Stand-ins only here; see ProposalDocument's sampleData. */
+        sampleData={!source.can.linkEstimate}
+        documentStyle={documentStyle}
+        estimatesData={estimatesDataMap as never}
+        milestones={milestones}
+        acceptance={latestAcceptance}
+        proposalItems={proposalItems}
+      />
+    ).toBlob();
+
+    /* Imported pages are spliced in here, at the single point the proposal
+       PDF comes into existence — the preview, the download and the copy
+       that is emailed to the client all read this same blob, so none of
+       them can end up with a different document. */
+    const imports = importedSectionsInOrder(sections);
+    if (imports.length === 0) return blob;
+    try {
+      /* The text boxes a builder drags onto an imported cover resolve
+         here, against the same context the document itself used — so a
+         stamped price and the summary two pages later are the same
+         number by construction, not by coincidence. */
+      const stampCtx = buildProposalPlaceholderContext({
+        proposal,
+        sections,
+        project,
+        client,
+        companyName,
+        companyPhone,
+        estimatesData: estimatesDataMap as never,
+      });
+      const { bytes, failures } = await mergeImportedPages(
+        await blob.arrayBuffer(),
+        imports,
+        { substitute: (text) => substitutePlaceholders(text, stampCtx) },
+      );
+      if (failures.length > 0) {
+        toast({
+          variant: 'destructive',
+          title: 'Some imported pages could not be loaded',
+          description: `${failures.join(', ')} — the rest of the proposal is unaffected.`,
+        });
       }
-      
-      setIsGenerating(true);
-      
-      try {
-        // Collect all estimate IDs from sections, falling back to the
-        // proposal-level estimateId when the section hasn't picked an
-        // explicit revision yet. This keeps the live preview in sync after
-        // changing the linked estimate from the Revisions panel.
-        const sectionEstimateIds = sections
-          .filter((s) => s.sectionType === 'estimate')
-          .map((s) => {
-            const c = (s.content as Record<string, unknown> | null) ?? {};
-            return typeof c.estimateId === 'string' && c.estimateId
-              ? (c.estimateId as string)
-              : (proposal.estimateId || null);
-          })
-          .filter((id): id is string => !!id);
-        const estimateIds = Array.from(new Set(sectionEstimateIds));
-
-        // Fetch all estimate data in parallel
-        const estimatesDataMap: Record<string, any> = {};
-        await Promise.all(
-          estimateIds.map(async (estimateId) => {
-            try {
-              const response = await fetch(`/api/estimates/${estimateId}/full`);
-              if (response.ok) {
-                estimatesDataMap[estimateId] = await response.json();
-              }
-            } catch (error) {
-              console.error(`Failed to fetch estimate ${estimateId}:`, error);
-            }
-          })
-        );
-
-        const blob = await pdf(
-          <ProposalDocument
-            proposal={proposal}
-            sections={sections}
-            project={project}
-            client={client}
-            companyLogo={companyLogo}
-            companyName={companyName}
-            companyPhone={companyPhone}
-            primaryColor={primaryColor}
-            brandColor={brandColor}
-            companySecondaryColor={companySecondaryColor}
-            /* A template has no estimate, so its money sections would all be
-               blank — the sections a builder most needs to see while laying one
-               out. Stand-ins only here; see ProposalDocument's sampleData. */
-            sampleData={!source.can.linkEstimate}
-            documentStyle={documentStyle}
-            estimatesData={estimatesDataMap}
-            milestones={milestones}
-            acceptance={latestAcceptance}
-            proposalItems={proposalItems}
-          />
-        ).toBlob();
-
-        /* Imported pages are spliced in here, at the single point the proposal
-           PDF comes into existence — the preview, the download and the copy
-           that is emailed to the client all read this same blob, so none of
-           them can end up with a different document. */
-        const imports = importedSectionsInOrder(sections);
-        let merged = blob;
-        if (imports.length > 0) {
-          try {
-            /* The text boxes a builder drags onto an imported cover resolve
-               here, against the same context the document itself used — so a
-               stamped price and the summary two pages later are the same
-               number by construction, not by coincidence. */
-            const stampCtx = buildProposalPlaceholderContext({
-              proposal,
-              sections,
-              project,
-              client,
-              companyName,
-              companyPhone,
-              estimatesData: estimatesDataMap,
-            });
-            const { bytes, failures } = await mergeImportedPages(
-              await blob.arrayBuffer(),
-              imports,
-              { substitute: (text) => substitutePlaceholders(text, stampCtx) },
-            );
-            merged = new Blob([bytes], { type: 'application/pdf' });
-            if (failures.length > 0) {
-              toast({
-                variant: 'destructive',
-                title: 'Some imported pages could not be loaded',
-                description: `${failures.join(', ')} — the rest of the proposal is unaffected.`,
-              });
-            }
-          } catch (err) {
-            // A merge failure must not cost the builder their preview.
-            console.error('Failed to merge imported PDF pages:', err);
-            toast({
-              variant: 'destructive',
-              title: 'Imported pages were left out',
-              description: 'The proposal rendered without them.',
-            });
-          }
-        }
-
-        if (!isCancelled) {
-          // Revoke previous URL
-          if (pdfUrlRef.current) {
-            URL.revokeObjectURL(pdfUrlRef.current);
-          }
-          
-          // Create and store new URL for download
-          const url = URL.createObjectURL(merged);
-          pdfUrlRef.current = url;
-          setPdfUrl(url);
-
-          // Store blob directly for preview
-          setPdfBlob(merged);
-        }
-      } catch (error) {
-        console.error('Error generating PDF:', error);
-      } finally {
-        if (!isCancelled) {
-          setIsGenerating(false);
-        }
-      }
+      return new Blob([bytes], { type: 'application/pdf' });
+    } catch (err) {
+      // A merge failure must not cost the builder their preview.
+      console.error('Failed to merge imported PDF pages:', err);
+      toast({
+        variant: 'destructive',
+        title: 'Imported pages were left out',
+        description: 'The proposal rendered without them.',
+      });
+      return blob;
     }
-    
-    generatePdf();
-    
-    return () => {
-      isCancelled = true;
-      // Cleanup: revoke the current URL on unmount
-      if (pdfUrlRef.current) {
-        URL.revokeObjectURL(pdfUrlRef.current);
-        pdfUrlRef.current = null;
-      }
-    };
-  }, [proposal, sections, project, client, companyLogo, companyName, companyPhone, primaryColor, brandColor, companySecondaryColor, can.linkEstimate, documentStyle, showPreview, milestones, latestAcceptance, proposalItems]);
+  };
+
+  const { blob: pdfBlob, url: pdfUrl, isGenerating } = useProposalPdf({
+    enabled: showPreview && !frozenPdfUrl,
+    ready: inputsReady,
+    build: buildPdf,
+    deps: [proposal, sections, project, client, companyLogo, companyName, companyPhone, primaryColor, brandColor, companySecondaryColor, can.linkEstimate, documentStyle, milestones, latestAcceptance, proposalItems, estimatesDataMap],
+  });
+  const downloadUrl = frozenPdfUrl ?? pdfUrl;
+
+  // Arrived from the estimate's "Send to client" (?send=1): open the send
+  // dialog once the PDF exists. It only OPENS the dialog — the email still
+  // goes out only when someone presses Send in it. The flag is dropped from
+  // the URL so a reload doesn't reopen it.
+  const sendRequested = useRef(
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('send') === '1',
+  );
+  useEffect(() => {
+    if (!sendRequested.current || !pdfBlob) return;
+    sendRequested.current = false;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('send');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    if (can.send && isDraft) setIsSendOpen(true);
+  }, [pdfBlob, can.send, isDraft]);
+
+  /*
+   * Read-only view: anything that is no longer a draft — Ready, Sent, Viewed,
+   * Accepted, Declined, Expired, Superseded. The document opens full-width with
+   * no builder panel; Ready's Unlock puts it back into the editable builder.
+   */
+  const readOnlyView = source.kind === 'proposal' && isLocked;
+  const [isInfoOpen, setIsInfoOpen] = useState(false);
+  const linkedEstimate = useLinkedEstimate(source.kind === 'proposal' ? proposal.estimateId : null);
+  const shownStatus = displayStatus(proposal);
+
+  // ---- side panel state --------------------------------------------------
+  const [panelTab, setPanelTab] = useState<SidePanelTab>(() =>
+    can.details && onProposalUpdate && !proposal.estimateId ? 'details' : 'sections',
+  );
+  const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [sectionPages, setSectionPages] = useState<Record<string, number>>({});
+  const [scrollRequest, setScrollRequest] = useState<{ page: number; nonce: number } | null>(null);
 
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
@@ -1713,12 +1640,69 @@ export function ProposalBuilder({
       </DropdownMenu>
   );
 
-  // Toolbar JSX — when a toolbarSlot is provided we portal it into the page
-  // header (next to Save). Otherwise we render it inline at the top of the
-  // builder for backwards compatibility.
+  // ---- section ↔ page sync ---------------------------------------------
+  const enabledSectionIds = useMemo(
+    () => sections.filter((s) => s.isEnabled !== false).map((s) => s.id),
+    [sections],
+  );
+  /** The page a section starts on; sections without a marker (the cover, an
+      imported design) borrow the nearest one before them, else page one. */
+  const pageForSection = (id: string): number => {
+    if (sectionPages[id] !== undefined) return sectionPages[id];
+    const at = enabledSectionIds.indexOf(id);
+    for (let i = at - 1; i >= 0; i--) {
+      const p = sectionPages[enabledSectionIds[i]];
+      if (p !== undefined) return p;
+    }
+    return 0;
+  };
+  const sectionForPage = (page: number): string | null => {
+    let found: string | null = null;
+    let best = -1;
+    for (const id of enabledSectionIds) {
+      const p = sectionPages[id];
+      if (p !== undefined && p <= page && p >= best) {
+        best = p;
+        found = id;
+      }
+    }
+    return found ?? enabledSectionIds[0] ?? null;
+  };
+  const selectSection = (id: string, opts: { scroll?: boolean } = {}) => {
+    setSelectedSectionId(id);
+    setEditorOpen(true);
+    setPanelTab('sections');
+    if (opts.scroll !== false) setScrollRequest((r) => ({ page: pageForSection(id), nonce: (r?.nonce ?? 0) + 1 }));
+  };
+  const selectedSection = sections.find((s) => s.id === selectedSectionId) ?? null;
+  const highlightPage = !readOnlyView && selectedSection && selectedSection.isEnabled !== false
+    ? pageForSection(selectedSection.id)
+    : null;
+  const highlightLabel = selectedSection
+    ? `${selectedSection.name} · ${editorOpen ? 'Editing' : 'Selected in panel'}`
+    : null;
+
+  const sectionsPrintingNothing = useMemo(() => {
+    const noSchedule = !sections.some((s) => s.sectionType === 'payment_schedule' && s.isEnabled !== false);
+    return new Set(
+      sections
+        .filter((s) => s.isEnabled !== false && s.sectionType === 'summary' && !summaryHasContent(s, noSchedule))
+        .map((s) => s.id),
+    );
+  }, [sections]);
+
+  const openPreviewAsClient = () => {
+    if (!pdfUrl) return;
+    window.open(pdfUrl, '_blank', 'noopener');
+  };
+
+  // Toolbar JSX — portalled into the page header row when a toolbarSlot is
+  // provided, otherwise rendered inline at the top of the builder.
+  const btnSecondary =
+    'h-8 gap-1.5 px-3 text-[13px] font-normal border-[#E5E2DC] bg-card text-foreground hover:bg-muted dark:border-[#36332F]';
   const toolbarContent = (
     <div
-      className={toolbarSlot ? 'flex items-center gap-2' : 'rounded-md border p-2 flex items-center gap-2'}
+      className={toolbarSlot ? 'flex w-full items-center gap-2 md:w-auto' : 'rounded-md border p-2 flex items-center gap-2'}
       data-testid="proposal-toolbar"
     >
       {!toolbarSlot && menuContent}
@@ -1729,45 +1713,306 @@ export function ProposalBuilder({
         </Badge>
       )}
 
-      {/* Sending is the primary action on a draft, so it gets a real button
-          rather than a menu item. Once sent, the menu's revision flow takes
-          over — re-sending the same proposal number would leave the client
-          holding two different documents with one identity. */}
-      {can.send && isDraft && (
-        <Button
-          size="sm"
-          onClick={() => setIsSendOpen(true)}
-          disabled={!pdfBlob}
-          // min-h-6 is not redundant: size="sm" sets min-h-8, and a min-height
-          // is a different property from h-6's height, so the button kept its
-          // full 32px inside a 32px row and touched both dividers.
-          className={
-            toolbarSlot
-              ? 'h-6 min-h-6 gap-1 px-2 text-xs bg-sage text-white hover:bg-sage/90 [&>svg]:h-3 [&>svg]:w-3'
-              : 'bg-sage text-white hover:bg-sage/90'
-          }
-          data-testid="button-send-proposal"
-        >
-          <Send className={toolbarSlot ? '' : 'w-4 h-4 mr-2'} />
-          Send
-        </Button>
+      {readOnlyView ? (
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(btnSecondary, 'hidden md:inline-flex')}
+            onClick={() => setIsInfoOpen(true)}
+            data-testid="button-proposal-details"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Details
+          </Button>
+          {isSentToClient && proposal.shareToken && (
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn(btnSecondary, 'hidden md:inline-flex')}
+              onClick={handleCopyShareLink}
+              data-testid="button-copy-link"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Copy link
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className={cn(btnSecondary, 'hidden md:inline-flex', !downloadUrl && 'pointer-events-none opacity-60')}
+            data-testid="button-download-pdf"
+          >
+            <a
+              href={downloadUrl || '#'}
+              download={proposalFileName({
+                projectName: project?.name,
+                proposalName: proposal.name,
+                version: proposal.version,
+                proposalNumber: proposal.proposalNumber,
+              })}
+            >
+              {downloadUrl ? <Download className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Download PDF
+            </a>
+          </Button>
+          {isReady ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className={btnSecondary}
+                onClick={() => unlockMutation.mutate()}
+                disabled={unlockMutation.isPending}
+                data-testid="button-unlock"
+              >
+                {unlockMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LockOpen className="h-3.5 w-3.5" />}
+                Unlock
+              </Button>
+              {can.send && (
+                <Button
+                  size="sm"
+                  onClick={() => setIsSendOpen(true)}
+                  disabled={!pdfBlob}
+                  className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
+                  data-testid="button-send-proposal"
+                >
+                  {pdfBlob ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Send
+                </Button>
+              )}
+            </>
+          ) : (
+            can.revisions && !isSuperseded && (
+              <Button
+                size="sm"
+                onClick={() => newRevisionMutation.mutate()}
+                disabled={newRevisionMutation.isPending}
+                className="h-8 flex-1 gap-1.5 px-3 text-[13px] md:flex-none"
+                data-testid="button-create-revision"
+              >
+                {newRevisionMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                Create revision
+              </Button>
+            )
+          )}
+        </>
+      ) : (
+        <>
+          {can.send && (
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn(btnSecondary, 'hidden md:inline-flex')}
+              onClick={openPreviewAsClient}
+              disabled={!pdfUrl}
+              data-testid="button-preview-as-client"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Preview as client
+            </Button>
+          )}
+          {/* Sending is the primary action on a draft, so it gets a real button
+              rather than a menu item. Once sent, the revision flow takes over —
+              re-sending the same proposal number would leave the client
+              holding two different documents with one identity. */}
+          {can.send && isDraft && (
+            <Button
+              size="sm"
+              onClick={() => setIsSendOpen(true)}
+              disabled={!pdfBlob}
+              className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
+              data-testid="button-send-proposal"
+            >
+              {pdfBlob ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Send
+            </Button>
+          )}
+        </>
       )}
-
     </div>
   );
 
+  const generatingIndicator = (
+    <div className="flex h-full items-center justify-center gap-2 text-muted-foreground" data-testid="indicator-pdf-generating">
+      <Loader2 className="h-5 w-5 animate-spin" />
+      <span className="text-sm">Generating preview…</span>
+    </div>
+  );
+
+  const readOnlyFile = frozenPdfUrl ?? pdfBlob;
+  const preview = readOnlyView ? (
+    readOnlyFile ? (
+      <PDFPreview
+        pdfBlob={readOnlyFile}
+        busy={!frozenPdfUrl && isGenerating}
+        showToolbar
+        toolbarNote={
+          frozenPdfUrl ? (
+            <span className="hidden items-center gap-1.5 text-[#3B8160] sm:inline-flex" data-testid="text-frozen-pdf">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#3B8160]" />
+              Served from frozen PDF
+            </span>
+          ) : null
+        }
+      />
+    ) : (
+      generatingIndicator
+    )
+  ) : showPreview ? (
+    pdfBlob ? (
+      <PDFPreview
+        pdfBlob={pdfBlob}
+        busy={isGenerating}
+        showToolbar
+        highlightPage={highlightPage}
+        highlightLabel={highlightLabel}
+        scrollRequest={scrollRequest}
+        onSectionPages={setSectionPages}
+        onPageClick={(page) => {
+          const id = sectionForPage(page);
+          if (!id) return;
+          selectSection(id, { scroll: false });
+          setMobilePanelOpen(true);
+        }}
+      />
+    ) : (
+      generatingIndicator
+    )
+  ) : (
+    <Card className="m-4 flex flex-1 items-center justify-center text-muted-foreground">
+      Preview hidden — choose "Show preview" in the ⋯ menu
+    </Card>
+  );
+
+  const showDetailsTab = can.details && !!onProposalUpdate;
+  const panelTabs = [
+    ...(showDetailsTab ? [{ key: 'details' as const, label: 'Details' }] : []),
+    { key: 'sections' as const, label: 'Sections' },
+    { key: 'layout' as const, label: 'Layout' },
+  ];
+
+  const sectionsTab =
+    editorOpen && selectedSection ? (
+      (() => {
+        const idx = sections.findIndex((s) => s.id === selectedSection.id);
+        const prev = idx > 0 ? sections[idx - 1] : undefined;
+        return (
+          <SectionEditor
+            key={selectedSection.id}
+            section={selectedSection}
+            onSectionUpdate={onSectionUpdate}
+            onBack={() => setEditorOpen(false)}
+            projectId={proposal.projectId}
+            project={project}
+            client={client}
+            documentStyle={documentStyle}
+            canMilestones={can.milestones}
+            hasPaymentSchedule={sections.some(
+              (s) => s.sectionType === 'payment_schedule' && s.isEnabled !== false,
+            )}
+            canJoinPrevious={
+              idx > 0 && selectedSection.sectionType !== 'cover_page' && prev?.sectionType !== 'cover_page'
+            }
+            previousSectionName={prev?.name}
+            printsNothing={sectionsPrintingNothing.has(selectedSection.id)}
+            joinsPrevious={
+              idx > 0 &&
+              selectedSection.sectionType !== 'cover_page' &&
+              prev?.sectionType !== 'cover_page' &&
+              (selectedSection.content as Record<string, unknown> | null)?.startOnNewPage === false
+            }
+          />
+        );
+      })()
+    ) : sections.length === 0 ? (
+      <Card className="mt-3 p-6 text-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="rounded-full bg-muted p-3">
+            <FileText className="h-6 w-6 text-muted-foreground" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-medium">No sections yet</p>
+            <p className="text-sm text-muted-foreground">
+              Start from the standard structure — cover page through to signature — and change what you don't need.
+            </p>
+          </div>
+          {/* The standard set used to exist only at the moment a proposal was
+              created, so a proposal that arrived without it could only be
+              rebuilt ten sections at a time. */}
+          <Button
+            size="sm"
+            onClick={() => addStandardSections.mutate()}
+            disabled={addStandardSections.isPending}
+            data-testid="button-add-standard-sections"
+          >
+            {addStandardSections.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
+            Add standard sections
+          </Button>
+          <button
+            onClick={onAddSection}
+            className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+            data-testid="button-add-first-section"
+          >
+            Or add a single section
+          </button>
+        </div>
+      </Card>
+    ) : (
+      <ProposalSectionList
+        sections={sections}
+        selectedId={selectedSectionId}
+        onSelect={(id) => selectSection(id)}
+        onToggle={(id, enabled) => onSectionUpdate(id, { isEnabled: enabled })}
+        onReorder={onSectionsReorder}
+        onAdd={onAddSection}
+        printsNothing={sectionsPrintingNothing}
+        headerExtra={can.send ? <ProposalTemplateBar proposal={proposal} sections={sections} /> : null}
+      />
+    );
+
+  const panelBody =
+    panelTab === 'details' && showDetailsTab ? (
+      <ProposalDetailsCard
+        proposal={proposal}
+        projects={projects}
+        lockProject={lockProject}
+        onProposalUpdate={onProposalUpdate!}
+        estimateSelector={estimateSelector}
+        hasEstimate={!!proposal.estimateId}
+        client={client}
+        templateSelector={
+          <ProposalTemplateBar
+            proposal={proposal}
+            sections={sections}
+            mode="picker"
+            onApplyStandard={() => addStandardSections.mutate()}
+            applyingStandard={addStandardSections.isPending}
+          />
+        }
+      />
+    ) : panelTab === 'layout' ? (
+      <div className="pt-3">
+        <LayoutPanel
+          proposal={proposal}
+          sections={sections}
+          onSectionUpdate={onSectionUpdate}
+          onSaveLayout={(layoutSettings) => source.updateProposal({ layoutSettings } as never)}
+        />
+      </div>
+    ) : (
+      sectionsTab
+    );
+
   return (
-    <div className="flex flex-col h-full gap-3">
-      {/* When a toolbarSlot is provided (e.g. the page header), portal the
-          toolbar there. Otherwise render it inline above the preview. */}
+    <div className="flex h-full min-h-0 flex-col">
+      {/* When a toolbarSlot is provided (the page header), portal the toolbar
+          there. Otherwise render it inline above the preview. */}
       {toolbarSlot ? createPortal(toolbarContent, toolbarSlot) : toolbarContent}
       {toolbarSlot ? createPortal(menuContent, menuSlot ?? toolbarSlot) : null}
 
-      <ProposalRemindersDialog
-        open={isRemindersOpen}
-        onOpenChange={setIsRemindersOpen}
-        proposal={proposal}
-      />
+      <ProposalRemindersDialog open={isRemindersOpen} onOpenChange={setIsRemindersOpen} proposal={proposal} />
 
       <SendProposalDialog
         open={isSendOpen}
@@ -1786,69 +2031,36 @@ export function ProposalBuilder({
         pdfBlob={pdfBlob}
       />
 
-      {/* Locked and ready: signed off, not yet gone anywhere. The one lock with
-          a way back, so it offers Unlock rather than a new revision. */}
-      {isReady && (
-        <div
-          className="mb-3 flex items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm"
-          data-testid="banner-proposal-ready"
-        >
-          <Lock className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="text-muted-foreground">
-            This proposal is marked ready, so its content is locked. Unlock it if something
-            needs changing, or send it when you are.
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="ml-auto"
-            onClick={() => unlockMutation.mutate()}
-            disabled={unlockMutation.isPending}
-            data-testid="button-banner-unlock"
-          >
-            {unlockMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <LockOpen className="w-4 h-4 mr-2" />
-            )}
-            Unlock
-          </Button>
-        </div>
+      {readOnlyView && (
+        <ProposalInfoSheet
+          open={isInfoOpen}
+          onOpenChange={setIsInfoOpen}
+          proposal={proposal}
+          displayStatus={shownStatus}
+          project={project}
+          client={client}
+          linked={linkedEstimate}
+          totalCents={proposalDisplayTotalCents(proposal, linkedEstimate)}
+          onUpdate={onProposalUpdate}
+        />
       )}
 
-      {/* Sent: the client holds the snapshot frozen at send time, and now the
-          content routes refuse edits too, so this states a rule rather than
-          asking nicely. */}
-      {isSentToClient && (
+      {/* An expired quote is the one locked state with a fix that is not a
+          revision: a later "valid until" puts it back in front of the client. */}
+      {readOnlyView && proposal.status === 'expired' && (
         <div
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#E9E9E7] bg-amber-light px-4 py-2 text-xs text-[#8A5A12] dark:border-[#36332F]"
           data-testid="banner-sent-lock"
         >
-          <Lock className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="text-muted-foreground">
-            {isExpired
-              ? 'The pricing on this proposal has lapsed, so the client can no longer accept it. Give it a new "valid until" date above to put it back in front of them — no need for a revision.'
-              : proposal.status === 'accepted'
-                ? 'This proposal has been accepted. The client holds the signed copy — edits here will not change it.'
-                : proposal.status === 'rejected'
-                  ? 'This proposal was declined. The client holds the copy they were sent — edits here will not change it.'
-                  : 'This proposal has been sent, so its content is locked. The client holds the copy frozen at send time — changing it takes a new revision.'}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="ml-auto"
-            onClick={() => newRevisionMutation.mutate()}
-            disabled={newRevisionMutation.isPending}
-            data-testid="button-banner-create-revision"
+          <span>The pricing on this proposal has lapsed, so the client can no longer accept it.</span>
+          <button
+            type="button"
+            onClick={() => setIsInfoOpen(true)}
+            className="font-medium underline-offset-2 hover:underline"
+            data-testid="button-banner-extend-validity"
           >
-            {newRevisionMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <Copy className="w-4 h-4 mr-2" />
-            )}
-            Create revision
-          </Button>
+            Give it a new valid-until date
+          </button>
         </div>
       )}
 
@@ -1868,38 +2080,23 @@ export function ProposalBuilder({
               orderedRevisions.map((p) => {
                 const isCurrent = p.id === proposal.id;
                 const status = (p.status || 'draft') as string;
-                const statusVariant: 'default' | 'secondary' | 'destructive' | 'outline' =
-                  status === 'accepted' ? 'default'
-                    : status === 'rejected' ? 'destructive'
-                    : status === 'sent' || status === 'viewed' ? 'secondary'
-                    : 'outline';
-                const StatusIcon =
-                  status === 'accepted' ? CheckCircle
-                    : status === 'rejected' ? XCircle
-                    : status === 'sent' || status === 'viewed' ? Send
-                    : status === 'superseded' ? FileCheck
-                    : FileText;
                 return (
                   <div
                     key={p.id}
                     className={`flex items-start gap-2 border rounded-md px-2 py-2 text-sm ${isCurrent ? 'bg-muted' : ''}`}
                     data-testid={`sheet-revision-item-${p.id}`}
                   >
-                    <StatusIcon className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium">{revisionLabel(p.version)}</span>
-                        <Badge variant="outline" className="text-xs">v{Math.max(1, Number(p.version || 1))}</Badge>
+                        <RevisionChip label={revisionLabel(p.version)} />
                         <span className="truncate text-xs text-muted-foreground">{p.name}</span>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
                         <span>#{p.proposalNumber}</span>
-                        {p.sentDate && (
-                          <span>Sent {formatDate(new Date(p.sentDate), 'd MMM yyyy')}</span>
-                        )}
+                        {formatProposalDate(p.sentDate) !== '—' && <span>Sent {formatProposalDate(p.sentDate)}</span>}
                       </div>
                     </div>
-                    <Badge variant={statusVariant} className="text-xs capitalize">{status}</Badge>
+                    <ProposalStatusChip status={displayStatus(p)} />
                     {!isCurrent && (
                       <Button
                         size="icon"
@@ -1925,213 +2122,24 @@ export function ProposalBuilder({
         </SheetContent>
       </Sheet>
 
-      <div className="flex flex-1 min-h-0 gap-4">
-      {/* PDF Preview Panel - 60% */}
-      <div className="flex-1 flex flex-col">
-        {/* One message at a time.
-            These used to be two independent conditions, so the first load
-            showed "Generating PDF…" as an overlay ON TOP of "Loading
-            preview…", and once the blob arrived the overlay sat over
-            PDFPreview's own "Loading PDF…". Three spinners for one wait.
-            There are only two real states: there is no document yet, or there
-            is one and a newer one is on its way. */}
-        {showPreview ? (
-          <div className="flex-1 border rounded-lg overflow-hidden bg-muted relative">
-            {pdfBlob ? (
-              <PDFPreview pdfBlob={pdfBlob} busy={isGenerating} />
-            ) : (
-              <div
-                className="flex items-center justify-center h-full gap-2 text-muted-foreground"
-                data-testid="indicator-pdf-generating"
-              >
-                <Loader2 className="w-5 h-5 animate-spin" />
-                <span className="text-sm">Generating preview…</span>
-              </div>
-            )}
-          </div>
-        ) : (
-          <Card className="flex-1 flex items-center justify-center text-muted-foreground">
-            Preview hidden - Click "Show Preview" to view
-          </Card>
-        )}
-      </div>
-
-      {/* Sidebar - Sections / Layout - 40% */}
-      <div className="w-96 flex flex-col min-h-0">
-        <Tabs value={sidebarTab} onValueChange={(v) => setSidebarTab(v as 'sections' | 'layout')} className="flex-1 flex flex-col min-h-0">
-          {/* One h-8 toolbar row, matching the list pages: the tab chips name
-              the panel, so the duplicate "Sections" heading is gone and the
-              template controls have collapsed into a single icon. */}
-          <div className="h-8 flex items-center gap-2 flex-shrink-0">
-            <div className="flex items-center gap-0.5" data-testid="tabs-proposal-sidebar">
-              {([
-                { key: 'sections', label: 'Sections' },
-                { key: 'layout', label: 'Layout' },
-              ] as const).map((t) => (
-                <button
-                  key={t.key}
-                  onClick={() => setSidebarTab(t.key)}
-                  className={`h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2 ${
-                    sidebarTab === t.key
-                      ? 'bg-primary/10 text-primary border-primary/20'
-                      : 'border-border/50 text-muted-foreground'
-                  }`}
-                  data-testid={`tab-${t.key}`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex-1" />
-
-            {sidebarTab === 'sections' && (
-              <>
-                <button
-                  onClick={onAddSection}
-                  className="h-6 w-auto px-2 text-xs border border-border/50 text-muted-foreground rounded-md hover-elevate active-elevate-2 flex items-center gap-1"
-                  data-testid="button-add-section"
-                >
-                  <Plus className="w-3 h-3" />
-                  Add
-                </button>
-                {can.send && <ProposalTemplateBar proposal={proposal} sections={sections} />}
-              </>
-            )}
-          </div>
-
-          {/* `flex` outranks the UA rule behind Radix's `hidden` attribute, so
-              without the data-state guard the inactive Sections panel keeps its
-              full height and shoves the Layout panel off the bottom. */}
-          <TabsContent
-            value="sections"
-            className="flex-1 flex flex-col min-h-0 mt-2 data-[state=inactive]:hidden"
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col" data-testid="proposal-preview-pane">
+          {preview}
+        </div>
+        {!readOnlyView && (
+          <ProposalSidePanel
+            tab={panelTab === 'details' && !showDetailsTab ? 'sections' : panelTab}
+            onTabChange={(t) => {
+              setPanelTab(t);
+              if (t !== 'sections') setEditorOpen(false);
+            }}
+            tabs={panelTabs}
+            mobileOpen={mobilePanelOpen}
+            onMobileOpenChange={setMobilePanelOpen}
           >
-            {can.details && onProposalUpdate && (
-              <ProposalDetailsCard
-                proposal={proposal}
-                projects={projects}
-                lockProject={lockProject}
-                onProposalUpdate={onProposalUpdate}
-                estimateSelector={estimateSelector}
-                hasEstimate={!!proposal.estimateId}
-                templateSelector={
-                  <ProposalTemplateBar
-                    proposal={proposal}
-                    sections={sections}
-                    mode="picker"
-                    onApplyStandard={() => addStandardSections.mutate()}
-                    applyingStandard={addStandardSections.isPending}
-                  />
-                }
-              />
-            )}
-
-            <div className="flex-1 overflow-auto">
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                onDragEnd={handleDragEnd}
-              >
-                <SortableContext
-                  items={sections.map((s) => s.id)}
-                  strategy={verticalListSortingStrategy}
-                >
-                  <Accordion type="single" collapsible className="w-full">
-                    {sections.map((section, idx) => (
-                      <SortableSectionItem
-                        key={section.id}
-                        section={section}
-                        onSectionUpdate={onSectionUpdate}
-                        value={section.id}
-                        projectId={proposal.projectId}
-                        project={project}
-                        client={client}
-                        documentStyle={documentStyle}
-                        canMilestones={can.milestones}
-                        hasPaymentSchedule={sections.some(
-                          (s) => s.sectionType === 'payment_schedule' && s.isEnabled !== false,
-                        )}
-                        canJoinPrevious={
-                          idx > 0 &&
-                          section.sectionType !== 'cover_page' &&
-                          sections[idx - 1]?.sectionType !== 'cover_page'
-                        }
-                        previousSectionName={sections[idx - 1]?.name}
-                        printsNothing={
-                          section.isEnabled !== false &&
-                          section.sectionType === 'summary' &&
-                          !summaryHasContent(
-                            section,
-                            !sections.some(
-                              (s) => s.sectionType === 'payment_schedule' && s.isEnabled !== false,
-                            ),
-                          )
-                        }
-                        joinsPrevious={
-                          idx > 0 &&
-                          section.sectionType !== 'cover_page' &&
-                          sections[idx - 1]?.sectionType !== 'cover_page' &&
-                          (section.content as Record<string, unknown> | null)?.startOnNewPage === false
-                        }
-                      />
-                    ))}
-                  </Accordion>
-                </SortableContext>
-              </DndContext>
-
-              {sections.length === 0 && (
-                <Card className="p-6 text-center">
-                  <div className="flex flex-col items-center gap-3">
-                    <div className="rounded-full bg-muted p-3">
-                      <FileText className="w-6 h-6 text-muted-foreground" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="font-medium text-sm">No sections yet</p>
-                      <p className="text-sm text-muted-foreground">
-                        Start from the standard structure — cover page through to
-                        signature — and change what you don't need.
-                      </p>
-                    </div>
-                    {/* The standard set used to exist only at the moment a
-                        proposal was created, so a proposal that arrived without
-                        it could only be rebuilt ten sections at a time. */}
-                    <Button
-                      size="sm"
-                      onClick={() => addStandardSections.mutate()}
-                      disabled={addStandardSections.isPending}
-                      data-testid="button-add-standard-sections"
-                    >
-                      {addStandardSections.isPending ? (
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      ) : (
-                        <Plus className="w-4 h-4 mr-2" />
-                      )}
-                      Add standard sections
-                    </Button>
-                    <button
-                      onClick={onAddSection}
-                      className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-                      data-testid="button-add-first-section"
-                    >
-                      Or add a single section
-                    </button>
-                  </div>
-                </Card>
-              )}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="layout" className="flex-1 min-h-0 mt-2 overflow-auto">
-            <LayoutPanel
-              proposal={proposal}
-              sections={sections}
-              onSectionUpdate={onSectionUpdate}
-              onSaveLayout={(layoutSettings) => source.updateProposal({ layoutSettings } as never)}
-            />
-          </TabsContent>
-        </Tabs>
-      </div>
+            {panelBody}
+          </ProposalSidePanel>
+        )}
       </div>
     </div>
   );

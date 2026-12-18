@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, AlertCircle } from 'lucide-react';
+import { AlertCircle, Lock } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import type { InsertProposal, Proposal, Project } from '@shared/schema';
+import type { Contact, InsertProposal, Proposal, Project } from '@shared/schema';
+import { revisionLabel } from './proposalDisplay';
+import { formatProposalDate } from './proposalFacts';
 
 interface Props {
   proposal: Proposal;
@@ -17,6 +19,8 @@ interface Props {
   hasEstimate: boolean;
   /** Structure picker: the standard set, or any saved company template. */
   templateSelector?: ReactNode;
+  /** The project's client contact — who the proposal is addressed to. */
+  client?: Contact;
 }
 
 const SAVE_DEBOUNCE_MS = 700;
@@ -41,11 +45,11 @@ export function ProposalDetailsCard({
   estimateSelector,
   hasEstimate,
   templateSelector,
+  client,
 }: Props) {
   // Open while the proposal is incomplete: an unlinked estimate means every
   // price in the document is blank, and that is not something to discover in
   // the preview.
-  const [open, setOpen] = useState(!hasEstimate);
   const [name, setName] = useState(proposal.name ?? '');
   const [expiry, setExpiry] = useState(() => toDateInput(proposal.expiryDate));
 
@@ -88,102 +92,112 @@ export function ProposalDetailsCard({
   useEffect(() => () => flush(), []);
 
   const needsAttention = !hasEstimate;
+  const fieldLabel = 'text-[11px] font-medium text-muted-foreground';
+  const field = 'h-8 text-[13px]';
 
   return (
-    <div className="border border-border rounded-md mb-2 flex-shrink-0" data-testid="card-proposal-details">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="w-full h-8 px-2 flex items-center gap-2 text-xs font-medium hover-elevate active-elevate-2 rounded-md"
-        aria-expanded={open}
-        data-testid="button-toggle-proposal-details"
-      >
-        <ChevronDown className={`w-3 h-3 text-muted-foreground transition-transform ${open ? '' : '-rotate-90'}`} />
-        Details
-        {needsAttention && !open && (
-          <span className="inline-flex items-center gap-1 text-xs font-normal text-amber ml-auto">
-            <AlertCircle className="w-3 h-3" />
-            No estimate linked
-          </span>
-        )}
-      </button>
+    <div className="space-y-4 pt-4" data-testid="card-proposal-details">
+      <div className="space-y-1.5">
+        <Label className={fieldLabel}>Proposal name</Label>
+        <Input
+          value={name}
+          onChange={(e) => { setName(e.target.value); queue({ name: e.target.value }); }}
+          onBlur={flush}
+          className={field}
+          placeholder="Proposal name"
+          data-testid="input-proposal-name"
+        />
+      </div>
 
-      {open && (
-        <div className="px-2 pb-2 space-y-2.5">
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Name</Label>
-            <Input
-              value={name}
-              onChange={(e) => { setName(e.target.value); queue({ name: e.target.value }); }}
-              onBlur={flush}
-              className="h-7 text-xs"
-              placeholder="Proposal name"
-              data-testid="input-proposal-name"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Project</Label>
-            <Select
-              value={proposal.projectId || ''}
-              onValueChange={(v) => onProposalUpdate({ projectId: v })}
-              disabled={lockProject}
-            >
-              <SelectTrigger className="h-7 text-xs" data-testid="select-project">
-                <SelectValue placeholder="Select project" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id} className="text-xs">{p.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* The estimate is what turns the document from prose into a quote,
-              so it is named here rather than hidden in the header toolbar. */}
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Estimate revision</Label>
-            {estimateSelector ?? (
-              <p className="text-xs text-muted-foreground">No project linked yet.</p>
-            )}
-            {needsAttention && (
-              <p className="flex items-start gap-1 text-xs text-amber" data-testid="text-estimate-hint">
-                <AlertCircle className="w-3 h-3 mt-0.5 flex-shrink-0" />
-                <span>Choose a revision — until you do, every price in the proposal prints blank.</span>
-              </p>
-            )}
-          </div>
-
-          {templateSelector && (
-            <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">Structure</Label>
-              {templateSelector}
-              {/* Nothing on the proposal records which template built it, so
-                  this reads as a chooser rather than showing the last one
-                  applied. */}
-              <p className="text-xs text-muted-foreground/70">
-                Replaces every section with the chosen structure.
-              </p>
-            </div>
+      {/* The proposal's own revision. Read-only: a new one is made by
+          "Create revision" once this one has gone out, never by typing. */}
+      <div className="space-y-1.5">
+        <Label className={fieldLabel}>Proposal rev</Label>
+        <div
+          className="flex h-8 items-center gap-2 rounded-md border border-[#E5E2DC] bg-[#F6F3EE] px-2.5 text-[13px] text-foreground dark:border-[#36332F] dark:bg-[#24221F]"
+          data-testid="text-proposal-rev"
+        >
+          <Lock className="h-3 w-3 text-muted-foreground" />
+          {revisionLabel(proposal.version)}
+          {proposal.proposalNumber && (
+            <span className="ml-auto text-xs text-muted-foreground">{proposal.proposalNumber}</span>
           )}
+        </div>
+      </div>
 
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Pricing valid until</Label>
-            <Input
-              type="date"
-              value={expiry}
-              onChange={(e) => {
-                setExpiry(e.target.value);
-                queue({ expiryDate: e.target.value ? new Date(e.target.value) : null } as Partial<InsertProposal>);
-              }}
-              onBlur={flush}
-              className="h-7 text-xs"
-              data-testid="input-proposal-expiry"
-            />
-          </div>
+      <div className="space-y-1.5">
+        <Label className={fieldLabel}>Project</Label>
+        <Select
+          value={proposal.projectId || ''}
+          onValueChange={(v) => onProposalUpdate({ projectId: v })}
+          disabled={lockProject}
+        >
+          <SelectTrigger className={field} data-testid="select-project">
+            <SelectValue placeholder="Select project" />
+          </SelectTrigger>
+          <SelectContent>
+            {projects.map((p) => (
+              <SelectItem key={p.id} value={p.id} className="text-xs">{p.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* The estimate is what turns the document from prose into a quote.
+          Its revision letter is the ESTIMATE's (Rev B) and is independent of
+          the proposal's own (Rev A) — the picker says which is which. Any
+          estimate on the project can be linked, contracted or not. */}
+      <div className="space-y-1.5">
+        <Label className={fieldLabel}>Estimate</Label>
+        {estimateSelector ?? (
+          <p className="text-xs text-muted-foreground">No project linked yet.</p>
+        )}
+        {needsAttention && (
+          <p className="flex items-start gap-1 text-xs text-amber" data-testid="text-estimate-hint">
+            <AlertCircle className="w-3 h-3 mt-0.5 flex-shrink-0" />
+            <span>Choose an estimate — until you do, every price in the proposal prints blank.</span>
+          </p>
+        )}
+      </div>
+
+      {templateSelector && (
+        <div className="space-y-1.5">
+          <Label className={fieldLabel}>Structure / template</Label>
+          {templateSelector}
         </div>
       )}
+
+      <div className="space-y-1.5">
+        <Label className={fieldLabel}>Pricing valid until</Label>
+        <Input
+          type="date"
+          value={expiry}
+          onChange={(e) => {
+            setExpiry(e.target.value);
+            queue({ expiryDate: e.target.value ? new Date(e.target.value) : null } as Partial<InsertProposal>);
+          }}
+          onBlur={flush}
+          className={field}
+          data-testid="input-proposal-expiry"
+        />
+        <p className="text-[11px] text-muted-foreground" data-testid="text-proposal-expiry-au">
+          {expiry ? `Valid until ${formatProposalDate(expiry)}` : 'Open-ended — set at send time if left blank'}
+        </p>
+      </div>
+
+      <div className="space-y-1 rounded-md border border-[#E9E9E7] px-3 py-2.5 dark:border-[#36332F]" data-testid="box-client-contact">
+        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Client contact (from project)</p>
+        {client ? (
+          <>
+            <p className="text-[13px] font-medium text-foreground">{client.name}</p>
+            {[client.email, client.phone].filter(Boolean).length > 0 && (
+              <p className="text-xs text-muted-foreground">{[client.email, client.phone].filter(Boolean).join(' · ')}</p>
+            )}
+          </>
+        ) : (
+          <p className="text-xs text-muted-foreground">No client contact on the project. Add one on the project to address the proposal.</p>
+        )}
+      </div>
     </div>
   );
 }

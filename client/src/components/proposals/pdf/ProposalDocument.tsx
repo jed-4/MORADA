@@ -435,7 +435,12 @@ export function ProposalDocument({
             headerStyle={layout?.pageHeader ?? 'full'}
           >
             {bodies.map((entry, i) => (
-              <View key={entry.section.id}>
+              /* The `id` becomes a named PDF destination at the top of this
+                 section. The builder's preview reads them back (pdf.js
+                 getDestinations) to know which page each section starts on,
+                 so clicking a section scrolls to it and clicking a page
+                 selects its section. Invisible in the document itself. */
+              <View key={entry.section.id} id={`morada-section-${entry.section.id}`}>
                 {i > 0 && <SectionDivider brandColor={resolvedColor} />}
                 {entry.body}
               </View>

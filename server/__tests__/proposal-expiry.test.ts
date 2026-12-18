@@ -20,6 +20,11 @@ import {
   statusOnReinstate,
   expiryFromDays,
   daysUntilExpiry,
+  isEpochPlaceholder,
+  meaningfulDate,
+  expiryBeforeSentError,
+  displayStatus,
+  optionalProposalDate,
 } from "@shared/proposalExpiry";
 
 let passed = 0;
@@ -142,6 +147,57 @@ check("daysUntilExpiry counts whole days and goes negative once past", () => {
   assert.ok((daysUntilExpiry(expiry, new Date(2026, 3, 5, 12)) ?? 0) < 0);
   assert.strictEqual(daysUntilExpiry(null), null);
   assert.strictEqual(daysUntilExpiry("nonsense"), null);
+});
+
+// --- Proposals r1: legacy 1970 dates, send-time validation, display status ---
+
+check("a 1970 placeholder is not a date", () => {
+  assert.ok(isEpochPlaceholder(new Date(0)));
+  assert.ok(isEpochPlaceholder("1970-01-01T00:00:00.000Z"));
+  assert.ok(!isEpochPlaceholder(new Date(2026, 0, 1)));
+  assert.strictEqual(meaningfulDate(new Date(0)), null);
+  assert.strictEqual(meaningfulDate(null), null);
+  assert.strictEqual(meaningfulDate("nonsense"), null);
+  assert.ok(meaningfulDate("2027-01-14") instanceof Date);
+});
+
+check("a 1970 expiry never makes a proposal lapsed", () => {
+  assert.strictEqual(isLapsed({ status: "sent", expiryDate: new Date(0), isArchived: false } as never), false);
+});
+
+check("valid-until before sent is refused, same day is fine", () => {
+  const sent = new Date(2026, 11, 10, 15, 0);
+  assert.ok(expiryBeforeSentError(sent, new Date(2026, 11, 9)));
+  assert.strictEqual(expiryBeforeSentError(sent, new Date(2026, 11, 10)), null);
+  assert.strictEqual(expiryBeforeSentError(sent, new Date(2027, 0, 9)), null);
+  // Open-ended or legacy placeholder: nothing to compare.
+  assert.strictEqual(expiryBeforeSentError(sent, null), null);
+  assert.strictEqual(expiryBeforeSentError(sent, new Date(0)), null);
+});
+
+check("displayStatus: past-due Sent/Viewed/Ready show Expired; decided and drafts never do", () => {
+  const now = new Date(2026, 11, 18, 12);
+  const past = new Date(2026, 11, 1);
+  const future = new Date(2027, 0, 1);
+  const p = (status: string, expiryDate: Date | null, isArchived = false) => ({ status, expiryDate, isArchived }) as never;
+  assert.strictEqual(displayStatus(p("sent", past), now), "expired");
+  assert.strictEqual(displayStatus(p("viewed", past), now), "expired");
+  assert.strictEqual(displayStatus(p("ready", past), now), "expired");
+  assert.strictEqual(displayStatus(p("sent", future), now), "sent");
+  assert.strictEqual(displayStatus(p("sent", null), now), "sent");
+  assert.strictEqual(displayStatus(p("sent", new Date(0)), now), "sent");
+  for (const s of ["accepted", "rejected", "draft", "superseded"]) {
+    assert.strictEqual(displayStatus(p(s, past), now), s);
+  }
+  assert.strictEqual(displayStatus(p("sent", past, true), now), "sent");
+});
+
+check("optionalProposalDate: null and empty become undefined, never 1970", () => {
+  assert.strictEqual(optionalProposalDate.parse(null), undefined);
+  assert.strictEqual(optionalProposalDate.parse(""), undefined);
+  assert.strictEqual(optionalProposalDate.parse(undefined), undefined);
+  const d = optionalProposalDate.parse("2027-01-14T00:00:00Z");
+  assert.ok(d instanceof Date && d.getUTCFullYear() === 2027);
 });
 
 console.log(`\n${passed} proposal-expiry checks passed`);

@@ -149,7 +149,7 @@ import {
 } from "./assemblies";
 import { sendInvitationEmail, sendClientPortalInviteEmail, initializeEmailServices, sendGenericEmail, notifySenderOfProblem } from "./utils/email";
 import { renderReminderText } from "@shared/rfqReminders";
-import { statusOnReinstate, endOfDay } from "@shared/proposalExpiry";
+import { statusOnReinstate, endOfDay, expiryBeforeSentError, optionalProposalDate } from "@shared/proposalExpiry";
 import { isProposalEditable, blockedFieldsWhenLocked, proposalLockMessage, READY_STATUS } from "@shared/proposalLock";
 import { sanitizeNoteHtml } from "./utils/sanitizeNoteHtml";
 import { GoogleOAuthService } from "./services/googleOAuthService";
@@ -34187,9 +34187,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const proposal = await getOwnedProposal(req, res, req.params.id);
       if (!proposal) return;
-      res.json(proposal);
+      // Whether the frozen PDF exists, so a sent proposal opens on that file
+      // (GET /frozen-pdf) instead of rebuilding the document in the browser.
+      res.json({ ...proposal, hasSentPdf: !!(proposal as any).sentPdfPath });
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch proposal" });
+    }
+  });
+
+  /**
+   * The frozen PDF, for the builder's own team.
+   *
+   * The same file /sent-pdf serves to the share link, but behind the normal
+   * session, team-member and company checks rather than the share token — so
+   * the staff view does not depend on the token, and still opens a proposal
+   * that has been archived (which the client link refuses).
+   */
+  app.get("/api/proposals/:id/frozen-pdf", requireAuth, requireTeamMember, async (req, res) => {
+    try {
+      const proposal = await getOwnedProposal(req, res, req.params.id);
+      if (!proposal) return;
+      const stored = (proposal as any).sentPdfPath as string | null;
+      if (!stored) return res.status(404).json({ error: "No PDF was stored for this proposal" });
+      const oss = new ObjectStorageService();
+      // Stored as /objects/company/<cid>/uploads/<id>; the lookup wants the raw form.
+      const normalisedPath = stored.replace(/^\/objects\/company\/[^/]+\//, "/objects/");
+      const objectFile = await oss.getObjectEntityFile(normalisedPath);
+      // The file never changes once frozen (a change means a new revision,
+      // with its own id), so the browser may keep it for a day.
+      await oss.downloadObject(objectFile, res, 86400);
+    } catch (error: any) {
+      if (error?.name === "ObjectNotFoundError") {
+        return res.status(404).json({ error: "Not found" });
+      }
+      console.error("Proposal frozen-pdf error:", error);
+      res.status(500).json({ error: "Failed to load proposal PDF" });
     }
   });
 
@@ -34296,6 +34328,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // told them it was good until and is refused.
       if (validationResult.data.expiryDate) {
         patch.expiryDate = endOfDay(validationResult.data.expiryDate as any);
+        // Once it has gone out, the new date cannot fall before the send.
+        const patchExpiryError = expiryBeforeSentError(ownedProposal.sentDate, patch.expiryDate as Date);
+        if (patchExpiryError) return res.status(400).json({ error: patchExpiryError });
       }
 
       if (
@@ -34652,14 +34687,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // container has no Chromium for a headless fallback.
         pdfBase64: z.string().min(1, "The proposal PDF is still generating"),
         pdfFilename: z.string().optional(),
-        sentAt: z.coerce.date().optional(),
+        sentAt: optionalProposalDate,
         // Opt in to chasing at the moment of sending. Off unless asked for.
         remindersEnabled: z.boolean().optional(),
         // How long the pricing holds. Sending is the natural moment to decide,
         // and until now nothing in the app could set this at all — the "Valid
         // until" column, the cover page and the before_expiry reminder all read
         // a column no code wrote.
-        expiryDate: z.coerce.date().optional(),
+        expiryDate: optionalProposalDate,
       });
       const parsed = sendSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -34669,6 +34704,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
       const { recipients, pdfBase64, sentAt } = parsed.data;
+
+      // The quote must still be open on the day it goes out. The date that
+      // will be frozen is the one posted here, else the one already saved.
+      const sendExpiryError = expiryBeforeSentError(
+        sentAt ?? new Date(),
+        parsed.data.expiryDate ?? existing.expiryDate,
+      );
+      if (sendExpiryError) return res.status(400).json({ error: sendExpiryError });
 
       // Freeze the document. Identical for an emailed send and one made
       // outside the system — see server/services/proposalSend.ts.
@@ -34785,8 +34828,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // manually sent proposal showing a lookalike rebuilt from live data.
         pdfBase64: z.string().min(1, "The proposal PDF is still generating"),
         pdfFilename: z.string().optional(),
-        sentAt: z.coerce.date(),
-        expiryDate: z.coerce.date().optional(),
+        // Required, but null and "" are refused rather than coerced: a bare
+        // z.coerce.date() turns null into 1 Jan 1970.
+        sentAt: z.preprocess(
+          (v) => (v === null || v === "" ? undefined : v),
+          z.coerce.date({ required_error: "Enter the date it was sent" }),
+        ),
+        expiryDate: optionalProposalDate,
         recipients: z.array(z.object({
           name: z.string().optional(),
           email: z.string().email("Each recipient needs a valid email address"),
@@ -34806,6 +34854,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (parsed.data.sentAt.getTime() > Date.now()) {
         return res.status(400).json({ error: "A proposal cannot have been sent in the future" });
       }
+
+      const markExpiryError = expiryBeforeSentError(
+        parsed.data.sentAt,
+        parsed.data.expiryDate ?? existing.expiryDate,
+      );
+      if (markExpiryError) return res.status(400).json({ error: markExpiryError });
 
       const { proposal, portalLink } = await freezeProposalForSend({
         proposalId: req.params.id,
