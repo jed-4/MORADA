@@ -34,7 +34,7 @@ import {
   unitForType, polygonSelfIntersects, canDeduct,
   type Point, type Shape,
 } from "./useTakeoffGeometry";
-import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey } from "./takeoffScope";
+import { useTakeoffScope, measurementsKey as scopedMeasurementsKey, pageMeasurementsKey as scopedPageMeasurementsKey, invalidateTakeoffReads } from "./takeoffScope";
 import { useHealWallTotals } from "./useHealWallTotals";
 
 import { pageImage, usePlanRenders } from "./usePlanRenders";
@@ -365,7 +365,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       apiRequest(`/api/projects/${projectId}/takeoff/measurements`, "POST", { ...data, estimateId }),
     onSuccess: () => {
       if (pageMeasurementsKey) queryClient.invalidateQueries({ queryKey: pageMeasurementsKey });
-      queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/measurements"] });
+      invalidateTakeoffReads(projectId);
       toast({ title: "Measurement saved" });
     },
     onError: (err: any) =>
@@ -377,7 +377,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       apiRequest(`/api/projects/${projectId}/takeoff/measurements/${id}`, "PATCH", data),
     onSuccess: () => {
       if (pageMeasurementsKey) queryClient.invalidateQueries({ queryKey: pageMeasurementsKey });
-      queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/measurements"] });
+      invalidateTakeoffReads(projectId);
       // Estimate lines can be built on this measurement, and the server has
       // just re-priced them. Queries hold their data forever (staleTime
       // Infinity), so without this the grid behind the take-off tab would keep
@@ -397,7 +397,7 @@ export default function TakeoffPlanViewer({ plan, initialPage, projectId, onClos
       apiRequest(`/api/projects/${projectId}/takeoff/measurements/${id}`, "DELETE"),
     onSuccess: () => {
       if (pageMeasurementsKey) queryClient.invalidateQueries({ queryKey: pageMeasurementsKey });
-      queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, "takeoff/measurements"] });
+      invalidateTakeoffReads(projectId);
       setSelection(null);
       toast({ title: "Deleted" });
     },

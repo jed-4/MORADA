@@ -73,7 +73,8 @@ test("Cmd/Ctrl+Enter inserts below; Alt/Shift+Enter still add a line", () => {
 });
 test("the draft row renders directly under its anchor and saves nothing when left empty", () => {
   assert.ok(labour.includes("{insertAfterId === task.id && ("));
-  assert.ok(labour.includes("if (!clean.length || rowReadOnly) return;"));
+  // r10 §3: same rule, now on rows that carry No. men / Hours too.
+  assert.ok(labour.includes("if (!rows.length || rowReadOnly) return;"));
   assert.ok(cells.includes("onLeave?: () => void") && cells.includes("autoFocus?: boolean"));
 });
 test("insert saves the order in one batched reorder, never per row", () => {

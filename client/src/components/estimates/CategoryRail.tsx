@@ -15,8 +15,9 @@
  *  - CategoryPhonePicker: phone (390): a button (☰ + name + count/hours) that
  *    stands in for the rail and opens the same list.
  */
-import { useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Info, ListIcon } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -49,6 +50,40 @@ export function RailStatusIcon({ status, className }: { status: RailStatus; clas
   );
 }
 
+/**
+ * r10 §1: the rail's "Select multiple" mode, shared by Labour and Details.
+ * Keys are whatever the tab uses for a category (Labour: id, Details: name).
+ */
+export function useRailSelection() {
+  const [active, setActive] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const start = useCallback((first?: string) => {
+    setActive(true);
+    setSelected(first ? new Set([first]) : new Set());
+  }, []);
+  const toggle = useCallback((key: string) => setSelected(prev => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  }), []);
+  const setAll = useCallback((keys: string[]) => setSelected(new Set(keys)), []);
+  const cancel = useCallback(() => { setActive(false); setSelected(new Set()); }, []);
+  return useMemo(() => ({ active, selected, start, toggle, setAll, cancel }), [active, selected, start, toggle, setAll, cancel]);
+}
+export type RailSelection = ReturnType<typeof useRailSelection>;
+
+/**
+ * Which bulk buttons a selection gets: "Mark not required" when any picked
+ * category is required, "Mark required" when any is not.
+ */
+export function railBulkActions(selectedKeys: Iterable<string>, isRequired: (key: string) => boolean) {
+  const keys = Array.from(selectedKeys);
+  return {
+    toHide: keys.filter(k => isRequired(k)),
+    toShow: keys.filter(k => !isRequired(k)),
+  };
+}
+
 export function CategoryRailRow({
   name,
   status,
@@ -63,6 +98,7 @@ export function CategoryRailRow({
   testId,
   statusTestId,
   className,
+  checkbox,
 }: {
   name: string;
   status: RailStatus;
@@ -81,8 +117,36 @@ export function CategoryRailRow({
   testId?: string;
   statusTestId?: string;
   className?: string;
+  /** r10 §1: select mode — a tick box stands in for the status circle and the row toggles it. */
+  checkbox?: { checked: boolean; onToggle: () => void };
 }) {
   const muted = status === "not_required";
+  if (checkbox) {
+    return (
+      <div
+        className={cn(
+          "relative flex items-center rounded-md transition-colors",
+          checkbox.checked ? "bg-[#F2EEF7] dark:bg-[#87749A]/15" : "hover:bg-[#F2EFEA] dark:hover:bg-[#2A2724]",
+          className,
+        )}
+        style={{ height: RAIL_ROW_HEIGHT }}
+        data-testid={testId}
+        data-checked={checkbox.checked || undefined}
+      >
+        <label className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2 pr-2 text-[13px] font-normal">
+          <Checkbox
+            checked={checkbox.checked}
+            onCheckedChange={() => checkbox.onToggle()}
+            className="h-3.5 w-3.5 flex-shrink-0 rounded-[3px] border-[#C9C4BD] data-[state=checked]:border-[#87749A] data-[state=checked]:bg-[#87749A] dark:border-[#5A5651] [&_svg]:h-3 [&_svg]:w-3"
+            aria-label={`Select ${name}`}
+            data-testid={testId ? `${testId}-select` : undefined}
+          />
+          <span className={cn("min-w-0 flex-1 truncate whitespace-nowrap", muted ? "text-[#898680]" : "text-[#2C2825] dark:text-foreground")}>{name}</span>
+          {right !== undefined && right !== "" && <span className="flex-shrink-0 text-[11px] tabular-nums text-[#898680]">{right}</span>}
+        </label>
+      </div>
+    );
+  }
   const icon = <RailStatusIcon status={status} />;
   return (
     <div
@@ -164,6 +228,7 @@ export function CategoryRail({
   testIdPrefix,
   className,
   loading = false,
+  selection,
 }: {
   requiredLabel?: string;
   requiredCount: number;
@@ -186,8 +251,21 @@ export function CategoryRail({
   className?: string;
   /** Round 9b: still loading — no counts (never a placeholder "0"). */
   loading?: boolean;
+  /**
+   * r10 §1: "Select multiple" is on. The head gets Select all / Clear /
+   * Cancel; `actions` (the bulk buttons) sit in a bar pinned to the bottom of
+   * the rail, in place of the footer.
+   */
+  selection?: {
+    count: number;
+    onSelectAll: () => void;
+    onClear: () => void;
+    onCancel: () => void;
+    actions: ReactNode;
+  } | null;
 }) {
   const count = (n: number) => (loading ? null : <> · {n}</>);
+  const link = "rounded px-1 text-[11px] font-medium text-[#87749A] hover:bg-[#F2EEF7] dark:text-[#C4B5D3] dark:hover:bg-[#87749A]/15";
   return (
     <nav
       className={cn("flex flex-shrink-0 flex-col border-r border-[#EFECE7] bg-[#FBF9F6] dark:border-[#36332F] dark:bg-[#1F1D1B]", className)}
@@ -196,6 +274,16 @@ export function CategoryRail({
       data-testid={`${testIdPrefix}-rail`}
     >
       {top}
+      {selection && (
+        <div className="flex flex-shrink-0 items-center gap-1 border-b border-[#EFECE7] px-2.5 py-1.5 dark:border-[#36332F]" data-testid={`${testIdPrefix}-rail-select-head`}>
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#2C2825] dark:text-foreground" data-testid={`${testIdPrefix}-rail-selected-count`}>
+            {selection.count} selected
+          </span>
+          <button type="button" className={link} onClick={selection.onSelectAll} data-testid={`${testIdPrefix}-rail-select-all`}>All</button>
+          <button type="button" className={link} onClick={selection.onClear} data-testid={`${testIdPrefix}-rail-select-clear`}>Clear</button>
+          <button type="button" className="rounded px-1 text-[11px] text-[#6B6561] hover:bg-[#F2EFEA] dark:text-[#A39E98] dark:hover:bg-[#2A2724]" onClick={selection.onCancel} data-testid={`${testIdPrefix}-rail-select-cancel`}>Cancel</button>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <div className="flex items-center justify-between px-2 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-[#898680]" data-testid={`${testIdPrefix}-rail-required-head`}>
           <span>{requiredLabel}{count(requiredCount)}</span>
@@ -220,7 +308,11 @@ export function CategoryRail({
           </>
         )}
       </div>
-      {footer}
+      {selection ? (
+        <div className="flex flex-shrink-0 flex-col gap-1.5 border-t border-[#E5E2DC] bg-card p-2 shadow-[0_-4px_12px_rgba(44,40,37,0.06)] dark:border-[#36332F] dark:bg-[#282623]" data-testid={`${testIdPrefix}-rail-bulk-bar`}>
+          {selection.actions}
+        </div>
+      ) : footer}
     </nav>
   );
 }
@@ -346,5 +438,53 @@ export function CategoryPhonePicker({
         )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** r10 §1: the rail bulk bar's buttons (Labour and Details). */
+export function RailBulkButtons({
+  hideCount,
+  showCount,
+  requiredLabel = "Required",
+  busy,
+  onHide,
+  onShow,
+  testIdPrefix,
+}: {
+  hideCount: number;
+  showCount: number;
+  requiredLabel?: string;
+  busy?: boolean;
+  onHide: () => void;
+  onShow: () => void;
+  testIdPrefix: string;
+}) {
+  const word = requiredLabel.toLowerCase();
+  const btn = "flex h-7 w-full items-center justify-center rounded-md px-2 text-[12px] font-medium disabled:opacity-50";
+  return (
+    <>
+      {(hideCount > 0 || showCount === 0) && (
+        <button
+          type="button"
+          className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/90")}
+          disabled={busy || hideCount === 0}
+          onClick={onHide}
+          data-testid={`${testIdPrefix}-rail-bulk-not-required`}
+        >
+          Mark not {word}{hideCount > 0 ? ` (${hideCount})` : ""}
+        </button>
+      )}
+      {showCount > 0 && (
+        <button
+          type="button"
+          className={cn(btn, "border border-[#E5E2DC] text-[#2C2825] hover:bg-[#F6F3EE] dark:border-[#36332F] dark:text-foreground dark:hover:bg-[#2A2724]")}
+          disabled={busy}
+          onClick={onShow}
+          data-testid={`${testIdPrefix}-rail-bulk-required`}
+        >
+          Mark {word} ({showCount})
+        </button>
+      )}
+    </>
   );
 }

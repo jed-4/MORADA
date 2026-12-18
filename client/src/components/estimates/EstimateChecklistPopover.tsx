@@ -160,7 +160,8 @@ function GroupItems({
           return (
             <div
               key={item.id}
-              className="flex min-h-[30px] items-start gap-2 px-3 py-[6px] hover:bg-muted/40 dark:hover:bg-[#36332F]/60"
+              // r10 §5: 14px / 1.45 body text, roomier rows, the box centred on the first line.
+              className="flex min-h-[34px] items-start gap-2.5 px-3 py-[7px] hover:bg-[#F6F3EE] dark:hover:bg-[#36332F]/60"
               data-testid={`row-estimate-checklist-item-${item.id}`}
             >
               <Checkbox
@@ -168,15 +169,18 @@ function GroupItems({
                 checked={ticked}
                 disabled={!canEdit || pendingId === item.id}
                 onCheckedChange={(checked) => toggleMutation.mutate({ itemId: item.id, checked: !!checked })}
-                className="mt-[2px] h-3.5 w-3.5 rounded-[3px] border border-[#C9C4BD] dark:border-[#5A5651] data-[state=checked]:border-[#3B8160] data-[state=checked]:bg-[#3B8160] data-[state=checked]:text-white [&_svg]:h-3 [&_svg]:w-3"
+                className="mt-[3px] h-3.5 w-3.5 flex-shrink-0 rounded-[3px] border border-[#C9C4BD] dark:border-[#5A5651] data-[state=checked]:border-[#3B8160] data-[state=checked]:bg-[#3B8160] data-[state=checked]:text-white [&_svg]:h-3 [&_svg]:w-3"
                 data-testid={`checkbox-estimate-checklist-item-${item.id}`}
               />
               <label
                 htmlFor={inputId}
                 className={cn(
-                  "select-none text-[13px] leading-[18px]",
+                  "min-w-0 flex-1 select-none break-words text-[14px] font-normal leading-[1.45]",
                   canEdit ? "cursor-pointer" : "cursor-default",
-                  ticked ? cn("line-through", MUTED) : "text-foreground",
+                  // Done: muted and struck through lightly; open items stay full ink.
+                  ticked
+                    ? "text-[#898680] line-through decoration-[#C9C4BD] dark:text-[#A39E98] dark:decoration-[#5A5651]"
+                    : "text-[#2C2825] dark:text-[#F5F3EF]",
                 )}
               >
                 {item.description}
@@ -386,7 +390,7 @@ export function EstimateChecklistPopover({ estimateId: _estimateId, projectId, r
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="w-[360px] overflow-hidden rounded-lg border border-[#E5E2DC] bg-card p-0 shadow-[0_8px_24px_rgba(44,40,37,0.10)] dark:border-[#36332F] dark:bg-[#282623]"
+        className="w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-lg border border-[#E5E2DC] bg-card p-0 shadow-[0_8px_24px_rgba(44,40,37,0.10)] dark:border-[#36332F] dark:bg-[#282623]"
         data-testid="popover-estimate-checklist"
       >
         <div className={cn("flex h-11 items-center gap-2 border-b px-3", HAIRLINE)}>

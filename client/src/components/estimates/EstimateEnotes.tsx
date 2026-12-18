@@ -90,7 +90,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { nextCategory } from "./detailsProperties";
 import { DateCell, NoteCell, NumberCell, PersonCell, SelectCell, TickCell, UrlCell, doneTitle, useTeamMembers, TEAM_KEY, TEAM_STALE_MS } from "./DetailsCells";
 import { AddLineGhost } from "./AddLineGhost";
-import { CategoryHeader, CategoryRail, CategoryRailRow } from "./CategoryRail";
+import { CategoryHeader, CategoryRail, CategoryRailRow, RailBulkButtons, railBulkActions, useRailSelection } from "./CategoryRail";
 import { ColumnHeader, PropertiesPanel, type ColumnActions, type NewProperty } from "./DetailsPropertyMenus";
 import { CategoryRequiredChip, CategoryStatusChip, readOnlyLineText } from "./CategoryChips";
 import { CELL_RING, InlineText, focusFastEntry, type FastNav } from "./InlineCells";
@@ -1117,6 +1117,35 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
     onSettled: () => queryClient.invalidateQueries({ queryKey: catStateKey }),
   });
   /**
+   * r10 §1: the rail's bulk Mark not required / Mark required — ONE request
+   * (PUT …/category-state/bulk) for the whole selection, one toast.
+   */
+  const railSelection = useRailSelection();
+  const catBulkMutation = useMutation({
+    mutationFn: (b: { groupNames: string[]; isRequired: boolean }) =>
+      apiRequest(`/api/estimates/${estimateId}/enotes/category-state/bulk`, "PUT", b),
+    onMutate: async ({ groupNames, isRequired }) => {
+      await queryClient.cancelQueries({ queryKey: catStateKey });
+      const prev = queryClient.getQueryData<CategoryState[]>(catStateKey);
+      const names = new Set(groupNames);
+      queryClient.setQueryData<CategoryState[]>(catStateKey, old => [
+        ...(old ?? []).filter(c => !names.has(c.groupName)),
+        ...groupNames.map(groupName => ({ groupName, isRequired })),
+      ]);
+      return { prev };
+    },
+    onSuccess: (_r, { groupNames, isRequired }) => {
+      const n = groupNames.length;
+      const what = `${n} categor${n === 1 ? "y" : "ies"}`;
+      toast({ title: isRequired ? `${what} back in the sweep` : `${what} marked not ${requiredLabel.toLowerCase()}` });
+    },
+    onError: (e, _b, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(catStateKey, ctx.prev);
+      writeError(e, "Couldn't change those categories");
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: catStateKey }),
+  });
+  /**
    * r9 §1.3: tick an item Required / Not required. The group follows its
    * items, so a stored group flag that now disagrees is brought into line in
    * the same gesture (see groupFlagAfterItemTick). Only on a user's tick.
@@ -1186,6 +1215,9 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
             <CheckCircle2 className="h-3.5 w-3.5" /> Mark {requiredLabel.toLowerCase()}
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem className="text-xs gap-2" onSelect={() => railSelection.start(cat)} data-testid={`details-category-select-multiple-${cat}`}>
+          <ListChecks className="h-3.5 w-3.5" /> Select multiple
+        </DropdownMenuItem>
       </>
     );
   };
@@ -1618,6 +1650,17 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
     );
   }
 
+  // r10 §1: rail select mode (never on a read-only estimate).
+  const railSelecting = !readOnly && railSelection.active;
+  const railBulk = railBulkActions(railSelection.selected, isCatRequired);
+  const applyBulkRequired = (isRequired: boolean) => {
+    const groupNames = isRequired ? railBulk.toShow : railBulk.toHide;
+    if (!railSelecting || groupNames.length === 0) return;
+    catBulkMutation.mutate({ groupNames, isRequired });
+    railSelection.cancel();
+    // Hidden ones go into the collapsed "Not required" group at the bottom.
+    if (!isRequired) setNotRequiredOpen(false);
+  };
   const railItem = (cat: string, muted: boolean) => {
     const rows = rowsByCat.get(cat) ?? [];
     const { done, total } = detailProgress(rows);
@@ -1632,6 +1675,7 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
         onSelect={() => { setSearch(""); setSelectedCategory(cat); setEditingNote(null); }}
         testId={`details-category-${cat}`}
         statusTestId={complete ? `details-category-complete-${cat}` : undefined}
+        checkbox={railSelecting ? { checked: railSelection.selected.has(cat), onToggle: () => railSelection.toggle(cat) } : undefined}
         menu={!readOnly ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1705,6 +1749,23 @@ export default function EstimateEnotes({ estimateId, readOnly = false, readOnlyR
           onToggleNotRequired={() => setNotRequiredOpen(o => !o)}
           notRequiredNote={`Groups with no ${requiredLabel} items. Open one to review or tick items.`}
           notRequiredChildren={notRequiredCats.map(c => railItem(c, true))}
+          selection={railSelecting ? {
+            count: railSelection.selected.size,
+            onSelectAll: () => railSelection.setAll(categoryNames),
+            onClear: () => railSelection.setAll([]),
+            onCancel: railSelection.cancel,
+            actions: (
+              <RailBulkButtons
+                hideCount={railBulk.toHide.length}
+                showCount={railBulk.toShow.length}
+                requiredLabel={requiredLabel}
+                busy={catBulkMutation.isPending}
+                onHide={() => applyBulkRequired(false)}
+                onShow={() => applyBulkRequired(true)}
+                testIdPrefix="details"
+              />
+            ),
+          } : null}
           testIdPrefix="details"
           footer={!readOnly ? (
             <div className="flex flex-shrink-0 gap-1 border-t border-[#EFECE7] p-2 dark:border-[#36332F]">

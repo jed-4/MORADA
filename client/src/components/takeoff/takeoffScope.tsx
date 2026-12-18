@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { queryClient } from "@/lib/queryClient";
 
 /**
  * Whose take-off the page is showing.
@@ -42,6 +43,20 @@ export function measurementsKey(projectId: string, estimateId: string | null) {
 
 export function pageMeasurementsKey(projectId: string, pageId: string, estimateId: string | null) {
   return ["/api/projects", projectId, "takeoff/pages", pageId, "measurements", scopeParam(estimateId)];
+}
+
+/**
+ * r10 §4: everything the Estimate tab reads from the take-off — every scope's
+ * measurements, the categories, the per-page lists and what's in use. Called
+ * after any measurement or category is created, changed or deleted, and when
+ * coming back to the Estimate tab, so a new take-off is pickable at once.
+ * (Queries never go stale on their own: staleTime is Infinity.)
+ */
+export function invalidateTakeoffReads(projectId: string | null | undefined) {
+  if (!projectId) return;
+  for (const part of ["takeoff/measurements", "takeoff/categories", "takeoff/pages", "takeoff/measurement-usage"]) {
+    void queryClient.invalidateQueries({ queryKey: ["/api/projects", projectId, part] });
+  }
 }
 
 export function usageKey(projectId: string, estimateId: string | null) {

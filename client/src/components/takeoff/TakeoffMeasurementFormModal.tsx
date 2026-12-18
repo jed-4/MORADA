@@ -11,6 +11,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { invalidateTakeoffReads } from "./takeoffScope";
 import { unitFitsType, unitForType } from "./useTakeoffGeometry";
 import { isLineTakeoffType, takeoffMarksSurvive, takeoffTypeLabel } from "@shared/takeoffTypes";
 import { useToast } from "@/hooks/use-toast";
@@ -204,9 +205,7 @@ export default function TakeoffMeasurementFormModal({
     mutationFn: async (catName: string) =>
       apiRequest(`/api/projects/${projectId}/takeoff/categories`, "POST", { name: catName }),
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["/api/projects", projectId, "takeoff/categories"],
-      });
+      invalidateTakeoffReads(projectId);
     },
   });
 
