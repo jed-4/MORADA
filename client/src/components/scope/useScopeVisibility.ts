@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ScopeItemTypeDefinition } from "@shared/schema";
-import { isItemVisibleToRole, isScopeAdminRoleName, visibleTypeDefsFor } from "@shared/scopeVisibility";
+import { PO_ITEM_TYPE, isItemVisibleToRole, isScopeAdminRoleName, visibleTypeDefsFor } from "@shared/scopeVisibility";
 import { useAuth } from "@/hooks/use-auth";
 import { SCOPE_TYPES } from "./types";
 import { typeGroupsFor } from "./scopeView";
@@ -12,6 +12,9 @@ export const normaliseType = (type: string | null | undefined): string => {
   const t = (type || "scope").toLowerCase();
   return LEGACY[t] ?? t;
 };
+
+/** Names a plain capital letter gets wrong. */
+const NAMES: Record<string, string> = { [PO_ITEM_TYPE]: "PO", "e-note": "E-Note" };
 
 /** Which item types this person may see, and what to call them. One rule for every Scope screen. */
 export function useScopeVisibility() {
@@ -25,9 +28,11 @@ export function useScopeVisibility() {
   return useMemo(() => {
     const visible = isAdmin ? defs : visibleTypeDefsFor(defs, roleId);
     const types = defs.length > 0 ? visible.map((d) => d.name.toLowerCase()) : [...SCOPE_TYPES];
+    // Built in, so builders get it without setting anything up.
+    if (!defs.some((d) => d.name.toLowerCase() === PO_ITEM_TYPE) && !types.includes(PO_ITEM_TYPE)) types.push(PO_ITEM_TYPE);
     const label = (type: string | null | undefined) => {
       const t = normaliseType(type);
-      const name = defs.find((d) => d.name.toLowerCase() === t)?.name ?? t;
+      const name = defs.find((d) => d.name.toLowerCase() === t)?.name ?? NAMES[t] ?? t;
       return name.charAt(0).toUpperCase() + name.slice(1);
     };
     return {

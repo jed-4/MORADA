@@ -5264,7 +5264,7 @@ export const scopeItems = pgTable("scope_items", {
   // Links to other entities
   estimateItemId: varchar("estimate_item_id"), // Link to pushed estimate item
   rfqId: varchar("rfq_id"), // Link to created RFQ
-  poId: varchar("po_id"), // Link to created PO
+  poId: varchar("po_id"), // The project PO linked to this item (checked against the project on save)
   scheduleItemId: varchar("schedule_item_id"), // Link to synced schedule item
   
   // Gear checklist

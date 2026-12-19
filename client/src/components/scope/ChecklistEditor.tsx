@@ -22,6 +22,7 @@ interface ChecklistEditorProps {
  */
 export function ChecklistEditor({ itemId, lines, scope, onChange, large = false }: ChecklistEditorProps) {
   const [text, setText] = useState("");
+  const [editing, setEditing] = useState(false);
 
   const add = () => {
     const t = text.trim();
@@ -43,6 +44,7 @@ export function ChecklistEditor({ itemId, lines, scope, onChange, large = false 
         onDelete={(id) => onChange(lines.filter((l) => l.id !== id))}
         onReorder={onChange}
         large={large}
+        editing={!large || editing}
       />
       <div className="flex items-center gap-2 mt-1">
         <Plus className="h-4 w-4 text-muted-foreground" />
@@ -70,6 +72,11 @@ export function ChecklistEditor({ itemId, lines, scope, onChange, large = false 
         >
           Add
         </Button>
+        {large && lines.length > 0 && !text.trim() && (
+          <button type="button" className="h-10 shrink-0 px-2 text-[13px] font-medium text-primary" onClick={() => setEditing(!editing)} aria-pressed={editing} data-testid={`button-edit-checklist-${itemId}`}>
+            {editing ? "Done" : "Edit list"}
+          </button>
+        )}
       </div>
     </>
   );

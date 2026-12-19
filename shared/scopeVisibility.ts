@@ -11,6 +11,11 @@ import type { ScopeItemTypeDefinition } from "./schema";
 
 type TypeDef = Pick<ScopeItemTypeDefinition, "name" | "visibleToRoles">;
 
+/** Purchase order items. Built in: companies set up before it existed have no definition for it. */
+export const PO_ITEM_TYPE = "po";
+
+const hasPODef = (defs: TypeDef[]) => defs.some((d) => d.name.toLowerCase() === PO_ITEM_TYPE);
+
 /** Same name test the Scope page has always used. */
 export function isScopeAdminRoleName(roleName: string | null | undefined): boolean {
   const n = (roleName ?? "").toLowerCase();
@@ -28,7 +33,8 @@ export function visibleTypeDefsFor<T extends TypeDef>(defs: T[], roleId: string 
 
 /**
  * Only active once the company has type definitions; then a type the role
- * can't see is hidden unless admin.
+ * can't see is hidden unless admin. PO is open to everyone until the company
+ * adds its own PO type and picks the roles for it.
  */
 export function isItemVisibleToRole(
   item: { itemType?: string | null },
@@ -38,6 +44,7 @@ export function isItemVisibleToRole(
 ): boolean {
   if (allDefs.length === 0) return true;
   const type = (item.itemType || "scope").toLowerCase();
+  if (type === PO_ITEM_TYPE && !hasPODef(allDefs)) return true;
   const def = visibleDefs.find((d) => d.name.toLowerCase() === type);
   return !!def || isAdmin;
 }

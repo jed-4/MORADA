@@ -1,17 +1,16 @@
 import { memo, useLayoutEffect, useRef } from "react";
 import { useSortable } from "@dnd-kit/sortable";
-import { Check, CheckCircle2, CheckSquare, ChevronRight, Circle, Flag, GripVertical, MoreHorizontal } from "lucide-react";
-import { Checkbox } from "@/components/ui/checkbox";
+import { CheckSquare, ChevronRight, Flag, GripVertical, MoreHorizontal } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RichText } from "@/components/RichText";
 import { cn } from "@/lib/utils";
 import { ChecklistEditor } from "./ChecklistEditor";
-import { ItemCrewTagBadge } from "./StageCrewTypeChip";
 import type { ChecklistItem } from "./types";
 import { checklistLines, checklistProgress, isChecklistItem } from "./checklistCollapse";
 import { descriptionHtml, descriptionLines, isExpandable, itemLineCount } from "./scopeText";
-import { FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, TypePill } from "./ScopeUI";
+import { FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, ScopeTick, TickMark, TypePill } from "./ScopeUI";
 import { plural } from "./scopeView";
+import { normaliseType } from "./useScopeVisibility";
 
 /** A project scope item or a template item: what a row draws. */
 export interface RowItem {
@@ -23,7 +22,6 @@ export interface RowItem {
   isCompleted?: boolean | null;
   isTodo?: boolean | null;
   gearList?: unknown;
-  crewType?: unknown;
 }
 
 /** What a row can do. One object that never changes, so rows only redraw for their own data. */
@@ -55,8 +53,11 @@ export interface ScopeItemRowProps {
   actions: RowActions;
 }
 
-/** How many checklist lines a phone card shows before "Show N more". */
+/** How many checklist lines a phone row shows before "Show N more". */
 const PHONE_LINES = 5;
+
+/** Stored text as the drawer shows it: bullets, paragraphs and typed line breaks. */
+const KEEP_BREAKS = "break-words [&_p]:whitespace-pre-line [&_li:not(:has(p))]:whitespace-pre-line [&_p:empty]:h-4";
 
 function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked = false, phone, drop, actions }: ScopeItemRowProps) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
@@ -92,45 +93,32 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
   };
 
   const leading = mode === "template" ? (
-    <Checkbox
-      checked={checked}
-      onCheckedChange={() => actions.check?.(item.id)}
-      aria-label={`Select ${item.title}`}
-      className={cn("shrink-0", phone ? "h-[18px] w-[18px]" : "h-3.5 w-3.5")}
-      data-testid={`checkbox-item-${item.id}`}
-    />
+    <ScopeTick checked={checked} onChange={() => actions.check?.(item.id)} label={`Select ${item.title}`} phone={phone} testId={`checkbox-item-${item.id}`} />
   ) : (
-    <button
-      type="button"
-      onClick={() => actions.complete?.(item.id)}
-      className={cn("flex shrink-0 items-center justify-center", phone ? "-m-2 h-9 w-9" : "h-5 w-5")}
-      title={done ? "Mark as not done" : "Mark as done"}
-      aria-label={done ? `Mark ${item.title} as not done` : `Mark ${item.title} as done`}
-      aria-pressed={done}
-      data-testid={`button-toggle-complete-${item.id}`}
-    >
-      {done
-        ? <CheckCircle2 className={cn(GREEN_TEXT, phone ? "h-5 w-5" : "h-4 w-4")} />
-        : <Circle className={cn("text-muted-foreground/50 hover:text-muted-foreground", phone ? "h-5 w-5" : "h-4 w-4")} />}
-    </button>
+    <ScopeTick
+      checked={done}
+      onChange={() => actions.complete?.(item.id)}
+      label={done ? `Mark ${item.title} as not done` : `Mark ${item.title} as done`}
+      phone={phone}
+      testId={`button-toggle-complete-${item.id}`}
+    />
   );
+  // Plain scope is the usual case, so only the other types are named.
+  const pill = normaliseType(item.itemType) !== "scope" && <TypePill label={typeLabel} className="max-w-full overflow-hidden" testId={`badge-type-${item.id}`} />;
 
   const chevron = canExpand ? (
     <button
       type="button"
       onClick={() => actions.toggle(item.id)}
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40",
-        phone ? "-my-1.5 h-9 w-9" : "h-5 w-5",
-      )}
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40"
       aria-expanded={open}
       aria-controls={`scope-item-text-${item.id}`}
       aria-label={open ? `Hide the text of ${item.title}` : `Show all the text of ${item.title}`}
       data-testid={isChecklist ? `button-checklist-toggle-${item.id}` : `button-expand-item-${item.id}`}
     >
-      <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90", phone && "h-4 w-4")} />
+      <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
     </button>
-  ) : <span className={phone ? "hidden" : "w-5 shrink-0"} aria-hidden />;
+  ) : <span className="w-5 shrink-0" aria-hidden />;
 
   const count = isChecklist && mode === "project" && (
     <button
@@ -154,7 +142,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
           type="button"
           className={cn(
             "flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10",
-            phone ? "-my-1.5 -mr-2 h-9 w-9" : "h-5 w-6 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100",
+            phone ? "-my-1.5 -mr-2 h-9 w-9" : "scope-reveal h-5 w-6",
           )}
           aria-label={`More for ${item.title}`}
           data-testid={`button-menu-scope-${item.id}`}
@@ -168,7 +156,6 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
 
   const extras = (
     <>
-      <ItemCrewTagBadge tag={item.crewType} testId={`badge-item-crew-${item.id}`} />
       {item.isTodo && <Flag className="h-3 w-3 shrink-0 text-status-warning" aria-label="Action item" />}
       {gear.length > 0 && (
         <button
@@ -184,12 +171,13 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
     </>
   );
 
+  const hasExtras = !!item.isTodo || gear.length > 0;
+
   const editor = (
     <ChecklistEditor
       itemId={item.id}
       lines={lines}
       scope={mode}
-      large={phone}
       onChange={(next) => actions.changeLines(item.id, next)}
     />
   );
@@ -198,50 +186,48 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
     <div className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary", drop === "above" ? "-top-px" : "-bottom-px")} data-testid="drop-line" />
   );
 
-  // ── Phone: a full-width card ─────────────────────────────────────────────
+  // ── Phone: a flat row. Tapping it opens the item. ─────────────────────────
   if (phone) {
-    const hiddenLines = lines.length - PHONE_LINES;
+    const more = lines.length - PHONE_LINES;
+    const meta = pill || count || hasExtras || (mode === "template" && itemLineCount(item) > 0);
     return (
-      <div ref={ref} className="px-3 pb-2" style={{ paddingLeft: 12 + Math.min(depth, 3) * 12 }} data-sortable-id={item.id}>
-        <div
-          className={cn(
-            "rounded-[10px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] px-3.5 py-3",
-            done && "opacity-60",
-            item.isTodo && "border-l-2 border-l-amber",
-            (active || checked) && "border-[#87749A]",
-          )}
-          onClick={openUnlessControl}
-          data-testid={`scope-item-row-${item.id}`}
-        >
-          <div className="flex items-start gap-2.5">
-            <span className="flex h-5 shrink-0 items-center">{leading}</span>
-            <div className="min-w-0 flex-1">
-              <button type="button" className={cn("block w-full break-words text-left text-sm font-semibold leading-5", done && "line-through")} onClick={() => actions.open(item.id)} data-testid={`text-scope-title-${item.id}`}>
-                {item.title}
-              </button>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                <TypePill type={item.itemType} label={typeLabel} testId={`badge-type-${item.id}`} />
-                {mode === "template" && itemLineCount(item) > 0 && (
-                  <span className={cn("text-[11px] tabular-nums", FAINT_TEXT)} data-testid={`text-line-count-${item.id}`}>{plural(itemLineCount(item), "line")}</span>
-                )}
-                {count}
-                {extras}
-              </div>
+      <div
+        ref={ref}
+        className={cn(
+          "flex items-start gap-3 border-b py-3 pr-3", HAIRLINE,
+          done && "opacity-60",
+          item.isTodo && "border-l-2 border-l-amber",
+          (active || checked) && "bg-[#F8F5FA] dark:bg-[#2C2832]",
+        )}
+        style={{ paddingLeft: 16 + Math.min(depth, 3) * 14 }}
+        onClick={openUnlessControl}
+        data-sortable-id={item.id}
+        data-testid={`scope-item-row-${item.id}`}
+      >
+        <span className="flex h-5 shrink-0 items-center">{leading}</span>
+        <div className="min-w-0 flex-1">
+          <button type="button" className={cn("block w-full break-words text-left text-sm font-medium leading-5", done && "line-through")} onClick={() => actions.open(item.id)} data-testid={`text-scope-title-${item.id}`}>
+            {item.title}
+          </button>
+          {meta && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              {pill}
+              {mode === "template" && itemLineCount(item) > 0 && (
+                <span className={cn("text-[11px] tabular-nums", FAINT_TEXT)} data-testid={`text-line-count-${item.id}`}>{plural(itemLineCount(item), "line")}</span>
+              )}
+              {count}
+              {extras}
             </div>
-            {chevron}
-            {menu}
-          </div>
+          )}
           <div id={`scope-item-text-${item.id}`}>
             {text.length > 0 && (
               showText
-                ? <RichText html={descriptionHtml(item.description)} className="mt-2 break-words text-[12.5px] leading-[18px] text-muted-foreground" />
-                : <p className="mt-2 line-clamp-3 whitespace-pre-line break-words text-[12.5px] leading-[18px] text-muted-foreground">{text.join("\n")}</p>
+                ? <RichText html={descriptionHtml(item.description)} className={cn("mt-1.5 text-[12.5px] leading-[18px] text-muted-foreground", KEEP_BREAKS)} />
+                : <p className="mt-1.5 line-clamp-3 whitespace-pre-line break-words text-[12.5px] leading-[18px] text-muted-foreground">{text.join("\n")}</p>
             )}
-            {isChecklist && (showText ? (
-              <div className="mt-2" data-no-detail-open="true" data-testid={`scope-checklist-lines-${item.id}`}>{editor}</div>
-            ) : lines.length > 0 && (
-              <div className="mt-2" data-testid={`scope-checklist-preview-${item.id}`}>
-                {lines.slice(0, PHONE_LINES).map((l) => mode === "project" ? (
+            {isChecklist && lines.length > 0 && (
+              <div className="mt-1" data-testid={`scope-checklist-lines-${item.id}`}>
+                {(showText ? lines : lines.slice(0, PHONE_LINES)).map((l) => mode === "project" ? (
                   <button
                     key={l.id}
                     type="button"
@@ -251,10 +237,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
                     className="flex min-h-[40px] w-full items-center gap-2.5 py-1 text-left"
                     data-testid={`checkbox-checklist-item-${l.id}`}
                   >
-                    {/* Only the box's look: the whole line is the checkbox. */}
-                    <span className={cn("flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border border-primary", l.completed && "bg-primary text-primary-foreground")} aria-hidden>
-                      {l.completed && <Check className="h-3.5 w-3.5" />}
-                    </span>
+                    <TickMark on={l.completed} className="h-5 w-5" />
                     <span className={cn("min-w-0 flex-1 break-words text-[13px] leading-[18px]", l.completed && "text-muted-foreground line-through")}>{l.text}</span>
                   </button>
                 ) : (
@@ -263,15 +246,16 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
                     <span className="min-w-0 flex-1 break-words">{l.text}</span>
                   </div>
                 ))}
-                {hiddenLines > 0 && (
+                {more > 0 && (
                   <button type="button" className={cn("min-h-[40px] text-[12.5px] font-medium", PLUM_TEXT)} onClick={() => actions.toggle(item.id)} data-testid={`button-show-more-lines-${item.id}`}>
-                    Show {hiddenLines} more checklist {hiddenLines === 1 ? "item" : "items"}
+                    {showText ? "Show fewer" : `Show ${more} more`}
                   </button>
                 )}
               </div>
-            ))}
+            )}
           </div>
         </div>
+        {menu}
       </div>
     );
   }
@@ -282,7 +266,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
     <div
       ref={ref}
       className={cn(
-        "group relative border-b", HAIRLINE,
+        "scope-reveal-host relative border-b", HAIRLINE,
         active ? "bg-[#F3EFF7] dark:bg-[#332D3B]" : checked ? "bg-[#F8F5FA] dark:bg-[#2C2832]" : "hover:bg-[hsl(var(--mdt-hover))]",
         item.isTodo && "border-l-2 border-l-amber",
       )}
@@ -301,7 +285,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
           {...attributes}
           {...listeners}
           aria-label={`Move ${item.title}`}
-          className="absolute left-0 flex h-5 w-3.5 cursor-grab touch-none items-center justify-center text-muted-foreground/60 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+          className="absolute left-0 flex h-5 w-3.5 cursor-grab touch-none items-center justify-center text-muted-foreground/60 scope-reveal active:cursor-grabbing"
           data-testid={`drag-handle-item-${item.id}`}
         >
           <GripVertical className="h-3 w-3" />
@@ -319,34 +303,34 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
         >
           {item.title}
         </button>
-        <span className="flex h-5 w-[78px] shrink-0 items-center">
-          <TypePill type={item.itemType} label={typeLabel} className="max-w-full overflow-hidden" testId={`badge-type-${item.id}`} />
-        </span>
-        <span className="flex min-h-5 min-w-0 flex-1 items-center gap-2">
-          {count}
-          {extras}
-          {!showText && (
-            <span className="min-w-0 truncate text-[11.5px] leading-5 text-muted-foreground" data-testid={`text-preview-${item.id}`}>{preview}</span>
+        <span className="flex h-5 w-[78px] shrink-0 items-center">{pill}</span>
+        {/* One column for the preview and the full text, so opening a row moves nothing beside it. */}
+        <div className="min-w-0 flex-1">
+          {(!showText || count || hasExtras) && (
+            <div className="flex min-h-5 items-center gap-2">
+              {count}
+              {extras}
+              {!showText && (
+                <span className="min-w-0 truncate text-[11.5px] leading-5 text-muted-foreground" data-testid={`text-preview-${item.id}`}>{preview}</span>
+              )}
+            </div>
           )}
-        </span>
-        {mode === "template" && (
-          <button type="button" className={cn("flex h-5 shrink-0 items-center gap-1 text-[11px] tabular-nums", FAINT_TEXT)} onClick={() => actions.open(item.id)} aria-label={`Edit ${item.title}`} data-testid={`text-line-count-${item.id}`}>
-            {itemLineCount(item) > 0 && plural(itemLineCount(item), "line")}
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+          {showText && (
+            <div id={`scope-item-text-${item.id}`} className="max-w-[860px] pb-1" data-testid={`scope-item-text-${item.id}`}>
+              {text.length > 0 && (
+                <RichText html={descriptionHtml(item.description)} className={cn("text-xs leading-5 text-muted-foreground", KEEP_BREAKS)} />
+              )}
+              {isChecklist && (
+                <div className={cn("cursor-default", text.length > 0 && "mt-2")} data-no-detail-open="true" data-testid={`scope-checklist-lines-${item.id}`}>{editor}</div>
+              )}
+            </div>
+          )}
+        </div>
+        {mode === "template" && itemLineCount(item) > 0 && (
+          <span className={cn("flex h-5 shrink-0 items-center text-[11px] tabular-nums", FAINT_TEXT)} data-testid={`text-line-count-${item.id}`}>{plural(itemLineCount(item), "line")}</span>
         )}
         {menu}
       </div>
-      {showText && (
-        <div id={`scope-item-text-${item.id}`} className="pb-3 pr-10" style={{ paddingLeft: 66 + depth * 24 }} data-testid={`scope-item-text-${item.id}`}>
-          {text.length > 0 && (
-            <RichText html={descriptionHtml(item.description)} className="max-w-[860px] break-words text-xs leading-[18px] text-muted-foreground" />
-          )}
-          {isChecklist && (
-            <div className={cn("max-w-[860px]", text.length > 0 && "mt-2")} data-testid={`scope-checklist-lines-${item.id}`}>{editor}</div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

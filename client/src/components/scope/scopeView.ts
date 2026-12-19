@@ -21,19 +21,18 @@ export interface ScopeViewItem {
   parentId?: string | null;
 }
 
-// ── Item type groups (Filter popover and phone chips) ───────────────────────
+// ── Item type groups (Filter) ───────────────────────────────────────────────
 export interface TypeGroup {
   id: string;
   label: string;
-  /** Shorter name for the phone's chips. */
-  chip?: string;
   types: string[];
 }
 
 const BASE_GROUPS: TypeGroup[] = [
   { id: "scope", label: "Scope", types: ["scope"] },
   { id: "checklists", label: "Checklists", types: ["checklist"] },
-  { id: "materials-tools", label: "Materials & Tools", chip: "Tools", types: ["tool", "material"] },
+  { id: "materials-tools", label: "Materials & Tools", types: ["tool", "material"] },
+  { id: "po", label: "PO", types: ["po"] },
   { id: "notes", label: "Notes", types: ["note", "e-note"] },
   { id: "proposal", label: "Proposal", types: ["proposal"] },
 ];
@@ -187,6 +186,7 @@ export function scopeTotals(views: StageView<unknown, unknown>[]) {
   const done = views.reduce((n, v) => n + v.done, 0);
   return {
     stages: views.length,
+    withItems: views.filter((v) => v.items.length > 0).length,
     items,
     done,
     percent: items === 0 ? 0 : Math.floor((done / items) * 100),
@@ -199,11 +199,31 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocal
 /** "63 stages · 393 items" */
 export const countsLabel = (stages: number, items: number) => `${plural(stages, "stage")} · ${plural(items, "item")}`;
 
+/**
+ * The project page's subtitle: "6 stages with items · 10 items", and the done
+ * share only once something is done. Nothing at all for an empty scope.
+ */
+export function scopeSubtitle(t: ReturnType<typeof scopeTotals>): string {
+  if (t.stages === 0) return "";
+  if (t.items === 0) return `${plural(t.stages, "stage")} · no items yet`;
+  return [
+    `${plural(t.withItems, "stage")} with items`,
+    plural(t.items, "item"),
+    t.done > 0 && `${t.percent === 0 ? "<1" : t.percent}% complete`,
+  ].filter(Boolean).join(" · ");
+}
+
+/** The item before and after one, in the order the page lists them. Null at either end, or when it isn't listed. */
+export function itemNeighbours(views: StageView<unknown, { id: string }>[], id: string | null): { prev: string | null; next: string | null } {
+  const ids = views.filter((v) => v.visible).flatMap((v) => v.shown.map((r) => r.item.id));
+  const at = id ? ids.indexOf(id) : -1;
+  if (at < 0) return { prev: null, next: null };
+  return { prev: ids[at - 1] ?? null, next: ids[at + 1] ?? null };
+}
+
 // ── Open / closed items ─────────────────────────────────────────────────────
 export interface ExpansionState {
-  /** The "Expand items" toggle. */
-  all: boolean;
-  /** Rows opened or closed by their own chevron since the toggle last changed. */
+  /** Rows opened or closed by their own chevron. */
   overrides: ReadonlyMap<string, boolean>;
   /** Checklists this person left open (project Scope only). */
   savedOpen: ReadonlySet<string>;
@@ -214,7 +234,7 @@ export interface ExpansionState {
 
 export function isItemOpen(id: string, s: ExpansionState): boolean {
   if (s.searchOpened.has(id)) return !s.closedDuringSearch.has(id);
-  return s.overrides.get(id) ?? (s.all || s.savedOpen.has(id));
+  return s.overrides.get(id) ?? s.savedOpen.has(id);
 }
 
 // ── Reorder ─────────────────────────────────────────────────────────────────

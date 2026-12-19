@@ -16,7 +16,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, X } from "lucide-react";
-import { Checkbox } from "@/components/ui/checkbox";
+import { ScopeTick } from "./ScopeUI";
 import type { ChecklistItem } from "./types";
 import { reorderChecklistLines } from "./checklistCollapse";
 
@@ -33,6 +33,8 @@ interface ChecklistLinesProps {
   onReorder: (lines: ChecklistItem[]) => void;
   /** Phone: tall rows, big tick boxes, and the text ticks too. */
   large?: boolean;
+  /** Grips and delete buttons. A phone shows them only while editing the list. */
+  editing?: boolean;
 }
 
 /**
@@ -40,7 +42,7 @@ interface ChecklistLinesProps {
  * line can only move within its checklist and never sets off the page's
  * item / group drag.
  */
-export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle, onDelete, onReorder, large = false }: ChecklistLinesProps) {
+export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle, onDelete, onReorder, large = false, editing = true }: ChecklistLinesProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     // Phone: press and hold the grip, so a swipe still scrolls the page.
@@ -65,6 +67,7 @@ export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle
             onToggle={onToggle}
             onDelete={onDelete}
             large={large}
+            editing={editing}
           />
         ))}
       </SortableContext>
@@ -78,6 +81,7 @@ function ChecklistLine({
   onToggle,
   onDelete,
   large,
+  editing,
 }: {
   scopeItemId: string;
   line: ChecklistItem;
@@ -85,6 +89,7 @@ function ChecklistLine({
   onToggle?: (lineId: string) => void;
   onDelete: (lineId: string) => void;
   large: boolean;
+  editing: boolean;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: line.id });
@@ -96,7 +101,7 @@ function ChecklistLine({
       className={`flex items-start gap-2 group/ci rounded ${large ? "min-h-[40px] py-1.5" : "py-0.5"} ${isDragging ? "relative z-10 bg-background shadow-sm ring-1 ring-border" : ""}`}
       data-testid={`checklist-line-${line.id}`}
     >
-      <button
+      {editing && <button
         type="button"
         ref={setActivatorNodeRef}
         {...attributes}
@@ -106,13 +111,15 @@ function ChecklistLine({
         data-testid={`button-drag-checklist-item-${line.id}`}
       >
         <GripVertical className="h-3.5 w-3.5" />
-      </button>
+      </button>}
       {scope === "project" ? (
-        <Checkbox
+        <ScopeTick
           checked={line.completed}
-          onCheckedChange={() => onToggle?.(line.id)}
-          className={large ? "mt-px h-[22px] w-[22px]" : "mt-[3px] h-4 w-4"}
-          data-testid={`checkbox-checklist-item-${line.id}`}
+          onChange={() => onToggle?.(line.id)}
+          label={line.text}
+          phone={large}
+          className={large ? "mt-0.5" : "mt-[3px]"}
+          testId={`checkbox-checklist-item-${line.id}`}
         />
       ) : (
         <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" aria-hidden="true" />
@@ -123,15 +130,15 @@ function ChecklistLine({
       >
         {line.text}
       </span>
-      <button
+      {editing && <button
         type="button"
         onClick={() => onDelete(line.id)}
         aria-label={`Delete "${line.text}"`}
-        className="h-5 w-5 rounded opacity-100 sm:opacity-0 sm:group-hover/ci:opacity-100 focus-visible:opacity-100 transition-opacity hover:bg-destructive/10 flex items-center justify-center"
+        className="h-6 w-6 shrink-0 rounded opacity-100 sm:opacity-0 sm:group-hover/ci:opacity-100 focus-visible:opacity-100 transition-opacity hover:bg-destructive/10 flex items-center justify-center"
         data-testid={`button-delete-checklist-item-${line.id}`}
       >
-        <X className="h-3 w-3 text-destructive" />
-      </button>
+        <X className="h-3 w-3 text-muted-foreground" />
+      </button>}
     </div>
   );
 }

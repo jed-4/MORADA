@@ -1,21 +1,20 @@
 /**
  * The pieces Project Scope and the Scope Template editor share: type pills,
- * save state, the toolbar's controls, the stage outline and the phone's stage
- * picker and type chips.
+ * tick boxes, save state, the toolbar's controls, the stage outline and the
+ * phone's stage picker.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Filter, Loader2,
-  PanelLeftClose, PanelLeftOpen, Search, WrapText, X,
+  PanelLeftClose, PanelLeftOpen, Search, X,
 } from "lucide-react";
 import { ResponsivePanel } from "@/components/morada-data-table";
 import { ToolbarIconButton, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { cn } from "@/lib/utils";
-import { plural, type StageView, type TypeGroup } from "./scopeView";
-import { normaliseType } from "./useScopeVisibility";
+import { type StageView, type TypeGroup } from "./scopeView";
 
 // ── Colours (Figma "Scope Overhaul r1") ─────────────────────────────────────
 export const PLUM_TEXT = "text-[#68547D] dark:text-[#C9B8DC]";
@@ -24,23 +23,38 @@ export const FAINT_TEXT = "text-[#898680] dark:text-[#A39E98]";
 export const HAIRLINE = "border-[#EFECE7] dark:border-border/60";
 export const BAR_BG = "bg-[#F6F3EE] dark:bg-[hsl(var(--mdt-group))]";
 export const CHROME_BG = "bg-[#F9F6F1] dark:bg-[#211F1D]";
+/** Slim scrollbars that follow the theme (index.css). */
+export const SLIM_SCROLL = "scope-scroll";
 
-const PILL: Record<string, string> = {
-  scope: "bg-[#F3EFF7] text-[#68547D] dark:bg-[#3A3344] dark:text-[#CDBDE0]",
-  proposal: "bg-[#F3EFF7] text-[#68547D] dark:bg-[#3A3344] dark:text-[#CDBDE0]",
-  tool: "bg-[#EFF2F5] text-[#4D5562] dark:bg-[#31353A] dark:text-[#BAC3CE]",
-  material: "bg-[#EDF4FB] text-[#2D5A88] dark:bg-[#27374A] dark:text-[#A9CBEE]",
-  checklist: "bg-[#EAF3EE] text-[#3B8160] dark:bg-[#22382E] dark:text-[#7CC9A0]",
-  note: "bg-[#FDF3E7] text-[#9A5508] dark:bg-[#43331F] dark:text-[#E9B877]",
-  "e-note": "bg-[#FDF3E7] text-[#9A5508] dark:bg-[#43331F] dark:text-[#E9B877]",
-};
+// ── Tick boxes ──────────────────────────────────────────────────────────────
+/** The one tick box on every Scope screen: the rounded square Tasks uses. */
+export const TICK = "shrink-0 rounded border-[1.5px] border-[#CFCAC2] dark:border-[#5A554F] data-[state=checked]:border-primary [&_svg]:h-3 [&_svg]:w-3";
 
-export function TypePill({ type, label, className, testId }: { type: string | null | undefined; label: string; className?: string; testId?: string }) {
+export function ScopeTick({ checked, onChange, label, phone, className, testId }: {
+  checked: boolean;
+  onChange: () => void;
+  label: string;
+  phone?: boolean;
+  className?: string;
+  testId?: string;
+}) {
+  return (
+    <Checkbox
+      checked={checked}
+      onCheckedChange={() => onChange()}
+      aria-label={label}
+      // Phone: the box stays 20px, its touch area is 40px.
+      className={cn(TICK, phone ? "relative h-5 w-5 after:absolute after:-inset-2.5 after:content-['']" : "h-4 w-4", className)}
+      data-testid={testId}
+    />
+  );
+}
+
+export function TypePill({ label, className, testId }: { label: string; className?: string; testId?: string }) {
   return (
     <span
       className={cn(
-        "inline-flex h-[17px] shrink-0 items-center rounded px-1.5 text-[9.5px] font-semibold uppercase tracking-[0.03em] whitespace-nowrap",
-        PILL[normaliseType(type)] ?? "bg-muted text-muted-foreground",
+        "inline-flex h-[17px] shrink-0 items-center rounded px-1.5 text-[10px] font-medium whitespace-nowrap bg-[#F1EEE9] text-[#6B6561] dark:bg-white/10 dark:text-[#BDB7B0]",
         className,
       )}
       data-testid={testId}
@@ -50,11 +64,38 @@ export function TypePill({ type, label, className, testId }: { type: string | nu
   );
 }
 
+/** Only the box's look, for a line that is itself the checkbox. */
+export function TickMark({ on, className }: { on: boolean; className?: string }) {
+  return (
+    <span className={cn(TICK, "flex items-center justify-center", on && "border-primary bg-primary text-primary-foreground dark:border-primary", className)} aria-hidden>
+      {on && <Check />}
+    </span>
+  );
+}
+
 // ── Saved / Saving… / Not saved ─────────────────────────────────────────────
 export type SaveState = "saved" | "saving" | "failed";
 
-/** "Saved" means the server has it: never shown while anything is queued, in flight or failed. */
+const SAVED_FOR_MS = 2000;
+
+/**
+ * Says something only while there's something to say: "Saving…", then "Saved"
+ * for a couple of seconds, then nothing. A failed save stays until it's sent.
+ * "Saved" means the server has it, and never shows for just opening a screen.
+ */
 export function SaveStatePill({ state, onRetry, testId }: { state: SaveState; onRetry?: () => void; testId: string }) {
+  const last = useRef(state);
+  const [saved, setSaved] = useState<"on" | "fading" | null>(null);
+  useEffect(() => {
+    const settled = last.current !== "saved" && state === "saved";
+    last.current = state;
+    if (!settled) { setSaved(null); return; }
+    setSaved("on");
+    const fade = setTimeout(() => setSaved("fading"), SAVED_FOR_MS);
+    const gone = setTimeout(() => setSaved(null), SAVED_FOR_MS + 300);
+    return () => { clearTimeout(fade); clearTimeout(gone); };
+  }, [state]);
+
   if (state === "failed") {
     return (
       <button
@@ -74,25 +115,24 @@ export function SaveStatePill({ state, onRetry, testId }: { state: SaveState; on
       </span>
     );
   }
+  if (!saved) return null;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EAF3EE] px-2 py-0.5 text-[10.5px] font-medium text-[#3B8160] dark:bg-[#22382E] dark:text-[#7CC9A0]" role="status" data-testid={`${testId}-saved`}>
+    <span className={cn("inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium transition-opacity duration-300 animate-in fade-in", GREEN_TEXT, saved === "fading" && "opacity-0")} role="status" data-testid={`${testId}-saved`}>
       <Check className="h-3 w-3" />Saved
     </span>
   );
 }
 
 // ── Toolbar ─────────────────────────────────────────────────────────────────
-export function ScopeFilter({ groups, picked, onChange, hideEmpty, onHideEmpty, emptyCount, label = true }: {
+export function ScopeFilter({ groups, picked, onChange, phone = false }: {
   groups: TypeGroup[];
   picked: ReadonlySet<string>;
   onChange: (next: Set<string>) => void;
-  hideEmpty: boolean;
-  onHideEmpty: (on: boolean) => void;
-  emptyCount: number;
-  label?: boolean;
+  phone?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const row = "flex w-full items-center gap-2.5 rounded-md px-2 py-2 md:py-1.5 text-left text-sm md:text-xs hover:bg-[hsl(var(--mdt-hover))]";
+  const box = cn(TICK, "pointer-events-none h-4 w-4");
   const toggle = (id: string) => {
     const next = new Set(picked);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -104,41 +144,18 @@ export function ScopeFilter({ groups, picked, onChange, hideEmpty, onHideEmpty, 
       onOpenChange={setOpen}
       title="Filter"
       align="start"
-      width={240}
+      width={220}
       testId="scope-filter-panel"
-      trigger={
-        <button
-          type="button"
-          aria-label="Filter"
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors hover:bg-[hsl(var(--mdt-hover))]",
-            picked.size > 0 ? `border-[#87749A] bg-[#F3EFF7] dark:bg-[#3A3344] ${PLUM_TEXT}` : "border-[hsl(var(--sheet-border))] text-muted-foreground",
-          )}
-          data-testid="button-scope-filter"
-        >
-          <Filter className="h-3.5 w-3.5" />
-          {label && "Filter"}
-          {picked.size > 0 && (
-            <span className="min-w-[15px] rounded-full bg-primary px-1 text-center text-[9.5px] font-semibold leading-[15px] text-white tabular-nums" data-testid="scope-filter-count">{picked.size}</span>
-          )}
-        </button>
-      }
+      trigger={<ToolbarIconButton icon={Filter} label="Filter" count={picked.size} className={phone ? "h-10 w-10 [&>svg]:h-4 [&>svg]:w-4" : "h-7 w-7"} data-testid="button-scope-filter" />}
     >
-      <button type="button" className={row} onClick={() => onChange(new Set())} aria-pressed={picked.size === 0} data-testid="scope-filter-all">
-        <Checkbox checked={picked.size === 0} tabIndex={-1} className="pointer-events-none h-3.5 w-3.5" />All
+      <button type="button" role="checkbox" className={row} onClick={() => onChange(new Set())} aria-checked={picked.size === 0} data-testid="scope-filter-all">
+        <TickMark on={picked.size === 0} className={box} />All
       </button>
       {groups.map((g) => (
-        <button key={g.id} type="button" className={row} onClick={() => toggle(g.id)} aria-pressed={picked.has(g.id)} data-testid={`scope-filter-${g.id}`}>
-          <Checkbox checked={picked.has(g.id)} tabIndex={-1} className="pointer-events-none h-3.5 w-3.5" />{g.label}
+        <button key={g.id} type="button" role="checkbox" className={row} onClick={() => toggle(g.id)} aria-checked={picked.has(g.id)} data-testid={`scope-filter-${g.id}`}>
+          <TickMark on={picked.has(g.id)} className={box} />{g.label}
         </button>
       ))}
-      <div className={cn("mt-1 border-t pt-1", HAIRLINE)}>
-        <button type="button" className={row} onClick={() => onHideEmpty(!hideEmpty)} aria-pressed={hideEmpty} data-testid="scope-filter-hide-empty">
-          <Checkbox checked={hideEmpty} tabIndex={-1} className="pointer-events-none h-3.5 w-3.5" />
-          <span className="flex-1">Hide empty stages</span>
-          <span className={cn("tabular-nums", FAINT_TEXT)}>{emptyCount}</span>
-        </button>
-      </div>
     </ResponsivePanel>
   );
 }
@@ -168,7 +185,7 @@ export function CollapseStagesButton({ allOpen, onToggle }: { allOpen: boolean; 
   return (
     <ToolbarIconButton
       icon={allOpen ? ChevronsDownUp : ChevronsUpDown}
-      label={allOpen ? "Collapse stages" : "Expand stages"}
+      label={allOpen ? "Collapse all stages" : "Expand all stages"}
       className="h-7 w-7"
       onClick={onToggle}
       data-testid="button-toggle-all-stages"
@@ -176,32 +193,29 @@ export function CollapseStagesButton({ allOpen, onToggle }: { allOpen: boolean; 
   );
 }
 
-export function ExpandItemsToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={onToggle}
-      title={on ? "Show one line per item" : "Show every item's full text"}
-      className={cn(
-        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors",
-        on
-          ? `border-[#87749A] bg-[#F3EFF7] dark:bg-[#3A3344] ${PLUM_TEXT}`
-          : "border-[hsl(var(--sheet-border))] text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]",
-      )}
-      data-testid="button-expand-items"
-    >
-      <WrapText className="h-3.5 w-3.5" />Expand items
-    </button>
-  );
-}
-
 // ── Stage outline (desktop) ─────────────────────────────────────────────────
 type AnyView = StageView<{ id: string; name: string }, unknown>;
 
-export function StageRail({ views, total, activeId, onJump, hideEmpty, onHideEmpty, mode, open, onOpenChange }: {
+/** The one place empty stages are hidden or shown, on each screen size. */
+function HideEmptySwitch({ on, onChange, count, phone }: { on: boolean; onChange: (on: boolean) => void; count: number; phone?: boolean }) {
+  return (
+    <label className={cn("flex shrink-0 cursor-pointer items-center justify-between gap-2 font-normal text-muted-foreground", phone ? "min-h-[48px] px-4 text-sm" : "min-h-[40px] px-3 py-1 text-[11.5px]")}>
+      <span>
+        Hide empty stages
+        {on && count > 0 && <span className={cn("block tabular-nums", phone ? "text-xs" : "text-[10.5px] leading-[13px]", FAINT_TEXT)} data-testid="text-empty-hidden">{count} empty hidden</span>}
+      </span>
+      <Switch checked={on} onCheckedChange={onChange} className={cn("dark:data-[state=unchecked]:bg-white/20", !phone && "scale-75 origin-right")} data-testid="switch-hide-empty" />
+    </label>
+  );
+}
+
+const stageProgress = (v: AnyView, mode: "progress" | "count") => (mode === "progress" ? `${v.done}/${v.items.length}` : `${v.items.length}`);
+
+export function StageRail({ views, emptyHidden, activeId, onJump, hideEmpty, onHideEmpty, mode, open, onOpenChange }: {
+  /** The stages on the page: the outline hides what the page hides. */
   views: AnyView[];
-  total: number;
+  /** Empty stages not on the page now. */
+  emptyHidden: number;
   activeId: string | null;
   onJump: (id: string) => void;
   hideEmpty: boolean;
@@ -231,10 +245,10 @@ export function StageRail({ views, total, activeId, onJump, hideEmpty, onHideEmp
   return (
     <nav className={cn("flex w-56 shrink-0 flex-col border-r border-[hsl(var(--sheet-border))]", CHROME_BG)} aria-label="Stages" data-testid="stage-rail">
       <div className="flex items-center justify-between pl-4 pr-2 pt-2 pb-1">
-        <span className={cn("text-[10.5px] font-semibold uppercase tracking-[0.05em]", FAINT_TEXT)}>Stages ({total})</span>
+        <span className={cn("text-[10.5px] font-semibold uppercase tracking-[0.05em]", FAINT_TEXT)}>Stages ({views.length})</span>
         <ToolbarIconButton icon={PanelLeftClose} label="Hide stages" onClick={() => onOpenChange(false)} data-testid="button-close-rail" />
       </div>
-      <div ref={list} className="relative flex-1 min-h-0 overflow-y-auto px-1.5 pb-2">
+      <div ref={list} className={cn("relative flex-1 min-h-0 overflow-y-auto px-1.5 pb-2", SLIM_SCROLL)}>
         {views.map((v) => {
           const on = v.stage.id === activeId;
           return (
@@ -245,14 +259,15 @@ export function StageRail({ views, total, activeId, onJump, hideEmpty, onHideEmp
               aria-current={on ? "true" : undefined}
               title={v.stage.name}
               className={cn(
-                "flex w-full items-start gap-2 rounded-[5px] border-l-2 py-1.5 pr-2 text-left text-[11.5px] leading-[15px] transition-colors",
+                "flex w-full items-start gap-1.5 rounded-[5px] border-l-2 py-1.5 pr-2 text-left text-[11.5px] leading-[15px] transition-colors",
                 on ? "border-[#87749A] bg-[#EFECE7] font-semibold text-foreground dark:bg-[#35312D]" : "border-transparent font-medium text-muted-foreground hover:bg-[#F1EDE6] dark:hover:bg-white/5",
                 v.empty && !on && "opacity-60",
               )}
-              style={{ paddingLeft: 8 + Math.min(v.depth, 4) * 10 }}
+              style={{ paddingLeft: 4 + Math.min(v.depth, 4) * 10 }}
               data-rail-stage={v.stage.id}
               data-testid={`rail-stage-${v.stage.id}`}
             >
+              <span className={cn("min-w-[16px] shrink-0 text-right font-normal tabular-nums", FAINT_TEXT)}>{v.position}</span>
               <span className="min-w-0 flex-1 break-words">{v.stage.name}</span>
               {mode === "progress" && v.complete ? (
                 <span className={cn("flex shrink-0 items-center gap-0.5 text-[10.5px] font-semibold tabular-nums", GREEN_TEXT)}>
@@ -260,50 +275,53 @@ export function StageRail({ views, total, activeId, onJump, hideEmpty, onHideEmp
                 </span>
               ) : (
                 <span className={cn("shrink-0 text-[10.5px] font-normal tabular-nums", FAINT_TEXT)}>
-                  {mode === "progress" && v.items.length > 0 ? `${v.done}/${v.items.length}` : v.items.length}
+                  {stageProgress(v, mode)}
                 </span>
               )}
             </button>
           );
         })}
       </div>
-      <label className="flex h-9 shrink-0 cursor-pointer items-center justify-between gap-2 border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] px-3 text-[11.5px] font-normal text-muted-foreground">
-        Hide empty stages
-        <Switch checked={hideEmpty} onCheckedChange={onHideEmpty} className="scale-75 origin-right" data-testid="switch-hide-empty" />
-      </label>
+      <div className="border-t border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))]">
+        <HideEmptySwitch on={hideEmpty} onChange={onHideEmpty} count={emptyHidden} />
+      </div>
     </nav>
   );
 }
 
-// ── Phone: stage picker + type chips ────────────────────────────────────────
-export function PhoneStagePicker({ views, activeId, onJump, mode }: {
-  /** Every stage (empty ones too); `visible` ones are what ‹ › steps through. */
+// ── Phone: stage picker ─────────────────────────────────────────────────────
+export function PhoneStagePicker({ views: shown, emptyHidden, hideEmpty, onHideEmpty, activeId, onJump, mode }: {
+  /** The stages on the page: the list and ‹ › cover the same ones. */
   views: AnyView[];
+  emptyHidden: number;
+  hideEmpty: boolean;
+  onHideEmpty: (on: boolean) => void;
   activeId: string | null;
   onJump: (id: string) => void;
   mode: "progress" | "count";
 }) {
   const [open, setOpen] = useState(false);
-  const shown = views.filter((v) => v.visible);
   const i = shown.findIndex((v) => v.stage.id === activeId);
   const now = shown[i] ?? shown[0];
-  const step = (to: StageView<{ id: string; name: string }, unknown> | undefined) => to && onJump(to.stage.id);
+  const step = (to: AnyView | undefined) => to && onJump(to.stage.id);
   const nav = "flex h-9 w-9 items-center justify-center rounded-md border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] text-foreground disabled:opacity-35";
   return (
     <div className={cn("flex h-11 items-center gap-1.5 border-b border-[hsl(var(--sheet-border))] pl-3 pr-2", BAR_BG)} data-testid="phone-stage-picker">
       <button type="button" className="flex h-11 min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => setOpen(true)} aria-haspopup="dialog" data-testid="button-phone-stage-picker">
         <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="line-clamp-2 text-[13px] font-semibold leading-[16px] text-foreground">
-          {now ? <>{mode === "progress" && <>Stage {now.position} · </>}{now.stage.name} ({now.items.length})</> : "Stages"}
+        <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+          {now ? <>Stage {now.position} · {now.stage.name}</> : "Stages"}
         </span>
+        {now && <span className={cn("shrink-0 text-[13px] tabular-nums", FAINT_TEXT)} data-testid="text-phone-stage-count">({now.items.length})</span>}
       </button>
       <button type="button" className={nav} disabled={i <= 0} onClick={() => step(shown[i - 1])} aria-label="Previous stage" data-testid="button-prev-stage"><ChevronLeft className="h-4 w-4" /></button>
       <button type="button" className={nav} disabled={shown.length === 0 || i >= shown.length - 1} onClick={() => step(shown[Math.max(i, 0) + 1])} aria-label="Next stage" data-testid="button-next-stage"><ChevronRight className="h-4 w-4" /></button>
       <Drawer open={open} onOpenChange={setOpen} shouldScaleBackground={false}>
         <DrawerContent className="max-h-[85vh]" data-testid="phone-stage-list">
-          <DrawerTitle className="px-4 pt-2 pb-1 text-base font-semibold">Stages ({views.length})</DrawerTitle>
-          <div className="overflow-y-auto px-2 pb-6">
-            {views.map((v) => (
+          <DrawerTitle className="px-4 pt-2 pb-1 text-base font-semibold">Stages ({shown.length})</DrawerTitle>
+          <DrawerDescription className="sr-only">Pick a stage to go to it.</DrawerDescription>
+          <div className={cn("min-h-0 flex-1 overflow-y-auto px-2 pb-2", SLIM_SCROLL)}>
+            {shown.map((v) => (
               <button
                 key={v.stage.id}
                 type="button"
@@ -315,40 +333,17 @@ export function PhoneStagePicker({ views, activeId, onJump, mode }: {
                 <span className={cn("min-w-0 flex-1 break-words text-sm", v.empty ? FAINT_TEXT : "text-foreground", v.stage.id === now?.stage.id && "font-semibold")}>
                   {v.position}. {v.stage.name}
                 </span>
-                {v.items.length === 0 ? (
-                  <span className={cn("shrink-0 text-xs", FAINT_TEXT)}>Empty</span>
-                ) : mode === "count" ? (
-                  <span className={cn("shrink-0 text-xs tabular-nums", FAINT_TEXT)}>{plural(v.items.length, "item")}</span>
-                ) : (
-                  <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular-nums", v.complete ? `${GREEN_TEXT} font-semibold` : FAINT_TEXT)}>
-                    {v.complete && <Check className="h-3.5 w-3.5" />}{v.done}/{v.items.length}
-                  </span>
-                )}
+                <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular-nums", mode === "progress" && v.complete ? `${GREEN_TEXT} font-semibold` : FAINT_TEXT)}>
+                  {mode === "progress" && v.complete && <Check className="h-3.5 w-3.5" />}{stageProgress(v, mode)}
+                </span>
               </button>
             ))}
           </div>
+          <div className="shrink-0 border-t border-[hsl(var(--sheet-border))] pb-[env(safe-area-inset-bottom)]">
+            <HideEmptySwitch on={hideEmpty} onChange={onHideEmpty} count={emptyHidden} phone />
+          </div>
         </DrawerContent>
       </Drawer>
-    </div>
-  );
-}
-
-export function TypeChips({ groups, picked, onChange }: { groups: TypeGroup[]; picked: ReadonlySet<string>; onChange: (next: Set<string>) => void }) {
-  const chip = (on: boolean) => cn(
-    "h-8 shrink-0 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap",
-    on ? "border-foreground bg-foreground text-background" : "border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] text-muted-foreground",
-  );
-  return (
-    <div className="relative flex gap-1.5 overflow-x-auto overscroll-x-contain px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Item type" data-testid="scope-type-chips">
-      <button type="button" className={chip(picked.size === 0)} aria-pressed={picked.size === 0} onClick={() => onChange(new Set())} data-testid="chip-type-all">All</button>
-      {groups.map((g) => {
-        const on = picked.has(g.id);
-        return (
-          <button key={g.id} type="button" className={chip(on)} aria-pressed={on} onClick={() => onChange(on ? new Set() : new Set([g.id]))} data-testid={`chip-type-${g.id}`}>
-            {g.chip ?? g.label}
-          </button>
-        );
-      })}
     </div>
   );
 }

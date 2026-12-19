@@ -175,7 +175,7 @@ test("drag reorder: one PATCH of the scope item's checklistItems, own DndContext
 
 test("template checklists: same component, no tick box", () => {
   const comp = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistLines.tsx"), "utf8");
-  assert.ok(/scope === "project" \? \(\s*<Checkbox/.test(comp));
+  assert.ok(/scope === "project" \? \(\s*<ScopeTick/.test(comp));
   const tpl = readFileSync(join(process.cwd(), "client/src/pages/ScopeTemplateDetail.tsx"), "utf8");
   assert.ok(tpl.includes('scope="template"'));
   assert.ok(!tpl.includes("ChecklistLines")); // uses the shared editor, not a fork

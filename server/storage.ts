@@ -15029,6 +15029,7 @@ export class DbStorage implements IStorage {
       { name: 'Material', displayOrder: 4 },
       { name: 'Proposal', displayOrder: 5 },
       { name: 'Checklist', displayOrder: 6 },
+      { name: 'PO', displayOrder: 7 },
     ];
     const inserted = await db.insert(schema.scopeItemTypeDefinitions)
       .values(defaults.map(d => ({ ...d, companyId, visibleToRoles: [] })))

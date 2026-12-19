@@ -13,6 +13,7 @@ import {
   type MoradaSortOption,
 } from "@/components/morada-data-table";
 import { MoradaPageHeader } from "@/components/morada-data-table";
+import { PageToolbar, ToolbarSearchInput } from "@/components/layout/PageToolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,7 +26,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -44,6 +45,7 @@ import {
   Trash2,
   Copy,
   Loader2,
+  MoreHorizontal,
 } from "lucide-react";
 import {
   useTemplateCrud,
@@ -100,6 +102,8 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
     /** Query key for the list. Defaults to [api.base]. */
     queryKey?: readonly unknown[];
   };
+  /** Plain rows like Notes instead of the table: a name, an optional line, and a quiet detail line. */
+  list?: { line?: (t: T) => ReactNode; meta: (t: T) => ReactNode };
   /** Detail route for a template id — enables row click navigation. */
   detailRoute?: (id: string) => string;
   /** Navigate to detailRoute after create. Default true when detailRoute is set. */
@@ -349,7 +353,18 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
     <div className="mdt-scope h-full flex flex-col min-h-0 bg-card" data-testid="template-list-page">
       <MoradaPageHeader crumbs={[{ label: "Templates", href: "/templates" }]} title={config.pageTitle} />
 
-      <MoradaTableToolbar
+      {config.list ? (
+        <PageToolbar
+          search={<ToolbarSearchInput value={searchTerm} onChange={setSearchTerm} placeholder={`Search ${entityLabel}s`} testId="templates-search" />}
+          filter={config.filterBar}
+          action={(
+            <>
+              {config.headerActions}
+              <ToolbarPrimaryButton icon={Plus} onClick={handleOpenAdd} data-testid="button-add-template">New template</ToolbarPrimaryButton>
+            </>
+          )}
+        />
+      ) : <MoradaTableToolbar
         state={state}
         columns={columns}
         groups={groups}
@@ -367,7 +382,7 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
             </ToolbarPrimaryButton>
           </>
         }
-      />
+      />}
 
       <div className={isMobile ? "flex-1 min-h-0 overflow-y-auto pb-24" : "flex-1 min-h-0 flex flex-col"}>
         {isLoading ? (
@@ -397,6 +412,29 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
               }
             />
             {!filtersActive && config.emptyStateActions}
+          </div>
+        ) : config.list ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-2" data-testid="templates-list">
+            {[...filteredTemplates].sort(sorts[0].compare).map((t) => {
+              const line = config.list!.line?.(t);
+              return (
+                <div key={t.id} className="group flex items-start gap-1 rounded-md px-2.5 py-2 hover:bg-[hsl(var(--mdt-hover))]" data-testid={`template-row-${t.id}`}>
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => (config.detailRoute ? navigate(config.detailRoute(t.id)) : handleOpenEdit(t))} data-testid={`button-open-${t.id}`}>
+                    <span className="block break-words text-[13px] font-semibold leading-5 text-foreground">{t.name}</span>
+                    {line && <span className="block truncate text-xs leading-[18px] text-muted-foreground">{line}</span>}
+                    <span className="block text-[11px] leading-4 tabular-nums text-[hsl(var(--mdt-faint))]" data-testid={`meta-template-${t.id}`}>{config.list!.meta(t)}</span>
+                  </button>
+                  {rowMenu && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button type="button" aria-label={`More for ${t.name}`} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10 md:h-7 md:w-7" data-testid={`button-row-menu-${t.id}`}><MoreHorizontal className="h-4 w-4" /></button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">{rowMenu(t)}</DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <MoradaDataTable

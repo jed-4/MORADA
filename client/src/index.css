@@ -1895,3 +1895,26 @@ input[type="number"] {
 .bp-row-flash > * {
   animation: bpRowFlash 1.6s ease-out;
 }
+
+/* Scope: slim scrollbars in the theme's own colours, light and dark. */
+.scope-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #D6D1C9 transparent;
+}
+.dark .scope-scroll {
+  scrollbar-color: #4A4641 transparent;
+}
+
+/* Scope: a row's or stage bar's buttons show when you point at it or tab into
+   it. A touch screen has nothing to point with, so there they always show. */
+@media (hover: hover) {
+  .scope-reveal {
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .scope-reveal-host:hover .scope-reveal,
+  .scope-reveal-host:has(:focus-visible) .scope-reveal,
+  .scope-reveal-host:has([data-state="open"]) .scope-reveal {
+    opacity: 1;
+  }
+}

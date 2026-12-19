@@ -5,7 +5,7 @@
 // runtime export.
 
 // Scope item types
-export const SCOPE_TYPES = ['e-note', 'scope', 'note', 'tool', 'material', 'proposal', 'checklist'] as const;
+export const SCOPE_TYPES = ['e-note', 'scope', 'note', 'tool', 'material', 'proposal', 'checklist', 'po'] as const;
 export type ScopeItemType = typeof SCOPE_TYPES[number];
 
 // Checklist item type for scope items with itemType="checklist"
