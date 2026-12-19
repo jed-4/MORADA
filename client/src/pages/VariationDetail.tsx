@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { VariationRemindersSection } from "@/components/variations/VariationRemindersSection";
 import { useParams, useLocation } from "wouter";
@@ -544,8 +545,9 @@ export default function VariationDetail() {
     enabled: !!watchedProjectId,
   });
 
-  const { data: projectAllowances = [] } = useQuery<any[]>({
+  const { data: projectAllowances = [] } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: [`/api/projects/${watchedProjectId}/allowances`],
+    select: allowanceRows,
     enabled: !!watchedProjectId,
   });
 

@@ -160,7 +160,7 @@ test("Client stays mounted once opened, so Pricing edits show on return without 
   assert.match(page, /\(estimateView === 'client' \|\| clientViewOpened\.current\) && estimate && \(/);
   assert.match(page, /className=\{estimateView !== 'client' \? 'hidden' : 'flex flex-1 min-h-0 flex-col'\}/);
   assert.match(page, /<EstimateViewTabs value=\{estimateView\} onChange=\{switchEstimateView\} \/>/);
-  assert.match(views, /data-view-anchor=\{s\.id\}/);
+  assert.match(views, /data-view-anchor=\{g\.id\}/);
   assert.match(read("client/src/components/estimates/EstimateGroupCard.tsx"), /data-view-anchor=\{group\.id\}/);
 });
 
@@ -239,7 +239,8 @@ test("Allowances picks contract → approved → latest working", () => {
   assert.equal(pickCurrentEstimate([e("a", "Contracted", 1), e("b", "draft", 2)])!.id, "a", "normalised");
   assert.equal(pickCurrentEstimate([]), null);
   assert.ok(!/status === "working"/.test(allowances + allowanceView));
-  assert.match(allowanceView, /return pickCurrentEstimate\(estimates\)\?\.id \?\? null;/);
+  // Proposals r2: allowances come from the contracted estimate only, one shared rule.
+  assert.match(allowanceView, /resolveContractedEstimateId.*@shared\/contractedEstimate/);
 });
 test("the data-fix script is a dry run unless --apply, and only merges working-stage duplicates", () => {
   const script = read("scripts/merge-duplicate-estimate-statuses.ts");

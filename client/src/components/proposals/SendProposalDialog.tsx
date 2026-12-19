@@ -21,6 +21,7 @@ import { formatCents } from "@shared/money";
 import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { proposalFileName } from "@/components/proposals/proposalDisplay";
 import { format } from "date-fns";
+import { blobToBase64 } from "./blobToBase64";
 import type { Contact, Proposal } from "@shared/schema";
 import { BouncedAddressWarning } from "@/components/email-log/BouncedAddressWarning";
 
@@ -37,26 +38,15 @@ interface SendProposalDialogProps {
   companyName?: string;
   /** Names the attachment the client receives — see proposalFileName. */
   projectName?: string | null;
-  /** The rendered document. Send is blocked until the preview has produced it. */
-  pdfBlob: Blob | null;
-}
-
-/**
- * Convert the rendered PDF to base64 for the send request.
- * FileReader handles documents of any size natively — hand-rolling the
- * encoding means chunking around the call-stack limit in String.fromCharCode.
- */
-async function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      // Strip the "data:application/pdf;base64," prefix.
-      resolve(result.slice(result.indexOf(",") + 1));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read the generated PDF"));
-    reader.readAsDataURL(blob);
-  });
+  /** False while the document is still being built. */
+  pdfReady: boolean;
+  /**
+   * The document to send. Given a date, it is rebuilt with that date printed
+   * on it: the preview was drawn before anybody chose one here.
+   */
+  getPdf: (expiryDate?: Date) => Promise<Blob>;
+  /** Locked with its PDF stored: that file goes out, so no date can be added here. */
+  locked: boolean;
 }
 
 const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -68,7 +58,9 @@ export function SendProposalDialog({
   client,
   companyName,
   projectName,
-  pdfBlob,
+  pdfReady,
+  getPdf,
+  locked,
 }: SendProposalDialogProps) {
   const { toast } = useToast();
 
@@ -103,8 +95,8 @@ export function SendProposalDialog({
     // from a previous send or pre-ticked.
     setChase(false);
     // Only offer to set an expiry when the proposal does not already carry one.
-    setValidDays(meaningfulDate(proposal.expiryDate) ? "" : "30");
-  }, [open, suggested, companyName, proposal.proposalNumber, proposal.name]);
+    setValidDays(locked || meaningfulDate(proposal.expiryDate) ? "" : "30");
+  }, [open, suggested, companyName, proposal.proposalNumber, proposal.name, locked]);
 
   const addRecipient = () => {
     const email = newEmail.trim();
@@ -123,8 +115,8 @@ export function SendProposalDialog({
 
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (!pdfBlob) throw new Error("The proposal PDF is still generating");
-      const pdfBase64 = await blobToBase64(pdfBlob);
+      if (!pdfReady) throw new Error("The proposal PDF is still generating");
+      const pdfBase64 = await blobToBase64(await getPdf(expiresOn ?? undefined));
       const res = await fetch(`/api/proposals/${proposal.id}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -185,7 +177,7 @@ export function SendProposalDialog({
     Number.isFinite(parsedDays) && parsedDays > 0 ? expiryFromDays(parsedDays) : null;
 
   const total = Number(proposal.totalAmount ?? 0);
-  const canSend = recipients.length > 0 && !!pdfBlob && !sendMutation.isPending;
+  const canSend = recipients.length > 0 && pdfReady && !sendMutation.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -284,13 +276,19 @@ export function SendProposalDialog({
               <Label>Pricing valid until</Label>
               <p className={expiryProblem ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
                 {expiryProblem
-                  ? `${format(existingExpiry, "d MMM yyyy")} has already passed. Give it a later date in the proposal's Details before sending.`
-                  : `${format(existingExpiry, "d MMM yyyy")} — change it in the proposal's Details.`}
+                  ? `${format(existingExpiry, "d MMM yyyy")} has already passed. ${locked ? 'Unlock the proposal and give' : 'Give'} it a later date in Details before sending.`
+                  : `${format(existingExpiry, "d MMM yyyy")} — ${locked ? 'unlock the proposal to change it' : "change it in the proposal's Details"}.`}
               </p>
             </div>
           )}
 
-          {!existingExpiry && (
+          {!existingExpiry && locked && (
+            <p className="text-sm text-muted-foreground" data-testid="text-locked-no-expiry">
+              No "valid until" date. To add one, unlock the proposal and set it in Details.
+            </p>
+          )}
+
+          {!existingExpiry && !locked && (
             <div className="space-y-2">
               <Label htmlFor="valid-days">Pricing valid for</Label>
               <div className="flex items-center gap-2">
@@ -354,7 +352,7 @@ export function SendProposalDialog({
             )}
           </div>
 
-          {!pdfBlob && (
+          {!pdfReady && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="text-pdf-pending">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               Waiting for the PDF to finish generating…
@@ -374,7 +372,7 @@ export function SendProposalDialog({
             {sendMutation.isPending ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Sending…
+                {expiresOn ? "Adding the date and sending…" : "Sending…"}
               </>
             ) : (
               <>

@@ -13,6 +13,8 @@ export interface ProposalLike {
   version?: number | null;
   updatedAt?: string | Date | null;
   sentAt?: string | Date | null;
+  /** Filed away by hand; it keeps its own status. */
+  isArchived?: boolean | null;
   /** Saved proposal total, cents inc GST. */
   totalAmount?: number | null;
 }
@@ -30,7 +32,7 @@ export function pickLinkedProposal<P extends ProposalLike>(
   estimateId: string,
   familyIds: string[] = [],
 ): P | null {
-  const live = (proposals ?? []).filter((p) => !DEAD.has(String(p.status ?? "")));
+  const live = (proposals ?? []).filter((p) => !p.isArchived && !DEAD.has(String(p.status ?? "")));
   const newest = (list: P[]) =>
     list.sort((a, b) => (b.version ?? 1) - (a.version ?? 1) || time(b.updatedAt) - time(a.updatedAt))[0] ?? null;
   const exact = newest(live.filter((p) => p.estimateId === estimateId));

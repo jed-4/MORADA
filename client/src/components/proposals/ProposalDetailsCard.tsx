@@ -5,7 +5,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Contact, InsertProposal, Proposal, Project } from '@shared/schema';
 import { revisionLabel } from './proposalDisplay';
-import { formatProposalDate } from './proposalFacts';
+import { DatePicker } from '@/components/DatePicker';
+import { expiryFromDays, expiryFromInput, expiryToInput } from '@shared/proposalExpiry';
 
 interface Props {
   proposal: Proposal;
@@ -24,12 +25,6 @@ interface Props {
 }
 
 const SAVE_DEBOUNCE_MS = 700;
-
-function toDateInput(value: unknown): string {
-  if (!value) return '';
-  const d = new Date(value as string);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
-}
 
 /**
  * Proposal-level settings, at the top of the section list rather than behind an
@@ -51,7 +46,7 @@ export function ProposalDetailsCard({
   // price in the document is blank, and that is not something to discover in
   // the preview.
   const [name, setName] = useState(proposal.name ?? '');
-  const [expiry, setExpiry] = useState(() => toDateInput(proposal.expiryDate));
+  const [expiry, setExpiry] = useState(() => expiryToInput(proposal.expiryDate));
 
   // Re-sync when the server's copy changes underneath us (revision switch,
   // another tab), but never while the field is mid-edit.
@@ -59,7 +54,7 @@ export function ProposalDetailsCard({
   useEffect(() => {
     if (dirty.current) return;
     setName(proposal.name ?? '');
-    setExpiry(toDateInput(proposal.expiryDate));
+    setExpiry(expiryToInput(proposal.expiryDate));
   }, [proposal.name, proposal.expiryDate]);
 
   // Debounced autosave for the free-text fields. Selects write immediately —
@@ -90,6 +85,13 @@ export function ProposalDetailsCard({
   // Unmounting mid-debounce (switching tabs, leaving the page) must not drop
   // the last keystroke.
   useEffect(() => () => flush(), []);
+
+  // Picked, not typed, so it saves at once — along with anything still waiting.
+  const pickExpiry = (value: string) => {
+    setExpiry(value);
+    queue({ expiryDate: expiryFromInput(value) } as Partial<InsertProposal>);
+    flush();
+  };
 
   const needsAttention = !hasEstimate;
   const fieldLabel = 'text-[11px] font-medium text-muted-foreground';
@@ -169,19 +171,31 @@ export function ProposalDetailsCard({
 
       <div className="space-y-1.5">
         <Label className={fieldLabel}>Pricing valid until</Label>
-        <Input
-          type="date"
+        <DatePicker
           value={expiry}
-          onChange={(e) => {
-            setExpiry(e.target.value);
-            queue({ expiryDate: e.target.value ? new Date(e.target.value) : null } as Partial<InsertProposal>);
-          }}
-          onBlur={flush}
-          className={field}
+          onChange={pickExpiry}
+          min={expiryToInput(new Date())}
+          allowClear
+          placeholder="No end date"
+          triggerClassName={field}
           data-testid="input-proposal-expiry"
         />
+        <div className="flex items-center gap-1.5">
+          {[14, 30].map((days) => (
+            <button
+              key={days}
+              type="button"
+              onClick={() => pickExpiry(expiryToInput(expiryFromDays(days)))}
+              className="h-6 rounded-full border border-[#E5E2DC] bg-card px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-[#F6F3EE] hover:text-foreground dark:border-[#36332F] dark:hover:bg-[#24221F]"
+              title={`${days} days from today`}
+              data-testid={`button-expiry-plus-${days}`}
+            >
+              +{days} days
+            </button>
+          ))}
+        </div>
         <p className="text-[11px] text-muted-foreground" data-testid="text-proposal-expiry-au">
-          {expiry ? `Valid until ${formatProposalDate(expiry)}` : 'Open-ended — set at send time if left blank'}
+          {expiry ? 'Printed under the total and on the signature page' : 'Open-ended — you can set it when you send'}
         </p>
       </div>
 

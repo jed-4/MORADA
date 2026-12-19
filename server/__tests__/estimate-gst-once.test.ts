@@ -132,11 +132,14 @@ test("every caller that totals an estimate passes its GST rule", () => {
     "client/src/pages/EstimateCompare.tsx",
     "client/src/components/estimates/HiddenMarginDialog.tsx",
     "client/src/components/proposals/pdf/proposalContext.ts",
-    "client/src/components/proposals/pdf/sections/EstimateSection.tsx",
     "server/lib/estimateSummaries.ts",
     "server/storage.ts",
   ];
   for (const f of callers) assert.match(read(f), /gstRule: gstRuleFor\(/, f);
+  // The proposal page and the Client tab total in one place, rule resolved once.
+  const model = read("shared/proposalEstimateModel.ts");
+  assert.match(model, /const gstRule = gstRuleFor\(estimate\);/);
+  assert.equal(model.match(/^    gstRule,$/gm)?.length, 2);
   // The pass-throughs keep it.
   for (const f of ["shared/estimateMoney.ts", "shared/hiddenMargin.ts", "shared/proposalTotals.ts", "shared/estimateCompare.ts"]) {
     assert.match(read(f), /gstRule/, f);

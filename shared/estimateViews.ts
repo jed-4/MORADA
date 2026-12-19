@@ -1,49 +1,9 @@
 /**
- * The estimate's read-only view (revamp §4.2, Figma frames 3a / 3b):
+ * The estimate's view tabs, and how a quantity reads.
  *
- *  - CLIENT: the client-facing document. Section totals have the builder's
- *    margin folded in and sum EXACTLY to the estimate's Ex GST, then Subtotal,
- *    GST, Total and an allowances note.
- *
- * Pure — no React — so both are tested with tsx.
- *
- * Money rules (see morada-money-rules / feedback-estimate-is-money-truth):
- *  - Per-line client values come from computeClientLineValues, the same split
- *    the proposal prints (hidden margin included). Nothing is re-derived here.
- *  - The eye hides ROWS, never money. A hidden line's money stays in its
- *    section; a hidden or ungrouped section's money goes to "Other items", so
- *    the sections still add up to the subtotal.
- *  - Integer cents only. When per-line rounding leaves the sections a cent or
- *    two off Ex GST, the difference is shared out by largest remainder.
+ * The Client tab's document is shared/proposalEstimateModel.ts — the same one
+ * the proposal PDF is drawn from.
  */
-import { htmlToLinesText, plainName } from "./notePreview";
-import { allowanceLineAmounts, collectHiddenGroupIds, lineAppearsOnProposal } from "./proposalTotals";
-import { allocateCents, computeClientLineValues, type HiddenMarginItemInput } from "./hiddenMargin";
-import { dollarsToCents, type Cents } from "./money";
-import { compareTreeRows, containerSiblings, outlineNumbers, type TreeGroup } from "./estimateTree";
-
-// ───────────────────────────── shared inputs ─────────────────────────────
-
-export interface ViewGroup extends TreeGroup {
-  name: string;
-  description?: string | null;
-  proposalVisible?: boolean | null;
-  receivesMargin?: boolean | null;
-}
-
-export interface ViewLine extends HiddenMarginItemInput {
-  name: string;
-  description?: string | null;
-  unitType?: string | null;
-  /** "Labour", "Material"… — labour keeps its own unit (round 3 §19). */
-  type?: string | null;
-  parentItemId?: string | null;
-  position?: string | null;
-  order?: number | null;
-  /** Proposal display mode: 'empty' | 'price' | 'included' | 'excluded' (null = price). */
-  shownAs?: string | null;
-  proposalVisible?: boolean | null;
-}
 
 // Round 9b: the Scope view is gone (estimates aren't shared with trades).
 // The project's own Scope page is a different thing and is unchanged.
@@ -51,7 +11,7 @@ export type EstimateViewMode = "pricing" | "client";
 
 export const ESTIMATE_VIEW_TABS: { id: EstimateViewMode; label: string; hint: string }[] = [
   { id: "pricing", label: "Pricing", hint: "" },
-  { id: "client", label: "Client", hint: "Client-facing preview — the figures the proposal prints" },
+  { id: "client", label: "Client", hint: "" },
 ];
 
 const UNIT_LABELS: Record<string, [string, string]> = {
@@ -93,154 +53,4 @@ export function formatQty(quantity: number | null | undefined, unitType: string 
   const labels = UNIT_LABELS[key.toLowerCase()];
   if (!labels || labels[1] === "items") return `${n} ${key}`;
   return `${n} ${q === 1 ? labels[0] : labels[1]}`;
-}
-
-// ───────────────────────────── client view ─────────────────────────────
-
-export interface ClientDocLine {
-  id: string;
-  name: string;
-  qty: string;
-  exTaxCents: Cents;
-  /** "Included" / "Excluded" in place of a price (the line's Shown As). */
-  priceLabel: string | null;
-}
-
-export interface ClientDocSection {
-  id: string;
-  number: string;
-  name: string;
-  description: string | null;
-  /** Builder margin folded in. Σ sections = subtotalExTaxCents exactly. */
-  exTaxCents: Cents;
-  /** Lines the client may see (eye on, group visible). */
-  lines: ClientDocLine[];
-}
-
-export interface ClientDocument {
-  sections: ClientDocSection[];
-  subtotalExTaxCents: Cents;
-  gstCents: Cents;
-  totalCents: Cents;
-  allowances: { count: number; pcIncTaxCents: Cents; psIncTaxCents: Cents };
-}
-
-export interface ClientDocOptions {
-  projectMarkupPercent: number | null | undefined;
-  taxRate: number | null | undefined;
-  hideAllowanceMargin?: boolean | null;
-  roundRedistributedGroups?: boolean | null;
-  estimateId?: string;
-  gstRule?: "once" | "frozen";
-}
-
-/**
- * The client document. Each top-level group is one section; its total is the
- * sum of the client value of every line under it, at any depth.
- */
-export function buildClientDocument(groups: ViewGroup[], lines: ViewLine[], opts: ClientDocOptions): ClientDocument {
-  const values = computeClientLineValues(lines, groups, opts);
-  const subtotal = values.totalExTaxCents;
-  const total = values.totalIncTaxCents;
-  const hiddenGroups = collectHiddenGroupIds(groups);
-  const numbers = outlineNumbers(groups);
-  const byId = new Map(groups.map((g) => [g.id, g]));
-
-  /** The top-level ancestor of a group (cycle-safe). */
-  const topOf = (groupId: string): string | null => {
-    let cur = byId.get(groupId);
-    let hops = 0;
-    while (cur?.parentGroupId && hops <= groups.length) {
-      const next = byId.get(cur.parentGroupId);
-      if (!next) break;
-      cur = next;
-      hops++;
-    }
-    return cur?.id ?? null;
-  };
-
-  const OTHER = "__other";
-  const sums = new Map<string, Cents>();
-  const shown = new Map<string, ClientDocLine[]>();
-  const parentIds = new Set(lines.filter((l) => l.parentItemId).map((l) => l.parentItemId as string));
-
-  for (const l of lines) {
-    const top = l.groupId ? topOf(l.groupId) : null;
-    const key = top && !hiddenGroups.has(top) ? top : OTHER;
-    const cents = values.lines.get(l.id)?.exTaxCents ?? 0;
-    sums.set(key, (sums.get(key) ?? 0) + cents);
-    // A line row is printed when the client may see it. Assembly components
-    // roll up into their parent line rather than printing on their own.
-    if (!l.parentItemId && lineAppearsOnProposal(l, hiddenGroups)) {
-      const arr = shown.get(key) ?? [];
-      const own = cents + lines
-        .filter((c) => c.parentItemId === l.id)
-        .reduce((s, c) => s + (values.lines.get(c.id)?.exTaxCents ?? 0), 0);
-      arr.push({
-        id: l.id,
-        name: plainName(l.name),
-        qty: formatQty(l.quantity, l.unitType, l.type),
-        exTaxCents: parentIds.has(l.id) ? own : cents,
-        priceLabel: l.shownAs === "included" ? "Included" : l.shownAs === "excluded" ? "Excluded" : null,
-      });
-      shown.set(key, arr);
-    }
-  }
-
-  const tops = containerSiblings(groups, "group", null).filter((g) => !hiddenGroups.has(g.id)) as ViewGroup[];
-  const sections: ClientDocSection[] = tops
-    .filter((g) => sums.has(g.id))
-    .map((g) => ({
-      id: g.id,
-      number: numbers.get(g.id) ?? "",
-      name: plainName(g.name),
-      description: htmlToLinesText(g.description) || null,
-      exTaxCents: sums.get(g.id) ?? 0,
-      lines: orderLines(shown.get(g.id) ?? [], lines),
-    }));
-  if (sums.has(OTHER)) {
-    sections.push({
-      id: OTHER,
-      number: "",
-      name: "Other items",
-      description: null,
-      exTaxCents: sums.get(OTHER) ?? 0,
-      lines: orderLines(shown.get(OTHER) ?? [], lines),
-    });
-  }
-
-  // Tie the sections to the subtotal to the cent.
-  const drift = subtotal - sections.reduce((s, x) => s + x.exTaxCents, 0);
-  if (drift !== 0 && sections.length) {
-    const weights = sections.map((s) => Math.max(s.exTaxCents, 0));
-    const shares = allocateCents(drift, weights.some((w) => w > 0) ? weights : sections.map(() => 1));
-    sections.forEach((s, i) => { s.exTaxCents += shares[i]; });
-  }
-
-  let count = 0;
-  let pc = 0;
-  let ps = 0;
-  for (const l of lines) {
-    if (l.shownAs === "excluded") continue;
-    if (l.allowance !== "Prime Cost" && l.allowance !== "Provisional Sum") continue;
-    count++;
-    const inc = dollarsToCents(allowanceLineAmounts(l, { taxRate: opts.taxRate }).incTax);
-    if (l.allowance === "Prime Cost") pc += inc;
-    else ps += inc;
-  }
-
-  return {
-    sections,
-    subtotalExTaxCents: subtotal,
-    gstCents: total - subtotal,
-    totalCents: total,
-    allowances: { count, pcIncTaxCents: pc, psIncTaxCents: ps },
-  };
-}
-
-/** Lines in tree order (group by group, position within), for printing. */
-function orderLines(printed: ClientDocLine[], all: ViewLine[]): ClientDocLine[] {
-  const rank = new Map<string, number>();
-  [...all].sort(compareTreeRows).forEach((l, i) => rank.set(l.id, i));
-  return [...printed].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
 }

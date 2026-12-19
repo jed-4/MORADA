@@ -94,7 +94,9 @@ test("names and descriptions decode entities and drop tags", () => {
 
 test("the PDF estimate section prints decoded names", () => {
   const s = read("client/src/components/proposals/pdf/sections/EstimateSection.tsx");
-  assert.match(s, /label: plainName\(group\.name\)/);
+  // Group names are decoded in the model the PDF and the Client tab share.
+  assert.match(read("shared/proposalEstimateModel.ts"), /label: plainName\(group\.name\)/);
+  assert.match(s, /label: g\.label/);
   assert.match(s, /plainName\(item\.name\) \|\| "Untitled"/);
 });
 

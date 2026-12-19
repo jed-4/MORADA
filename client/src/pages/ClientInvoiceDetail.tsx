@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { DocumentHeader } from "@/components/detail/DocumentHeader";
 import { ROLE_ACCENT, type SectionRole } from "@/components/detail/DocumentSection";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -637,8 +638,9 @@ function ClientInvoiceDetailInner() {
   // an allowance line on an invoice charges the DIFFERENCE (actual − allowance,
   // cents inc GST) — the same `variance` the variation import uses — never the
   // allowance amount itself.
-  const { data: projectAllowances = [], isSuccess: projectAllowancesReady } = useQuery<any[]>({
+  const { data: projectAllowances = [], isSuccess: projectAllowancesReady } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: [`/api/projects/${selectedProjectId}/allowances`],
+    select: allowanceRows,
     enabled: !!selectedProjectId,
   });
   const allowanceVarianceCents = useMemo(() => {

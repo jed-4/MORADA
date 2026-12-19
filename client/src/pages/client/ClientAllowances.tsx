@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "wouter";
@@ -50,8 +51,9 @@ export default function ClientAllowances() {
   const { projectId } = useParams<{ projectId: string }>();
   const [search, setSearch] = useState("");
 
-  const { data: rawRows = [], isLoading } = useQuery<AllowanceRow[]>({
+  const { data: rawRows = [], isLoading } = useQuery<ProjectAllowancesResponse<AllowanceRow>, Error, AllowanceRow[]>({
     queryKey: [`/api/projects/${projectId}/allowances`],
+    select: allowanceRows,
     enabled: !!projectId,
   });
   // Descriptions come from the estimate's rich-text editor, so they arrive as

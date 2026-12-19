@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { Input } from '@/components/ui/input';
+import { DatePicker } from '@/components/DatePicker';
 import { Label } from '@/components/ui/label';
 import { formatCents } from '@shared/money';
-import { meaningfulDate, expiryBeforeSentError } from '@shared/proposalExpiry';
+import { expiryBeforeSentError, expiryFromInput, expiryToInput } from '@shared/proposalExpiry';
 import type { Contact, InsertProposal, Project, Proposal } from '@shared/schema';
 import { formatViewedTooltip, revisionLabel } from './proposalDisplay';
 import { formatProposalDate, type LinkedEstimateFacts } from './proposalFacts';
@@ -23,11 +23,6 @@ interface Props {
   onUpdate?: (updates: Partial<InsertProposal>) => void;
 }
 
-function toDateInput(value: unknown): string {
-  const d = meaningfulDate(value as Date | string | null | undefined);
-  return d ? d.toISOString().slice(0, 10) : '';
-}
-
 /**
  * The compact, read-only facts of a locked proposal.
  *
@@ -36,10 +31,10 @@ function toDateInput(value: unknown): string {
  * front of the client without burning a revision (LOCKED_WRITABLE_FIELDS).
  */
 export function ProposalInfoSheet({ open, onOpenChange, proposal, displayStatus, project, client, linked, totalCents, onUpdate }: Props) {
-  const canMoveExpiry = !!onUpdate && ['sent', 'viewed', 'expired'].includes(proposal.status ?? '');
-  const [expiry, setExpiry] = useState(() => toDateInput(proposal.expiryDate));
+  const canMoveExpiry = !!onUpdate && !proposal.isArchived && ['sent', 'viewed', 'expired'].includes(proposal.status ?? '');
+  const [expiry, setExpiry] = useState(() => expiryToInput(proposal.expiryDate));
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { setExpiry(toDateInput(proposal.expiryDate)); setError(null); }, [proposal.expiryDate, open]);
+  useEffect(() => { setExpiry(expiryToInput(proposal.expiryDate)); setError(null); }, [proposal.expiryDate, open]);
 
   const rows: Array<[string, React.ReactNode]> = [
     ['Proposal', proposal.proposalNumber || '—'],
@@ -75,22 +70,21 @@ export function ProposalInfoSheet({ open, onOpenChange, proposal, displayStatus,
             </div>
           ))}
           <div className="py-2.5 space-y-1.5">
-            <Label htmlFor="info-valid-until" className="text-xs text-muted-foreground">Valid until</Label>
+            <Label className="text-xs text-muted-foreground">Valid until</Label>
             {canMoveExpiry ? (
               <>
-                <Input
-                  id="info-valid-until"
-                  type="date"
+                <DatePicker
                   value={expiry}
-                  onChange={(e) => {
-                    const value = e.target.value;
+                  min={expiryToInput(proposal.sentDate) || undefined}
+                  onChange={(value) => {
                     setExpiry(value);
-                    if (!value) return;
-                    const problem = expiryBeforeSentError(proposal.sentDate, new Date(value));
+                    const next = expiryFromInput(value);
+                    if (!next) return;
+                    const problem = expiryBeforeSentError(proposal.sentDate, next);
                     setError(problem);
-                    if (!problem) onUpdate?.({ expiryDate: new Date(value) } as Partial<InsertProposal>);
+                    if (!problem) onUpdate?.({ expiryDate: next } as Partial<InsertProposal>);
                   }}
-                  className="h-8 text-xs"
+                  triggerClassName="h-8 text-xs"
                   data-testid="input-info-valid-until"
                 />
                 <p className="text-[11px] text-muted-foreground">

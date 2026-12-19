@@ -4,6 +4,7 @@ import type { Proposal, ProposalSection, ProposalAcceptance } from '@shared/sche
 import { sharedSectionStyle, SectionIntro } from './RichTextBlocks';
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { resolveSectionTextStyle } from "../sectionTextStyle";
+import { pricingValidUntilText } from "@shared/proposalExpiry";
 
 interface SignatureSectionProps {
   proposal: Proposal;
@@ -88,6 +89,8 @@ export function SignatureSection({
 
   const textStyle = resolveSectionTextStyle(section.content as Record<string, unknown> | null);
 
+  const validUntil = pricingValidUntilText(proposal.expiryDate);
+
   const isAccepted = acceptance && acceptance.status === 'accepted';
   const sigData = acceptance?.signature || '';
   const isImage = !!sigData && sigData.startsWith('data:image');
@@ -129,6 +132,8 @@ export function SignatureSection({
               <Text style={styles.label}>Date</Text>
             </View>
           </View>
+          {/* Where the client commits is where the deadline has to be. */}
+          {validUntil && <Text style={[styles.label, { marginTop: 10 }]}>{validUntil}</Text>}
           </View>
 
           {isAccepted && (

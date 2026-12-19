@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useState, useMemo, type ReactNode } from "react";
 import { usePermission } from "@/hooks/use-permission";
 import { isClaimIssued, isClaimShared } from "@shared/claimSchedule";
@@ -193,14 +194,10 @@ function ClientInvoicesInner({ embedded }: { embedded?: boolean } = {}) {
     },
   });
 
-  const { data: projectAllowances = [] } = useQuery<any[]>({
+  const { data: projectAllowances = [] } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: ["/api/projects", projectIdFromUrl, "allowances"],
     enabled: !!projectIdFromUrl,
-    queryFn: async () => {
-      const res = await fetch(`/api/projects/${projectIdFromUrl}/allowances`, { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
-    },
+    select: allowanceRows,
   });
 
   // ── Derived state ─────────────────────────────────────────────────────────
