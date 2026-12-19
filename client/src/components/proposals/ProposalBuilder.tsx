@@ -18,7 +18,7 @@ import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { Archive, ArchiveRestore, GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, CheckCircle2, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
+import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useLocation } from 'wouter';
@@ -31,10 +31,13 @@ import { ProposalInfoSheet } from './ProposalInfoSheet';
 import { ProposalStatusChip, RevisionChip } from './ProposalStatusChip';
 import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from './proposalFacts';
 import { frozenPdfHref, loadFrozenPdf, useFrozenPdf } from './frozenPdf';
-import { proposalActions, patchProposalList } from './proposalActions';
-import { ProposalDecisionDialog, type DecisionDetails, type ProposalDecision } from './ProposalDecisionDialog';
+import { proposalActions } from './proposalActions';
+import { applyProposalChange, useProposalCloseout } from './useProposalCloseout';
+import { ProposalStatusMenuItems } from './ProposalStatusMenuItems';
 import { blobToBase64 } from './blobToBase64';
 import { displayStatus } from '@shared/proposalExpiry';
+import { shownProposalStatus } from '@shared/proposalLifecycle';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { RichTextEditor } from '@/components/RichTextEditor';
 import {
   AllowanceColumnsEditor,
@@ -1135,6 +1138,7 @@ export function ProposalBuilder({
 }: ProposalBuilderProps) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const isMobile = useIsMobile();
   const [sidebarTab, setSidebarTab] = useState<'sections' | 'layout'>('sections');
   const [showPreview, setShowPreview] = useState(true);
   /*
@@ -1172,59 +1176,15 @@ export function ProposalBuilder({
     },
   });
 
-  /* Put a change on screen at once — this page and every proposals list — then
-     let the refetch confirm it. The lists' Active count is worked out from
-     these rows, so it moves with the click. */
+  /* On screen at once, here and in every list, then confirmed by the refetch. */
   const applyToCaches = (changes: Partial<Proposal>) => {
-    queryClient.setQueryData<Proposal>(['/api/proposals', proposal.id], (old) => (old ? { ...old, ...changes } : old));
-    queryClient.setQueryData<Proposal[]>(['/api/proposals'], (old) => patchProposalList(old, proposal.id, changes));
-    queryClient.setQueriesData<Proposal[]>(
-      { queryKey: ['/api/proposals'], predicate: (q) => typeof q.queryKey[1] === 'object' },
-      (old) => patchProposalList(old, proposal.id, changes),
-    );
+    applyProposalChange(proposal.id, changes);
     queryClient.invalidateQueries({ queryKey: ['/api/proposals'] });
   };
 
-  const [decision, setDecision] = useState<ProposalDecision | null>(null);
-  const decisionMutation = useMutation({
-    mutationFn: async ({ kind, details }: { kind: ProposalDecision; details: DecisionDetails }): Promise<Proposal> => {
-      if (kind === 'accepted') {
-        const res = (await apiRequest(`/api/proposals/${proposal.id}/accept`, 'POST', {
-          signedByName: details.signedByName,
-          signedByEmail: details.signedByEmail,
-        })) as { proposal: Proposal };
-        return res.proposal;
-      }
-      return (await apiRequest(`/api/proposals/${proposal.id}/reject`, 'POST', {
-        rejectionReason: details.rejectionReason || undefined,
-        signedByName: client?.name || undefined,
-      })) as Proposal;
-    },
-    onSuccess: (updated, { kind }) => {
-      applyToCaches(updated);
-      setDecision(null);
-      toast({ title: kind === 'accepted' ? 'Marked as accepted' : 'Marked as declined' });
-    },
-    onError: (e: unknown) => {
-      toast({ title: 'Could not record it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
-    },
-  });
-
-  const [confirming, setConfirming] = useState<'archive' | 'delete' | null>(null);
-  const archiveMutation = useMutation({
-    mutationFn: async (isArchived: boolean): Promise<Proposal> =>
-      (await apiRequest(`/api/proposals/${proposal.id}`, 'PATCH', { isArchived })) as Proposal,
-    onSuccess: (updated) => {
-      applyToCaches(updated);
-      toast({
-        title: updated.isArchived ? 'Proposal archived' : 'Proposal restored',
-        description: updated.isArchived ? 'It is under Archived in the proposals list.' : undefined,
-      });
-    },
-    onError: (e: unknown) => {
-      toast({ title: 'Could not update it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
-    },
-  });
+  // Approve, decline, archive, reopen: the same steps the list offers.
+  const closeout = useProposalCloseout();
+  const [confirming, setConfirming] = useState<'revise' | 'delete' | null>(null);
   const deleteMutation = useMutation({
     mutationFn: async () => apiRequest(`/api/proposals/${proposal.id}`, 'DELETE'),
     onSuccess: () => {
@@ -1474,7 +1434,7 @@ export function ProposalBuilder({
 
   /*
    * Read-only view: anything that is no longer a draft — Ready, Sent, Viewed,
-   * Accepted, Declined, Expired, Superseded. The document opens full-width with
+   * Approved, Declined, Expired, Superseded. The document opens full-width with
    * no builder panel; Ready's Unlock puts it back into the editable builder.
    */
   const readOnlyView = source.kind === 'proposal' && isLocked;
@@ -1486,7 +1446,7 @@ export function ProposalBuilder({
   }, [readOnlyView]);
   const [isInfoOpen, setIsInfoOpen] = useState(false);
   const linkedEstimate = useLinkedEstimate(source.kind === 'proposal' ? proposal.estimateId : null, { frozen: !!frozenPdfUrl });
-  const shownStatus = isArchived ? 'archived' : displayStatus(proposal);
+  const shownStatus = shownProposalStatus(proposal);
 
   // ---- side panel state --------------------------------------------------
   const [panelTab, setPanelTab] = useState<SidePanelTab>(() =>
@@ -1572,129 +1532,31 @@ export function ProposalBuilder({
    * removing a block of text — threw "<minified> is not a function" out of the
    * live container. Rendering once, imperatively, never diffs a deletion.
    */
+  const openPreviewAsClient = () => {
+    if (!pdfUrl) return;
+    window.open(pdfUrl, '_blank', 'noopener');
+  };
+
+  // 30px, hairline, quiet: the shared toolbar's look at the header's size.
+  const headerButton =
+    'h-[30px] min-h-0 gap-1.5 rounded-md border border-[#E5E2DC] bg-transparent px-2.5 text-[13px] font-normal text-[#2C2825] hover:bg-muted data-[state=open]:bg-muted dark:border-[#36332F] dark:text-[#F5F3EF]';
+  const menuIcon = 'h-4 w-4';
   const menuContent = (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
             size="icon"
             variant="ghost"
-            className={
-              toolbarSlot
-                ? 'h-6 w-6 rounded-md border border-border/50 text-muted-foreground'
-                : undefined
-            }
+            className={cn(headerButton, 'w-[30px] shrink-0 px-0')}
             data-testid="button-proposal-toolbar-menu"
             aria-label="Proposal actions"
           >
-            <MoreHorizontal className={toolbarSlot ? 'w-3 h-3' : 'w-4 h-4'} />
+            <MoreHorizontal className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56">
-          {/* Revisions, the share link and follow-ups are all things you do to
-              a document that has been, or is about to be, sent to somebody.
-              A template has no client, so the whole group is dropped rather
-              than shown greyed out. */}
-          {can.revisions && (
-          <>
-          <DropdownMenuLabel>Proposal</DropdownMenuLabel>
-          {actions.lock && (
-            <DropdownMenuItem
-              onSelect={() => readyMutation.mutate()}
-              disabled={readyMutation.isPending || !pdfReady}
-              data-testid="menu-mark-ready"
-            >
-              {readyMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Lock className="w-4 h-4 mr-2" />}
-              Lock (Ready to send)
-            </DropdownMenuItem>
-          )}
-          {actions.markSent && (
-            <DropdownMenuItem onSelect={() => setIsMarkSentOpen(true)} data-testid="menu-mark-sent">
-              <CheckCircle2 className="w-4 h-4 mr-2" />
-              Mark as sent (outside Morada)…
-            </DropdownMenuItem>
-          )}
-          {actions.markAccepted && (
-            <DropdownMenuItem onSelect={() => setDecision('accepted')} data-testid="menu-mark-accepted">
-              <CheckCircle className="w-4 h-4 mr-2" />
-              Mark as accepted…
-            </DropdownMenuItem>
-          )}
-          {actions.markDeclined && (
-            <DropdownMenuItem onSelect={() => setDecision('declined')} data-testid="menu-mark-declined">
-              <XCircle className="w-4 h-4 mr-2" />
-              Mark as declined…
-            </DropdownMenuItem>
-          )}
-          {isSentToClient && !isArchived && (
-            <>
-              <DropdownMenuItem
-                onSelect={handleCopyShareLink}
-                disabled={!proposal.shareToken}
-                data-testid="menu-copy-share-link"
-              >
-                <Link2 className="w-4 h-4 mr-2" />
-                Copy client share link
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setIsRemindersOpen(true)} data-testid="menu-proposal-reminders">
-                <BellRing className="w-4 h-4 mr-2" />
-                Follow-ups
-                {proposal.remindersEnabled ? (
-                  <Badge variant="secondary" className="ml-auto text-[10px]">On</Badge>
-                ) : null}
-              </DropdownMenuItem>
-            </>
-          )}
-          <DropdownMenuItem
-            onSelect={() => setIsRevisionHistoryOpen(true)}
-            data-testid="menu-revision-history"
-          >
-            <History className="w-4 h-4 mr-2" />
-            Revision history
-          </DropdownMenuItem>
-          {(actions.archive || actions.restore || actions.remove) && <DropdownMenuSeparator />}
-          {actions.archive && (
-            <DropdownMenuItem onSelect={() => setConfirming('archive')} data-testid="menu-archive">
-              <Archive className="w-4 h-4 mr-2" />
-              Archive
-            </DropdownMenuItem>
-          )}
-          {actions.restore && (
-            <DropdownMenuItem onSelect={() => archiveMutation.mutate(false)} disabled={archiveMutation.isPending} data-testid="menu-restore">
-              <ArchiveRestore className="w-4 h-4 mr-2" />
-              Restore
-            </DropdownMenuItem>
-          )}
-          {actions.remove && (
-            <DropdownMenuItem
-              onSelect={() => setConfirming('delete')}
-              className="text-destructive focus:text-destructive"
-              data-testid="menu-delete"
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              Delete
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          </>
-          )}
-          <DropdownMenuLabel>Preview</DropdownMenuLabel>
-          {/* A locked proposal IS its preview; there is no builder to make room for. */}
-          {!isLocked && <DropdownMenuItem
-            onSelect={() => setShowPreview((v) => !v)}
-            data-testid="menu-toggle-preview"
-          >
-            {showPreview ? (
-              <EyeOff className="w-4 h-4 mr-2" />
-            ) : (
-              <Eye className="w-4 h-4 mr-2" />
-            )}
-            {showPreview ? 'Hide preview' : 'Show preview'}
-          </DropdownMenuItem>}
-          <DropdownMenuItem
-            asChild
-            disabled={!downloadUrl}
-            data-testid="menu-download-pdf"
-          >
+        <DropdownMenuContent align="end" className="w-60">
+          <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">Document</DropdownMenuLabel>
+          <DropdownMenuItem asChild disabled={!downloadUrl} data-testid="menu-download-pdf">
             <a
               href={downloadUrl || '#'}
               download={proposalFileName({
@@ -1707,14 +1569,90 @@ export function ProposalBuilder({
                 if (!downloadUrl) e.preventDefault();
               }}
             >
-              {downloadUrl ? (
-                <Download className="w-4 h-4 mr-2" />
-              ) : (
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-              )}
+              {downloadUrl ? <Download className={menuIcon} /> : <Loader2 className={cn(menuIcon, 'animate-spin')} />}
               {downloadUrl ? 'Download PDF' : 'Generating PDF…'}
             </a>
           </DropdownMenuItem>
+          {can.revisions && actions.unlock && (
+            <DropdownMenuItem onSelect={() => unlockMutation.mutate()} disabled={unlockMutation.isPending} data-testid="menu-unlock">
+              <LockOpen className={menuIcon} />
+              Unlock
+            </DropdownMenuItem>
+          )}
+          {can.revisions && actions.lock && (
+            <DropdownMenuItem
+              onSelect={() => readyMutation.mutate()}
+              disabled={readyMutation.isPending || !pdfReady}
+              data-testid="menu-mark-ready"
+            >
+              {readyMutation.isPending ? <Loader2 className={cn(menuIcon, 'animate-spin')} /> : <Lock className={menuIcon} />}
+              Lock (Ready to send)
+            </DropdownMenuItem>
+          )}
+          {can.send && !readOnlyView && (
+            <DropdownMenuItem onSelect={openPreviewAsClient} disabled={!pdfUrl} data-testid="menu-preview-as-client">
+              <FileText className={menuIcon} />
+              Preview as client
+            </DropdownMenuItem>
+          )}
+          {/* A locked proposal IS its preview; there is no builder to make room for. */}
+          {!isLocked && (
+            <DropdownMenuItem onSelect={() => setShowPreview((v) => !v)} data-testid="menu-toggle-preview">
+              {showPreview ? <EyeOff className={menuIcon} /> : <Eye className={menuIcon} />}
+              {showPreview ? 'Hide preview' : 'Show preview'}
+            </DropdownMenuItem>
+          )}
+          {/* The rest is about a document that goes to somebody. A template has
+              no client, so it is dropped there rather than greyed out. */}
+          {can.revisions && (
+          <>
+          {isSentToClient && !isArchived && (
+            <>
+              <DropdownMenuItem onSelect={handleCopyShareLink} disabled={!proposal.shareToken} data-testid="menu-copy-share-link">
+                <Link2 className={menuIcon} />
+                Copy client share link
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setIsRemindersOpen(true)} data-testid="menu-proposal-reminders">
+                <BellRing className={menuIcon} />
+                Follow-ups
+                {proposal.remindersEnabled ? (
+                  <Badge variant="secondary" className="ml-auto text-[10px]">On</Badge>
+                ) : null}
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem onSelect={() => setIsRevisionHistoryOpen(true)} data-testid="menu-revision-history">
+            <History className={menuIcon} />
+            Revision history
+          </DropdownMenuItem>
+          {(!isSuperseded || isArchived) && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">Status</DropdownMenuLabel>
+            </>
+          )}
+          {actions.markSent && (
+            <DropdownMenuItem onSelect={() => setIsMarkSentOpen(true)} data-testid="menu-mark-sent">
+              <Send className={menuIcon} />
+              Mark as sent…
+            </DropdownMenuItem>
+          )}
+          <ProposalStatusMenuItems proposal={proposal} actions={actions} closeout={closeout} />
+          {actions.remove && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => setConfirming('delete')}
+                className="text-destructive focus:text-destructive"
+                data-testid="menu-delete"
+              >
+                <Trash2 className={menuIcon} />
+                Delete
+              </DropdownMenuItem>
+            </>
+          )}
+          </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
   );
@@ -1770,158 +1708,75 @@ export function ProposalBuilder({
     );
   }, [sections]);
 
-  const openPreviewAsClient = () => {
-    if (!pdfUrl) return;
-    window.open(pdfUrl, '_blank', 'noopener');
-  };
-
   // Toolbar JSX — portalled into the page header row when a toolbarSlot is
   // provided, otherwise rendered inline at the top of the builder.
-  const btnSecondary =
-    'h-8 gap-1.5 px-3 text-[13px] font-normal border-[#E5E2DC] bg-card text-foreground hover:bg-muted dark:border-[#36332F]';
+  const showDetailsTab = can.details && !!onProposalUpdate;
+  const detailsOpen = readOnlyView ? isInfoOpen : panelTab === 'details' && (!isMobile || mobilePanelOpen);
+  const toggleDetails = () => {
+    if (readOnlyView) {
+      setIsInfoOpen((open) => !open);
+      return;
+    }
+    // On a phone the panel is a sheet. On a desktop it is always there, so
+    // Details swaps with the section list.
+    setEditorOpen(false);
+    if (isMobile) {
+      setPanelTab('details');
+      setMobilePanelOpen(!detailsOpen);
+    } else {
+      setPanelTab(detailsOpen ? 'sections' : 'details');
+    }
+  };
+  // The one filled button, plum in every state.
+  const primaryButton =
+    'h-[30px] min-h-0 gap-1.5 rounded-md border-0 bg-[#87749A] px-3 text-[13px] font-medium text-white hover:bg-[#756288]';
   const toolbarContent = (
     <div
-      className={toolbarSlot ? 'flex w-full items-center gap-2 md:w-auto' : 'rounded-md border p-2 flex items-center gap-2'}
+      className={toolbarSlot ? 'flex items-center gap-1.5' : 'rounded-md border p-2 flex items-center gap-1.5'}
       data-testid="proposal-toolbar"
     >
       {!toolbarSlot && menuContent}
 
-      {isSuperseded && (
-        <Badge variant="outline" className="text-xs" data-testid="badge-superseded">
-          Superseded
-        </Badge>
+      {(readOnlyView || showDetailsTab) && (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={detailsOpen}
+          className={cn(headerButton, detailsOpen && 'bg-[#F1ECF6] hover:bg-[#F1ECF6] dark:bg-muted')}
+          onClick={toggleDetails}
+          data-testid="button-proposal-details"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Details
+        </Button>
       )}
 
-      {readOnlyView ? (
-        <>
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn(btnSecondary, 'hidden md:inline-flex')}
-            onClick={() => setIsInfoOpen(true)}
-            data-testid="button-proposal-details"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Details
-          </Button>
-          {isSentToClient && !isArchived && proposal.shareToken && (
-            <Button
-              variant="outline"
-              size="sm"
-              className={cn(btnSecondary, 'hidden md:inline-flex')}
-              onClick={handleCopyShareLink}
-              data-testid="button-copy-link"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              Copy link
-            </Button>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            asChild
-            className={cn(btnSecondary, 'hidden md:inline-flex', !downloadUrl && 'pointer-events-none opacity-60')}
-            data-testid="button-download-pdf"
-          >
-            <a
-              href={downloadUrl || '#'}
-              download={proposalFileName({
-                projectName: project?.name,
-                proposalName: proposal.name,
-                version: proposal.version,
-                proposalNumber: proposal.proposalNumber,
-              })}
-            >
-              {downloadUrl ? <Download className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Download PDF
-            </a>
-          </Button>
-          {actions.restore && (
-            <Button
-              size="sm"
-              onClick={() => archiveMutation.mutate(false)}
-              disabled={archiveMutation.isPending}
-              className="h-8 flex-1 gap-1.5 px-3 text-[13px] md:flex-none"
-              data-testid="button-restore"
-            >
-              {archiveMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArchiveRestore className="h-3.5 w-3.5" />}
-              Restore
-            </Button>
-          )}
-          {actions.unlock ? (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                className={btnSecondary}
-                onClick={() => unlockMutation.mutate()}
-                disabled={unlockMutation.isPending}
-                data-testid="button-unlock"
-              >
-                {unlockMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LockOpen className="h-3.5 w-3.5" />}
-                Unlock
-              </Button>
-              {can.send && (
-                <Button
-                  size="sm"
-                  onClick={() => setIsSendOpen(true)}
-                  disabled={!pdfReady}
-                  className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
-                  data-testid="button-send-proposal"
-                >
-                  {pdfReady ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Send
-                </Button>
-              )}
-            </>
-          ) : (
-            can.revisions && actions.createRevision && (
-              <Button
-                size="sm"
-                onClick={() => newRevisionMutation.mutate()}
-                disabled={newRevisionMutation.isPending}
-                className="h-8 flex-1 gap-1.5 px-3 text-[13px] md:flex-none"
-                data-testid="button-create-revision"
-              >
-                {newRevisionMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                Create revision
-              </Button>
-            )
-          )}
-        </>
-      ) : (
-        <>
-          {can.send && (
-            <Button
-              variant="outline"
-              size="sm"
-              className={cn(btnSecondary, 'hidden md:inline-flex')}
-              onClick={openPreviewAsClient}
-              disabled={!pdfUrl}
-              data-testid="button-preview-as-client"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              Preview as client
-            </Button>
-          )}
-          {/* Sending is the primary action on a draft, so it gets a real button
-              rather than a menu item. Once sent, the revision flow takes over —
-              re-sending the same proposal number would leave the client
-              holding two different documents with one identity. */}
-          {can.send && actions.send && (
-            <Button
-              size="sm"
-              onClick={() => setIsSendOpen(true)}
-              disabled={!pdfReady}
-              className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
-              data-testid="button-send-proposal"
-            >
-              {pdfReady ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Send
-            </Button>
-          )}
-        </>
-      )}
+      {/* One primary action: Send until it has gone out, then a revision.
+          Re-sending the same number would leave the client holding two
+          different documents with one identity. */}
+      {can.send && actions.send ? (
+        <Button
+          size="sm"
+          onClick={() => setIsSendOpen(true)}
+          disabled={!pdfReady}
+          className={primaryButton}
+          data-testid="button-send-proposal"
+        >
+          {pdfReady ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          Send
+        </Button>
+      ) : can.revisions && actions.createRevision ? (
+        <Button
+          size="sm"
+          onClick={() => (proposal.status === 'accepted' ? setConfirming('revise') : newRevisionMutation.mutate())}
+          disabled={newRevisionMutation.isPending}
+          className={primaryButton}
+          data-testid="button-create-revision"
+        >
+          {newRevisionMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+          Revision
+        </Button>
+      ) : null}
     </div>
   );
 
@@ -1983,7 +1838,6 @@ export function ProposalBuilder({
     </Card>
   );
 
-  const showDetailsTab = can.details && !!onProposalUpdate;
   const panelTabs = [
     ...(showDetailsTab ? [{ key: 'details' as const, label: 'Details' }] : []),
     { key: 'sections' as const, label: 'Sections' },
@@ -2132,26 +1986,15 @@ export function ProposalBuilder({
         locked={!!frozenPdfUrl}
       />
 
-      <ProposalDecisionDialog
-        decision={decision}
-        onClose={() => setDecision(null)}
-        proposal={proposal}
-        client={client}
-        isPending={decisionMutation.isPending}
-        onConfirm={(kind, details) => decisionMutation.mutate({ kind, details })}
-      />
+      {closeout.dialogs}
 
       <ConfirmDialog
-        open={confirming === 'archive'}
+        open={confirming === 'revise'}
         onOpenChange={(open) => { if (!open) setConfirming(null); }}
-        title={`Archive "${proposal.name}"?`}
-        description={
-          isSentToClient
-            ? "It moves to Archived and the client's link stops working until you restore it."
-            : 'It moves to Archived, where you can restore it at any time.'
-        }
-        confirmLabel="Archive"
-        onConfirm={() => { archiveMutation.mutate(true); setConfirming(null); }}
+        title="Revise an approved proposal?"
+        description={`The new revision starts as a draft and replaces ${revisionLabel(proposal.version)}, which reads Superseded instead of Approved. Its PDF is kept.`}
+        confirmLabel="Create revision"
+        onConfirm={() => { newRevisionMutation.mutate(); setConfirming(null); }}
       />
 
       <ConfirmDialog

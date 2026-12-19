@@ -21,6 +21,7 @@ import {
   mirrorTotals,
   type DocGroup,
 } from "@shared/proposalEstimateModel";
+import { rowsInPrintedOrder } from "@shared/printedOrder";
 import { substitutePlaceholders } from "@/components/proposals/pdf/placeholders";
 import { pdfHasText, pdfPlainText } from "@/components/pdf/shared/pdfText";
 import { proposalStatusLabel } from "@/components/proposals/ProposalStatusChip";
@@ -173,7 +174,7 @@ function AllowanceBadge({ kind }: { kind: string }) {
 }
 
 export function EstimateClientView({
-  estimate, groups, items, settings, proposal, loading, failed, project, client, companyName, companyPhone, title, preparedFor, revLabel, date, onOpenLine, scrollRef,
+  estimate, groups, items, settings, proposal, printed, loading, failed, project, client, companyName, companyPhone, title, preparedFor, revLabel, date, onOpenLine, scrollRef,
 }: {
   /** Round 9b §3: the scroll box, so Pricing ↔ Client can keep your place. */
   scrollRef?: (el: HTMLDivElement | null) => void;
@@ -185,6 +186,8 @@ export function EstimateClientView({
   /** How the proposal prints it (or the defaults), with the Show chips applied. */
   settings: ClientSettings;
   proposal: ClientMirrorProposal | null;
+  /** The words of the proposal's stored PDF, whose row order the Allowances follow. */
+  printed: ClientMirror["printed"];
   loading: boolean;
   failed: boolean;
   project?: Project;
@@ -201,18 +204,16 @@ export function EstimateClientView({
     () => buildEstimateDocument({ content, pricingMode: settings.pricingMode, showGst, estimate, groups, items }),
     [content, settings.pricingMode, showGst, estimate, groups, items],
   );
-  const schedule = useMemo(
-    () =>
-      allowances
-        ? buildAllowancesDocument({
-            content: allowances.content,
-            sectionId: allowances.sectionId,
-            typed: settings.typedAllowances,
-            estimateData: { estimate, groups, items },
-          })
-        : null,
-    [allowances, settings.typedAllowances, estimate, groups, items],
-  );
+  const schedule = useMemo(() => {
+    if (!allowances) return null;
+    const built = buildAllowancesDocument({
+      content: allowances.content,
+      sectionId: allowances.sectionId,
+      typed: settings.typedAllowances,
+      estimateData: { estimate, groups, items },
+    });
+    return { ...built, rows: (printed.runs && rowsInPrintedOrder(built.rows, printed.runs)) ?? built.rows };
+  }, [allowances, settings.typedAllowances, estimate, groups, items, printed.runs]);
   const totals = mirrorTotals(doc.totals, proposal, items.length);
 
   // {{client.name}} and friends read as they will on the document.
@@ -369,7 +370,13 @@ export function EstimateClientView({
                 <h3 className="text-[15px] font-semibold text-foreground">{allowances?.section?.name || "Allowances"}</h3>
                 <Rich html={introOf(allowances?.section ?? null)} className="mt-2" />
                 <Rich html={fill(allowances?.content.allowancesText as string | undefined)} className="mt-2" />
-                <div className="mt-2 overflow-x-auto">
+                {/* Held until the sent document's order is known, so rows never jump. */}
+                {printed.loading && (
+                  <div className="mt-2 space-y-2" data-testid="client-allowances-loading">
+                    {[0, 1, 2].map((i) => <div key={i} className="h-7 animate-pulse rounded bg-muted/60" />)}
+                  </div>
+                )}
+                <div className={cn("mt-2 overflow-x-auto", printed.loading && "hidden")}>
                   <table className={cn("w-full text-xs", scheduleColumns.length > 1 && "min-w-[520px]")}>
                     <thead>
                       <tr className="border-b border-border text-[10.5px] text-muted-foreground">

@@ -15,7 +15,7 @@ const BUILT_IN: Record<string, { label: string; icon: LucideIcon; color: string 
   ready: { label: 'Ready', icon: Lock, color: '#6B6561' },
   sent: { label: 'Sent', icon: Send, color: '#87749A' },
   viewed: { label: 'Viewed', icon: Eye, color: '#87749A' },
-  accepted: { label: 'Accepted', icon: CheckCircle, color: '#3B8160' },
+  accepted: { label: 'Approved', icon: CheckCircle, color: '#3B8160' },
   rejected: { label: 'Declined', icon: XCircle, color: '#AE3737' },
   expired: { label: 'Expired', icon: Clock, color: '#B7791F' },
   // Not a status: a proposal keeps its own and is filed away (isArchived).
@@ -23,12 +23,19 @@ const BUILT_IN: Record<string, { label: string; icon: LucideIcon; color: string 
   superseded: { label: 'Superseded', icon: FileCheck, color: '#898680' },
 };
 
+const SEEDED_PASTELS = ['#82C8A2', '#DA988A'];
+
 export function proposalStatusLabel(status: string | null | undefined, configured?: string | null): string {
   const key = String(status ?? 'draft');
   // Expired is computed, not chosen, so its wording is fixed: a configured
   // option still in lowercase or missing must not leak through.
   if (key === 'expired') return 'Expired';
-  if (configured && configured.trim()) return configured;
+  if (configured && configured.trim()) {
+    // Stored as accepted / rejected, read as Approved / Declined. Seeded lists
+    // still carry the old wording; a name the company chose is kept.
+    const seeded = ['accepted', 'rejected'].includes(configured.trim().toLowerCase());
+    if (!(seeded && (key === 'accepted' || key === 'rejected'))) return configured;
+  }
   const builtIn = BUILT_IN[key];
   if (builtIn) return builtIn.label;
   const spaced = key.replace(/_/g, ' ');
@@ -51,7 +58,9 @@ export function ProposalStatusChip({ status, configuredLabel, configuredColor, c
   const Icon = builtIn?.icon ?? FileCheck;
   // Expired keeps its amber whatever is configured, so a lapsed quote never
   // reads like a live one in the company's "sent" purple.
-  const color = key === 'expired' ? BUILT_IN.expired.color : configuredColor || builtIn?.color || '#898680';
+  // The seeded Approved / Declined pastels are too faint to read as text.
+  const faint = SEEDED_PASTELS.includes(configuredColor?.toUpperCase() ?? '');
+  const color = key === 'expired' || (faint && builtIn) ? builtIn.color : configuredColor || builtIn?.color || '#898680';
   return (
     <span
       className={cn(

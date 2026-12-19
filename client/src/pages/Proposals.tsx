@@ -55,15 +55,18 @@ import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { DataTableFilterBar } from "@/components/morada-data-table";
 import {
   MoradaDataTable, MoradaPageHeader, MoradaTableToolbar, MoradaViewTabs, ToolbarPrimaryButton,
-  fromColumnDefs, useMoradaTableState, type MoradaGroupOption, type MoradaSortOption,
+  fromColumnDefs, useMoradaTableState, type MoradaBulkAction, type MoradaGroupOption, type MoradaSortOption,
 } from "@/components/morada-data-table";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { type Proposal, type Project, type FieldCategoryWithOptions } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { displayStatus, meaningfulDate } from "@shared/proposalExpiry";
-import { ProposalStatusChip } from "@/components/proposals/ProposalStatusChip";
+import { ProposalStatusChip, proposalStatusLabel } from "@/components/proposals/ProposalStatusChip";
 import { formatProposalDate, formatProposalExpiry } from "@/components/proposals/proposalFacts";
-import { patchProposalList } from "@/components/proposals/proposalActions";
+import { proposalActions } from "@/components/proposals/proposalActions";
+import { useProposalCloseout } from "@/components/proposals/useProposalCloseout";
+import { ProposalStatusMenuItems } from "@/components/proposals/ProposalStatusMenuItems";
+import { isDecided, shownProposalStatus } from "@shared/proposalLifecycle";
 import { revisionLabel, formatViewedTooltip } from "@/components/proposals/proposalDisplay";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -98,7 +101,6 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   };
 
   /** The family the Delete dialog is asking about, or null when it is shut. */
-  const [pendingArchive, setPendingArchive] = useState<Proposal | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{
     id: string;
     name: string;
@@ -122,31 +124,8 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
     },
   });
 
-  const toggleArchiveMutation = useMutation({
-    mutationFn: async ({ proposalId, isArchived }: { proposalId: string; isArchived: boolean }) => {
-      return await apiRequest(`/api/proposals/${proposalId}`, "PATCH", { isArchived });
-    },
-    onSuccess: (_, variables) => {
-      // The row moves tab, and the Active count with it, before the refetch.
-      queryClient.setQueryData<Proposal[]>(["/api/proposals"], (old) =>
-        patchProposalList(old, variables.proposalId, { isArchived: variables.isArchived }),
-      );
-      queryClient.invalidateQueries({ queryKey: ["/api/proposals"] });
-      toast({
-        title: variables.isArchived ? "Proposal archived" : "Proposal restored",
-        description: variables.isArchived
-          ? "Proposal has been moved to archived proposals."
-          : "Proposal has been restored to active proposals.",
-      });
-    },
-    onError: () => {
-      toast({
-        variant: "destructive",
-        title: "Error",
-        description: "Failed to update proposal archive status.",
-      });
-    },
-  });
+  // Approve, decline, archive, reopen: the same steps the proposal's own menu offers.
+  const closeout = useProposalCloseout();
 
   const { data: proposals = [], isLoading: proposalsLoading } = useQuery<Proposal[]>({
     queryKey: ["/api/proposals"],
@@ -201,7 +180,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   /** Does this family belong on the given tab? Judged on its current revision. */
   const onTab = (current: Proposal, tab: typeof activeTab) => {
     if (tab === "archived") return current.isArchived;
-    const decided = current.status === "accepted" || current.status === "rejected";
+    const decided = isDecided(current.status);
     return tab === "completed" ? !current.isArchived && decided : !current.isArchived && !decided;
   };
 
@@ -222,9 +201,9 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         (m.proposalNumber || "").toLowerCase().includes(term),
       );
       const matchesProject = selectedProject === "All" || current.projectId === selectedProject;
-      // A status filter looks inside the family too, so filtering by "accepted"
-      // still finds a job whose accepted revision has since been revised.
-      const matchesStatus = selectedStatus === "All" || members.some((m) => m.status === selectedStatus);
+      // A status filter looks inside the family too. It goes by what the badge
+      // says, so "Expired" finds a lapsed quote the nightly sweep hasn't reached.
+      const matchesStatus = selectedStatus === "All" || members.some((m) => displayStatus(m) === selectedStatus);
       return matchesTab && matchesSearch && matchesProject && matchesStatus;
     });
 
@@ -398,7 +377,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       },
       {
         id: "acceptedDate",
-        header: "Accepted",
+        header: "Approved",
         accessorFn: (p) => meaningfulDate(p.acceptedDate)?.getTime() ?? 0,
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
@@ -406,22 +385,20 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
           </span>
         ),
         size: 120,
-        meta: { defaultWidth: 120, headerLabel: "Accepted", defaultHidden: true } satisfies DataTableColumnMeta,
+        meta: { defaultWidth: 120, headerLabel: "Approved", defaultHidden: true } satisfies DataTableColumnMeta,
       },
       {
         id: "status",
         header: "Status",
-        accessorFn: (p) => displayStatus(p),
+        accessorFn: (p) => shownProposalStatus(p),
         enableSorting: false,
-        // Presentational. The chevron used to open a status picker, which was
-        // how you could mark a proposal accepted with no acceptance record;
-        // the server refuses that now, so an affordance here would only
-        // promise something it cannot do. Archive moved to the actions column.
+        // Read-only. Status moves from the row's ⋯ menu.
         cell: ({ row }) => {
           const proposal = row.original;
           // A Sent/Ready proposal past its valid-until shows Expired even
-          // before the nightly sweep writes it; decided ones never do.
-          const shown = displayStatus(proposal);
+          // before the nightly sweep writes it; decided ones never do. A filed
+          // one says Archived, or Declined / Approved when that is how it ended.
+          const shown = shownProposalStatus(proposal);
           const statusOption = proposalStatuses.find((s) => s.key === shown);
           return (
             <ProposalStatusChip
@@ -517,18 +494,18 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
     );
 
     return cols;
-  }, [projects, proposalStatuses, isProjectContext, toggleArchiveMutation, filteredProposals, historyByProposalId]);
+  }, [projects, proposalStatuses, isProjectContext, filteredProposals, historyByProposalId]);
 
   const tableColumns = useMemo(() => fromColumnDefs(proposalColumns, { primary: "name" }).map((c) =>
     c.id === "status" || c.id === "project" ? { ...c, groupedBy: c.id } : c,
   ), [proposalColumns]);
 
   const statusName = (k: string) =>
-    proposalStatuses.find((s) => s.key === k)?.name || (k === "ready" ? "Ready" : k ? k[0].toUpperCase() + k.slice(1) : "No status");
+    k ? proposalStatusLabel(k, proposalStatuses.find((s) => s.key === k)?.name) : "No status";
 
   const tableGroups = useMemo<MoradaGroupOption<Proposal>[]>(() => [
     {
-      id: "status", label: "Status", key: (p) => p.status || "",
+      id: "status", label: "Status", key: (p) => shownProposalStatus(p),
       groupLabel: statusName,
       tone: (k) => proposalStatuses.find((s) => s.key === k)?.color || undefined,
       allKeys: () => proposalStatuses.map((s) => s.key),
@@ -567,8 +544,28 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
     legacyScope: "proposals-v2",
   });
 
-  // A revision underneath is history: open it, nothing else. Archive and Delete
-  // act on the whole family, so they live on the current revision only.
+  // Several at once. Each proposal is offered only what it can take, so a mixed
+  // selection closes out the ones that apply and leaves the rest alone.
+  const which = (rows: Proposal[], can: "markDeclined" | "archive" | "unarchive") => rows.filter((p) => proposalActions(p)[can]);
+  const nothing = (what: string) => toast({ title: `None of these can be ${what}` });
+  const bulkActions: MoradaBulkAction<Proposal>[] = activeTab === "archived"
+    ? [{
+        id: "unarchive", label: "Unarchive", icon: ArchiveRestore,
+        run: (rows) => { const it = which(rows, "unarchive"); it.length ? closeout.unarchive(it) : nothing("unarchived"); },
+      }]
+    : [
+        {
+          id: "decline", label: "Mark as declined…", icon: XCircle,
+          run: (rows) => { const it = which(rows, "markDeclined"); it.length ? closeout.decline(it) : nothing("marked as declined"); },
+        },
+        {
+          id: "archive", label: "Archive", icon: Archive,
+          run: (rows) => { const it = which(rows, "archive"); it.length ? closeout.archive(it) : nothing("archived"); },
+        },
+      ];
+
+  // A revision underneath is history: open it, nothing else. Everything else
+  // acts on the proposal as it stands, so it lives on the current revision only.
   const proposalMenu = (proposal: Proposal) => {
     const isCurrent = historyByProposalId.has(proposal.id);
     return (
@@ -580,17 +577,13 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         {isCurrent && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() =>
-                proposal.isArchived
-                  ? toggleArchiveMutation.mutate({ proposalId: proposal.id, isArchived: false })
-                  : setPendingArchive(proposal)
-              }
-              className="gap-2"
-              data-testid={`menu-item-archive-${proposal.id}`}
-            >
-              {proposal.isArchived ? (<><ArchiveRestore className="w-4 h-4" />Restore</>) : (<><Archive className="w-4 h-4" />Archive</>)}
-            </DropdownMenuItem>
+            <ProposalStatusMenuItems
+              proposal={proposal}
+              actions={proposalActions(proposal)}
+              closeout={closeout}
+              suffix={`-${proposal.id}`}
+            />
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => {
                 const family = historyByProposalId.get(proposal.id);
@@ -629,7 +622,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       value: selectedStatus,
       defaultValue: "All",
       onChange: setSelectedStatus,
-      options: [{ value: "All", label: "All statuses" }, ...proposalStatuses.map((st) => ({ value: st.key, label: st.name }))],
+      options: [{ value: "All", label: "All statuses" }, ...proposalStatuses.map((st) => ({ value: st.key, label: proposalStatusLabel(st.key, st.name) }))],
     },
   ];
 
@@ -700,6 +693,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
             subRows={(p) => historyByProposalId.get(p.id)}
             rowMuted={(p) => !historyByProposalId.has(p.id)}
             rowMenu={proposalMenu}
+            bulkActions={bulkActions}
             mobileCard={{
               icon: (p) => {
                 const project = projects.find((pr) => pr.id === p.projectId);
@@ -708,12 +702,30 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
               title: (p) => <span className="truncate">{p.name}</span>,
               meta: (p) => (
                 <span className="truncate">
-                  {[statusName(p.status), revisionLabel(p.version ?? 1), isProjectContext ? null : projects.find((pr) => pr.id === p.projectId)?.name].filter(Boolean).join(" · ")}
+                  {[statusName(shownProposalStatus(p)), revisionLabel(p.version ?? 1), isProjectContext ? null : projects.find((pr) => pr.id === p.projectId)?.name].filter(Boolean).join(" · ")}
                 </span>
               ),
-              trailing: (p) => Number(p.totalAmount ?? 0)
-                ? <span className="text-[13px] font-medium tabular-nums">{formatCurrency(Number(p.totalAmount))}</span>
-                : null,
+              trailing: (p) => (
+                // The card itself opens the proposal; the menu must not.
+                <span className="flex flex-shrink-0 items-start gap-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                  {Number(p.totalAmount ?? 0) !== 0 && (
+                    <span className="text-[13px] font-medium tabular-nums">{formatCurrency(Number(p.totalAmount))}</span>
+                  )}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`Actions for ${p.name}`}
+                        className="-my-1.5 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground active:bg-black/5"
+                        data-testid={`button-card-menu-${p.id}`}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">{proposalMenu(p)}</DropdownMenuContent>
+                  </DropdownMenu>
+                </span>
+              ),
             }}
             emptyState={
               <EmptyState
@@ -735,26 +747,12 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
         )}
       </div>
 
+      {closeout.dialogs}
+
       {/* Says exactly what goes. A proposal with revisions is one document, and
           the server deletes the family, so the count belongs in the question —
           "delete Rev C" reading as "delete all three" is not something to find
           out afterwards. */}
-      <ConfirmDialog
-        open={!!pendingArchive}
-        onOpenChange={(open) => { if (!open) setPendingArchive(null); }}
-        title={`Archive "${pendingArchive?.name ?? ""}"?`}
-        confirmLabel="Archive"
-        description={
-          pendingArchive?.sentDate
-            ? "It moves to Archived and the client's link stops working until you restore it."
-            : "It moves to Archived, where you can restore it at any time."
-        }
-        onConfirm={() => {
-          if (pendingArchive) toggleArchiveMutation.mutate({ proposalId: pendingArchive.id, isArchived: true });
-          setPendingArchive(null);
-        }}
-      />
-
       <ConfirmDialog
         open={!!pendingDelete}
         onOpenChange={(open) => { if (!open) setPendingDelete(null); }}
@@ -771,7 +769,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
             </span>
             {pendingDelete?.acceptedAt && (
               <span className="block font-medium text-foreground">
-                This proposal was accepted by the client. Deleting it destroys the signed
+                This proposal was approved by the client. Deleting it destroys the signed
                 record — archiving keeps it and takes it out of the list.
               </span>
             )}

@@ -1275,6 +1275,7 @@
     "server/routes.ts POST /api/proposals/:id/ready",
     "server/routes.ts POST /api/proposals/:id/reject",
     "server/routes.ts POST /api/proposals/:id/reminders/:templateId/send",
+    "server/routes.ts POST /api/proposals/:id/reopen",
     "server/routes.ts POST /api/proposals/:id/revision",
     "server/routes.ts POST /api/proposals/:id/sections",
     "server/routes.ts POST /api/proposals/:id/send",

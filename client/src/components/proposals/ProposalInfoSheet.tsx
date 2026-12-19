@@ -42,6 +42,11 @@ export function ProposalInfoSheet({ open, onOpenChange, proposal, displayStatus,
     ['Project', project?.name ?? '—'],
     ['Estimate', linked ? `${linked.label} — ${linked.estimate.name}` : proposal.estimateId ? 'Linked' : 'None linked'],
     ['Sent', formatProposalDate(proposal.sentDate)],
+    // How it ended, when it has.
+    ...(proposal.status === 'accepted' ? [['Approved', formatProposalDate(proposal.acceptedDate)] as [string, React.ReactNode]] : []),
+    ...(proposal.status === 'rejected'
+      ? [['Declined', [formatProposalDate(proposal.rejectedDate), proposal.rejectionReason].filter(Boolean).join(' · ')] as [string, React.ReactNode]]
+      : []),
     ['Total', totalCents ? `${formatCents(totalCents)} inc GST` : '—'],
     ['Seen', formatViewedTooltip(proposal.viewCount ?? 0, proposal.lastViewedAt, proposal.viewerDevice)],
   ];

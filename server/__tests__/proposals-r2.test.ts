@@ -71,13 +71,13 @@ const expiryDate = new Date(2027, 0, 14, 23, 59, 59, 999);
 
   await check("each state offers its own actions", () => {
     const a = (status: string, isArchived = false) => on(proposalActions({ status, isArchived } as any));
-    assert.deepEqual(a("draft"), ["archive", "lock", "markSent", "remove", "send"]);
-    assert.deepEqual(a("ready"), ["archive", "markSent", "send", "unlock"]);
-    for (const s of ["sent", "viewed", "expired"]) assert.deepEqual(a(s), ["archive", "createRevision", "markAccepted", "markDeclined"]);
-    assert.deepEqual(a("accepted"), ["archive"]);
-    assert.deepEqual(a("rejected"), ["archive", "createRevision"]);
+    assert.deepEqual(a("draft"), ["archive", "lock", "remove", "send"]);
+    assert.deepEqual(a("ready"), ["archive", "markApproved", "markDeclined", "markSent", "send", "unlock"]);
+    for (const s of ["sent", "viewed", "expired"]) assert.deepEqual(a(s), ["archive", "createRevision", "markApproved", "markDeclined"]);
+    for (const s of ["accepted", "rejected"]) assert.deepEqual(a(s), ["archive", "createRevision", "reopen"]);
     assert.deepEqual(a("superseded"), []);
-    for (const s of ["draft", "ready", "sent", "accepted"]) assert.deepEqual(a(s, true), ["restore"]);
+    for (const s of ["draft", "ready", "sent", "expired", "superseded"]) assert.deepEqual(a(s, true), ["unarchive"]);
+    for (const s of ["accepted", "rejected"]) assert.deepEqual(a(s, true), ["createRevision", "reopen", "unarchive"]);
   });
   await check("a list patch touches one row and tolerates an empty cache", () => {
     const out = patchProposalList([{ id: "a" }, { id: "b" }] as any[], "b", { isArchived: true });

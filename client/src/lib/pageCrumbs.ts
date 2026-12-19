@@ -131,7 +131,8 @@ export function useDefaultCrumbs(path: string): PageCrumb[] {
   // /projects/:id/<tab>/<detail>
   if (projectId) {
     const name = projects?.find((p) => p.id === projectId)?.name ?? "Project";
-    const out: PageCrumb[] = [{ label: "All projects", href: "/" }];
+    // Starts at the project: you are already inside it, and the sidebar has the rest.
+    const out: PageCrumb[] = [];
     const tab = segs[2];
     if (!tab) return [...out, { label: name }];
     out.push({ label: name, href: `/projects/${projectId}` });

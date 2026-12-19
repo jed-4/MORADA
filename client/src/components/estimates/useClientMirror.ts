@@ -17,8 +17,10 @@ import {
   type MirrorProposal,
   type PricingMode,
 } from "@shared/proposalEstimateModel";
+import { frozenPdfHref } from "@/components/proposals/frozenPdf";
+import { useFrozenPdfText } from "@/components/proposals/frozenPdfText";
 
-export type ClientMirrorProposal = MirrorProposal & { name?: string | null; projectId?: string | null; layoutSettings?: unknown };
+export type ClientMirrorProposal = MirrorProposal & { sentPdfPath?: string | null; hasSentPdf?: boolean; name?: string | null; projectId?: string | null; layoutSettings?: unknown };
 
 export interface ClientShow {
   groupTotals: boolean;
@@ -109,6 +111,15 @@ export function applyShow(s: ClientSettings, show: Partial<ClientShow>): ClientS
   };
 }
 
+/**
+ * The stored PDF whose order the Allowances follow, if there is one: the client
+ * is holding that document, and the two should read the same line by line.
+ */
+export function mirroredPdfHref(proposal: ClientMirrorProposal | null, settings: ClientSettings): string | null {
+  if (!proposal || !settings.allowances) return null;
+  return frozenPdfHref({ id: proposal.id, status: proposal.status ?? "draft", sentPdfPath: proposal.sentPdfPath ?? null, hasSentPdf: proposal.hasSentPdf });
+}
+
 export function useClientMirror(args: {
   estimateId: string | null | undefined;
   proposals: ClientMirrorProposal[] | undefined;
@@ -140,11 +151,14 @@ export function useClientMirror(args: {
   );
   const settings = useMemo(() => applyShow(base, show), [base, show]);
   const baseShow = useMemo(() => showFromSettings(base), [base]);
+  const printed = useFrozenPdfText(enabled ? mirroredPdfHref(proposal, base) : null);
 
   return {
     linked,
     proposal,
     pick: setPickedId,
+    /** The stored PDF's words, for the order it lists things in. */
+    printed,
     settings,
     show: { ...baseShow, ...show } as ClientShow,
     overridden: (Object.keys(show) as (keyof ClientShow)[]).some((k) => show[k] !== baseShow[k]),

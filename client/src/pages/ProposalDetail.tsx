@@ -53,7 +53,7 @@ import {
 import { buildDefaultSections } from "@/components/proposals/defaultSections";
 import { ProposalStatusChip, RevisionChip } from "@/components/proposals/ProposalStatusChip";
 import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, formatProposalExpiry, frozenPdfHref } from "@/components/proposals/proposalFacts";
-import { displayStatus } from "@shared/proposalExpiry";
+import { shownProposalStatus } from "@shared/proposalLifecycle";
 import { formatProposalNumber } from "@shared/proposalNumber";
 import { isProposalEditable } from "@shared/proposalLock";
 import { formatCents } from "@shared/money";
@@ -434,7 +434,7 @@ export default function ProposalDetail() {
     : null;
 
   const linkedEstimate = useLinkedEstimate(proposal?.estimateId, { frozen: !!frozenPdfHref(proposal) });
-  const shownStatus = !proposal ? "draft" : proposal.isArchived ? "archived" : displayStatus(proposal);
+  const shownStatus = proposal ? shownProposalStatus(proposal) : "draft";
   const isReadOnly = !!proposal && (proposal.isArchived === true || !isProposalEditable(proposal.status));
   const totalCents = proposal ? proposalDisplayTotalCents(proposal, linkedEstimate) : null;
   const metaParts: React.ReactNode[] = [];
@@ -521,6 +521,10 @@ export default function ProposalDetail() {
                 configuredColor={shownStatus === proposal.status ? statusColor : undefined}
                 data-testid="chip-proposal-status"
               />
+              {/* Declined says how it ended; this says where it went. */}
+              {proposal.isArchived && shownStatus !== "archived" && (
+                <span className="text-xs text-muted-foreground" data-testid="text-proposal-archived">Archived</span>
+              )}
               {isReadOnly && (
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="text-read-only-pdf">
                   <Lock className="h-3 w-3" />
@@ -536,8 +540,8 @@ export default function ProposalDetail() {
             </div>
             <div className="hidden flex-1 md:block" />
             {/* Actions (+ ⋯) are portalled in here by the builder. */}
-            <div className="flex w-full items-center gap-2 md:w-auto">
-              <div ref={setToolbarSlot} className="flex min-w-0 flex-1 items-center gap-2 md:flex-none" data-testid="proposal-toolbar-slot" />
+            <div className="flex w-full items-center gap-1.5 md:w-auto">
+              <div ref={setToolbarSlot} className="flex min-w-0 items-center gap-1.5" data-testid="proposal-toolbar-slot" />
               <div ref={setMenuSlot} className="flex items-center" data-testid="proposal-menu-slot" />
             </div>
           </div>

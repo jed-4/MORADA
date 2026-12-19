@@ -12,6 +12,7 @@ import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDat
 import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
 import { filterScopeItemsForRole } from "@shared/scopeVisibility";
+import { canRecordDecision, isDecided, statusOnReopen } from "@shared/proposalLifecycle";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { sessionUser } from "./sessionPrefetch";
 import { geofenceSettingsOf, rankSiteFences, resolveSiteVisitTime, StaleSiteVisitTimeError, SITE_FENCE_RECENT_DAYS } from "@shared/siteVisits";
@@ -34794,7 +34795,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // Validated as "accepted" | "rejected" above; the column is plain text.
           action: acceptance.status === "accepted" ? "accepted" as const : "rejected" as const,
           userName: acceptance.signedByName,
-          description: `${acceptance.status} proposal '${existing.name}'`,
+          description: `${acceptance.status === "accepted" ? "approved" : "declined"} proposal '${existing.name}'`,
           entityId: existing.id,
           entityName: existing.proposalNumber,
           metadata: { signedByEmail: acceptance.signedByEmail },
@@ -34812,8 +34813,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/proposals/:id/latest-acceptance", async (req, res) => {
     try {
-      if (!(await getOwnedProposal(req, res, req.params.id))) return;
-      const acceptance = await storage.getLatestProposalAcceptance(req.params.id);
+      const owned = await getOwnedProposal(req, res, req.params.id);
+      if (!owned) return;
+      // Reopened: the old record is kept, but it no longer describes this
+      // proposal and must not print on a document built from it.
+      const stands = isDecided(owned.status) || owned.status === "superseded";
+      const acceptance = stands ? await storage.getLatestProposalAcceptance(req.params.id) : undefined;
       res.json(acceptance || null);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch latest proposal acceptance" });
@@ -34822,8 +34827,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Proposal Status Transition Routes
 
-  /** What the builder may record a decision on. Includes expired — see /accept. */
-  const STAFF_DECIDABLE_STATUSES = new Set(["sent", "viewed", "expired"]);
+  /** A decision the builder records: when it was made, and anything worth noting. */
+  const staffDecisionSchema = z.object({
+    decidedAt: optionalProposalDate,
+    note: z.string().trim().max(500).optional(),
+    rejectionReason: z.string().trim().max(500).optional(),
+  });
+
+  /** Why this proposal cannot take a decision, or null if it can. */
+  function staffDecisionProblem(proposal: { status?: string | null; isArchived?: boolean | null }): string | null {
+    if (proposal.status === "superseded") return "A newer revision has replaced this proposal. Record the decision on that one.";
+    if (isDecided(proposal.status)) {
+      return `This proposal is already marked ${proposal.status === "accepted" ? "approved" : "declined"}. Reopen it first.`;
+    }
+    if (proposal.isArchived) return "This proposal is archived. Unarchive it first.";
+    if (!canRecordDecision(proposal)) return "A draft cannot be approved or declined. Lock it or send it first.";
+    return null;
+  }
+
+  /** Who the decision is from: the project's client, when there is one. */
+  async function proposalClientName(proposal: { projectId?: string | null; companyId?: string | null }, companyId: string | undefined) {
+    try {
+      const project = proposal.projectId ? await storage.getProject(proposal.projectId) : undefined;
+      const contact = project?.clientId && companyId ? await storage.getContact(project.clientId, companyId) : undefined;
+      return { name: contact?.name || "Client", email: contact?.email || "" };
+    } catch {
+      return { name: "Client", email: "" };
+    }
+  }
 
   /** True once it has answered: an archived proposal has to be restored first. */
   function refuseArchivedProposal(res: any, proposal: { isArchived?: boolean | null }): boolean {
@@ -34844,6 +34875,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     req: any,
     existing: any,
     decision: { id: string; status: "accepted" | "rejected"; signedByName: string; signedAt: Date },
+    note?: string | null,
   ) {
     try {
       const stored = existing.contentSnapshot as Record<string, any> | null;
@@ -34867,10 +34899,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         userName: `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() || "Someone",
         activityType: "proposal",
         action: decision.status,
-        description: `marked proposal '${existing.name}' as ${decision.status === "accepted" ? "accepted" : "declined"}`,
+        description: `marked proposal '${existing.name}' as ${decision.status === "accepted" ? "approved" : "declined"}${note ? ` — ${note}` : ""}`,
         entityId: existing.id,
         entityName: existing.proposalNumber,
-        metadata: { recordedByStaff: true, decidedBy: decision.signedByName },
+        metadata: { recordedByStaff: true, decidedBy: decision.signedByName, decidedAt: decision.signedAt.toISOString(), note: note ?? null },
       });
     } catch (err) {
       console.error("Failed to log staff proposal decision:", err);
@@ -35207,54 +35239,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // gated instead.
       const existing = await getOwnedProposal(req, res, req.params.id);
       if (!existing) return;
-      if (existing.status === "superseded") {
-        return res.status(400).json({ error: "This proposal has been superseded by a newer revision and can no longer be accepted." });
+      const problem = staffDecisionProblem(existing);
+      if (problem) return res.status(400).json({ error: problem });
+      const parsed = staffDecisionSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Validation failed", details: fromZodError(parsed.error).toString() });
       }
-      if (existing.status === "accepted" || existing.status === "rejected") {
-        return res.status(400).json({ error: `This proposal has already been ${existing.status}.` });
-      }
-      if (existing.isArchived) {
-        return res.status(400).json({ error: "This proposal is archived and cannot be accepted." });
-      }
-      // Expired counts here, and only here: the client's own link still refuses
-      // a lapsed quote, but the builder may honour one they agreed by phone.
-      if (!STAFF_DECIDABLE_STATUSES.has(existing.status ?? "")) {
-        // "viewed" counts: recordProposalView flips sent -> viewed the instant
-        // the client opens the link, so gating on "sent" alone made a proposal
-        // un-acceptable the moment anyone looked at it.
-        return res.status(400).json({ error: "Only a proposal that has been sent can be accepted" });
+      const decidedAt = parsed.data.decidedAt ?? new Date();
+      if (decidedAt.getTime() > Date.now() + 60_000) {
+        return res.status(400).json({ error: "The approval date cannot be in the future" });
       }
 
-      const { signature, signatureMethod, comments } = req.body;
-      const signedByName = typeof req.body?.signedByName === "string" ? req.body.signedByName.trim() : "";
-      const signedByEmail = typeof req.body?.signedByEmail === "string" ? req.body.signedByEmail.trim() : "";
-      if (!signedByName || !signedByEmail) {
-        return res.status(400).json({ error: "signedByName and signedByEmail are required" });
-      }
-
+      // Approved only. The estimate and the project are not touched:
+      // contracting is its own step, inside Estimates.
+      const client = await proposalClientName(existing, getSessionCompanyId(req));
       const acceptance = await storage.createProposalAcceptance({
         proposalId: req.params.id,
-        signedByName,
-        signedByEmail,
+        signedByName: client.name,
+        signedByEmail: client.email,
         status: "accepted",
-        signature: signature || null,
-        signatureMethod: signatureMethod || undefined,
-        comments: comments || null,
-      });
+        signature: null,
+        comments: parsed.data.note || null,
+        signedAt: decidedAt,
+      } as any);
 
       const proposal = await storage.updateProposal(req.params.id, {
         status: "accepted",
-        acceptedDate: acceptance.signedAt ?? new Date(),
-        acceptedByName: signedByName,
-        acceptedByEmail: signedByEmail,
-        signature: signature || null,
+        acceptedDate: decidedAt,
+        acceptedByName: client.name,
+        acceptedByEmail: client.email || null,
+        signature: null,
       });
       await recordStaffDecision(req, existing, {
         id: acceptance.id,
         status: "accepted",
-        signedByName,
-        signedAt: acceptance.signedAt ?? new Date(),
-      });
+        signedByName: client.name,
+        signedAt: decidedAt,
+      }, parsed.data.note);
 
       res.json({ proposal, acceptance });
     } catch (error) {
@@ -35267,37 +35288,104 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedProposal(req, res, req.params.id);
       if (!existing) return;
-      if (existing.status === "superseded") {
-        return res.status(400).json({ error: "This proposal has been superseded by a newer revision and can no longer be rejected." });
+      const problem = staffDecisionProblem(existing);
+      if (problem) return res.status(400).json({ error: problem });
+      const parsed = staffDecisionSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Validation failed", details: fromZodError(parsed.error).toString() });
       }
-      if (existing.status === "accepted" || existing.status === "rejected") {
-        return res.status(400).json({ error: `This proposal has already been ${existing.status}.` });
-      }
-      if (existing.isArchived) {
-        return res.status(400).json({ error: "This proposal is archived and cannot be rejected." });
-      }
-      if (!STAFF_DECIDABLE_STATUSES.has(existing.status ?? "")) {
-        // Same reason as accept: a viewed proposal is still live.
-        return res.status(400).json({ error: "Only a proposal that has been sent can be declined" });
+      const rejectedDate = parsed.data.decidedAt ?? new Date();
+      if (rejectedDate.getTime() > Date.now() + 60_000) {
+        return res.status(400).json({ error: "The decline date cannot be in the future" });
       }
 
-      const { rejectionReason } = req.body;
-      const rejectedDate = new Date();
+      const reason = parsed.data.rejectionReason || null;
+      const client = await proposalClientName(existing, getSessionCompanyId(req));
+      // Declined is finished with, so it is filed away in the same step.
       const proposal = await storage.updateProposal(req.params.id, {
         status: "rejected",
         rejectedDate,
-        rejectionReason: rejectionReason || null,
+        rejectionReason: reason,
+        isArchived: true,
       });
       await recordStaffDecision(req, existing, {
         id: `declined-${existing.id}`,
         status: "rejected",
-        signedByName: (typeof req.body?.signedByName === "string" && req.body.signedByName.trim()) || "the client",
+        signedByName: client.name,
         signedAt: rejectedDate,
-      });
+      }, reason);
       res.json(proposal);
     } catch (error) {
       console.error("Error declining proposal:", error);
-      res.status(500).json({ error: "Failed to reject proposal" });
+      res.status(500).json({ error: "Failed to decline proposal" });
+    }
+  });
+
+  /**
+   * Undo a decision, or an archive: back to the state it was open in.
+   *
+   * The signed record itself (proposal_acceptances) is kept; what is cleared is
+   * the proposal's claim to be decided, on the row and in the frozen snapshot
+   * the client's link reads, so the link can take an answer again.
+   */
+  app.post("/api/proposals/:id/reopen", async (req, res) => {
+    try {
+      const existing = await getOwnedProposal(req, res, req.params.id);
+      if (!existing) return;
+      const status = statusOnReopen(existing);
+      if (!status) {
+        return res.status(400).json({
+          error: existing.status === "superseded"
+            ? "A newer revision has replaced this proposal, so it cannot be reopened."
+            : "This proposal is already open",
+        });
+      }
+      const stored = existing.contentSnapshot as Record<string, any> | null;
+      const wasDecided = isDecided(existing.status);
+      const proposal = await storage.updateProposal(req.params.id, {
+        status,
+        isArchived: false,
+        ...(wasDecided
+          ? {
+              acceptedDate: null,
+              acceptedByName: null,
+              acceptedByEmail: null,
+              signature: null,
+              rejectedDate: null,
+              rejectionReason: null,
+              ...(stored && typeof stored === "object"
+                ? { contentSnapshot: { ...stored, proposal: { ...(stored.proposal ?? {}), status }, acceptances: [] } }
+                : {}),
+            }
+          : {}),
+      } as any);
+      try {
+        await storage.createActivity({
+          projectId: existing.projectId,
+          userId: (req.user as any)?.id,
+          userName: `${(req.user as any)?.firstName || ""} ${(req.user as any)?.lastName || ""}`.trim() || "Someone",
+          activityType: "proposal",
+          action: "status_changed",
+          description: `reopened proposal '${existing.name}'`
+            + (wasDecided ? ` (was ${existing.status === "accepted" ? "approved" : "declined"})` : ""),
+          entityId: existing.id,
+          entityName: existing.proposalNumber,
+          metadata: {
+            from: existing.status,
+            to: status,
+            acceptedDate: existing.acceptedDate ?? null,
+            acceptedByName: existing.acceptedByName ?? null,
+            rejectedDate: existing.rejectedDate ?? null,
+            rejectionReason: existing.rejectionReason ?? null,
+          },
+        });
+      } catch (err) {
+        console.error("Failed to log proposal reopen:", err);
+      }
+      res.json(proposal);
+    } catch (error) {
+      console.error("Error reopening proposal:", error);
+      res.status(500).json({ error: "Failed to reopen proposal" });
     }
   });
 
@@ -35731,7 +35819,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         storage.getProposalSections(req.params.id),
         storage.getProposalItems(req.params.id),
         storage.getProposalPaymentMilestones(req.params.id),
-        storage.getProposalAcceptances(req.params.id),
+        // A reopened proposal keeps its old record, but has not been answered.
+        isDecided(proposal.status) ? storage.getProposalAcceptances(req.params.id) : Promise.resolve([]),
       ]);
       const snapshot = buildClientView(proposal, { sections, items, milestones, acceptances });
       res.json({ proposal: snapshot.proposal, snapshot, source: 'live' });

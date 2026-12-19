@@ -1,5 +1,6 @@
 import { labourRowTotal } from "@shared/labourRules";
 import { assertEstimateNotArchived } from "@shared/estimateStatus";
+import { canRevise } from "@shared/proposalLifecycle";
 import { resolveContractedEstimateId, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { templateItemStartsRequired } from "@shared/detailCategory";
 import { 
@@ -8498,8 +8499,8 @@ export class DbStorage implements IStorage {
           { id: 'opt-proposal-status-draft', categoryId, key: 'draft', name: 'Draft', color: '#8A8680', isDefault: true, isCompleted: false, sortOrder: 0 },
           { id: 'opt-proposal-status-sent', categoryId, key: 'sent', name: 'Sent', color: '#7890C8', isDefault: false, isCompleted: false, sortOrder: 1 },
           { id: 'opt-proposal-status-viewed', categoryId, key: 'viewed', name: 'Viewed', color: '#70CAD0', isDefault: false, isCompleted: false, sortOrder: 2 },
-          { id: 'opt-proposal-status-accepted', categoryId, key: 'accepted', name: 'Accepted', color: '#82C8A2', isDefault: false, isCompleted: true, sortOrder: 3 },
-          { id: 'opt-proposal-status-rejected', categoryId, key: 'rejected', name: 'Rejected', color: '#DA988A', isDefault: false, isCompleted: true, sortOrder: 4 },
+          { id: 'opt-proposal-status-accepted', categoryId, key: 'accepted', name: 'Approved', color: '#82C8A2', isDefault: false, isCompleted: true, sortOrder: 3 },
+          { id: 'opt-proposal-status-rejected', categoryId, key: 'rejected', name: 'Declined', color: '#DA988A', isDefault: false, isCompleted: true, sortOrder: 4 },
           { id: 'opt-proposal-status-superseded', categoryId, key: 'superseded', name: 'Superseded', color: '#B0AAA4', isDefault: false, isCompleted: true, sortOrder: 5 },
           { id: 'opt-proposal-status-expired', categoryId, key: 'expired', name: 'Expired', color: '#C87878', isDefault: false, isCompleted: true, sortOrder: 6 },
         ];
@@ -9076,8 +9077,8 @@ export class DbStorage implements IStorage {
           { id: 'opt-proposal-status-draft', categoryId, key: 'draft', name: 'Draft', color: '#8A8680', isDefault: true, isCompleted: false, sortOrder: 0 },
           { id: 'opt-proposal-status-sent', categoryId, key: 'sent', name: 'Sent', color: '#7890C8', isDefault: false, isCompleted: false, sortOrder: 1 },
           { id: 'opt-proposal-status-viewed', categoryId, key: 'viewed', name: 'Viewed', color: '#70CAD0', isDefault: false, isCompleted: false, sortOrder: 2 },
-          { id: 'opt-proposal-status-accepted', categoryId, key: 'accepted', name: 'Accepted', color: '#82C8A2', isDefault: false, isCompleted: true, sortOrder: 3 },
-          { id: 'opt-proposal-status-rejected', categoryId, key: 'rejected', name: 'Rejected', color: '#DA988A', isDefault: false, isCompleted: true, sortOrder: 4 },
+          { id: 'opt-proposal-status-accepted', categoryId, key: 'accepted', name: 'Approved', color: '#82C8A2', isDefault: false, isCompleted: true, sortOrder: 3 },
+          { id: 'opt-proposal-status-rejected', categoryId, key: 'rejected', name: 'Declined', color: '#DA988A', isDefault: false, isCompleted: true, sortOrder: 4 },
           { id: 'opt-proposal-status-superseded', categoryId, key: 'superseded', name: 'Superseded', color: '#B0AAA4', isDefault: false, isCompleted: true, sortOrder: 5 },
           { id: 'opt-proposal-status-expired', categoryId, key: 'expired', name: 'Expired', color: '#C87878', isDefault: false, isCompleted: true, sortOrder: 6 },
         ];
@@ -21732,13 +21733,12 @@ export class DbStorage implements IStorage {
     if (!parent) throw new Error('Parent proposal not found');
 
     // "expired" belongs here: a proposal whose pricing has lapsed is precisely
-    // the one you want to requote at current rates, and blocking it left an
-    // expired proposal with no way forward at all.
-    const REVISABLE = new Set(['sent', 'viewed', 'rejected', 'accepted', 'expired']);
-    if (!REVISABLE.has(String(parent.status))) {
+    // the one you want to requote at current rates — a Ready one included.
+    if (!canRevise(parent)) {
       throw new InvalidProposalStateError(
-        `Cannot revise a proposal in status "${parent.status}". ` +
-        `Only sent, viewed, rejected, accepted or expired proposals can be revised.`
+        parent.status === 'ready'
+          ? 'This proposal has not been sent. Unlock it to make changes.'
+          : `A ${parent.status} proposal cannot be revised.`
       );
     }
 

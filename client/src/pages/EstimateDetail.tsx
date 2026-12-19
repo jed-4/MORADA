@@ -5445,6 +5445,7 @@ export default function EstimateDetail() {
             items={items}
             settings={clientMirror.settings}
             proposal={clientMirror.proposal}
+            printed={clientMirror.printed}
             loading={clientMirror.loading}
             failed={clientMirror.failed}
             project={project ?? undefined}

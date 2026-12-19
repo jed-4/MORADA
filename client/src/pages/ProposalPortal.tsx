@@ -346,8 +346,8 @@ export default function ProposalPortal() {
       }
       setDecision(status);
       toast({
-        title: status === "accepted" ? "Proposal accepted" : "Proposal rejected",
-        description: status === "accepted" ? "Thank you for your acceptance." : "Your response has been recorded.",
+        title: status === "accepted" ? "Proposal approved" : "Proposal declined",
+        description: status === "accepted" ? "Thank you for your approval." : "Your response has been recorded.",
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Submission failed";
@@ -465,12 +465,12 @@ export default function ProposalPortal() {
                 {(decision || existingDecision?.status) === "accepted" ? (
                   <>
                     <CheckCircle2 className="w-5 h-5 text-status-success" />
-                    <span>Accepted by {existingDecision?.signedByName || signerName}</span>
+                    <span>Approved by {existingDecision?.signedByName || signerName}</span>
                   </>
                 ) : (
                   <>
                     <XCircle className="w-5 h-5 text-destructive" />
-                    <span>Rejected by {existingDecision?.signedByName || signerName}</span>
+                    <span>Declined by {existingDecision?.signedByName || signerName}</span>
                   </>
                 )}
               </div>
@@ -519,12 +519,12 @@ export default function ProposalPortal() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="rejection">Rejection reason (only if rejecting)</Label>
+                  <Label htmlFor="rejection">Reason (only if declining)</Label>
                   <Textarea
                     id="rejection"
                     value={rejectionReason}
                     onChange={(e) => setRejectionReason(e.target.value)}
-                    placeholder="Explain why you are rejecting (optional)"
+                    placeholder="Why you are declining (optional)"
                     data-testid="textarea-rejection-reason"
                   />
                 </div>
@@ -540,7 +540,7 @@ export default function ProposalPortal() {
                 data-testid="button-portal-reject"
               >
                 {isSubmitting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                Reject
+                Decline
               </Button>
               <Button
                 onClick={() => submit("accepted")}
@@ -548,7 +548,7 @@ export default function ProposalPortal() {
                 data-testid="button-portal-accept"
               >
                 {isSubmitting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                Accept &amp; Sign
+                Approve &amp; sign
               </Button>
             </CardFooter>
           )}
