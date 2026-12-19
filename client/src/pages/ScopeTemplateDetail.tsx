@@ -6,8 +6,8 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import {
-  ArrowLeft, CheckSquare, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, FolderPlus, Layers, MoreHorizontal, Pencil, Plus,
-  Search, Settings, Trash2, WrapText,
+  ArrowLeft, CheckSquare, ChevronsDownUp, ChevronsUpDown, FolderPlus, Layers, MoreHorizontal, Pencil, Plus,
+  Search, Settings, Trash2,
 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { usePageCrumbs } from "@/components/layout/PageFrame";
@@ -29,7 +29,6 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { auDate } from "@shared/auDate";
 import type { ScopeTemplate } from "@shared/schema";
-import { normItemCrewTag, type ItemCrewTag, type StageCrewType } from "@shared/scopeCrewType";
 import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { AddToProjectDialog } from "@/components/scope/AddToProjectDialog";
 import { ChecklistEditor } from "@/components/scope/ChecklistEditor";
@@ -39,14 +38,13 @@ import { DrawerHeading, ScopeItemDrawer } from "@/components/scope/ScopeItemDraw
 import { ScopeItemRow, type RowActions } from "@/components/scope/ScopeItemRow";
 import { ScopeStageSection } from "@/components/scope/ScopeStageSection";
 import {
-  CollapseStagesButton, CollapsingSearch, ExpandItemsToggle, FAINT_TEXT, HAIRLINE, PhoneSearchRow, PhoneStagePicker,
-  SaveStatePill, ScopeFilter, StageRail, TypeChips, useStageScroll, type SaveState,
+  CollapseStagesButton, CollapsingSearch, FAINT_TEXT, PhoneSearchRow, PhoneStagePicker, SLIM_SCROLL,
+  SaveStatePill, ScopeFilter, StageRail, useStageScroll, type SaveState,
 } from "@/components/scope/ScopeUI";
-import { StageCrewTypeChip } from "@/components/scope/StageCrewTypeChip";
 import { checklistLineMatches, isChecklistItem, normaliseSearch } from "@/components/scope/checklistCollapse";
 import { dropStageId, noShift, scopeCollision } from "@/components/scope/scopeDnd";
 import { moveInTemplate, parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "@/components/scope/scopeTemplateSave";
-import { buildStageViews, countsLabel, plural, scopeTotals } from "@/components/scope/scopeView";
+import { buildStageViews, countsLabel, itemNeighbours, plural, scopeTotals } from "@/components/scope/scopeView";
 import type { ChecklistItem } from "@/components/scope/types";
 import { useItemExpansion } from "@/components/scope/useItemExpansion";
 import { normaliseType, useScopeVisibility } from "@/components/scope/useScopeVisibility";
@@ -55,8 +53,8 @@ interface TemplateStage {
   id: string;
   name: string;
   sortOrder: number;
-  /** Our crew / Subcontractor / Both. Missing = Both. */
-  type?: StageCrewType;
+  /** Crew type set before it left the screens. Kept as saved. */
+  type?: string;
 }
 
 interface TemplateItem {
@@ -70,8 +68,8 @@ interface TemplateItem {
   sortOrder: number;
   /** Checklist items only: the lines, in order. Templates have no ticks. */
   checklistItems?: Array<{ id: string; text: string }>;
-  /** Only for groups of this crew type (or Both). Missing = for everyone. */
-  crewType?: ItemCrewTag | null;
+  /** Crew tag set before it left the screens. Kept as saved; Load Template still reads it. */
+  crewType?: string | null;
 }
 
 interface TemplateData {
@@ -79,7 +77,6 @@ interface TemplateData {
   items: TemplateItem[];
 }
 
-const FOR_EVERYONE = "everyone";
 const SAVE_STATE: Record<TemplateSaveStatus, SaveState> = { idle: "saved", saving: "saving", retrying: "saving", failed: "failed" };
 
 /** Template lines ⇄ the shared editor's shape (always unticked). */
@@ -243,13 +240,12 @@ export default function ScopeTemplateDetail() {
   };
 
   const { activeId, jump, sync, scrollerProps } = useStageScroll();
-  useEffect(() => { sync(); }, [sync, shown.length, collapsed, expansion.all, phone]);
+  useEffect(() => { sync(); }, [sync, shown.length, collapsed, phone]);
   const openStage = (id: string) => {
     setRevealed((prev) => new Set(prev).add(id));
     setCollapsed((prev) => { const next = new Set(prev); next.delete(id); return next; });
   };
   const jumpTo = (id: string) => {
-    if (narrowed && !shown.some((v) => v.stage.id === id)) { setSearch(""); setTypes(new Set()); }
     openStage(id);
     jump(id);
   };
@@ -279,12 +275,6 @@ export default function ScopeTemplateDetail() {
 
   const handleRenameStage = (stageId: string, name: string) => {
     updateTemplateData(d => ({ ...d, stages: d.stages.map((s) => (s.id === stageId ? { ...s, name } : s)) }));
-  };
-
-  // Stage type: only changes what Load Template copies into a project group
-  // created from this one. Nothing in the template is removed.
-  const handleChangeStageType = (stageId: string, type: StageCrewType) => {
-    updateTemplateData(d => ({ ...d, stages: d.stages.map((s) => (s.id === stageId ? { ...s, type } : s)) }));
   };
 
   const handleDeleteStage = (stageId: string) => {
@@ -414,6 +404,17 @@ export default function ScopeTemplateDetail() {
     ),
   }), []);
 
+  const neighbours = itemNeighbours(views, detailId);
+  const stepTo = (id: string) => {
+    const stageId = itemById.get(id)?.stageId;
+    if (stageId) openStage(stageId);
+    setDetailId(id);
+  };
+  // Stepping with ↑ ↓ keeps the open item's row in view.
+  useEffect(() => {
+    if (detailId) document.querySelector(`[data-testid="scope-item-row-${detailId}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [detailId]);
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -443,6 +444,7 @@ export default function ScopeTemplateDetail() {
 
   const saveState = SAVE_STATE[saveStatus];
   const savePill = <SaveStatePill state={saveState} onRetry={() => { void saveQueue?.retry(); }} testId="scope-template" />;
+  const emptyHidden = narrowed ? 0 : views.length - shown.length;
   const counts = countsLabel(totals.stages, totals.items);
   const updated = auDate(template.updatedAt ?? template.createdAt);
   const currentStage = shown.some((v) => v.stage.id === activeId) ? activeId : shown[0]?.stage.id ?? null;
@@ -461,26 +463,21 @@ export default function ScopeTemplateDetail() {
       <DropdownMenuContent align="end" className="w-56">
         {phone && (
           <>
-            <DropdownMenuItem onClick={() => setSettingsDialogOpen(true)} data-testid="option-settings"><Settings className="mr-2 h-3.5 w-3.5" />Settings</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setDialog({ kind: "stage" })} data-testid="option-add-stage"><Plus className="mr-2 h-3.5 w-3.5" />Add stage</DropdownMenuItem>
             <DropdownMenuItem onClick={toggleAllStages} data-testid="option-collapse-stages">
-              {allStagesOpen ? <ChevronsDownUp className="mr-2 h-3.5 w-3.5" /> : <ChevronsUpDown className="mr-2 h-3.5 w-3.5" />}{allStagesOpen ? "Collapse stages" : "Expand stages"}
+              {allStagesOpen ? <ChevronsDownUp className="mr-2 h-3.5 w-3.5" /> : <ChevronsUpDown className="mr-2 h-3.5 w-3.5" />}{allStagesOpen ? "Collapse all stages" : "Expand all stages"}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={expansion.toggleAll} data-testid="option-expand-items"><WrapText className="mr-2 h-3.5 w-3.5" />{expansion.all ? "Collapse items" : "Expand items"}</DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
         )}
         <DropdownMenuItem onClick={toggleSelectAll} disabled={onScreen.length === 0} data-testid="option-select-all"><CheckSquare className="mr-2 h-3.5 w-3.5" />{allSelected ? "Clear selection" : "Select all items"}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => setDialog({ kind: "itemsToProject" })} disabled={selectedItems.size === 0} data-testid="option-add-to-project"><FolderPlus className="mr-2 h-3.5 w-3.5" />Add selected to project</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => setHideEmpty(!hideEmpty)} data-testid="option-hide-empty">
-          {hideEmpty ? <Eye className="mr-2 h-3.5 w-3.5" /> : <EyeOff className="mr-2 h-3.5 w-3.5" />}{hideEmpty ? `Show empty stages (${totals.empty})` : "Hide empty stages"}
-        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => setSettingsDialogOpen(true)} data-testid="option-settings"><Settings className="mr-2 h-3.5 w-3.5" />Settings</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
-  const stageTotal = (stageId: string) => (itemsByStage.get(stageId) ?? []).reduce((sum, i) => sum + (i.quantity || 0) * (i.rate || 0), 0);
   const dropFor = (item: TemplateItem): "above" | "below" | null => {
     const moving = dragId ? itemById.get(dragId) : undefined;
     if (!moving || overId !== item.id || moving.id === item.id) return null;
@@ -494,21 +491,21 @@ export default function ScopeTemplateDetail() {
           <div className="flex min-h-[52px] shrink-0 items-center gap-1 border-b border-[hsl(var(--sheet-border))] pr-1">
             <button type="button" className="flex h-11 w-10 shrink-0 items-center justify-center text-muted-foreground" onClick={() => navigate("/scope-templates")} aria-label="Back to scope templates" data-testid="button-back"><ArrowLeft className="h-5 w-5" /></button>
             <div className="min-w-0 flex-1 py-1.5">
-              <div className="flex items-center gap-2">
-                <h1 className="truncate text-[15px] font-semibold leading-5" data-testid="text-template-name">{template.name}</h1>
+              <h1 className="break-words text-[15px] font-semibold leading-5" data-testid="text-template-name">{template.name}</h1>
+              {/* Wraps rather than truncates: the year must never be cut off. */}
+              <div className="flex flex-wrap items-center gap-x-2">
+                <p className={cn("text-[11px] leading-4 tracking-tight tabular-nums", FAINT_TEXT)} data-testid="text-template-subtitle">
+                  {counts}{updated && <> · <span className="whitespace-nowrap">{updated}</span></>}
+                </p>
                 {savePill}
               </div>
-              {/* Wraps rather than truncates: the year must never be cut off. */}
-              <p className={cn("text-[11px] leading-4 tracking-tight tabular-nums", FAINT_TEXT)} data-testid="text-template-subtitle">
-                {counts}{updated && <> · <span className="whitespace-nowrap">{updated}</span></>}
-              </p>
             </div>
+            <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} phone />
             <button type="button" className="flex h-10 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground" aria-label="Search" onClick={() => setSearching(true)} data-testid="button-open-search"><Search className="h-4 w-4" /></button>
             {pageMenu}
           </div>
           {(searching || searchActive) && <PhoneSearchRow value={search} onChange={setSearch} onClose={() => setSearching(false)} placeholder="Search template" />}
-          <PhoneStagePicker views={views} activeId={currentStage} onJump={jumpTo} mode="count" />
-          <div className={cn("shrink-0 border-b bg-[#F9F6F1] dark:bg-transparent", HAIRLINE)}><TypeChips groups={typeGroups} picked={types} onChange={setTypes} /></div>
+          <PhoneStagePicker views={shown} emptyHidden={emptyHidden} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} activeId={currentStage} onJump={jumpTo} mode="count" />
         </>
       ) : (
         <>
@@ -523,15 +520,13 @@ export default function ScopeTemplateDetail() {
             className="border-t"
             filter={(
               <>
-                <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} emptyCount={totals.empty} />
+                <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} />
                 <CollapsingSearch value={search} onChange={setSearch} placeholder="Search template" />
                 <CollapseStagesButton allOpen={allStagesOpen} onToggle={toggleAllStages} />
-                <ExpandItemsToggle on={expansion.all} onToggle={expansion.toggleAll} />
               </>
             )}
             action={(
               <>
-                <button type="button" className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[hsl(var(--sheet-border))] px-2 text-[11.5px] font-medium text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]" onClick={() => setSettingsDialogOpen(true)} data-testid="button-settings"><Settings className="h-3.5 w-3.5" />Settings</button>
                 <button type="button" className="inline-flex h-7 items-center gap-1 rounded-md border border-[hsl(var(--sheet-border))] px-2 text-[11.5px] font-medium text-foreground hover:bg-[hsl(var(--mdt-hover))]" onClick={() => setDialog({ kind: "stage" })} data-testid="button-add-stage"><Plus className="h-3.5 w-3.5" />Stage</button>
                 <ToolbarPrimaryButton icon={Plus} onClick={() => setDialog({ kind: "item" })} data-testid="button-add-item">Item</ToolbarPrimaryButton>
                 {pageMenu}
@@ -552,9 +547,9 @@ export default function ScopeTemplateDetail() {
 
       <div className="flex min-h-0 flex-1">
         {!phone && (
-          <StageRail views={narrowed ? shown : views} total={totals.stages} activeId={currentStage} onJump={jumpTo} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} mode="count" open={railOpen} onOpenChange={setRailOpen} />
+          <StageRail views={shown} emptyHidden={emptyHidden} activeId={currentStage} onJump={jumpTo} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} mode="count" open={railOpen} onOpenChange={setRailOpen} />
         )}
-        <div {...scrollerProps} className={cn("relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden", phone && "bg-[#F9F6F1] dark:bg-transparent")} data-testid="scope-scroller">
+        <div {...scrollerProps} className={cn("relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden", SLIM_SCROLL, phone && "pb-24")} data-testid="scope-scroller">
           {shown.length === 0 && narrowed ? (
             <EmptyState
               variant="inline"
@@ -577,7 +572,6 @@ export default function ScopeTemplateDetail() {
               <SortableContext items={sortableIds} strategy={noShift}>
                 {shown.map((v) => {
                   const stage = stageById.get(v.stage.id)!;
-                  const total = stageTotal(stage.id);
                   const adding = addingTo === stage.id;
                   return (
                     <ScopeStageSection
@@ -593,16 +587,6 @@ export default function ScopeTemplateDetail() {
                       editing={renaming === stage.id}
                       onEditing={(on) => setRenaming(on ? stage.id : null)}
                       dragging={dragKind}
-                      hint={v.items.length > 0 ? "Click any item to edit" : undefined}
-                      audience={(
-                        <StageCrewTypeChip
-                          value={stage.type}
-                          onChange={(t) => handleChangeStageType(stage.id, t)}
-                          hint="A project group created by Load Template takes this type. Items tagged for the other crew type are left out of it."
-                          testId={`chip-template-stage-type-${stage.id}`}
-                        />
-                      )}
-                      actions={total > 0 ? <span className={cn("text-[11px] tabular-nums", FAINT_TEXT)}>${(total / 100).toLocaleString("en-AU")}</span> : undefined}
                       menu={(
                         <>
                           {phone && <DropdownMenuItem onClick={() => { openStage(stage.id); setAddingTo(stage.id); }} data-testid={`menu-add-item-${stage.id}`}><Plus className="mr-2 h-3.5 w-3.5" />Add item</DropdownMenuItem>}
@@ -630,7 +614,7 @@ export default function ScopeTemplateDetail() {
                               actions={actions}
                             />
                           ))}
-                          {adding && <InlineAddItemRow stage={stage.name} onSave={(title) => handleAddItem({ title, itemType: "scope", stageId: stage.id })} onCancel={() => setAddingTo(null)} />}
+                          {adding && <InlineAddItemRow stage={stage.name} typeOptions={typeOptions} onSave={(title, itemType) => handleAddItem({ title, itemType, stageId: stage.id })} onCancel={() => setAddingTo(null)} />}
                         </>
                       )}
                     </ScopeStageSection>
@@ -646,27 +630,12 @@ export default function ScopeTemplateDetail() {
               </DragOverlay>
             </DndContext>
           )}
-          {!(shown.length === 0 && narrowed) && (
-            <p className={cn("px-4 py-3 text-[11px]", FAINT_TEXT, phone && "pb-28")} data-testid="text-scope-footer">
-              {[
-                narrowed ? `Showing ${shown.length} of ${plural(totals.stages, "stage")}` : `Showing ${plural(shown.length, "stage")}`,
-                !narrowed && hideEmpty && totals.empty > 0 && `${plural(totals.empty, "empty stage")} hidden`,
-                expansion.all ? "Full text shown inline" : "Expand items shows full text inline",
-                phone ? "Tap any item to edit" : "Click any item to edit",
-              ].filter(Boolean).join(" · ")}
-              {!narrowed && totals.empty > 0 && (
-                <button type="button" className="ml-2 font-medium text-primary hover:underline" onClick={() => setHideEmpty(!hideEmpty)} data-testid="button-toggle-empty-stages">
-                  {hideEmpty ? `Show empty stages (${totals.empty})` : "Hide empty"}
-                </button>
-              )}
-            </p>
-          )}
         </div>
       </div>
 
       {phone && !detail && (
-        <button type="button" className="absolute bottom-5 right-4 z-20 flex h-12 items-center gap-1.5 rounded-full bg-primary px-5 text-[13px] font-semibold text-white shadow-lg" onClick={() => setDialog({ kind: "item" })} data-testid="button-phone-add-item">
-          <Plus className="h-4 w-4" />Item
+        <button type="button" className="absolute bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-4 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-primary text-white shadow-lg" aria-label="Add item" onClick={() => setDialog({ kind: "item" })} data-testid="button-phone-add-item">
+          <Plus className="h-5 w-5" />
         </button>
       )}
 
@@ -674,17 +643,17 @@ export default function ScopeTemplateDetail() {
       {detail && (
         <ScopeItemDrawer
           item={detail}
-          stageName={detailView?.stage.name ?? "Scope template"}
-          meta={[updated && `Template updated ${updated}`, detailView && `Stage ${detailView.position} of ${totals.stages}`].filter(Boolean).join(" · ")}
+          meta={[detailView && `Stage ${detailView.position} · ${detailView.stage.name}`, updated && `Template updated ${updated}`].filter(Boolean).join(" · ")}
           typeLabel={typeLabel(detail.itemType)}
           typeOptions={typeOptions}
           saveState={saveState}
           onRetry={() => { void saveQueue?.retry(); }}
           onSave={(patch) => handleSaveEdit(detail.id, patch)}
           onClose={() => setDetailId(null)}
+          onPrev={neighbours.prev ? () => stepTo(neighbours.prev!) : undefined}
+          onNext={neighbours.next ? () => stepTo(neighbours.next!) : undefined}
           phone={phone}
           testId="template-item-detail-panel"
-          pills={detailView && <StageCrewTypeChip value={stageById.get(detailView.stage.id)?.type} compactOnPhone={false} testId="detail-audience" />}
         >
           {normaliseType(detail.itemType) === "checklist" && (
             <>
@@ -698,27 +667,13 @@ export default function ScopeTemplateDetail() {
               />
             </>
           )}
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="min-w-0">
+          <div className="mt-5">
               <Label className="text-xs">Stage</Label>
               <Select value={detail.stageId ?? ""} onValueChange={(v) => { if (v && v !== detail.stageId) handleMoveToStage(detail.id, v); }}>
                 <SelectTrigger className="mt-1 [&>span]:text-left" data-testid="select-edit-stage"><SelectValue placeholder="Pick a stage" /></SelectTrigger>
                 <SelectContent>{orderedStages.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
               </Select>
-            </div>
-            <div className="min-w-0">
-              <Label className="text-xs">For</Label>
-              <Select value={normItemCrewTag(detail.crewType) ?? FOR_EVERYONE} onValueChange={(v) => { if (v && normItemCrewTag(v) !== normItemCrewTag(detail.crewType)) handleSaveEdit(detail.id, { crewType: normItemCrewTag(v) }); }}>
-                <SelectTrigger className="mt-1 [&>span]:text-left" data-testid="select-edit-crew"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={FOR_EVERYONE}>Everyone</SelectItem>
-                  <SelectItem value="our_crew">Our crew only</SelectItem>
-                  <SelectItem value="subcontractor">Subcontractor only</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
           </div>
-          <p className={cn("mt-1.5 text-[11px]", FAINT_TEXT)}>Load Template copies a tagged item only into a group of that type, or a Both group.</p>
         </ScopeItemDrawer>
       )}
 

@@ -13,7 +13,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDownUp, ArrowDownAZ, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, Layers, SlidersHorizontal, EyeOff, GripVertical, Lock, Search, X, type LucideIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { MoradaSwitch } from "./bits";
@@ -140,6 +140,7 @@ export function ResponsivePanel({ open, onOpenChange, trigger, title, children, 
           <DrawerContent className="max-h-[85vh]" data-testid={testId}>
             <div className="flex items-center justify-between px-4 pt-2 pb-1">
               <DrawerTitle className="text-base font-semibold">{title}</DrawerTitle>
+              <DrawerDescription className="sr-only">Changes apply as you go.</DrawerDescription>
               <button type="button" className="text-sm font-medium text-primary" onClick={() => onOpenChange(false)}>Done</button>
             </div>
             <div className="overflow-y-auto px-2 pb-6">{children}</div>

@@ -14288,8 +14288,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return filterScopeItemsForRole(items, defs, user.roleId ?? null, role?.name ?? null);
   }
 
+  /** An item may only link a PO from its own project. */
+  async function isProjectPO(poId: string, projectId: string, companyId: string): Promise<boolean> {
+    const po = await storage.getPurchaseOrder(poId);
+    return !!po && po.companyId === companyId && po.projectId === projectId;
+  }
+
   // Get all scope items for a project
-  app.get("/api/projects/:projectId/scope", requireAuth, requireTeamMember, async (req, res) => {
+  app.get("/api/projects/:projectId/scope",requireAuth, requireTeamMember, async (req, res) => {
     try {
       if (!(await enforceProjectCompany(req, res, req.params.projectId, "Project not found"))) return;
       const items = await storage.getScopeItems(req.params.projectId);
@@ -14420,6 +14426,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const companyId = req.user!.companyId!;
+      const { poId } = validationResult.data as { poId?: string | null };
+      if (poId && !(await isProjectPO(poId, req.params.projectId, companyId))) {
+        return res.status(400).json({ error: "That purchase order isn't in this project" });
+      }
       const newItem = await storage.createScopeItem({
         ...validationResult.data,
         projectId: req.params.projectId,
@@ -14473,6 +14483,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingScopeItem = await storage.getScopeItem(req.params.id);
       if (!existingScopeItem || (existingScopeItem as any).companyId !== (req.user as any)?.companyId) {
         return res.status(404).json({ error: "Scope item not found" });
+      }
+
+      const { poId } = validationResult.data;
+      if (poId && !(await isProjectPO(poId, existingScopeItem.projectId, existingScopeItem.companyId))) {
+        return res.status(400).json({ error: "That purchase order isn't in this project" });
       }
 
       const updatedItem = await storage.updateScopeItem(req.params.id, validationResult.data);

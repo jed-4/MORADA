@@ -107,7 +107,7 @@ export function ScopeDescriptionEditor({ value, onSave, onDirty, placeholder }: 
           ))}
         </div>
       </div>
-      <div className="relative rounded-lg bg-[#F9F6F1] focus-within:ring-1 focus-within:ring-[#87749A]/50 dark:bg-white/5" data-testid="detail-tiptap-editor">
+      <div className="relative cursor-text rounded-lg border border-transparent bg-[#F9F6F1] transition-colors hover:border-[#DAD4CA] focus-within:border-[#87749A]/60 hover:focus-within:border-[#87749A]/60 dark:bg-white/5 dark:hover:border-white/20" data-testid="detail-tiptap-editor">
         {on?.empty && <span className="pointer-events-none absolute left-3 top-2.5 text-base leading-6 md:text-[12.5px] md:leading-5 text-muted-foreground/70">{placeholder}</span>}
         <EditorContent editor={editor} />
       </div>

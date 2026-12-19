@@ -77,7 +77,7 @@ test("closing Settings (Done, Esc, outside click) saves what is still typed", ()
 // ── Page wiring ──────────────────────────────────────────────────────────────
 test("every structural edit is an updater on the newest cached template", () => {
   assert.ok(!src.includes("saveTemplateData("), "no more blobs built from render-time state");
-  for (const h of ["handleDragEnd", "handleAddStage", "handleRenameStage", "handleChangeStageType", "handleDeleteStage", "handleAddItem", "handleSaveEdit", "handleChangeLines", "handleDeleteItem"]) {
+  for (const h of ["handleDragEnd", "handleAddStage", "handleRenameStage", "handleDeleteStage", "handleAddItem", "handleSaveEdit", "handleChangeLines", "handleDeleteItem"]) {
     const a = src.indexOf(`const ${h} = `);
     assert.ok(a > 0, h);
     const body = src.slice(a, src.indexOf("\n  };\n", a));

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { descriptionLines, descriptionPreview, isExpandable, itemLineCount } from "../scopeText";
-import { buildStageViews, countsLabel, isItemOpen, reorderItems, scopeTotals, typeGroupsFor } from "../scopeView";
+import { buildStageViews, countsLabel, isItemOpen, itemNeighbours, reorderItems, scopeSubtitle, scopeTotals, typeGroupsFor } from "../scopeView";
 import { isItemVisibleToRole, visibleTypeDefsFor } from "../checklistCollapse";
 import { planScopeTemplateLoad, scopeTemplateCounts } from "../../../../../shared/scopeTemplateLoad";
 import { auDate } from "../../../../../shared/auDate";
@@ -88,15 +88,14 @@ test("a team role's counts leave out items it can't see", () => {
   })), [], "search can't reveal a hidden item");
 });
 
-// ── Expand items ────────────────────────────────────────────────────────────
+// ── Opening items ───────────────────────────────────────────────────────────
 test("a chevron changes only its own row; search opens matches", () => {
   const none = new Set<string>();
-  const base = { all: false, overrides: new Map<string, boolean>(), savedOpen: none, searchOpened: none, closedDuringSearch: none };
+  const base = { overrides: new Map<string, boolean>(), savedOpen: none, searchOpened: none, closedDuringSearch: none };
   assert.equal(isItemOpen("1", base), false);
-  assert.equal(isItemOpen("1", { ...base, all: true }), true);
-  const one = { ...base, all: true, overrides: new Map([["1", false]]) };
-  assert.equal(isItemOpen("1", one), false);
-  assert.equal(isItemOpen("2", one), true);
+  const one = { ...base, overrides: new Map([["1", true]]) };
+  assert.equal(isItemOpen("1", one), true);
+  assert.equal(isItemOpen("2", one), false);
   assert.equal(isItemOpen("3", { ...base, savedOpen: new Set(["3"]) }), true);
   assert.equal(isItemOpen("3", { ...base, searchOpened: new Set(["3"]), closedDuringSearch: new Set(["3"]) }), false);
 });
@@ -146,5 +145,37 @@ test("the Scope page itself asks for none of the six lazy endpoints", () => {
   }
 });
 test("counts label", () => assert.equal(countsLabel(1, 393), "1 stage · 393 items"));
+
+// ── r2 ──────────────────────────────────────────────────────────────────────
+test("subtitle: no 0%, nothing for an empty scope", () => {
+  const t = (over: object) => ({ stages: 45, withItems: 6, items: 10, done: 0, percent: 0, empty: 39, ...over }) as any;
+  assert.equal(scopeSubtitle(t({})), "6 stages with items · 10 items");
+  assert.equal(scopeSubtitle(t({ done: 5, percent: 50 })), "6 stages with items · 10 items · 50% complete");
+  assert.equal(scopeSubtitle(t({ items: 393, done: 1 })), "6 stages with items · 393 items · <1% complete");
+  assert.equal(scopeSubtitle(t({ withItems: 0, items: 0 })), "45 stages · no items yet");
+  assert.equal(scopeSubtitle(t({ stages: 0, withItems: 0, items: 0 })), "");
+});
+test("↑ ↓ steps through what's listed, across stages, and stops at the ends", () => {
+  const all = views({ hideEmpty: false, itemsOf: (id: string) => (id === "plumb" ? [{ id: "p1", title: "Rough in" }] : items[id] ?? []) } as any);
+  assert.deepEqual(itemNeighbours(all as any, "1"), { prev: null, next: "2" });
+  assert.deepEqual(itemNeighbours(all as any, "3"), { prev: "2", next: "p1" });
+  assert.deepEqual(itemNeighbours(all as any, "p1"), { prev: "3", next: null });
+  const lists = views({ types: new Set(["checklists"]) });
+  assert.deepEqual(itemNeighbours(lists as any, "3"), { prev: null, next: null });
+  assert.deepEqual(itemNeighbours(lists as any, "1"), { prev: null, next: null }, "filtered out");
+});
+test("PO items: built in for everyone until the company sets its own PO type", () => {
+  const po = { itemType: "po" };
+  const defs = [{ id: "s", name: "Scope", visibleToRoles: [] }] as any[];
+  assert.equal(isItemVisibleToRole(po, defs, defs, false), true);
+  const own = [...defs, { id: "p", name: "PO", visibleToRoles: ["office"] }] as any[];
+  assert.equal(isItemVisibleToRole(po, own, visibleTypeDefsFor(own, "site"), false), false);
+  assert.equal(isItemVisibleToRole(po, own, visibleTypeDefsFor(own, "office"), false), true);
+  assert.equal(isItemVisibleToRole({ itemType: "proposal" }, defs, defs, false), false, "other unknown types still hide");
+  assert.ok(typeGroupsFor(["scope", "po"]).some((g) => g.label === "PO"));
+});
+test("crew type and Expand items are off the Scope screens", () => {
+  for (const f of [project, template]) assert.ok(!/StageCrewType|Our crew|Expand items|Click any item|text-scope-footer/.test(f));
+});
 
 console.log(`\n${passed} passed`);
