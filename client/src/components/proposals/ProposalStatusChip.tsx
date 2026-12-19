@@ -1,4 +1,4 @@
-import { CheckCircle, Clock, Eye, FileCheck, FileText, Lock, Send, XCircle, type LucideIcon } from 'lucide-react';
+import { Archive, CheckCircle, Clock, Eye, FileCheck, FileText, Lock, Send, XCircle, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /**
@@ -18,6 +18,8 @@ const BUILT_IN: Record<string, { label: string; icon: LucideIcon; color: string 
   accepted: { label: 'Accepted', icon: CheckCircle, color: '#3B8160' },
   rejected: { label: 'Declined', icon: XCircle, color: '#AE3737' },
   expired: { label: 'Expired', icon: Clock, color: '#B7791F' },
+  // Not a status: a proposal keeps its own and is filed away (isArchived).
+  archived: { label: 'Archived', icon: Archive, color: '#6B6561' },
   superseded: { label: 'Superseded', icon: FileCheck, color: '#898680' },
 };
 

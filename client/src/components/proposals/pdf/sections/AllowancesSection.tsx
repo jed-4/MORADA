@@ -12,52 +12,8 @@ import type {
 } from '@shared/schema';
 import { RichTextBlocks, sharedSectionStyle, SectionIntro } from './RichTextBlocks';
 import { tintOnWhite } from "@/components/pdf/shared/pdfColor";
-import {
-  allowanceLineAmounts,
-  collectHiddenGroupIds,
-  lineAppearsOnProposal,
-} from '@shared/proposalTotals';
+import { buildAllowancesDocument } from '@shared/proposalEstimateModel';
 import { resolveSectionTextStyle } from "../sectionTextStyle";
-
-interface AllowanceRow {
-  name: string;
-  amountCents?: number | null;
-  amountExCents?: number | null;
-  /**
-   * The line's DESCRIPTION, printed under the item and labelled "Description"
-   * in the builder.
-   *
-   * The field keeps the name `notes` on purpose: legacy hand-typed rows are
-   * stored as jsonb with a `notes` key, and the column toggle saved in existing
-   * sections and templates is `columnToggles.notes`. Renaming either would
-   * silently drop text and toggles that are already out there.
-   *
-   * `estimate_items.notes` is a DIFFERENT field — the note-icon popover in the
-   * estimate grid — and is deliberately not printed in any client-facing
-   * document. Do not wire it in here without asking first; it reads like a
-   * scratchpad.
-   */
-  notes?: string | null;
-  /** "Prime Cost" / "Provisional Sum" when the row came from the estimate. */
-  kind?: string | null;
-  quantity?: number | null;
-  unit?: string | null;
-  unitExCents?: number | null;
-  unitIncCents?: number | null;
-}
-
-/** Which columns this section prints. Mirrors the estimate's toggles. */
-const DEFAULT_ALLOWANCE_COLUMNS = {
-  allowanceType: true,
-  quantity: true,
-  unit: true,
-  unitCostExTax: true,
-  unitCostIncTax: true,
-  amountExTax: false,
-  amountIncTax: false,
-  notes: true,
-};
-type AllowanceColumns = typeof DEFAULT_ALLOWANCE_COLUMNS;
 
 interface AllowancesSectionProps {
   proposal: Proposal;
@@ -103,86 +59,14 @@ export function AllowancesSection({
   const textStyle = resolveSectionTextStyle(content);
   const html = (content.allowancesText as string) || '';
 
-  const itemRows = proposalItems
-    .filter((it) => it.sectionId === section.id)
-    .sort((a, b) => a.order - b.order)
-    .map((it) => ({
-      name: it.name,
-      amountCents: typeof it.totalPrice === 'number' ? it.totalPrice : null,
-      notes: it.description ?? null,
-      quantity: typeof it.quantity === 'number' ? it.quantity : null,
-      unit: it.unitType ?? null,
-      // proposal_items stores the client price; GST is the document's rate.
-      unitIncCents: typeof it.unitPrice === 'number' ? it.unitPrice : null,
-      unitExCents: null,
-    }));
-  const legacyRows = Array.isArray(content.allowances)
-    ? (content.allowances as AllowanceRow[])
-    : [];
-
-  /**
-   * Allowances the estimate already knows about.
-   *
-   * This page used to read only rows typed into it by hand, so an estimate
-   * full of Prime Cost and Provisional Sum lines produced "No allowances
-   * defined." two pages after the estimate table listed those very lines. The
-   * estimate is the record of what was allowed for; this reflects it.
-   *
-   * Prices are the allowance as entered in the estimate (allowanceLineAmounts)
-   * — without the line markup or the builder's margin, which stay in the
-   * contract price on the estimate page.
-   *
-   * A line hidden from the proposal does not print here, but it still counts
-   * toward the allowance total — see estimateAllowanceTotalCents below.
-   */
-  const allowanceOpts = { taxRate: estimateData?.estimate?.taxRate };
-  const isAllowanceLine = (it: { allowance?: string | null }) => {
-    const kind = String(it.allowance ?? 'None');
-    return kind === 'Prime Cost' || kind === 'Provisional Sum';
-  };
-  const estimateAllowanceTotalCents = estimateData
-    ? estimateData.items
-        .filter((it) => isAllowanceLine(it as { allowance?: string }))
-        .reduce((sum, it) => sum + Math.round(allowanceLineAmounts(it, allowanceOpts).incTax * 100), 0)
-    : 0;
-
-  const estimateRows: AllowanceRow[] = (() => {
-    if (!estimateData) return [];
-    const hidden = collectHiddenGroupIds(estimateData.groups);
-    const opts = allowanceOpts;
-    return estimateData.items
-      .filter((it) => isAllowanceLine(it as { allowance?: string }) && lineAppearsOnProposal(it, hidden))
-      .map((it) => {
-        const amounts = allowanceLineAmounts(it, opts);
-        const qty = Number((it as { quantity?: number }).quantity) || 0;
-        return {
-          name: it.name || 'Untitled',
-          amountCents: Math.round(amounts.incTax * 100),
-          amountExCents: Math.round(amounts.exTax * 100),
-          notes: it.description ?? null,
-          kind: String((it as { allowance?: string }).allowance),
-          quantity: qty || null,
-          unit: it.unitType || null,
-          // A fixed-price allowance has no unit cost; its amount is the figure.
-          unitExCents: amounts.unitExTax === null ? null : Math.round(amounts.unitExTax * 100),
-          unitIncCents: amounts.unitIncTax === null ? null : Math.round(amounts.unitIncTax * 100),
-        };
-      });
-  })();
-
-  // Rows typed into the section win: they are a deliberate override of what
-  // the estimate says, not a duplicate of it.
-  const rows: AllowanceRow[] =
-    itemRows.length > 0 ? itemRows : estimateRows.length > 0 ? estimateRows : legacyRows;
-
-  /* When the rows come from the estimate, the total is the estimate's — every
-     Prime Cost and Provisional Sum line, including any the client is not shown.
-     Rows typed into the section are their own document and still sum. */
-  const usingEstimateRows = itemRows.length === 0 && estimateRows.length > 0;
-  const total = usingEstimateRows ? estimateAllowanceTotalCents : rows.reduce(
-    (sum, r) => sum + (typeof r.amountCents === 'number' ? r.amountCents : 0),
-    0,
-  );
+  /* Which rows print, their figures and the total: shared/proposalEstimateModel.ts,
+     which the estimate's Client tab reads too. */
+  const { rows, totalCents: total, columns: cols } = buildAllowancesDocument({
+    content,
+    sectionId: section.id,
+    typed: proposalItems,
+    estimateData,
+  });
 
   const headerBorderColor = isS2 ? tintOnWhite(resolvedColor, '60') : resolvedColor;
   const ramp = brandRamp(resolvedColor);
@@ -190,11 +74,6 @@ export function AllowancesSection({
   /* Jed's layout: the item and its type on the left, the numbers on the
      right, and the note on its own line underneath rather than fighting the
      amount for width. */
-  const cols: AllowanceColumns = {
-    ...DEFAULT_ALLOWANCE_COLUMNS,
-    ...((content.columnToggles as Partial<AllowanceColumns> | undefined) ?? {}),
-  };
-
   const styles = StyleSheet.create({
     headerRow: {
       flexDirection: 'row',

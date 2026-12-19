@@ -16,7 +16,8 @@
  */
 import { storage } from "../storage";
 import { ObjectStorageService } from "../replit_integrations/object_storage";
-import { endOfDay } from "@shared/proposalExpiry";
+import { storedExpiry } from "@shared/proposalExpiry";
+import { isProposalReady } from "@shared/proposalLock";
 import type { Proposal } from "@shared/schema";
 
 export interface Recipient {
@@ -53,6 +54,15 @@ export interface FreezeResult {
 }
 
 /**
+ * Keep a rendered proposal PDF. Used by Send, Mark as sent and Lock (Ready),
+ * so every frozen document lives in the same place and is served the same way.
+ */
+export async function storeProposalPdf(pdfBase64: string, companyId: string | null | undefined): Promise<string> {
+  if (!companyId) throw new Error("Cannot store a proposal PDF with no company");
+  return new ObjectStorageService().uploadObjectEntity(Buffer.from(pdfBase64, "base64"), "application/pdf", companyId);
+}
+
+/**
  * Recompute the money, capture the PDF, build the snapshot the client will be
  * held to, and flip the proposal to "sent".
  */
@@ -62,8 +72,15 @@ export async function freezeProposalForSend(input: FreezeInput): Promise<FreezeR
   // Totals first: the snapshot, the emailed figure and every percentage
   // milestone all read proposals.totalAmount, and until this ran the column
   // was still the 0 it was created with.
-  await storage.recomputeProposalTotals(proposalId);
-  const priced = await storage.getProposal(proposalId);
+  //
+  // Except for a proposal locked with its PDF stored: its totals were taken
+  // when that PDF was, and the PDF is what goes out. Recomputing would pick up
+  // an estimate edited since, and the row would disagree with the document.
+  const before = await storage.getProposal(proposalId);
+  if (!before) throw new Error("Proposal not found");
+  const lockedWithPdf = isProposalReady(before.status) && !!before.sentPdfPath && !input.expiryDate;
+  if (!lockedWithPdf) await storage.recomputeProposalTotals(proposalId);
+  const priced = lockedWithPdf ? before : await storage.getProposal(proposalId);
   if (!priced) throw new Error("Proposal not found");
 
   // Resolve the company once and insist on one. Both callers are behind
@@ -85,19 +102,14 @@ export async function freezeProposalForSend(input: FreezeInput): Promise<FreezeR
 
   // Persist the exact PDF the client is about to be given, so the portal can
   // serve that document back instead of re-deriving a lookalike.
-  const oss = new ObjectStorageService();
-  const sentPdfPath = await oss.uploadObjectEntity(
-    Buffer.from(pdfBase64, "base64"),
-    "application/pdf",
-    priced.companyId ?? resolvedCompanyId,
-  );
+  const sentPdfPath = await storeProposalPdf(pdfBase64, priced.companyId ?? resolvedCompanyId);
 
   const sentDate = input.sentAt ? new Date(input.sentAt) : new Date();
 
   // Resolve the expiry BEFORE the snapshot: the client's frozen copy shows
   // "Valid until", so a date set in this same request has to be inside the
   // snapshot, not only on the row we update afterwards.
-  const resolvedExpiry = input.expiryDate ? endOfDay(input.expiryDate) : priced.expiryDate ?? null;
+  const resolvedExpiry = input.expiryDate ? storedExpiry(input.expiryDate) : priced.expiryDate ?? null;
 
   const sentProposalPreview = {
     ...priced,

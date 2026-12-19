@@ -1,3 +1,5 @@
+import { allowanceItems, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
+
 import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react";
 import { BillDeliveryWarning, usePODeliverySummary } from "@/components/purchase-orders/PODeliveriesSection";
 import { XeroBillLinkDialog } from "@/components/bills/XeroBillLinkDialog";
@@ -396,6 +398,12 @@ const BILL_STATUS_CHIP: Record<string, { label: string; className: string }> = {
   paid: { label: "Paid", className: "bg-status-success-bg text-status-success" },
 };
 
+/** The PC/PS lines a bill line can be charged to. Module-level so `select` stays stable. */
+const billAllowanceOptions = (res: ProjectAllowancesResponse) =>
+  allowanceItems(res)
+    .filter((item: any) => item.allowance === "Prime Cost" || item.allowance === "Provisional Sum")
+    .map((item: any) => ({ ...item, itemType: item.allowance }));
+
 export default function BillDetail() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   const [, setLocation] = useLocation();
@@ -757,17 +765,9 @@ export default function BillDetail() {
 
   const currentProjectId = form.watch("projectId") || bill?.projectId;
 
-  const { data: allowances = [], isLoading: allowancesLoading } = useQuery<any[]>({
+  const { data: allowances = [], isLoading: allowancesLoading } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: ["/api/projects", currentProjectId, "allowances"],
-    queryFn: async () => {
-      if (!currentProjectId) return [];
-      const response = await fetch(`/api/projects/${currentProjectId}/allowances`);
-      if (!response.ok) throw new Error("Failed to fetch allowances");
-      const data = await response.json();
-      return data
-        .filter((item: any) => item.item.allowance === "Prime Cost" || item.item.allowance === "Provisional Sum")
-        .map((item: any) => ({ ...item.item, itemType: item.item.allowance }));
-    },
+    select: billAllowanceOptions,
     enabled: !!currentProjectId,
   });
 

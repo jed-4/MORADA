@@ -1,56 +1,12 @@
-import { estimateLifecycle, pickCurrentEstimate } from "@shared/estimateStatus";
+export { resolveContractedEstimateId } from "@shared/contractedEstimate";
 
 // The Allowances page's view of a project, shared so every allowance picker
 // shows exactly the same rows in the same order.
 //
-// The Allowances page lists the PC/PS lines of ONE estimate — the one picked
-// in its estimate dropdown, remembered per project, defaulting to the contract
-// estimate (else approved, else the latest working one). /api/projects/:id/allowances returns the lines of EVERY estimate,
-// so a picker that doesn't scope shows each allowance once per revision.
+// Which rows those are is the server's call: /api/projects/:id/allowances only
+// returns the contracted estimate's PC/PS lines (shared/contractedEstimate.ts).
 
 export const ALLOWANCES_GROUP_ITEMS_KEY = "allowances-group-items";
-
-export function selectedEstimateStorageKey(projectId: string): string {
-  return `allowances-selected-estimate-${projectId}`;
-}
-
-/** The estimate the Allowances page is showing for this project. */
-export function resolveAllowanceEstimateId(
-  projectId: string | null | undefined,
-  estimates: Array<{ id: string; status?: string | null; version?: number | null; updatedAt?: string | Date | null }>,
-): string | null {
-  if (!projectId || estimates.length === 0) return null;
-  try {
-    const stored = localStorage.getItem(selectedEstimateStorageKey(projectId));
-    if (stored && estimates.some((e) => e.id === stored)) return stored;
-  } catch {
-    /* ignore */
-  }
-  // Round 9b §4.6: "working" is an old status nothing has any more, so this
-  // always fell back to the first estimate. Now: contract, else approved, else
-  // the latest working estimate — the client portal's order.
-  return pickCurrentEstimate(estimates)?.id ?? null;
-}
-
-/**
- * The project's contracted estimate — the only one the Allowances page shows.
- *
- * Allowances are what the client signed up to, so a draft or approved-but-not-
- * contracted revision's PC/PS lines have no business here: showing them let
- * the page report spend against figures nobody agreed to. The project's
- * `contractedEstimateId` (set when a revision is contracted) wins; failing
- * that, the latest estimate whose status is contract. Null when nothing is
- * contracted yet, and the page says so rather than falling back to a draft.
- */
-export function resolveContractedEstimateId(
-  project: { contractedEstimateId?: string | null } | null | undefined,
-  estimates: Array<{ id: string; status?: string | null; version?: number | null; updatedAt?: string | Date | null }>,
-): string | null {
-  const pointer = project?.contractedEstimateId;
-  if (pointer && estimates.some((e) => e.id === pointer)) return pointer;
-  const contracted = estimates.filter((e) => estimateLifecycle(e.status) === "contract");
-  return contracted.length ? pickCurrentEstimate(contracted)?.id ?? null : null;
-}
 
 export function readGroupItemsPreference(): boolean {
   try {

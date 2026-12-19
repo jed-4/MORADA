@@ -17,15 +17,26 @@ import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
 import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { format } from "date-fns";
+import { blobToBase64 } from "./blobToBase64";
+import { DatePicker } from "@/components/DatePicker";
 import type { Proposal } from "@shared/schema";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   proposal: Proposal;
-  /** The rendered document. Recording a send is blocked until it exists. */
-  pdfBlob: Blob | null;
+  /** False while the document is still being built. */
+  pdfReady: boolean;
+  /**
+   * The document to send. Given a date, it is rebuilt with that date printed
+   * on it: the preview was drawn before anybody chose one here.
+   */
+  getPdf: (expiryDate?: Date) => Promise<Blob>;
+  /** Locked with its PDF stored: that file goes out, so no date can be added here. */
+  locked: boolean;
 }
+
+const todayInput = () => format(new Date(), "yyyy-MM-dd");
 
 /**
  * Record a proposal that went out some other way — printed, handed over at a
@@ -37,21 +48,7 @@ interface Props {
  * PDF is stored and the portal link stays live, so the client can still accept
  * or decline online and the status moves on by itself.
  */
-async function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      resolve(result.slice(result.indexOf(",") + 1));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read the generated PDF"));
-    reader.readAsDataURL(blob);
-  });
-}
-
-const todayInput = () => format(new Date(), "yyyy-MM-dd");
-
-export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }: Props) {
+export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfReady, getPdf, locked }: Props) {
   const { toast } = useToast();
   const [sentOn, setSentOn] = useState(todayInput());
   const [validDays, setValidDays] = useState("");
@@ -62,9 +59,9 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
     setSentOn(todayInput());
     // Only offer to set an expiry when the proposal does not already carry one,
     // the same rule the send dialog uses.
-    setValidDays(meaningfulDate(proposal.expiryDate) ? "" : "30");
+    setValidDays(locked || meaningfulDate(proposal.expiryDate) ? "" : "30");
     setNote("");
-  }, [open, proposal.expiryDate]);
+  }, [open, proposal.expiryDate, locked]);
 
   /**
    * The date input gives a day, not a moment. Midday local is a sane stand-in
@@ -84,9 +81,9 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
 
   const markSentMutation = useMutation({
     mutationFn: async () => {
-      if (!pdfBlob) throw new Error("The proposal PDF is still generating");
+      if (!pdfReady) throw new Error("The proposal PDF is still generating");
       if (!sentAt) throw new Error("Enter the date it was sent");
-      const pdfBase64 = await blobToBase64(pdfBlob);
+      const pdfBase64 = await blobToBase64(await getPdf(expiresOn ?? undefined));
       const res = await fetch(`/api/proposals/${proposal.id}/mark-sent`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -136,13 +133,11 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
 
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="mark-sent-date">Date sent</Label>
-            <Input
-              id="mark-sent-date"
-              type="date"
+            <Label>Date sent</Label>
+            <DatePicker
               value={sentOn}
               max={todayInput()}
-              onChange={(e) => setSentOn(e.target.value)}
+              onChange={setSentOn}
               data-testid="input-mark-sent-date"
             />
             {futureDated && (
@@ -160,7 +155,13 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
           {expiryProblem && (
             <p className="text-sm text-destructive" data-testid="text-mark-sent-expiry-error">{expiryProblem}</p>
           )}
-          {!existingExpiry && (
+          {!existingExpiry && locked && (
+            <p className="text-sm text-muted-foreground" data-testid="text-locked-no-expiry">
+              No "valid until" date. To add one, unlock the proposal and set it in Details.
+            </p>
+          )}
+
+          {!existingExpiry && !locked && (
             <div className="space-y-1.5">
               <Label htmlFor="mark-sent-valid">Pricing valid for</Label>
               <div className="flex items-center gap-2">
@@ -211,7 +212,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
           </Button>
           <Button
             onClick={() => markSentMutation.mutate()}
-            disabled={!pdfBlob || !sentAt || futureDated || !!expiryProblem || markSentMutation.isPending}
+            disabled={!pdfReady || !sentAt || futureDated || !!expiryProblem || markSentMutation.isPending}
             data-testid="button-mark-sent-confirm"
           >
             {markSentMutation.isPending ? (
@@ -219,7 +220,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfBlob }
             ) : (
               <CheckCircle2 className="w-4 h-4 mr-2" />
             )}
-            {pdfBlob ? "Mark as sent" : "Preparing the PDF…"}
+            {pdfReady ? "Mark as sent" : "Preparing the PDF…"}
           </Button>
         </DialogFooter>
       </DialogContent>

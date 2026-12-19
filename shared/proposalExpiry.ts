@@ -162,3 +162,50 @@ export const optionalProposalDate = z.preprocess(
   (v) => (v === null || v === "" ? undefined : v),
   z.coerce.date().optional(),
 );
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "14 Jan 2027", the day the viewer reads it as. Null when there is no real date. */
+export function expiryDayText(value: Date | string | null | undefined): string | null {
+  const d = meaningfulDate(value);
+  return d ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}` : null;
+}
+
+/**
+ * The line every priced page of the PDF prints: "Pricing valid until 14 Jan 2027".
+ * One function, so the Estimate totals, the Summary and the Signature page
+ * cannot word it three ways. Null when the proposal is open-ended.
+ */
+export function pricingValidUntilText(value: Date | string | null | undefined): string | null {
+  const day = expiryDayText(value);
+  return day ? `Pricing valid until ${day}` : null;
+}
+
+/** A stored expiry as the date picker's "yyyy-MM-dd", in local time. */
+export function expiryToInput(value: Date | string | null | undefined): string {
+  const d = meaningfulDate(value);
+  if (!d) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The picker's "yyyy-MM-dd" as the last instant of that day where it was picked. */
+export function expiryFromInput(ymd: string | null | undefined): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd ?? "");
+  return m ? endOfDay(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+}
+
+/**
+ * The expiry to store for a date that arrived over the API.
+ *
+ * The app sends the end of the day where the person is. Running `endOfDay`
+ * over that again on a server in another timezone (a UTC host, an Australian
+ * builder) moved it to the NEXT day: pick 14 Jan and the document read 15 Jan.
+ * So an instant that already is the end of some zone's day is kept as it is,
+ * and only a bare time (an older page sends midnight) is rounded here.
+ */
+export function storedExpiry(value: Date | string): Date {
+  const d = new Date(value);
+  const endsADay =
+    d.getUTCMilliseconds() === 999 && d.getUTCSeconds() === 59 && d.getUTCMinutes() % 15 === 14;
+  return endsADay ? d : endOfDay(d);
+}

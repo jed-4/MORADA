@@ -8,7 +8,6 @@ import { PORTAL_KEYS } from "@shared/clientPortalPermissions";
 import { isClaimInClientSchedule } from "@shared/claimSchedule";
 import { isPublicProposalShareRoute } from "./publicProposalRoutes";
 import {
-  clientAllowanceEstimateIds,
   isSiteDiaryClientVisible,
   projectClientScheduleItem,
   projectClientSiteDiaryEntry,
@@ -290,17 +289,16 @@ const shapeInvoiceChild: ResponseShaper = async (body, _req, _user, path) => {
     : body.map(projectClientInvoiceItem);
 };
 
-const shapeAllowances: ResponseShaper = async (body, _req, _user, path) => {
-  const projectId = path.match(/^\/projects\/([^/]+)/)?.[1];
-  if (!projectId || !Array.isArray(body)) return HIDE_FROM_CLIENT;
-  const [project, estimates] = await Promise.all([
-    storage.getProject(projectId),
-    storage.getEstimates(projectId),
-  ]);
-  const visibleEstimates = clientAllowanceEstimateIds(project as any, estimates as any);
-  return body
-    .filter((row: any) => visibleEstimates.has(row?.item?.estimateId))
-    .map(projectClientAllowance);
+// The route itself only ever returns the contracted estimate's rows
+// (shared/contractedEstimate.ts), so there is nothing left to scope here:
+// re-filtering by `selectedEstimateId` would blank the client's page whenever
+// the builder had another revision selected.
+const shapeAllowances: ResponseShaper = async (body) => {
+  if (!Array.isArray(body?.items)) return HIDE_FROM_CLIENT;
+  return {
+    items: body.hasContractedEstimate === true ? body.items.map(projectClientAllowance) : [],
+    hasContractedEstimate: body.hasContractedEstimate === true,
+  };
 };
 
 /**

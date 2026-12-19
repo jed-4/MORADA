@@ -12,7 +12,6 @@ process.env.NODE_ENV = process.env.NODE_ENV || "test";
 
 import assert from "node:assert";
 import {
-  clientAllowanceEstimateIds,
   projectClientAllowance,
   projectClientInvoice,
   projectClientInvoiceItem,
@@ -200,13 +199,6 @@ async function projections() {
     }
   });
 
-  await check("allowance estimates: selected, else contract, else approved — never draft", () => {
-    const estimates = [{ id: "draft", status: "draft" }, { id: "ok", status: "approved" }, { id: "k", status: "contract" }];
-    assert.deepStrictEqual([...clientAllowanceEstimateIds({ selectedEstimateId: "draft" }, estimates)], ["draft"]);
-    assert.deepStrictEqual([...clientAllowanceEstimateIds({ selectedEstimateId: null }, estimates)], ["k"]);
-    assert.deepStrictEqual([...clientAllowanceEstimateIds(null, [{ id: "d", status: "draft" }, { id: "ok", status: "approved" }])], ["ok"]);
-    assert.deepStrictEqual([...clientAllowanceEstimateIds(null, [{ id: "d", status: "draft" }, { id: "a", status: "archived" }])], []);
-  });
 }
 
 async function portalPermissions() {
@@ -382,13 +374,16 @@ async function gate() {
     assert.strictEqual(r.status, 404);
   });
 
-  await check("client allowances: contract estimate only, no money", async () => {
-    const r = await run(client, "GET", "/projects/p1/allowances", [
-      { item: { id: "a", estimateId: "est1", name: "Tiles", allowanceStatus: "pending", priceIncTax: 1 }, actualCost: 9 },
-      { item: { id: "b", estimateId: "est0", name: "Old draft", allowanceStatus: "pending" }, actualCost: 9 },
-    ]);
-    assert.deepStrictEqual(r.body.map((row: any) => row.item.id), ["a"]);
-    assert.ok(!("actualCost" in r.body[0]) && !("priceIncTax" in r.body[0].item));
+  await check("client allowances: the contracted estimate's rows, no money", async () => {
+    const r = await run(client, "GET", "/projects/p1/allowances", {
+      hasContractedEstimate: true,
+      items: [{ item: { id: "a", estimateId: "est1", name: "Tiles", allowanceStatus: "pending", priceIncTax: 1 }, actualCost: 9 }],
+    });
+    assert.deepStrictEqual(r.body.items.map((row: any) => row.item.id), ["a"]);
+    assert.strictEqual(r.body.hasContractedEstimate, true);
+    assert.ok(!("actualCost" in r.body.items[0]) && !("priceIncTax" in r.body.items[0].item));
+    const none = await run(client, "GET", "/projects/p1/allowances", { hasContractedEstimate: false, items: [] });
+    assert.deepStrictEqual(none.body, { items: [], hasContractedEstimate: false });
   });
 
   await check("client allowance detail (cost ledger) is refused", async () => {

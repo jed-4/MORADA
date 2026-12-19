@@ -1,3 +1,4 @@
+import { allowanceItems, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { optionClientPriceCents } from "@shared/selectionPricing";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { CroppedImage } from "@/components/CroppedImage";
@@ -317,14 +318,12 @@ export default function SelectionDetail() {
   const [portalLinkCopied, setPortalLinkCopied] = useState(false);
 
   const effectiveProjectId = projectId || currentProject?.id;
-  const { data: projectAllowances = [] } = useQuery<any[]>({
+  const { data: projectAllowances = [] } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: ["/api/projects", effectiveProjectId, "allowances"],
     // Rows come back as { item, actualCost, ... } — flatten to the estimate
-    // item, which carries name / allowance type / priceIncTax
-    queryFn: async () => {
-      const rows: any[] = await apiRequest(`/api/projects/${effectiveProjectId}/allowances`, "GET");
-      return (rows ?? []).map((r: any) => r?.item ?? r).filter(Boolean);
-    },
+    // item, which carries name / allowance type / priceIncTax. `select`, not a
+    // queryFn: the cache key is shared, so every page must cache one shape.
+    select: allowanceItems,
     enabled: (pricingPopoverOpen || isEditingDetails) && !!effectiveProjectId,
   });
 

@@ -75,17 +75,17 @@ import {
   ExternalLink,
   Archive
 } from "lucide-react";
-import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
+import { type Estimate, type EstimateItem, type EstimateSummary, type Project, type InsertEstimateItem, insertEstimateItemSchema, type EstimateGroup, type InsertEstimateGroup, insertEstimateGroupSchema, type FieldCategoryWithOptions, type FieldOption, type CompanySettings, type CostCode, type CostCategory, type EstimateTemplate, type Contact, type Selection, type TakeoffMeasurement, type TakeoffCategory, type AssemblyWithComponents } from "@shared/schema";
 import { computeEstimateItemPrice, isFixedPriceLine, round2, computeEstimateSummary, typedUnitCostIncTax, gstRuleFor } from "@shared/pricing";
 import { estimateMoneyCents, groupRollupCents, lineMoneyCents, showZeroMarkupHint } from "@shared/estimateMoney";
 import { EstimateSummaryBar } from "@/components/estimates/EstimateSummaryBar";
 import {
+  ClientMirrorBar,
   ClientShowToggles,
   EstimateClientView,
   EstimateViewTabs,
-  useClientShow,
-  viewHint,
 } from "@/components/estimates/EstimateViews";
+import { useClientMirror, type ClientMirrorProposal } from "@/components/estimates/useClientMirror";
 import type { EstimateViewMode } from "@shared/estimateViews";
 import { useEstimateTreeMove } from "@/components/estimates/useEstimateTreeMove";
 import { MoveToDialog } from "@/components/estimates/MoveToDialog";
@@ -415,7 +415,6 @@ export default function EstimateDetail() {
       window.history.replaceState(window.history.state, '', url.toString());
     } catch { /* noop */ }
   };
-  const [clientShow, setClientShow] = useClientShow();
   // The other tabs are built the first time they're opened, then kept (so
   // switching back keeps their scroll and state). Building them hidden on
   // every open cost a dozen extra requests, contacts and labour included.
@@ -3420,14 +3419,6 @@ export default function EstimateDetail() {
 
   // The summary bar's figures, from the SAME items cache the rows render, so
   // an edit moves rows and totals together — no flash of the old server total.
-  const clientViewOptions = useMemo(() => ({
-    projectMarkupPercent: estimate?.projectMarkupPercent,
-    taxRate: estimate?.taxRate,
-    hideAllowanceMargin: estimate?.hideAllowanceMargin,
-    roundRedistributedGroups: estimate?.roundRedistributedGroups,
-    estimateId: estimate?.id,
-    gstRule: gstRuleFor(estimate),
-  }), [estimate?.projectMarkupPercent, estimate?.taxRate, estimate?.hideAllowanceMargin, estimate?.roundRedistributedGroups, estimate?.id, estimate?.status, estimate?.legacyGst]);
   // Round 9b §3: Pricing ↔ Client keeps your place (useViewScrollMemory).
   const clientViewOpened = useRef(false);
   if (estimateView === 'client') clientViewOpened.current = true;
@@ -3455,7 +3446,7 @@ export default function EstimateDetail() {
     setEstimateView(v);
   };
   // The client's name for the Client view's "Prepared for" line.
-  const { data: clientContact } = useQuery<{ id: string; name: string }>({
+  const { data: clientContact } = useQuery<Contact>({
     queryKey: ["/api/contacts", project?.clientId],
     enabled: (estimateView === 'client' || clientViewOpened.current) && !!project?.clientId,
   });
@@ -3465,7 +3456,7 @@ export default function EstimateDetail() {
   // viewer, which has no Export (round 3 §24). The signal cancels it when the
   // page goes, so it can't sit pending behind a closed estimate.
   const headerProjectId = estimate?.projectId ?? projectId ?? null;
-  const { data: projectProposals } = useQuery<ProposalLike[]>({
+  const { data: projectProposals } = useQuery<(ProposalLike & ClientMirrorProposal)[]>({
     queryKey: ["/api/proposals", { projectId: headerProjectId }],
     queryFn: async ({ signal }) => {
       const res = await fetch(`/api/proposals?projectId=${encodeURIComponent(headerProjectId!)}`, { credentials: "include", signal });
@@ -3477,6 +3468,12 @@ export default function EstimateDetail() {
     () => (effectiveEstimateId ? pickLinkedProposal(projectProposals, effectiveEstimateId, estimateVersions.map(v => v.id)) : null),
     [projectProposals, effectiveEstimateId, estimateVersions],
   );
+  // The Client tab shows this estimate the way that proposal prints it.
+  const clientMirror = useClientMirror({
+    estimateId: effectiveEstimateId,
+    proposals: headerProjectId ? projectProposals : EMPTY_LIST,
+    enabled: estimateView === 'client' || clientViewOpened.current,
+  });
   // Export PDF lives in ⋮ (round 5 §1); its "No proposal yet" dialog outlives the menu.
   const exportPdf = useEstimateExportPdf(headerProjectId, linkedProposal);
   const { data: headerClient } = useQuery<{ id: string; name: string }>({
@@ -5202,9 +5199,6 @@ export default function EstimateDetail() {
             <>
               <div className="w-px h-4 bg-border mx-1.5 shrink-0" />
               <EstimateViewTabs value={estimateView} onChange={switchEstimateView} />
-              {estimateView !== 'pricing' && (
-                <span className="ml-2 text-[11.5px] text-muted-foreground/80 truncate hidden md:inline">{viewHint(estimateView)}</span>
-              )}
               <div className="flex-1" />
               {estimateView === 'pricing' && (
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -5378,11 +5372,6 @@ export default function EstimateDetail() {
                   </button>
                 </div>
               )}
-              {estimateView !== 'pricing' && (
-                <div className="flex items-center gap-2 shrink-0" data-testid="estimate-view-toolbar">
-            {estimateView === 'client' && <ClientShowToggles show={clientShow} onChange={setClientShow} />}
-                </div>
-              )}
             </>
           )}
         </div>
@@ -5443,13 +5432,24 @@ export default function EstimateDetail() {
             scroll and follows edits made on Pricing without a reload. */}
         {(estimateView === 'client' || clientViewOpened.current) && estimate && (
           <div className={estimateView !== 'client' ? 'hidden' : 'flex flex-1 min-h-0 flex-col'}>
+          {/* Its own strip: which proposal this matches, and the preview's Show chips. */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-[hsl(var(--sheet-border))] px-3 py-1.5" data-testid="estimate-view-toolbar">
+            <ClientMirrorBar mirror={clientMirror} projectId={headerProjectId} />
+            <ClientShowToggles mirror={clientMirror} />
+          </div>
           <EstimateClientView
             scrollRef={setClientScrollEl}
             onOpenLine={openLinePanel}
-            groups={groups as any}
-            lines={items as any}
-            options={clientViewOptions}
-            show={clientShow}
+            estimate={estimate}
+            groups={groups}
+            items={items}
+            settings={clientMirror.settings}
+            proposal={clientMirror.proposal}
+            loading={clientMirror.loading}
+            failed={clientMirror.failed}
+            project={project ?? undefined}
+            client={clientContact}
+            companyPhone={companySettings?.phone}
             companyName={companySettings?.companyName || companySettings?.nickname || null}
             title={project?.name ? `${project.name} — ${estimate.name}` : estimate.name}
             preparedFor={[clientContact?.name ? `Prepared for ${clientContact.name}` : null, project?.location || null].filter(Boolean).join(' · ') || null}

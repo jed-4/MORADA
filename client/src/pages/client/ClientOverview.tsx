@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -110,8 +111,9 @@ export default function ClientOverview() {
     queryKey: [`/api/client-invoices?projectId=${projectId}`],
     enabled: on("client-invoices"),
   });
-  const allowances = useQuery<AllowanceRow[]>({
+  const allowances = useQuery<ProjectAllowancesResponse<AllowanceRow>, Error, AllowanceRow[]>({
     queryKey: [`/api/projects/${projectId}/allowances`],
+    select: allowanceRows,
     enabled: on("allowances"),
   });
   const schedule = useQuery<ScheduleItem[]>({

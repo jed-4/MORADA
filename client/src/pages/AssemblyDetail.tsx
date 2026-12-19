@@ -515,7 +515,7 @@ export default function AssemblyDetail() {
                   setRecipeError(r.key, null);
                   updateComponent(r.key, mode === "formula"
                     // Start the recipe from what the line already said.
-                    ? { qtyMode: mode, qtyFormula: r.qtyFormula || (r.qtyMode === "fixed" ? String(r.qtyFactor) : `{input:qty} × ${r.qtyFactor}`) }
+                    ? { qtyMode: mode, qtyFormula: r.qtyFormula || (r.qtyMode === "fixed" ? String(r.qtyFactor) : `${r.qtyFactor} × {input:qty}`) }
                     : { qtyMode: mode });
                 }}
                 className="h-7 min-w-0 rounded-md border border-input bg-background px-1 text-xs"

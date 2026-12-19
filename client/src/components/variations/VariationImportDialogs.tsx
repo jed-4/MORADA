@@ -4,7 +4,6 @@
 // carries six pieces of modal state that only these dialogs read.
 
 import { Fragment, useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Check, Search } from "lucide-react";
 import {
@@ -39,7 +38,6 @@ import { queryClient } from "@/lib/queryClient";
 import {
   groupAllowanceRows,
   readGroupItemsPreference,
-  resolveAllowanceEstimateId,
   writeGroupItemsPreference,
 } from "@/lib/allowanceView";
 
@@ -372,23 +370,14 @@ export function ImportAllowancesDialog({
   const { getStatusInfo } = useAllowanceStatusOptions();
 
   // Same estimate the Allowances page is showing for this project.
-  const { data: estimates = [] } = useQuery<any[]>({
-    queryKey: ["/api/estimates", projectId],
-    queryFn: async () => {
-      const response = await fetch(`/api/estimates?projectId=${projectId}`);
-      if (!response.ok) throw new Error("Failed to fetch estimates");
-      return response.json();
-    },
-    enabled: open && !!projectId,
-  });
-  const estimateId = resolveAllowanceEstimateId(projectId, estimates);
-  const estimateName = estimates.find((e: any) => e.id === estimateId)?.name;
+  // The route only returns the contracted estimate's rows.
+  const estimateName = allowances.find((a: any) => a?.item?.estimateName)?.item.estimateName;
 
   const onThis = new Set(onThisVariation);
   const onThisDescriptions = new Set(onThisVariationDescriptions);
 
   const scoped = allowances.filter(
-    (a: any) => !!a?.item && (!estimateId || a.item.estimateId === estimateId),
+    (a: any) => !!a?.item,
   );
   const q = search.trim().toLowerCase();
   const filtered = !q
@@ -486,7 +475,7 @@ export function ImportAllowancesDialog({
                   <TableRow>
                     <TableCell colSpan={7} className="text-center text-sm text-muted-foreground py-8">
                       {scoped.length === 0
-                        ? "No allowances (PC/PS) on this project's estimate."
+                        ? "No allowances (PC/PS) on this project's contracted estimate."
                         : "No allowances match your search."}
                     </TableCell>
                   </TableRow>

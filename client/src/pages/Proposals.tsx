@@ -63,6 +63,7 @@ import { ProjectIcon } from "@/components/ProjectIcon";
 import { displayStatus, meaningfulDate } from "@shared/proposalExpiry";
 import { ProposalStatusChip } from "@/components/proposals/ProposalStatusChip";
 import { formatProposalDate } from "@/components/proposals/proposalFacts";
+import { patchProposalList } from "@/components/proposals/proposalActions";
 import { revisionLabel, formatViewedTooltip } from "@/components/proposals/proposalDisplay";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -96,6 +97,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   };
 
   /** The family the Delete dialog is asking about, or null when it is shut. */
+  const [pendingArchive, setPendingArchive] = useState<Proposal | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{
     id: string;
     name: string;
@@ -124,6 +126,10 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       return await apiRequest(`/api/proposals/${proposalId}`, "PATCH", { isArchived });
     },
     onSuccess: (_, variables) => {
+      // The row moves tab, and the Active count with it, before the refetch.
+      queryClient.setQueryData<Proposal[]>(["/api/proposals"], (old) =>
+        patchProposalList(old, variables.proposalId, { isArchived: variables.isArchived }),
+      );
       queryClient.invalidateQueries({ queryKey: ["/api/proposals"] });
       toast({
         title: variables.isArchived ? "Proposal archived" : "Proposal restored",
@@ -573,7 +579,11 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onSelect={() => toggleArchiveMutation.mutate({ proposalId: proposal.id, isArchived: !proposal.isArchived })}
+              onSelect={() =>
+                proposal.isArchived
+                  ? toggleArchiveMutation.mutate({ proposalId: proposal.id, isArchived: false })
+                  : setPendingArchive(proposal)
+              }
               className="gap-2"
               data-testid={`menu-item-archive-${proposal.id}`}
             >
@@ -727,6 +737,22 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
           the server deletes the family, so the count belongs in the question —
           "delete Rev C" reading as "delete all three" is not something to find
           out afterwards. */}
+      <ConfirmDialog
+        open={!!pendingArchive}
+        onOpenChange={(open) => { if (!open) setPendingArchive(null); }}
+        title={`Archive "${pendingArchive?.name ?? ""}"?`}
+        confirmLabel="Archive"
+        description={
+          pendingArchive?.sentDate
+            ? "It moves to Archived and the client's link stops working until you restore it."
+            : "It moves to Archived, where you can restore it at any time."
+        }
+        onConfirm={() => {
+          if (pendingArchive) toggleArchiveMutation.mutate({ proposalId: pendingArchive.id, isArchived: true });
+          setPendingArchive(null);
+        }}
+      />
+
       <ConfirmDialog
         open={!!pendingDelete}
         onOpenChange={(open) => { if (!open) setPendingDelete(null); }}

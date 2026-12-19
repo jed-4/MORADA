@@ -19,7 +19,7 @@ import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, CheckCircle2, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
+import { Archive, ArchiveRestore, GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, CheckCircle2, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useLocation } from 'wouter';
@@ -32,7 +32,10 @@ import { ProposalSectionList } from './ProposalSectionList';
 import { ProposalSidePanel, type SidePanelTab } from './ProposalSidePanel';
 import { ProposalInfoSheet } from './ProposalInfoSheet';
 import { ProposalStatusChip, RevisionChip } from './ProposalStatusChip';
-import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from './proposalFacts';
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, frozenPdfHref } from './proposalFacts';
+import { proposalActions, patchProposalList } from './proposalActions';
+import { ProposalDecisionDialog, type DecisionDetails, type ProposalDecision } from './ProposalDecisionDialog';
+import { blobToBase64 } from './blobToBase64';
 import { displayStatus } from '@shared/proposalExpiry';
 import { AllowanceColumnsEditor, EstimateEditor, TermsTemplatePicker, TextStyleEditor } from './SectionEditor';
 import { ImportedPdfEditor } from './ImportedPdfEditor';
@@ -42,7 +45,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { PROPOSAL_PLACEHOLDER_TOKENS } from './pdf/placeholders';
 import { SendProposalDialog } from './SendProposalDialog';
 import { MarkProposalSentDialog } from './MarkProposalSentDialog';
-import { isProposalEditable, isProposalReady } from '@shared/proposalLock';
+import { isProposalEditable } from '@shared/proposalLock';
 import { ProposalRemindersDialog } from './ProposalRemindersDialog';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { apiRequest, queryClient } from '@/lib/queryClient';
@@ -1162,23 +1165,94 @@ export function ProposalBuilder({
     },
   });
 
-  const readyMutation = useMutation({
-    mutationFn: async (): Promise<Proposal> =>
-      (await apiRequest(`/api/proposals/${proposal.id}/ready`, 'POST', {})) as Proposal,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/proposals'] });
-      toast({ title: 'Marked ready', description: 'The content is locked. Unlock it if you need to change anything.' });
+  /* Put a change on screen at once — this page and every proposals list — then
+     let the refetch confirm it. The lists' Active count is worked out from
+     these rows, so it moves with the click. */
+  const applyToCaches = (changes: Partial<Proposal>) => {
+    queryClient.setQueryData<Proposal>(['/api/proposals', proposal.id], (old) => (old ? { ...old, ...changes } : old));
+    queryClient.setQueryData<Proposal[]>(['/api/proposals'], (old) => patchProposalList(old, proposal.id, changes));
+    queryClient.setQueriesData<Proposal[]>(
+      { queryKey: ['/api/proposals'], predicate: (q) => typeof q.queryKey[1] === 'object' },
+      (old) => patchProposalList(old, proposal.id, changes),
+    );
+    queryClient.invalidateQueries({ queryKey: ['/api/proposals'] });
+  };
+
+  const [decision, setDecision] = useState<ProposalDecision | null>(null);
+  const decisionMutation = useMutation({
+    mutationFn: async ({ kind, details }: { kind: ProposalDecision; details: DecisionDetails }): Promise<Proposal> => {
+      if (kind === 'accepted') {
+        const res = (await apiRequest(`/api/proposals/${proposal.id}/accept`, 'POST', {
+          signedByName: details.signedByName,
+          signedByEmail: details.signedByEmail,
+        })) as { proposal: Proposal };
+        return res.proposal;
+      }
+      return (await apiRequest(`/api/proposals/${proposal.id}/reject`, 'POST', {
+        rejectionReason: details.rejectionReason || undefined,
+        signedByName: client?.name || undefined,
+      })) as Proposal;
+    },
+    onSuccess: (updated, { kind }) => {
+      applyToCaches(updated);
+      setDecision(null);
+      toast({ title: kind === 'accepted' ? 'Marked as accepted' : 'Marked as declined' });
     },
     onError: (e: unknown) => {
-      toast({ title: 'Error', description: e instanceof Error ? e.message : 'Could not mark it ready', variant: 'destructive' });
+      toast({ title: 'Could not record it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
+    },
+  });
+
+  const [confirming, setConfirming] = useState<'archive' | 'delete' | null>(null);
+  const archiveMutation = useMutation({
+    mutationFn: async (isArchived: boolean): Promise<Proposal> =>
+      (await apiRequest(`/api/proposals/${proposal.id}`, 'PATCH', { isArchived })) as Proposal,
+    onSuccess: (updated) => {
+      applyToCaches(updated);
+      toast({
+        title: updated.isArchived ? 'Proposal archived' : 'Proposal restored',
+        description: updated.isArchived ? 'It is under Archived in the proposals list.' : undefined,
+      });
+    },
+    onError: (e: unknown) => {
+      toast({ title: 'Could not update it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
+    },
+  });
+  const deleteMutation = useMutation({
+    mutationFn: async () => apiRequest(`/api/proposals/${proposal.id}`, 'DELETE'),
+    onSuccess: () => {
+      const gone = new Set([proposal.id, ...revisionSiblings.map((p) => p.id)]);
+      setLocation(lockProject && proposal.projectId ? `/projects/${proposal.projectId}/proposals` : '/proposals');
+      queryClient.setQueryData<Proposal[]>(['/api/proposals'], (old) => old?.filter((p) => !gone.has(p.id)));
+      queryClient.invalidateQueries({ queryKey: ['/api/proposals'], predicate: (q) => !gone.has(String(q.queryKey[1])) });
+      toast({ title: 'Proposal deleted' });
+    },
+    onError: (e: unknown) => {
+      toast({ title: 'Could not delete it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
+    },
+  });
+
+  const readyMutation = useMutation({
+    // The document is stored with the lock, so Ready opens on a file instead of
+    // rebuilding one every visit.
+    mutationFn: async (): Promise<Proposal> => {
+      const pdfBase64 = await blobToBase64(await getPdf());
+      return (await apiRequest(`/api/proposals/${proposal.id}/ready`, 'POST', { pdfBase64 })) as Proposal;
+    },
+    onSuccess: (locked) => {
+      applyToCaches(locked);
+      toast({ title: 'Locked and ready to send', description: 'The PDF is saved as it stands. Unlock it if you need to change anything.' });
+    },
+    onError: (e: unknown) => {
+      toast({ title: 'Could not lock it', description: e instanceof Error ? e.message : 'Try again in a moment.', variant: 'destructive' });
     },
   });
 
   const unlockMutation = useMutation({
     mutationFn: async (): Promise<Proposal> =>
       (await apiRequest(`/api/proposals/${proposal.id}/unlock`, 'POST', {})) as Proposal,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/proposals'] });
+    onSuccess: (draft) => {
+      applyToCaches(draft);
       toast({ title: 'Unlocked', description: 'Back to draft — you can edit it again.' });
     },
     onError: (e: unknown) => {
@@ -1221,21 +1295,27 @@ export function ProposalBuilder({
 
   const orderedRevisions = [...revisionSiblings].sort((a, b) => (a.version || 1) - (b.version || 1));
   const isSuperseded = proposal.status === 'superseded';
-  const isDraft = (proposal.status ?? 'draft') === 'draft';
-  // Soft lock: a sent proposal stays editable, but the client is holding a
-  // frozen copy, so edits made here no longer reach them. The banner says so
-  // and offers the revision that would.
+  const isArchived = proposal.isArchived === true;
   const isSentToClient = ['sent', 'viewed', 'accepted', 'rejected', 'expired'].includes(proposal.status ?? '');
-  // Ready is locked too, but undoably — the banner and the menu treat the two
-  // differently because one of them has a way back.
-  const isReady = isProposalReady(proposal.status);
-  const isLocked = !isProposalEditable(proposal.status);
-  const isExpired = proposal.status === 'expired';
+  // Archived counts as locked: it is filed away, and Restore is the way back.
+  const isLocked = !isProposalEditable(proposal.status) || isArchived;
+  // Which buttons this state gets — one table for the header and the menu.
+  const actions = proposalActions(proposal);
+
+  /*
+   * A locked proposal whose PDF was stored — at Send, or at Lock for a Ready
+   * one — shows THAT file, streamed from storage in a second or two, rather
+   * than rebuilding a lookalike in the browser for 10 to 50. Everything that
+   * only feeds a build is switched off with it: the full estimate alone is
+   * hundreds of KB. Proposals stored without a PDF still build.
+   */
+  const frozenPdfUrl = source.kind === 'proposal' ? frozenPdfHref(proposal) : null;
+  const buildsPdf = !frozenPdfUrl;
 
   // Fetch payment milestones for PDF rendering
   const { data: milestones = NO_MILESTONES, isFetched: milestonesFetched } = useQuery<ProposalPaymentMilestone[]>({
     queryKey: ['/api/proposals', proposal.id, 'milestones'],
-    enabled: can.milestones && !!proposal.id,
+    enabled: can.milestones && !!proposal.id && buildsPdf,
   });
 
   // Fetch the project's client contact so cover-page placeholders + PDF can
@@ -1248,14 +1328,14 @@ export function ProposalBuilder({
   // Fetch latest accepted/rejected acceptance for embedding signature into PDF
   const { data: latestAcceptance = null, isFetched: acceptanceFetched } = useQuery<ProposalAcceptance | null>({
     queryKey: ['/api/proposals', proposal.id, 'latest-acceptance'],
-    enabled: can.send && !!proposal.id,
+    enabled: can.send && !!proposal.id && buildsPdf,
   });
 
   // Fetch proposal line items so the AllowancesSection can render real
   // section-linked items rather than a stale legacy content blob.
   const { data: proposalItems = NO_PROPOSAL_ITEMS, isFetched: itemsFetched } = useQuery<ProposalItem[]>({
     queryKey: ['/api/proposals', proposal.id, 'items'],
-    enabled: can.linkEstimate && !!proposal.id,
+    enabled: can.linkEstimate && !!proposal.id && buildsPdf,
   });
 
   // Fetch company settings for the {{builder.phone}} placeholder context.
@@ -1278,7 +1358,7 @@ export function ProposalBuilder({
   // proposal-level link. One shared cache — see useProposalEstimates.
   const sectionEstimateIds = useMemo(
     () =>
-      sections
+      (buildsPdf ? sections : [])
         .filter((s) => s.sectionType === 'estimate')
         .map((s) => {
           const c = (s.content as Record<string, unknown> | null) ?? {};
@@ -1287,23 +1367,9 @@ export function ProposalBuilder({
             : (proposal.estimateId || '');
         })
         .filter(Boolean),
-    [sections, proposal.estimateId],
+    [sections, proposal.estimateId, buildsPdf],
   );
   const { data: estimatesDataMap, settled: estimatesSettled } = useProposalEstimates(sectionEstimateIds);
-
-  /*
-   * A sent (or accepted, declined, expired) proposal whose PDF was frozen at
-   * send time shows THAT file — the one the client was emailed — streamed from
-   * storage in a second or two, rather than rebuilding a lookalike in the
-   * browser for 50. Only legacy proposals sent before the PDF was stored, and
-   * Ready ones (not sent, so nothing frozen yet), still build.
-   */
-  const hasSentPdf =
-    (proposal as Proposal & { hasSentPdf?: boolean }).hasSentPdf ?? !!proposal.sentPdfPath;
-  const frozenPdfUrl =
-    source.kind === 'proposal' && isLocked && !isReady && hasSentPdf
-      ? `/api/proposals/${proposal.id}/frozen-pdf`
-      : null;
 
   // Build only once everything the document reads has arrived — otherwise the
   // first build prints blanks and the next input to land throws it away.
@@ -1314,10 +1380,12 @@ export function ProposalBuilder({
     (!can.send || acceptanceFetched) &&
     (!can.linkEstimate || itemsFetched);
 
-  const buildPdf = async (): Promise<Blob> => {
+  const buildPdf = async (over: { expiryDate?: Date } = {}): Promise<Blob> => {
+    // A date chosen in the Send dialog is not on the proposal yet.
+    const doc = over.expiryDate ? { ...proposal, expiryDate: over.expiryDate } : proposal;
     const blob = await pdf(
       <ProposalDocument
-        proposal={proposal}
+        proposal={doc}
         sections={sections}
         project={project}
         client={client}
@@ -1351,7 +1419,7 @@ export function ProposalBuilder({
          stamped price and the summary two pages later are the same
          number by construction, not by coincidence. */
       const stampCtx = buildProposalPlaceholderContext({
-        proposal,
+        proposal: doc,
         sections,
         project,
         client,
@@ -1385,12 +1453,30 @@ export function ProposalBuilder({
   };
 
   const { blob: pdfBlob, url: pdfUrl, isGenerating } = useProposalPdf({
-    enabled: showPreview && !frozenPdfUrl,
+    enabled: showPreview && buildsPdf,
     ready: inputsReady,
-    build: buildPdf,
+    build: () => buildPdf(),
     deps: [proposal, sections, project, client, companyLogo, companyName, companyPhone, primaryColor, brandColor, companySecondaryColor, can.linkEstimate, documentStyle, milestones, latestAcceptance, proposalItems, estimatesDataMap],
   });
   const downloadUrl = frozenPdfUrl ?? pdfUrl;
+
+  /** A document exists, or can be had on request (frozen file, hidden preview). */
+  const pdfReady = !!frozenPdfUrl || (showPreview ? !!pdfBlob && !isGenerating : inputsReady);
+  /**
+   * The document for Send, Mark as sent and Lock: the stored file when the
+   * proposal is frozen, else the preview on screen, else one built now.
+   */
+  const getPdf = async (expiryDate?: Date): Promise<Blob> => {
+    if (frozenPdfUrl) {
+      const res = await fetch(frozenPdfUrl, { credentials: 'include' });
+      if (!res.ok) throw new Error('Could not load the saved PDF. Unlock the proposal and lock it again.');
+      return new Blob([await res.arrayBuffer()], { type: 'application/pdf' });
+    }
+    if (!inputsReady) throw new Error('The proposal is still loading. Try again in a moment.');
+    if (expiryDate) return buildPdf({ expiryDate });
+    if (showPreview && isGenerating) throw new Error('The PDF is still being updated. Try again in a moment.');
+    return pdfBlob && showPreview ? pdfBlob : buildPdf();
+  };
 
   // Arrived from the estimate's "Send to client" (?send=1): open the send
   // dialog once the PDF exists. It only OPENS the dialog — the email still
@@ -1400,13 +1486,13 @@ export function ProposalBuilder({
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('send') === '1',
   );
   useEffect(() => {
-    if (!sendRequested.current || !pdfBlob) return;
+    if (!sendRequested.current || !pdfReady) return;
     sendRequested.current = false;
     const url = new URL(window.location.href);
     url.searchParams.delete('send');
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-    if (can.send && isDraft) setIsSendOpen(true);
-  }, [pdfBlob, can.send, isDraft]);
+    if (can.send && actions.send) setIsSendOpen(true);
+  }, [pdfReady, can.send, actions.send]);
 
   /*
    * Read-only view: anything that is no longer a draft — Ready, Sent, Viewed,
@@ -1415,8 +1501,8 @@ export function ProposalBuilder({
    */
   const readOnlyView = source.kind === 'proposal' && isLocked;
   const [isInfoOpen, setIsInfoOpen] = useState(false);
-  const linkedEstimate = useLinkedEstimate(source.kind === 'proposal' ? proposal.estimateId : null);
-  const shownStatus = displayStatus(proposal);
+  const linkedEstimate = useLinkedEstimate(source.kind === 'proposal' ? proposal.estimateId : null, { frozen: !!frozenPdfUrl });
+  const shownStatus = isArchived ? 'archived' : displayStatus(proposal);
 
   // ---- side panel state --------------------------------------------------
   const [panelTab, setPanelTab] = useState<SidePanelTab>(() =>
@@ -1526,38 +1612,54 @@ export function ProposalBuilder({
               than shown greyed out. */}
           {can.revisions && (
           <>
-          <DropdownMenuLabel>Revision</DropdownMenuLabel>
-          <DropdownMenuItem
-            onSelect={() => newRevisionMutation.mutate()}
-            disabled={newRevisionMutation.isPending}
-            data-testid="menu-create-revision"
-          >
-            {newRevisionMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <Copy className="w-4 h-4 mr-2" />
-            )}
-            Create new revision
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={handleCopyShareLink}
-            disabled={!proposal.shareToken}
-            data-testid="menu-copy-share-link"
-          >
-            <Send className="w-4 h-4 mr-2" />
-            Copy client share link
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => setIsRemindersOpen(true)}
-            disabled={isDraft}
-            data-testid="menu-proposal-reminders"
-          >
-            <BellRing className="w-4 h-4 mr-2" />
-            Follow-ups
-            {proposal.remindersEnabled ? (
-              <Badge variant="secondary" className="ml-auto text-[10px]">On</Badge>
-            ) : null}
-          </DropdownMenuItem>
+          <DropdownMenuLabel>Proposal</DropdownMenuLabel>
+          {actions.lock && (
+            <DropdownMenuItem
+              onSelect={() => readyMutation.mutate()}
+              disabled={readyMutation.isPending || !pdfReady}
+              data-testid="menu-mark-ready"
+            >
+              {readyMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Lock className="w-4 h-4 mr-2" />}
+              Lock (Ready to send)
+            </DropdownMenuItem>
+          )}
+          {actions.markSent && (
+            <DropdownMenuItem onSelect={() => setIsMarkSentOpen(true)} data-testid="menu-mark-sent">
+              <CheckCircle2 className="w-4 h-4 mr-2" />
+              Mark as sent (outside Morada)…
+            </DropdownMenuItem>
+          )}
+          {actions.markAccepted && (
+            <DropdownMenuItem onSelect={() => setDecision('accepted')} data-testid="menu-mark-accepted">
+              <CheckCircle className="w-4 h-4 mr-2" />
+              Mark as accepted…
+            </DropdownMenuItem>
+          )}
+          {actions.markDeclined && (
+            <DropdownMenuItem onSelect={() => setDecision('declined')} data-testid="menu-mark-declined">
+              <XCircle className="w-4 h-4 mr-2" />
+              Mark as declined…
+            </DropdownMenuItem>
+          )}
+          {isSentToClient && !isArchived && (
+            <>
+              <DropdownMenuItem
+                onSelect={handleCopyShareLink}
+                disabled={!proposal.shareToken}
+                data-testid="menu-copy-share-link"
+              >
+                <Link2 className="w-4 h-4 mr-2" />
+                Copy client share link
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setIsRemindersOpen(true)} data-testid="menu-proposal-reminders">
+                <BellRing className="w-4 h-4 mr-2" />
+                Follow-ups
+                {proposal.remindersEnabled ? (
+                  <Badge variant="secondary" className="ml-auto text-[10px]">On</Badge>
+                ) : null}
+              </DropdownMenuItem>
+            </>
+          )}
           <DropdownMenuItem
             onSelect={() => setIsRevisionHistoryOpen(true)}
             data-testid="menu-revision-history"
@@ -1565,42 +1667,35 @@ export function ProposalBuilder({
             <History className="w-4 h-4 mr-2" />
             Revision history
           </DropdownMenuItem>
-          {/* Only from draft, same as Send: every later status already has a
-              send behind it. */}
-          {proposal.status === 'draft' && (
-            <DropdownMenuItem
-              onSelect={() => readyMutation.mutate()}
-              disabled={readyMutation.isPending}
-              data-testid="menu-mark-ready"
-            >
-              <Lock className="w-4 h-4 mr-2" />
-              Mark ready
+          {(actions.archive || actions.restore || actions.remove) && <DropdownMenuSeparator />}
+          {actions.archive && (
+            <DropdownMenuItem onSelect={() => setConfirming('archive')} data-testid="menu-archive">
+              <Archive className="w-4 h-4 mr-2" />
+              Archive
             </DropdownMenuItem>
           )}
-          {isReady && (
-            <DropdownMenuItem
-              onSelect={() => unlockMutation.mutate()}
-              disabled={unlockMutation.isPending}
-              data-testid="menu-unlock"
-            >
-              <LockOpen className="w-4 h-4 mr-2" />
-              Unlock for editing
+          {actions.restore && (
+            <DropdownMenuItem onSelect={() => archiveMutation.mutate(false)} disabled={archiveMutation.isPending} data-testid="menu-restore">
+              <ArchiveRestore className="w-4 h-4 mr-2" />
+              Restore
             </DropdownMenuItem>
           )}
-          {!isSentToClient && (
+          {actions.remove && (
             <DropdownMenuItem
-              onSelect={() => setIsMarkSentOpen(true)}
-              data-testid="menu-mark-sent"
+              onSelect={() => setConfirming('delete')}
+              className="text-destructive focus:text-destructive"
+              data-testid="menu-delete"
             >
-              <CheckCircle2 className="w-4 h-4 mr-2" />
-              Mark as sent…
+              <Trash2 className="w-4 h-4 mr-2" />
+              Delete
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
           </>
           )}
           <DropdownMenuLabel>Preview</DropdownMenuLabel>
-          <DropdownMenuItem
+          {/* A locked proposal IS its preview; there is no builder to make room for. */}
+          {!isLocked && <DropdownMenuItem
             onSelect={() => setShowPreview((v) => !v)}
             data-testid="menu-toggle-preview"
           >
@@ -1610,14 +1705,14 @@ export function ProposalBuilder({
               <Eye className="w-4 h-4 mr-2" />
             )}
             {showPreview ? 'Hide preview' : 'Show preview'}
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
           <DropdownMenuItem
             asChild
-            disabled={!pdfUrl}
+            disabled={!downloadUrl}
             data-testid="menu-download-pdf"
           >
             <a
-              href={pdfUrl || '#'}
+              href={downloadUrl || '#'}
               download={proposalFileName({
                 projectName: project?.name,
                 proposalName: proposal.name,
@@ -1625,15 +1720,15 @@ export function ProposalBuilder({
                 proposalNumber: proposal.proposalNumber,
               })}
               onClick={(e) => {
-                if (!pdfUrl) e.preventDefault();
+                if (!downloadUrl) e.preventDefault();
               }}
             >
-              {pdfUrl ? (
+              {downloadUrl ? (
                 <Download className="w-4 h-4 mr-2" />
               ) : (
                 <Loader2 className="w-4 h-4 mr-2 animate-spin" />
               )}
-              {pdfUrl ? 'Download PDF' : 'Generating PDF…'}
+              {downloadUrl ? 'Download PDF' : 'Generating PDF…'}
             </a>
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -1725,7 +1820,7 @@ export function ProposalBuilder({
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Details
           </Button>
-          {isSentToClient && proposal.shareToken && (
+          {isSentToClient && !isArchived && proposal.shareToken && (
             <Button
               variant="outline"
               size="sm"
@@ -1757,7 +1852,19 @@ export function ProposalBuilder({
               Download PDF
             </a>
           </Button>
-          {isReady ? (
+          {actions.restore && (
+            <Button
+              size="sm"
+              onClick={() => archiveMutation.mutate(false)}
+              disabled={archiveMutation.isPending}
+              className="h-8 flex-1 gap-1.5 px-3 text-[13px] md:flex-none"
+              data-testid="button-restore"
+            >
+              {archiveMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArchiveRestore className="h-3.5 w-3.5" />}
+              Restore
+            </Button>
+          )}
+          {actions.unlock ? (
             <>
               <Button
                 variant="outline"
@@ -1774,17 +1881,17 @@ export function ProposalBuilder({
                 <Button
                   size="sm"
                   onClick={() => setIsSendOpen(true)}
-                  disabled={!pdfBlob}
+                  disabled={!pdfReady}
                   className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
                   data-testid="button-send-proposal"
                 >
-                  {pdfBlob ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {pdfReady ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   Send
                 </Button>
               )}
             </>
           ) : (
-            can.revisions && !isSuperseded && (
+            can.revisions && actions.createRevision && (
               <Button
                 size="sm"
                 onClick={() => newRevisionMutation.mutate()}
@@ -1817,15 +1924,15 @@ export function ProposalBuilder({
               rather than a menu item. Once sent, the revision flow takes over —
               re-sending the same proposal number would leave the client
               holding two different documents with one identity. */}
-          {can.send && isDraft && (
+          {can.send && actions.send && (
             <Button
               size="sm"
               onClick={() => setIsSendOpen(true)}
-              disabled={!pdfBlob}
+              disabled={!pdfReady}
               className="h-8 gap-1.5 px-3 text-[13px] bg-[#3B8160] text-white hover:bg-[#3B8160]/90"
               data-testid="button-send-proposal"
             >
-              {pdfBlob ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {pdfReady ? <Send className="h-3.5 w-3.5" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               Send
             </Button>
           )}
@@ -1852,7 +1959,7 @@ export function ProposalBuilder({
           frozenPdfUrl ? (
             <span className="hidden items-center gap-1.5 text-[#3B8160] sm:inline-flex" data-testid="text-frozen-pdf">
               <span className="h-1.5 w-1.5 rounded-full bg-[#3B8160]" />
-              Served from frozen PDF
+              {isSentToClient || isSuperseded ? 'Served from frozen PDF' : 'Saved PDF, ready to send'}
             </span>
           ) : null
         }
@@ -2021,14 +2128,54 @@ export function ProposalBuilder({
         client={client}
         companyName={companyName}
         projectName={project?.name}
-        pdfBlob={pdfBlob}
+        pdfReady={pdfReady}
+        getPdf={getPdf}
+        locked={!!frozenPdfUrl}
       />
 
       <MarkProposalSentDialog
         open={isMarkSentOpen}
         onOpenChange={setIsMarkSentOpen}
         proposal={proposal}
-        pdfBlob={pdfBlob}
+        pdfReady={pdfReady}
+        getPdf={getPdf}
+        locked={!!frozenPdfUrl}
+      />
+
+      <ProposalDecisionDialog
+        decision={decision}
+        onClose={() => setDecision(null)}
+        proposal={proposal}
+        client={client}
+        isPending={decisionMutation.isPending}
+        onConfirm={(kind, details) => decisionMutation.mutate({ kind, details })}
+      />
+
+      <ConfirmDialog
+        open={confirming === 'archive'}
+        onOpenChange={(open) => { if (!open) setConfirming(null); }}
+        title={`Archive "${proposal.name}"?`}
+        description={
+          isSentToClient
+            ? "It moves to Archived and the client's link stops working until you restore it."
+            : 'It moves to Archived, where you can restore it at any time.'
+        }
+        confirmLabel="Archive"
+        onConfirm={() => { archiveMutation.mutate(true); setConfirming(null); }}
+      />
+
+      <ConfirmDialog
+        open={confirming === 'delete'}
+        onOpenChange={(open) => { if (!open) setConfirming(null); }}
+        title={`Delete "${proposal.name}"?`}
+        destructive
+        confirmLabel="Delete"
+        description={
+          (revisionSiblings.length > 1
+            ? `All ${revisionSiblings.length} revisions go, with their sections, allowances, payment milestones and any record of the client viewing or signing them.`
+            : 'Its sections, allowances and payment milestones go with it.') + ' This cannot be undone.'
+        }
+        onConfirm={() => { deleteMutation.mutate(); setConfirming(null); }}
       />
 
       {readOnlyView && (
@@ -2047,7 +2194,7 @@ export function ProposalBuilder({
 
       {/* An expired quote is the one locked state with a fix that is not a
           revision: a later "valid until" puts it back in front of the client. */}
-      {readOnlyView && proposal.status === 'expired' && (
+      {readOnlyView && !isArchived && proposal.status === 'expired' && (
         <div
           className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#E9E9E7] bg-amber-light px-4 py-2 text-xs text-[#8A5A12] dark:border-[#36332F]"
           data-testid="banner-sent-lock"

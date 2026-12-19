@@ -1,5 +1,6 @@
 import { labourRowTotal } from "@shared/labourRules";
 import { assertEstimateNotArchived } from "@shared/estimateStatus";
+import { resolveContractedEstimateId, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { templateItemStartsRequired } from "@shared/detailCategory";
 import { 
   type User, type InsertUser, 
@@ -480,7 +481,7 @@ export interface IStorage {
   bulkCreateEstimateItems(items: InsertEstimateItem[]): Promise<EstimateItem[]>;
   updateEstimateItem(id: string, item: Partial<InsertEstimateItem>): Promise<EstimateItem | undefined>;
   deleteEstimateItem(id: string): Promise<boolean>;
-  getProjectAllowances(projectId: string): Promise<any[]>;
+  getProjectAllowances(projectId: string): Promise<ProjectAllowancesResponse>;
   
   // Security helpers for multi-level company scoping
   verifyEstimateItemsOwnership(itemIds: string[], companyId: string): Promise<{ authorized: boolean; invalidItemId?: string }>;
@@ -4969,15 +4970,15 @@ export class MemStorage implements IStorage {
     return { authorized: true };
   }
 
-  async getProjectAllowances(projectId: string): Promise<any[]> {
-    // Get all estimates for this project
-    const estimates = Array.from(this.estimates.values())
+  async getProjectAllowances(projectId: string): Promise<ProjectAllowancesResponse> {
+    const allEstimates = Array.from(this.estimates.values())
       .filter(e => e.projectId === projectId);
-    
-    const estimateIds = estimates.map(e => e.id);
-    if (estimateIds.length === 0) return [];
-    
-    // Get all PC/PS items from these estimates
+    const contractedId = resolveContractedEstimateId(this.projects.get(projectId), allEstimates);
+    if (!contractedId) return { items: [], hasContractedEstimate: false };
+    const estimates = allEstimates.filter(e => e.id === contractedId);
+    const estimateIds = [contractedId];
+
+    // Get all PC/PS items from the contracted estimate
     const allowanceItems = Array.from(this.estimateItems.values())
       .filter(item => 
         estimateIds.includes(item.estimateId) && 
@@ -5026,7 +5027,7 @@ export class MemStorage implements IStorage {
       };
     });
     
-    return allowancesWithCosts;
+    return { items: allowancesWithCosts, hasContractedEstimate: true };
   }
 
   // Estimate Groups CRUD operations
@@ -12005,16 +12006,22 @@ export class DbStorage implements IStorage {
     }
   }
   
-  async getProjectAllowances(projectId: string): Promise<any[]> {
+  async getProjectAllowances(projectId: string): Promise<ProjectAllowancesResponse> {
     try {
-      // Get all estimates for this project
-      const estimates = await db.select().from(schema.estimates)
-        .where(eq(schema.estimates.projectId, projectId));
-      
-      const estimateIds = estimates.map(e => e.id);
-      if (estimateIds.length === 0) return [];
-      
-      // Get all PC/PS items from these estimates
+      const [[project], allEstimates] = await Promise.all([
+        db.select({ contractedEstimateId: schema.projects.contractedEstimateId }).from(schema.projects)
+          .where(eq(schema.projects.id, projectId)),
+        db.select().from(schema.estimates).where(eq(schema.estimates.projectId, projectId)),
+      ]);
+
+      // Only what the client signed (proposals r2 §5). Draft revisions used to
+      // come back too and every page had to remember to filter them out.
+      const contractedId = resolveContractedEstimateId(project, allEstimates);
+      if (!contractedId) return { items: [], hasContractedEstimate: false };
+      const estimates = allEstimates.filter(e => e.id === contractedId);
+      const estimateIds = [contractedId];
+
+      // Get all PC/PS items from the contracted estimate
       const allowanceItems = await db.select().from(schema.estimateItems)
         .where(
           and(
@@ -12128,10 +12135,12 @@ export class DbStorage implements IStorage {
           };
         });
       
-      return allowancesWithCosts;
+      return { items: allowancesWithCosts, hasContractedEstimate: true };
     } catch (error) {
+      // Thrown, not swallowed: an empty answer here would read as "nothing is
+      // contracted on this project", which a database hiccup does not mean.
       console.error("Database error in getProjectAllowances:", error);
-      return [];
+      throw error;
     }
   }
   

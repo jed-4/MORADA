@@ -149,12 +149,12 @@ import {
 } from "./assemblies";
 import { sendInvitationEmail, sendClientPortalInviteEmail, initializeEmailServices, sendGenericEmail, notifySenderOfProblem } from "./utils/email";
 import { renderReminderText } from "@shared/rfqReminders";
-import { statusOnReinstate, endOfDay, expiryBeforeSentError, optionalProposalDate } from "@shared/proposalExpiry";
+import { statusOnReinstate, storedExpiry, expiryBeforeSentError, meaningfulDate, optionalProposalDate } from "@shared/proposalExpiry";
 import { isProposalEditable, blockedFieldsWhenLocked, proposalLockMessage, READY_STATUS } from "@shared/proposalLock";
 import { sanitizeNoteHtml } from "./utils/sanitizeNoteHtml";
 import { GoogleOAuthService } from "./services/googleOAuthService";
 import { ObjectStorageService } from "./replit_integrations/object_storage";
-import { freezeProposalForSend, resolveBaseUrl } from "./services/proposalSend";
+import { freezeProposalForSend, resolveBaseUrl, storeProposalPdf } from "./services/proposalSend";
 import {
   isLocalObjectStorage,
   LocalObjectFile,
@@ -34270,8 +34270,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Stored as /objects/company/<cid>/uploads/<id>; the lookup wants the raw form.
       const normalisedPath = stored.replace(/^\/objects\/company\/[^/]+\//, "/objects/");
       const objectFile = await oss.getObjectEntityFile(normalisedPath);
-      // The file never changes once frozen (a change means a new revision,
-      // with its own id), so the browser may keep it for a day.
+      // A stored file never changes, so the browser may keep it for a day. A
+      // Ready proposal can be unlocked and locked again onto a NEW file under
+      // the same id, so the page asks with ?v=<file> (frozenPdfHref).
       await oss.downloadObject(objectFile, res, 86400);
     } catch (error: any) {
       if (error?.name === "ObjectNotFoundError") {
@@ -34299,6 +34300,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.estimateId && !(await getOwnedEstimate(req, res, body.estimateId))) return;
       const rest = { ...body, status: "draft" };
       delete rest.companyId;
+      delete rest.sentPdfPath;
       let proposal;
       try {
         proposal = await storage.createProposalAtomic(rest);
@@ -34378,13 +34380,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // opened it goes back to "viewed", not "sent", or the view count sitting
       // beside it on the same row contradicts the status.
       const patch: Record<string, unknown> = { ...validationResult.data };
+      // Which stored file is this proposal's PDF is never the caller's to say:
+      // /frozen-pdf and /sent-pdf serve whatever this column points at.
+      delete patch.sentPdfPath;
 
       // Normalise here rather than trusting the caller: a date picker hands
       // back midnight, and storing that means "valid until 31 March" expires
       // at the first second of the 31st — the client opens it on the day you
       // told them it was good until and is refused.
       if (validationResult.data.expiryDate) {
-        patch.expiryDate = endOfDay(validationResult.data.expiryDate as any);
+        patch.expiryDate = storedExpiry(validationResult.data.expiryDate as any);
         // Once it has gone out, the new date cannot fall before the send.
         const patchExpiryError = expiryBeforeSentError(ownedProposal.sentDate, patch.expiryDate as Date);
         if (patchExpiryError) return res.status(400).json({ error: patchExpiryError });
@@ -34396,6 +34401,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         && (patch.expiryDate as Date) > new Date()
       ) {
         patch.status = statusOnReinstate(ownedProposal);
+      }
+
+      // A Ready proposal's stored PDF prints its "valid until". Move the date
+      // and that file is wrong, so drop it — the preview builds a fresh one.
+      // (A sent one keeps its file: that is the copy the client holds.)
+      if (
+        ownedProposal.status === READY_STATUS
+        && "expiryDate" in patch
+        && (meaningfulDate(patch.expiryDate as Date | null)?.getTime() ?? null)
+          !== (meaningfulDate(ownedProposal.expiryDate)?.getTime() ?? null)
+      ) {
+        patch.sentPdfPath = null;
       }
 
       const proposal = await storage.updateProposal(req.params.id, patch);
@@ -34716,6 +34733,62 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Proposal Status Transition Routes
+
+  /** What the builder may record a decision on. Includes expired — see /accept. */
+  const STAFF_DECIDABLE_STATUSES = new Set(["sent", "viewed", "expired"]);
+
+  /** True once it has answered: an archived proposal has to be restored first. */
+  function refuseArchivedProposal(res: any, proposal: { isArchived?: boolean | null }): boolean {
+    if (!proposal.isArchived) return false;
+    res.status(409).json({ error: "This proposal is archived. Restore it first." });
+    return true;
+  }
+
+  /**
+   * The bookkeeping behind a decision the builder records themselves.
+   *
+   * The same two things the client's own signature does: fold the decision
+   * into the frozen snapshot, so the share link stops offering to sign a
+   * proposal that has been decided, and note it on the activity feed. Neither
+   * is worth failing the decision over.
+   */
+  async function recordStaffDecision(
+    req: any,
+    existing: any,
+    decision: { id: string; status: "accepted" | "rejected"; signedByName: string; signedAt: Date },
+  ) {
+    try {
+      const stored = existing.contentSnapshot as Record<string, any> | null;
+      if (stored && typeof stored === "object") {
+        const prior = Array.isArray(stored.acceptances) ? stored.acceptances : [];
+        await storage.updateProposal(existing.id, {
+          contentSnapshot: {
+            ...stored,
+            proposal: { ...(stored.proposal ?? {}), status: decision.status },
+            acceptances: [...prior, decision],
+          },
+        } as any);
+      }
+    } catch (err) {
+      console.error("Failed to fold staff decision into proposal snapshot:", err);
+    }
+    try {
+      await storage.createActivity({
+        projectId: existing.projectId,
+        userId: req.user?.id,
+        userName: `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() || "Someone",
+        activityType: "proposal",
+        action: decision.status,
+        description: `marked proposal '${existing.name}' as ${decision.status === "accepted" ? "accepted" : "declined"}`,
+        entityId: existing.id,
+        entityName: existing.proposalNumber,
+        metadata: { recordedByStaff: true, decidedBy: decision.signedByName },
+      });
+    } catch (err) {
+      console.error("Failed to log staff proposal decision:", err);
+    }
+  }
+
   app.post("/api/proposals/:id/send", async (req, res) => {
     try {
       // Ownership first: this both flips the proposal to "sent" and freezes a
@@ -34723,6 +34796,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // would stamp one company's branding onto another company's document.
       const existing = await getOwnedProposal(req, res, req.params.id);
       if (!existing) return;
+      if (refuseArchivedProposal(res, existing)) return;
 
       // Validate state transition
       // Ready is a draft that has been signed off, so it is exactly the state
@@ -34874,6 +34948,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedProposal(req, res, req.params.id);
       if (!existing) return;
+      if (refuseArchivedProposal(res, existing)) return;
 
       if (existing.status !== "draft" && existing.status !== READY_STATUS) {
         return res.status(400).json({ error: "Only draft or ready proposals can be marked as sent" });
@@ -34972,7 +35047,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const existing = await getOwnedProposal(req, res, req.params.id);
       if (!existing) return;
-      if (existing.status !== "draft") {
+      if (refuseArchivedProposal(res, existing)) return;
+      const parsed = z.object({ pdfBase64: z.string().min(1).optional() }).safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Validation failed", details: fromZodError(parsed.error).toString() });
+      }
+      const pdfBase64 = parsed.data.pdfBase64;
+      // A Ready proposal with no stored PDF (locked before PDFs were kept at
+      // this step, or its "valid until" moved since) may have one attached.
+      const attaching = existing.status === READY_STATUS && !!pdfBase64 && !existing.sentPdfPath;
+      if (existing.status !== "draft" && !attaching) {
         return res.status(400).json({
           error: existing.status === READY_STATUS
             ? "This proposal is already marked ready"
@@ -34983,9 +35067,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // the money it will show the client, and the column is still 0 until
       // something recomputes it.
       await storage.recomputeProposalTotals(req.params.id);
-      const proposal = await storage.updateProposal(req.params.id, { status: READY_STATUS } as any);
+      // The document is rendered in the browser and kept here, in the same
+      // place Send keeps it, so a Ready proposal opens on a file instead of
+      // rebuilding one. Optional: without it, the preview simply builds live.
+      const sentPdfPath = pdfBase64
+        ? await storeProposalPdf(pdfBase64, existing.companyId ?? getSessionCompanyId(req))
+        : null;
+      const proposal = await storage.updateProposal(req.params.id, { status: READY_STATUS, sentPdfPath } as any);
       if (!proposal) return res.status(404).json({ error: "Proposal not found" });
-      res.json(proposal);
+      res.json({ ...proposal, hasSentPdf: !!sentPdfPath });
     } catch (error) {
       console.error("Error marking proposal ready:", error);
       res.status(500).json({ error: "Failed to mark the proposal ready" });
@@ -35010,9 +35100,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
             : "A proposal that has been sent cannot be unlocked. Create a new revision instead.",
         });
       }
-      const proposal = await storage.updateProposal(req.params.id, { status: "draft" } as any);
+      if (refuseArchivedProposal(res, existing)) return;
+      // The stored PDF goes with the lock: it describes the document as it was
+      // signed off, and the next edit would leave it showing something else.
+      const proposal = await storage.updateProposal(req.params.id, { status: "draft", sentPdfPath: null } as any);
       if (!proposal) return res.status(404).json({ error: "Proposal not found" });
-      res.json(proposal);
+      res.json({ ...proposal, hasSentPdf: false });
     } catch (error) {
       console.error("Error unlocking proposal:", error);
       res.status(500).json({ error: "Failed to unlock the proposal" });
@@ -35029,23 +35122,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (existing.status === "superseded") {
         return res.status(400).json({ error: "This proposal has been superseded by a newer revision and can no longer be accepted." });
       }
-      if (existing.status === "expired") {
-        return res.status(400).json({ error: "This proposal has expired and can no longer be accepted." });
-      }
       if (existing.status === "accepted" || existing.status === "rejected") {
         return res.status(400).json({ error: `This proposal has already been ${existing.status}.` });
       }
       if (existing.isArchived) {
         return res.status(400).json({ error: "This proposal is archived and cannot be accepted." });
       }
-      if (existing.status !== "sent" && existing.status !== "viewed") {
+      // Expired counts here, and only here: the client's own link still refuses
+      // a lapsed quote, but the builder may honour one they agreed by phone.
+      if (!STAFF_DECIDABLE_STATUSES.has(existing.status ?? "")) {
         // "viewed" counts: recordProposalView flips sent -> viewed the instant
         // the client opens the link, so gating on "sent" alone made a proposal
         // un-acceptable the moment anyone looked at it.
-        return res.status(400).json({ error: "Only sent or viewed proposals can be accepted" });
+        return res.status(400).json({ error: "Only a proposal that has been sent can be accepted" });
       }
 
-      const { signedByName, signedByEmail, signature, signatureMethod, comments } = req.body;
+      const { signature, signatureMethod, comments } = req.body;
+      const signedByName = typeof req.body?.signedByName === "string" ? req.body.signedByName.trim() : "";
+      const signedByEmail = typeof req.body?.signedByEmail === "string" ? req.body.signedByEmail.trim() : "";
       if (!signedByName || !signedByEmail) {
         return res.status(400).json({ error: "signedByName and signedByEmail are required" });
       }
@@ -35067,9 +35161,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         acceptedByEmail: signedByEmail,
         signature: signature || null,
       });
+      await recordStaffDecision(req, existing, {
+        id: acceptance.id,
+        status: "accepted",
+        signedByName,
+        signedAt: acceptance.signedAt ?? new Date(),
+      });
 
       res.json({ proposal, acceptance });
     } catch (error) {
+      console.error("Error accepting proposal:", error);
       res.status(500).json({ error: "Failed to accept proposal" });
     }
   });
@@ -35081,28 +35182,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (existing.status === "superseded") {
         return res.status(400).json({ error: "This proposal has been superseded by a newer revision and can no longer be rejected." });
       }
-      if (existing.status === "expired") {
-        return res.status(400).json({ error: "This proposal has expired and can no longer be rejected." });
-      }
       if (existing.status === "accepted" || existing.status === "rejected") {
         return res.status(400).json({ error: `This proposal has already been ${existing.status}.` });
       }
       if (existing.isArchived) {
         return res.status(400).json({ error: "This proposal is archived and cannot be rejected." });
       }
-      if (existing.status !== "sent" && existing.status !== "viewed") {
+      if (!STAFF_DECIDABLE_STATUSES.has(existing.status ?? "")) {
         // Same reason as accept: a viewed proposal is still live.
-        return res.status(400).json({ error: "Only sent or viewed proposals can be rejected" });
+        return res.status(400).json({ error: "Only a proposal that has been sent can be declined" });
       }
 
       const { rejectionReason } = req.body;
+      const rejectedDate = new Date();
       const proposal = await storage.updateProposal(req.params.id, {
         status: "rejected",
-        rejectedDate: new Date(),
+        rejectedDate,
         rejectionReason: rejectionReason || null,
+      });
+      await recordStaffDecision(req, existing, {
+        id: `declined-${existing.id}`,
+        status: "rejected",
+        signedByName: (typeof req.body?.signedByName === "string" && req.body.signedByName.trim()) || "the client",
+        signedAt: rejectedDate,
       });
       res.json(proposal);
     } catch (error) {
+      console.error("Error declining proposal:", error);
       res.status(500).json({ error: "Failed to reject proposal" });
     }
   });
@@ -35378,7 +35484,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     // stays server-side; the client fetches it through /sent-pdf with its
     // share token. Proposals sent before PDFs were stored have none, and the
     // portal falls back to rendering the snapshot.
-    if (proposal) proposal.hasSentPdf = !!rawProposal?.sentPdfPath;
+    // A Ready proposal stores one too, but it has not been sent to anybody.
+    if (proposal) proposal.hasSentPdf = !!rawProposal?.sentPdfPath && rawProposal?.status !== READY_STATUS;
     const pricingOn = rawProposal?.showPricing !== false;
 
     const sections = (parts.sections ?? [])
@@ -35474,7 +35581,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const proposal = await storage.getProposal(req.params.id);
       if (!proposal) return res.status(404).json({ error: "Proposal not found" });
       if (proposal.shareToken !== token) return res.status(403).json({ error: "Invalid share token" });
-      if (proposal.status === "draft") {
+      if (proposal.status === "draft" || proposal.status === READY_STATUS) {
         return res.status(400).json({ error: "This proposal has not been sent yet." });
       }
       if (proposal.isArchived) {

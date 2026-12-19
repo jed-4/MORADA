@@ -52,7 +52,7 @@ import {
 } from "@/components/proposals/proposalDocumentSource";
 import { buildDefaultSections } from "@/components/proposals/defaultSections";
 import { ProposalStatusChip, RevisionChip } from "@/components/proposals/ProposalStatusChip";
-import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from "@/components/proposals/proposalFacts";
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, frozenPdfHref } from "@/components/proposals/proposalFacts";
 import { displayStatus } from "@shared/proposalExpiry";
 import { isProposalEditable } from "@shared/proposalLock";
 import { formatCents } from "@shared/money";
@@ -432,9 +432,9 @@ export default function ProposalDetail() {
       }
     : null;
 
-  const linkedEstimate = useLinkedEstimate(proposal?.estimateId);
-  const shownStatus = proposal ? displayStatus(proposal) : "draft";
-  const isReadOnly = !!proposal && !isProposalEditable(proposal.status);
+  const linkedEstimate = useLinkedEstimate(proposal?.estimateId, { frozen: !!frozenPdfHref(proposal) });
+  const shownStatus = !proposal ? "draft" : proposal.isArchived ? "archived" : displayStatus(proposal);
+  const isReadOnly = !!proposal && (proposal.isArchived === true || !isProposalEditable(proposal.status));
   const totalCents = proposal ? proposalDisplayTotalCents(proposal, linkedEstimate) : null;
   const metaParts: React.ReactNode[] = [];
   if (proposal) {
@@ -477,7 +477,9 @@ export default function ProposalDetail() {
 
   usePageTitle(isNewProposal ? "New proposal" : proposal ? `${proposal.name}${proposal.proposalNumber ? ` #${proposal.proposalNumber}` : ""}` : null);
 
-  if (proposalLoading || sectionsLoading) {
+  // A frozen proposal shows its stored PDF, so it does not wait for the sections
+  // it was built from — the file can be on its way a round trip sooner.
+  if (proposalLoading || (sectionsLoading && !frozenPdfHref(proposal))) {
     return (
       <div className="flex items-center justify-center h-full">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />

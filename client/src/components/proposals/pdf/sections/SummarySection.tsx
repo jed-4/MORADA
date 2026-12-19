@@ -3,6 +3,7 @@ import { PDF_COLORS } from "@/components/pdf/shared/pdfTokens";
 import type { Proposal, ProposalSection } from '@shared/schema';
 import { RichTextBlocks, sharedSectionStyle, SectionIntro } from './RichTextBlocks';
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
+import { pricingValidUntilText } from '@shared/proposalExpiry';
 import { resolveSectionTextStyle } from "../sectionTextStyle";
 
 interface SummarySectionProps {
@@ -84,6 +85,8 @@ export function SummarySection({
   const gst = totals?.gstCents ?? (Number(proposal.gstAmount) || 0);
   const total = totals?.totalCents ?? (Number(proposal.totalAmount) || subtotal + gst);
 
+  const validUntil = pricingValidUntilText(proposal.expiryDate);
+
   const styles = StyleSheet.create({
     totalsWrap: {
       marginTop: 16,
@@ -154,6 +157,7 @@ export function SummarySection({
                 <Text style={styles.grandValue}>{formatCurrency(total)}</Text>
               </View>
             )}
+            {validUntil && <Text style={[styles.label, { fontSize: 10, marginTop: 6, textAlign: 'right' }]}>{validUntil}</Text>}
           </View>
           )}
         </View>

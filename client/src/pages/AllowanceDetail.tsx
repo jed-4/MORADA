@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -702,13 +703,9 @@ export default function AllowanceDetail() {
   const pcEntryColumns = useLineItemColumns("pc-cost-entries");
 
   // ── Queries ──
-  const { data: allowances = [], isLoading } = useQuery<AllowanceWithCosts[]>({
+  const { data: allowances = [], isLoading } = useQuery<ProjectAllowancesResponse<AllowanceWithCosts>, Error, AllowanceWithCosts[]>({
     queryKey: ["/api/projects", projectId, "allowances"],
-    queryFn: async () => {
-      const response = await fetch(`/api/projects/${projectId}/allowances`);
-      if (!response.ok) throw new Error("Failed to fetch allowances");
-      return response.json();
-    },
+    select: allowanceRows,
   });
 
   const { data: bills = [], isFetching: isFetchingBills } = useQuery<Bill[]>({

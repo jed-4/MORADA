@@ -1,3 +1,4 @@
+import { allowanceItems, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { isRealSplit } from "@shared/timesheetSplits";
 import { personName, pickerLabel } from "@/lib/people";
 import { usePeople } from "@/hooks/use-people";
@@ -326,8 +327,9 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
   ) as string[];
   const allocateProjectId = selectedTsProjectIds.length === 1 ? selectedTsProjectIds[0] : null;
 
-  const { data: allocateAllowances = [], isLoading: loadingAllowances } = useQuery<any[]>({
+  const { data: allocateAllowances = [], isLoading: loadingAllowances } = useQuery<ProjectAllowancesResponse, Error, any[]>({
     queryKey: ["/api/projects", allocateProjectId, "allowances"],
+    select: allowanceItems,
     enabled: isAllocateAllowanceOpen && !!allocateProjectId,
   });
 
@@ -3098,7 +3100,7 @@ export default function Timesheets({ embedded }: { embedded?: boolean } = {}) {
                     <div className="text-sm text-muted-foreground py-4 text-center">Loading allowances…</div>
                   ) : allocateAllowances.length === 0 ? (
                     <div className="text-sm text-muted-foreground py-4 text-center">
-                      No allowances on this project
+                      No allowances on this project's contracted estimate
                     </div>
                   ) : (
                     allocateAllowances.map((a: any) => (

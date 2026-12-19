@@ -1,3 +1,4 @@
+import { allowanceRows, type ProjectAllowancesResponse } from "@shared/contractedEstimate";
 import { resolveContractedEstimateId } from "@/lib/allowanceView";
 import { revisionLabel } from "@/components/proposals/proposalDisplay";
 import { useParams, useLocation } from "wouter";
@@ -324,13 +325,9 @@ export default function Allowances() {
   });
 
   // Fetch allowances
-  const { data: allowances = [], isLoading } = useQuery<AllowanceWithCosts[]>({
+  const { data: allowances = [], isLoading } = useQuery<ProjectAllowancesResponse<AllowanceWithCosts>, Error, AllowanceWithCosts[]>({
     queryKey: ["/api/projects", projectId, "allowances"],
-    queryFn: async () => {
-      const response = await fetch(`/api/projects/${projectId}/allowances`);
-      if (!response.ok) throw new Error("Failed to fetch allowances");
-      return response.json();
-    },
+    select: allowanceRows,
   });
 
   const { data: project, isLoading: projectLoading } = useQuery<{ id: string; contractedEstimateId?: string | null }>({
