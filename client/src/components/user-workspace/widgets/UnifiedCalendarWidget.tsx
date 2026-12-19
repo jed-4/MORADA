@@ -1,3 +1,4 @@
+import { taskDeleteError } from "@/lib/taskDelete";
 import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -109,6 +110,7 @@ export default function UnifiedCalendarWidget({ widget, onUpdate, isConfiguring,
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
   const deleteTaskMutation = useMutation({
+    onError: (error) => { toast({ ...taskDeleteError(error), variant: "destructive" }); },
     mutationFn: async (taskId: string) => {
       await apiRequest(`/api/tasks/${taskId}`, "DELETE");
     },

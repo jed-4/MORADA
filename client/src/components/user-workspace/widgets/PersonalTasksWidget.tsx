@@ -1,3 +1,4 @@
+import { taskDeleteError } from "@/lib/taskDelete";
 import { useState, useEffect, useMemo } from "react";
 import { getWorkspacePreferences } from "@/lib/workspacePreferences";
 import { generateNotionColors } from "@/lib/taskColors";
@@ -305,6 +306,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
   };
 
   const deleteTaskMutation = useMutation({
+    onError: (error) => { toast({ ...taskDeleteError(error), variant: "destructive" }); },
     mutationFn: async (taskId: string) => {
       await apiRequest(`/api/tasks/${taskId}`, "DELETE");
     },

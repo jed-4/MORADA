@@ -1,3 +1,5 @@
+import { useToast } from "@/hooks/use-toast";
+import { taskDeleteError } from "@/lib/taskDelete";
 import { useState, useEffect, useMemo } from "react";
 import { getWorkspacePreferences } from "@/lib/workspacePreferences";
 import { Button } from "@/components/ui/button";
@@ -320,7 +322,9 @@ export default function MyDayWidget({ widget, onUpdate, isConfiguring, onCloseCo
     return isBefore(new Date(t.dueDate), today);
   }), [tasks, today, isLingering, isDone]);
 
+  const { toast } = useToast();
   const deleteTaskMutation = useMutation({
+    onError: (error) => { toast({ ...taskDeleteError(error), variant: "destructive" }); },
     mutationFn: async (taskId: string) => {
       await apiRequest(`/api/tasks/${taskId}`, "DELETE");
     },

@@ -66,6 +66,7 @@ export default function CreateProjectDialog({ open, onOpenChange }: CreateProjec
   
   const { data: fieldCategories = [] } = useQuery<FieldCategoryWithOptions[]>({
     queryKey: ["/api/field-categories"],
+    enabled: open,
   });
 
   const { data: assignableUsers = [] } = useQuery<AssignableUser[]>({

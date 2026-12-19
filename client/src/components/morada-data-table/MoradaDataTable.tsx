@@ -38,7 +38,7 @@
  * useMoradaTableState so the toolbar panels and the table share it.
  */
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, MoreVertical, Pencil, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, MoreHorizontal, MoreVertical, Pencil, Plus, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -110,8 +110,21 @@ export interface MoradaDataTableProps<T> {
   emptyState?: React.ReactNode;
   /** Rows shown per group before "Show all". Leave out to show every row. */
   pageSize?: number;
-  /** 36px rows (default), or "auto" for rows that wrap (thumbnails, notes). */
-  rowHeight?: 34 | 36 | "auto";
+  /** 34px rows (default), 42px, or "auto" for rows that wrap (thumbnails, notes). */
+  rowHeight?: 34 | 36 | 42 | "auto";
+  /**
+   * The Tasks list look: warm tinted group bars, flush on a phone too (with
+   * their "+"), and an always-visible ⋯ on each row.
+   */
+  tintedGroups?: boolean;
+  /** Drawn in the gutter in place of the select box, e.g. a task's done tick. */
+  leading?: (row: T) => React.ReactNode;
+  /** The "+ Add" row under an ungrouped list. On by default when onAdd is given. */
+  addRow?: boolean;
+  /** A quiet note under the last row. */
+  footer?: React.ReactNode;
+  /** The list is scrolled near its end: fetch more. */
+  onEndReached?: () => void;
   /** The page's own filter chips, shown above the table. */
   filterBar?: React.ReactNode;
   /**
@@ -146,7 +159,7 @@ type Line<T> =
   | { kind: "add"; key: string }
   | { kind: "tail"; key: string };
 const TAIL_H = 32;
-const lineHeight = (k: Line<unknown>["kind"]) => (k === "group" ? GROUP_H : k === "pager" ? PAGER_H : k === "tail" ? TAIL_H : ROW_H);
+const lineHeight = (k: Line<unknown>["kind"], rowH: number) => (k === "group" ? GROUP_H : k === "pager" ? PAGER_H : k === "tail" ? TAIL_H : k === "row" ? rowH : ROW_H);
 
 /**
  * A row only re-renders when its data, its selected state, selection mode or
@@ -243,11 +256,14 @@ export function MoradaDataTable<T>({
   rows, rowKey, columns, state, groups, sorts, onRowClick, rowMuted, rowStyle, ownProperties, totalRow, hoverActions, rowMenu,
   bulkActions = [], selected: selectedProp, onSelectedChange, onAdd, addLabel = "Add", mobileCard, emptyState, pageSize, rowHeight = 34,
   filterBar, subRows, virtualizeAt = 150, testId = "mdt", tailSection,
+  tintedGroups = false, leading, addRow = true, footer, onEndReached,
 }: MoradaDataTableProps<T>) {
   const tail = tailSection && tailSection.rows.length > 0 ? tailSection : null;
   const tailIds = useMemo(() => new Set(tail ? tail.rows.map(rowKey) : []), [tail, rowKey]);
   const isMobile = useIsMobile();
   const fixedRows = rowHeight !== "auto";
+  const tall = rowHeight === 42;
+  const rowH = tall ? 42 : ROW_H;
 
   // ── columns ─────────────────────────────────────────────────────────────
   const byId = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
@@ -496,26 +512,26 @@ export function MoradaDataTable<T>({
       }
       if (pageSize && g.rows.length > pageSize) out.push({ kind: "pager", key: `p-${g.key}`, g, shown: shown.length });
     }
-    if (!group && onAdd) out.push({ kind: "add", key: "add" });
+    if (!group && onAdd && addRow) out.push({ kind: "add", key: "add" });
     if (tail) {
       out.push({ kind: "tail", key: `tail-${tail.key}` });
       if (tail.open) for (const r of tail.rows) out.push({ kind: "row", key: rowKey(r), r, depth: 0, kids: 0 });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grouped, group, state.isCollapsed, state.isExpanded, subRows, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, rowKey, tail]);
+  }, [grouped, group, state.isCollapsed, state.isExpanded, subRows, expandedGroups, mobileShown, pageSize, isMobile, !!onAdd, addRow, rowKey, tail]);
   const offsets = useMemo(() => {
     const o = new Array<number>(lines.length + 1);
     o[0] = 0;
-    for (let i = 0; i < lines.length; i++) o[i + 1] = o[i] + lineHeight(lines[i].kind);
+    for (let i = 0; i < lines.length; i++) o[i + 1] = o[i] + lineHeight(lines[i].kind, rowH);
     return o;
-  }, [lines]);
+  }, [lines, rowH]);
   // Bumps whenever anything a row draws from (other than its own data) changes.
   const versionRef = useRef(0);
   const version = useMemo(
     () => ++versionRef.current,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, rowStyle, fixedRows, testId, tailIds],
+    [columns, visible, state.widths, live, hoverActions, rowMenu, onRowClick, rowMuted, rowStyle, fixedRows, testId, tailIds, leading, tall],
   );
 
   // ── scrolling: pinned-column shadows, hiding scrollbars, virtual window ──
@@ -576,12 +592,34 @@ export function MoradaDataTable<T>({
     }
   }, [editing, lines, offsets, testId]);
 
+  // The marker under the last row comes within a screen of view: ask for more.
+  const endRef = useRef<HTMLDivElement>(null);
+  const onEnd = useRef(onEndReached); onEnd.current = onEndReached;
+  useEffect(() => {
+    const el = endRef.current;
+    if (!el || !onEndReached) return;
+    const io = new IntersectionObserver(
+      (entries) => { if (entries.some((e) => e.isIntersecting)) onEnd.current?.(); },
+      { rootMargin: "400px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+    // Re-armed as rows arrive: a marker still in view fires again.
+  }, [!!onEndReached, rows.length, nothing, isMobile]); // eslint-disable-line react-hooks/exhaustive-deps
+  const end = (
+    <>
+      {footer != null && <div className="px-4 py-3 text-xs text-[hsl(var(--mdt-faint))]" data-testid={`${testId}-footer`}>{footer}</div>}
+      {onEndReached && <div ref={endRef} aria-hidden className="h-px" />}
+    </>
+  );
+
   // ── render ──────────────────────────────────────────────────────────────
   if (nothing) {
     return (
       <>
         {filterBar}
         <div className="mdt py-16 text-center text-[13px] text-muted-foreground" data-testid={`${testId}-empty`}>{emptyState ?? "Nothing here yet."}</div>
+        {end}
       </>
     );
   }
@@ -594,8 +632,8 @@ export function MoradaDataTable<T>({
           const collapsed = !!group && state.isCollapsed(g.key);
           const shown = shownRows(g);
           return (
-            <section key={g.key} className="mb-4" data-testid={`${testId}-group-${g.key}`}>
-              {group && <GroupHeader g={g} collapsed={collapsed} onToggle={() => state.toggleCollapsed(g.key)} menu={group.menu?.(g.key)} testId={testId} />}
+            <section key={g.key} className={tintedGroups ? undefined : "mb-4"} data-testid={`${testId}-group-${g.key}`}>
+              {group && <GroupHeader g={g} collapsed={collapsed} onToggle={() => state.toggleCollapsed(g.key)} menu={group.menu?.(g.key)} testId={testId} tinted={tintedGroups} onAdd={tintedGroups && onAdd ? () => onAdd(g.key) : undefined} addLabel={addLabel} />}
               {!collapsed && shown.map((r) => {
                 const id = rowKey(r);
                 const muted = rowMuted?.(r);
@@ -605,7 +643,7 @@ export function MoradaDataTable<T>({
                     role="button"
                     tabIndex={0}
                     onClick={() => onRowClick?.(r)}
-                    className={cn("flex flex-col gap-0.5 py-2.5 pl-6 pr-1 border-b border-border active:bg-[hsl(var(--mdt-hover))]", muted && "text-[hsl(var(--mdt-faint))]")}
+                    className={cn("flex flex-col gap-0.5 py-2.5 border-b border-border active:bg-[hsl(var(--mdt-hover))]", tintedGroups ? "px-4 gap-1" : "pl-6 pr-1", muted && "text-[hsl(var(--mdt-faint))]")}
                     data-testid={`${testId}-card-${id}`}
                   >
                     <div className="flex items-start gap-2 min-w-0">
@@ -613,7 +651,7 @@ export function MoradaDataTable<T>({
                       <span className="flex-1 min-w-0 line-clamp-2 text-sm">{mobileCard.title(r)}</span>
                       {mobileCard.trailing?.(r)}
                     </div>
-                    {mobileCard.meta && <div className="flex items-center gap-1.5 min-w-0 text-xs text-[hsl(var(--mdt-faint))]">{mobileCard.meta(r)}</div>}
+                    {mobileCard.meta && <div className={cn("flex items-center gap-1.5 min-w-0 text-xs text-[hsl(var(--mdt-faint))]", tintedGroups && "pl-[30px]")}>{mobileCard.meta(r)}</div>}
                   </div>
                 );
               })}
@@ -655,6 +693,7 @@ export function MoradaDataTable<T>({
             })}
           </section>
         )}
+        {end}
       </div>
     );
   }
@@ -672,7 +711,11 @@ export function MoradaDataTable<T>({
 
   const headerCells = (
     <div
-      className="sticky top-0 z-10 grid items-center border-b border-border bg-card text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground"
+      className={cn(
+        "sticky top-0 z-10 grid items-center border-b border-border bg-card text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground",
+        // Buttons reset their case, so the capitals need passing on.
+        tintedGroups && "[&_button]:uppercase",
+      )}
       style={{ gridTemplateColumns: template, height: HEADER_H }}
       role="row"
     >
@@ -800,7 +843,7 @@ export function MoradaDataTable<T>({
         }}
         className={cn(
           "group/row grid border-b border-border text-[13px] transition-colors",
-          fixedRows ? "h-[34px] items-center" : "min-h-[44px] items-start py-1.5",
+          fixedRows ? cn(tall ? "h-[42px]" : "h-[34px]", "items-center") : "min-h-[44px] items-start py-1.5",
           onRowClick && !total && "cursor-pointer",
           total ? "sticky bottom-0 z-[3] border-t border-b-0 font-semibold bg-[hsl(var(--mdt-hover))] shadow-[0_-1px_0_hsl(var(--border))]" : isSel ? "bg-[hsl(var(--mdt-selected))]" : depth === 1 ? "bg-[hsl(var(--mdt-hover))] hover:bg-[hsl(var(--mdt-selected))]" : "bg-card hover:bg-[hsl(var(--mdt-hover))]",
           muted ? "text-[hsl(var(--mdt-faint))]" : "text-foreground",
@@ -812,9 +855,10 @@ export function MoradaDataTable<T>({
         {/* Gutter: checkbox on hover / while selecting */}
         <span
           style={{ boxShadow: "var(--mdt-row-edge, none)" }}
-          className={cn(stickLeft, "left-0 self-stretch flex items-center justify-center", selecting || isSel ? "[&>*]:opacity-100" : "[&>*]:opacity-0 group-hover/row:[&>*]:opacity-100 focus-within:[&>*]:opacity-100")}
+          className={cn(stickLeft, "left-0 self-stretch flex items-center justify-center", leading || selecting || isSel ? "[&>*]:opacity-100" : "[&>*]:opacity-0 group-hover/row:[&>*]:opacity-100 focus-within:[&>*]:opacity-100")}
           onClick={(e) => e.stopPropagation()}
         >
+          {leading && !total && !selectable && leading(r)}
           {depth === 0 && selectable && !total && <RowCheckbox checked={isSel} onChange={(shift) => toggleRow(id, shift)} label="Select row" testId={`${testId}-check-${id}`} />}
         </span>
         {visible.map((c, i) => {
@@ -891,11 +935,12 @@ export function MoradaDataTable<T>({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="h-6 w-6 rounded flex items-center justify-center text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:bg-black/5"
+                  className="h-6 w-6 rounded flex items-center justify-center text-muted-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:bg-black/5 data-[always]:opacity-100"
+                  data-always={tintedGroups || undefined}
                   aria-label="Row actions"
                   data-testid={`${testId}-menu-${id}`}
                 >
-                  <MoreVertical className="h-3.5 w-3.5" />
+                  {tintedGroups ? <MoreHorizontal className="h-3.5 w-3.5" /> : <MoreVertical className="h-3.5 w-3.5" />}
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">{menu}</DropdownMenuContent>
@@ -960,6 +1005,7 @@ export function MoradaDataTable<T>({
         onToggle={() => state.toggleCollapsed(g.key)}
         onAdd={onAdd ? () => onAdd(g.key) : undefined}
         addLabel={addLabel}
+        tinted={tintedGroups}
         testId={testId}
         menu={group?.menu?.(g.key)}
         summary={group?.summary?.(g.key, g.rows)}
@@ -1018,6 +1064,7 @@ export function MoradaDataTable<T>({
           {headerCells}
           {body}
           {totalRow !== undefined && renderRow(totalRow, 0, 0, true)}
+          {(footer != null || onEndReached) && <div className="sticky left-0 w-fit">{end}</div>}
           {/* Room so the floating bulk bar never covers the last row. */}
           {selecting && bulkActions.length > 0 && <div className="h-16" aria-hidden />}
         </div>
@@ -1055,8 +1102,9 @@ function TailRow<T>({ tail, testId }: { tail: MoradaTailSection<T>; testId: stri
 }
 
 /** A 34px full-width divider row inside the table: chevron, pill, count, + on the right. */
-function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, summary, testId }: {
+function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu, summary, testId, tinted }: {
   g: Group<T>;
+  tinted?: boolean;
   summary?: React.ReactNode;
   menu?: React.ReactNode;
   collapsed: boolean;
@@ -1068,7 +1116,7 @@ function GroupRow<T>({ g, collapsed, onToggle, onAdd, addLabel, selectAll, menu,
 }) {
   return (
     <div
-      className="flex items-center border-b border-border bg-[hsl(var(--mdt-hover))]"
+      className={cn("flex items-center border-b border-border", tinted ? "bg-[hsl(var(--mdt-group))]" : "bg-[hsl(var(--mdt-hover))]")}
       style={{ height: GROUP_H }}
       role="row"
       data-testid={`${testId}-group-${g.key}`}
@@ -1140,9 +1188,12 @@ function GroupMenu({ label, testId, children }: { label: string; testId: string;
 }
 
 /** Phone section header. */
-function GroupHeader<T>({ g, collapsed, onToggle, menu, testId }: { g: Group<T>; collapsed: boolean; onToggle: () => void; menu?: React.ReactNode; testId: string }) {
+function GroupHeader<T>({ g, collapsed, onToggle, menu, testId, tinted, onAdd, addLabel }: {
+  g: Group<T>; collapsed: boolean; onToggle: () => void; menu?: React.ReactNode; testId: string;
+  tinted?: boolean; onAdd?: () => void; addLabel?: string;
+}) {
   return (
-    <div className={cn("flex items-center gap-2.5 h-10", collapsed && "border-b border-border")}>
+    <div className={cn("flex items-center gap-2.5", tinted ? "h-[34px] px-3 border-b border-border bg-[hsl(var(--mdt-group))]" : "h-10", !tinted && collapsed && "border-b border-border")}>
       <button
         type="button"
         onClick={onToggle}
@@ -1159,6 +1210,17 @@ function GroupHeader<T>({ g, collapsed, onToggle, menu, testId }: { g: Group<T>;
       </button>
       {menu != null && menu !== false && (
         <span className="ml-auto"><GroupMenu label={g.label} testId={`${testId}-group-menu-${g.key}`}>{menu}</GroupMenu></span>
+      )}
+      {onAdd && (
+        <button
+          type="button"
+          onClick={onAdd}
+          className="ml-auto h-8 w-8 -mr-1 flex items-center justify-center rounded text-muted-foreground"
+          aria-label={`${addLabel} to ${g.label}`}
+          data-testid={`${testId}-add-${g.key}`}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
       )}
     </div>
   );

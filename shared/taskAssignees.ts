@@ -98,3 +98,30 @@ export function formatAssigneeLabel(names: readonly string[]): string | null {
   if (names.length === 1) return names[0];
   return `${names[0]} +${names.length - 1}`;
 }
+
+/** "First Last", or "" when neither is set. */
+export const personName = (
+  p: { firstName?: string | null; lastName?: string | null } | null | undefined,
+): string => (p ? `${p.firstName || ""} ${p.lastName || ""}`.trim() : "");
+
+/**
+ * Ids and names together, for showing who is on a task. The ids decide and
+ * `nameOf` (the people list) names them; a cached name is only used for someone
+ * it doesn't know. Older rows have ids with no cached name at all, which lists
+ * used to draw as "—".
+ */
+export function resolveTaskAssignees(
+  task: AssignableTask | null | undefined,
+  nameOf: (id: string) => string | null | undefined,
+): { ids: string[]; names: string[] } {
+  const ids = taskAssigneeIds(task);
+  if (ids.length === 0) {
+    const cached = Array.isArray(task?.assigneeNames)
+      ? (task!.assigneeNames as unknown[]).filter((n): n is string => typeof n === "string" && !!n.trim())
+      : [];
+    const legacy = task?.assigneeName?.trim();
+    return { ids, names: cached.length ? cached : legacy ? [legacy] : [] };
+  }
+  const cached = cachedAssigneeNameById(task);
+  return { ids, names: ids.map((id) => nameOf(id)?.trim() || cached.get(id) || "Unnamed person") };
+}

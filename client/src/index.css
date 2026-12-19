@@ -1797,6 +1797,7 @@ input[type="number"] {
    bulk bar #2C2825. */
 .mdt, [data-testid="mdt-bulk-bar"], [data-testid="mdt-properties"], [data-testid="mdt-group-sort"], .mdt-scope, .page-sheet {
   --mdt-hover: 40 23% 98%;
+  --mdt-group: 38 31% 95%;        /* #F6F3EE — tinted group bars (Tasks) */
   --mdt-selected: 270 30% 96%;
   --mdt-faint: 40 4% 52%;
   --mdt-on: 152 37% 37%;
@@ -1807,6 +1808,7 @@ input[type="number"] {
 }
 .dark .mdt, .dark [data-testid="mdt-bulk-bar"], .dark [data-testid="mdt-properties"], .dark [data-testid="mdt-group-sort"], .dark .mdt-scope, .dark .page-sheet {
   --mdt-hover: 30 6% 15%;
+  --mdt-group: 34 7% 19%;
   --mdt-selected: 270 18% 20%;
   --mdt-faint: 35 5% 58%;
   --mdt-on: 152 40% 42%;

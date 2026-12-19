@@ -1,14 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { type FieldCategoryWithOptions } from "@shared/schema";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 
 export function useTaskPriorityOptions() {
-  const { data: fieldCategories = [], isLoading, isError } = useQuery<FieldCategoryWithOptions[]>({
-    queryKey: ["/api/field-categories"],
-  });
-  
-  const taskPriorityCategory = fieldCategories.find(cat => cat.key === "task.priority");
-  const priorityOptions = taskPriorityCategory?.options || [];
-  
+  const { priority: priorityOptions, isLoading, isError } = useTaskFieldOptions();
+
   // Create lookup maps for easy access
   const priorityMap = priorityOptions.reduce((acc, option) => {
     acc[option.key] = option;

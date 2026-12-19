@@ -1,14 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { type FieldCategoryWithOptions } from "@shared/schema";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 
 export function useTaskLabelOptions() {
-  const { data: fieldCategories = [], isLoading, isError } = useQuery<FieldCategoryWithOptions[]>({
-    queryKey: ["/api/field-categories"],
-  });
-  
-  const taskLabelCategory = fieldCategories.find(cat => cat.key === "task.labels");
-  const labelOptions = taskLabelCategory?.options || [];
-  
+  const { labels: labelOptions, isLoading, isError } = useTaskFieldOptions();
+
   // Create lookup maps for easy access
   const labelMap = labelOptions.reduce((acc, option) => {
     acc[option.key] = option;

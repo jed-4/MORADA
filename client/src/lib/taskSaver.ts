@@ -46,15 +46,33 @@ const notify = () => listeners.forEach((l) => l());
 
 const taskQueries = (): Query[] => queryClient.getQueryCache().findAll({ queryKey: [TASKS] });
 
+/**
+ * Apply `fn` to every list of tasks inside a cached answer: a plain array, one
+ * page ({ items }) or an infinite list ({ pages: [{ items }] }). Anything
+ * without a list, or left unchanged, comes back as the same object.
+ */
+export function mapCachedLists(data: any, fn: (tasks: any[]) => any[]): any {
+  if (Array.isArray(data)) return fn(data);
+  if (Array.isArray(data?.items)) {
+    const items = fn(data.items);
+    return items === data.items ? data : { ...data, items };
+  }
+  if (Array.isArray(data?.pages)) {
+    const pages = data.pages.map((page: any) => mapCachedLists(page, fn));
+    return pages.every((page: any, i: number) => page === data.pages[i]) ? data : { ...data, pages };
+  }
+  return data;
+}
+
 /** Rewrite one task wherever it is cached: in lists, and as a dialog's own copy. */
 function mapTask(taskId: string, fn: (task: any, key: readonly unknown[]) => any) {
   for (const query of taskQueries()) {
     queryClient.setQueryData<unknown>(query.queryKey, (old: unknown) => {
-      if (Array.isArray(old)) {
-        if (!old.some((t) => t?.id === taskId)) return old;
-        return old.map((t) => (t?.id === taskId ? fn(t, query.queryKey) : t));
-      }
-      return old && (old as any).id === taskId ? fn(old, query.queryKey) : old;
+      if (old && (old as any).id === taskId) return fn(old, query.queryKey);
+      return mapCachedLists(old, (tasks) =>
+        tasks.some((t) => t?.id === taskId)
+          ? tasks.map((t) => (t?.id === taskId ? fn(t, query.queryKey) : t))
+          : tasks);
     });
   }
 }
@@ -66,8 +84,8 @@ export async function updateTaskLists(fn: (tasks: Task[]) => Task[]): Promise<()
   for (const [key, data] of before) {
     // A single task, its comments and its activity are cached under the same
     // prefix; none of those is a list of tasks.
-    if (!Array.isArray(data) || key[2] === "comments" || key[2] === "activity") continue;
-    queryClient.setQueryData<unknown>(key, fn(data as Task[]));
+    if (key[2] === "comments" || key[2] === "activity") continue;
+    queryClient.setQueryData<unknown>(key, mapCachedLists(data, fn));
   }
   return () => before.forEach(([key, data]) => queryClient.setQueryData<unknown>(key, data));
 }
@@ -169,8 +187,12 @@ const openBefore = new Map<string, string>();
 const cachedStatus = (taskId: string): string | undefined => {
   for (const query of taskQueries()) {
     const data: any = query.state.data;
-    const task = Array.isArray(data) ? data.find((t) => t?.id === taskId) : data?.id === taskId ? data : undefined;
-    if (task?.status) return task.status;
+    let status: string | undefined = data?.id === taskId ? data.status : undefined;
+    mapCachedLists(data, (tasks) => {
+      status ??= tasks.find((t) => t?.id === taskId)?.status;
+      return tasks;
+    });
+    if (status) return status;
   }
   return undefined;
 };

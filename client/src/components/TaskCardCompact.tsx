@@ -1,287 +1,79 @@
-import { useState } from "react";
-import { Card, CardContent } from "@/components/ui/card";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { StatusBadge, type StatusTone } from "@/components/StatusBadge";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Calendar, Flag, Pencil, DollarSign, GripVertical, MoreHorizontal, Trash2, FolderKanban, ClipboardList } from "lucide-react";
-import { Task, type FieldCategoryWithOptions } from "@shared/schema";
+/** A board card, about 72px: tick and title, then who, when and priority. */
+import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import type { Task } from "@shared/schema";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useTaskDone } from "@/hooks/useTaskDone";
-import { useQuery } from "@tanstack/react-query";
-import { useTimezone, formatInTimezone } from "@/hooks/useTimezone";
-import { getPriorityStyle, type PriorityStyle } from "@/lib/priorityConfig";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
+import { useTaskPeople } from "@/hooks/useTaskPeople";
+import { cn } from "@/lib/utils";
+import { Assignees, DueDateText, LabelPills, PriorityLabel, StatusPill, TaskTick } from "./tasks/taskBits";
+import type { CardDisplaySettings } from "./tasks/taskToolbar";
 
 interface TaskCardCompactProps {
   task: Task;
   onClick?: () => void;
   isDragging?: boolean;
-  displaySettings?: {
-    showStatus?: boolean;
-    showAssignee?: boolean;
-    showDueDate?: boolean;
-    showPriority?: boolean;
-    showProject?: boolean;
-    showTags?: boolean;
-  };
+  displaySettings?: CardDisplaySettings;
+  /** Left out when the person may not delete tasks. */
   onDelete?: (task: Task) => void;
   showActions?: boolean;
 }
 
-// Status tones matching Asana 2025
-const getTaskStatusTone = (status: string | null, isCompleted: boolean): StatusTone => {
-  if (isCompleted) return 'success';
-
-  const s = status?.toLowerCase() || '';
-  if (s.includes('progress') || s.includes('active')) return 'info';
-  return 'neutral';
-};
-
-// Priority colors — shared Morada scale (no pill when priority is unset)
-const getPriorityColor = (priority: string | null): PriorityStyle | null => {
-  const p = priority?.toLowerCase() || '';
-  if (p === 'urgent' || p === 'high' || p === 'medium' || p === 'low') return getPriorityStyle(p);
-  return null;
-};
-
-const getInitials = (name: string | null | undefined): string => {
-  if (!name) return '?';
-  return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
-};
-
-export default function TaskCardCompact({ task, onClick, isDragging = false, displaySettings, onDelete, showActions = false }: TaskCardCompactProps) {
-  const [isHovered, setIsHovered] = useState(false);
-  const { effectiveTimezone } = useTimezone();
-
-  // Fetch field categories to get completed status option
-  const { data: fieldCategories = [] } = useQuery<FieldCategoryWithOptions[]>({
-    queryKey: ["/api/field-categories"],
-  });
-
-  const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
-  const statusOption = statusCategory?.options.find(opt => opt.key === task.status);
-
+export default function TaskCardCompact({ task, onClick, isDragging, displaySettings = {}, onDelete, showActions }: TaskCardCompactProps) {
+  const { status: statusOptions, priority: priorityOptions, labels: labelOptions } = useTaskFieldOptions();
   const { isDone, setDone } = useTaskDone();
-  const isCompleted = isDone(task.status);
-
-  const handleToggleComplete = (checked: boolean | string) => void setDone(task.id, !!checked);
-
-  const statusTone = getTaskStatusTone(task.status, isCompleted);
-  const priorityColor = getPriorityColor(task.priority);
-  const hasCostOrUnits = task.estimatedCost || task.estimatedUnits;
-  const taskTags = Array.isArray((task as any).tags) ? ((task as any).tags as string[]) : [];
-  const showTags = displaySettings?.showTags !== false && taskTags.length > 0;
+  const { assigneesOf } = useTaskPeople();
+  const done = isDone(task.status);
+  const shows = (key: string) => displaySettings[key] !== false;
+  const labels = Array.isArray(task.labels) ? (task.labels as string[]) : [];
+  const projectName = (task as any).projectName as string | undefined;
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  const extras = [
+    shows("showStatus") && task.status ? <StatusPill key="status" status={task.status} options={statusOptions} caps /> : null,
+    shows("showLabels") && labels.length ? <LabelPills key="labels" labels={labels} options={labelOptions} max={1} /> : null,
+    shows("showProject") && projectName ? <span key="project" className="truncate text-xs text-muted-foreground">{projectName}</span> : null,
+  ].filter(Boolean);
 
   return (
-    <Card
-      className={`min-h-[90px] transition-all duration-200 cursor-pointer rounded-xl border-border/50 ${
-        isHovered ? 'shadow-lg scale-[1.02]' : 'shadow-sm'
-      } ${isDragging ? 'opacity-80 shadow-xl' : ''} group`}
+    <div
+      className={cn(
+        "group/card min-h-[72px] flex flex-col justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 cursor-pointer transition-shadow hover:shadow-sm",
+        isDragging && "shadow-lg",
+      )}
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
       data-testid={`task-card-${task.id}`}
     >
-      <CardContent className="p-2 h-full flex flex-col justify-between relative">
-        {/* Drag handle - appears on hover */}
-        {isHovered && (
-          <div className="absolute left-0 top-1/2 -translate-y-1/2 -ml-1 opacity-0 group-hover:opacity-100 transition-opacity">
-            <GripVertical className="h-4 w-4 text-muted-foreground/50" />
-          </div>
-        )}
-
-        <div className="flex items-start gap-1.5">
-          {/* Checkbox */}
-          <div onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={isCompleted}
-              onCheckedChange={handleToggleComplete}
-              className="h-3.5 w-3.5 mt-0.5"
-              data-testid={`checkbox-${task.id}`}
-            />
-          </div>
-
-          {/* Title */}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-start gap-1">
-              <h3 className={`text-sm leading-5 truncate flex-1 ${isCompleted ? 'line-through text-muted-foreground' : 'text-foreground font-medium'}`}>
-                {task.title}
-              </h3>
-            </div>
-
-            {/* Construction fields - small line below title */}
-            {hasCostOrUnits && (
-              <div className="flex items-center gap-2 mt-0.5 text-data text-muted-foreground">
-                {task.estimatedCost && (
-                  <span className="flex items-center gap-0.5">
-                    <DollarSign className="h-2.5 w-2.5" />
-                    {task.estimatedCost}
-                  </span>
-                )}
-                {task.estimatedUnits && (
-                  <span>{task.estimatedUnits} units</span>
-                )}
-              </div>
-            )}
-
-            {/* Tags - small row below title */}
-            {showTags && (
-              <div className="flex flex-wrap items-center gap-1 mt-1">
-                {taskTags.slice(0, 3).map((tag, index) => (
-                  <Badge
-                    key={index}
-                    variant="secondary"
-                    className="text-data px-1.5 py-0 h-4 rounded-full no-default-hover-elevate no-default-active-elevate max-w-[90px]"
-                    data-testid={`tag-${task.id}-${index}`}
-                  >
-                    <span className="truncate">{tag}</span>
-                  </Badge>
-                ))}
-                {taskTags.length > 3 && (
-                  <span className="text-data text-muted-foreground">+{taskTags.length - 3}</span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Priority tag - top right */}
-          {priorityColor && (displaySettings?.showPriority !== false) && (
-            <Badge
-              className="text-data px-1 py-0 h-4 rounded-full border gap-0.5 no-default-hover-elevate no-default-active-elevate shrink-0"
-              style={{ color: priorityColor.color, backgroundColor: priorityColor.bgColor, borderColor: priorityColor.bgColor }}
-            >
-              <Flag className="h-2 w-2" />
-            </Badge>
-          )}
-
-          {/* Actions menu - always visible when showActions is true, brighter on hover */}
-          {showActions && (
-            <div 
-              onClick={(e) => e.stopPropagation()} 
-              onPointerDown={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              className={`transition-opacity ${isHovered ? 'opacity-100' : 'opacity-40'}`}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0">
-                    <MoreHorizontal className="h-3 w-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onClick={() => onClick?.()}
-                    data-testid={`edit-task-${task.id}`}
-                  >
-                    <Pencil className="h-3 w-3 mr-2" />
-                    Edit
+      <div className="flex items-start gap-2 min-w-0">
+        <span className="mt-0.5 flex"><TaskTick done={done} title={task.title} onChange={(d) => setDone(task.id, d)} testId={`checkbox-${task.id}`} /></span>
+        <span className={cn("flex-1 min-w-0 text-[13px] leading-5 line-clamp-2 break-words", done ? "line-through text-muted-foreground" : "font-medium")}>
+          {task.title || "Untitled task"}
+        </span>
+        {showActions && (
+          <span onClick={stop} onPointerDown={stop} onKeyDown={stop} className="md:opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" aria-label={`Actions for ${task.title || "task"}`} className="h-5 w-5 flex items-center justify-center rounded text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]">
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => onClick?.()} data-testid={`edit-task-${task.id}`}><Pencil className="h-3.5 w-3.5 mr-2" />Open</DropdownMenuItem>
+                {onDelete && (
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onDelete(task)} data-testid={`delete-task-${task.id}`}>
+                    <Trash2 className="h-3.5 w-3.5 mr-2" />Delete
                   </DropdownMenuItem>
-                  {onDelete && (
-                    <DropdownMenuItem
-                      className="text-destructive"
-                      onClick={() => onDelete(task)}
-                      data-testid={`delete-task-${task.id}`}
-                    >
-                      <Trash2 className="h-3 w-3 mr-2" />
-                      Delete
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          )}
-        </div>
-
-        {/* Bottom row: Status, Due date & Assignee */}
-        <div className="flex items-center justify-between mt-1 gap-1">
-          <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
-            {/* Status chip - bottom left */}
-            {statusOption && (displaySettings?.showStatus !== false) && (
-              <StatusBadge
-                status={task.status || ''}
-                tone={statusTone}
-                label={isCompleted ? '✓' : statusOption.name}
-                className="shrink-0"
-              />
-            )}
-            
-            {/* Due date chip */}
-            {task.dueDate && (displaySettings?.showDueDate !== false) && (
-              <Badge variant="outline" className="text-data px-1.5 py-0 h-4 rounded-full bg-background border-border/50 no-default-hover-elevate no-default-active-elevate">
-                <Calendar className="h-2 w-2 mr-0.5" />
-                {formatInTimezone(new Date(task.dueDate), effectiveTimezone, { month: 'short', day: 'numeric' })}
-              </Badge>
-            )}
-
-            {/* Project chip */}
-            {(task as any).projectName && (displaySettings?.showProject !== false) && (
-              <Badge 
-                variant="outline" 
-                className="text-data px-1.5 py-0 h-4 rounded-full bg-background border-border/50 no-default-hover-elevate no-default-active-elevate max-w-[80px] truncate"
-                style={(task as any).projectColor ? { borderColor: (task as any).projectColor, color: (task as any).projectColor } : undefined}
-              >
-                <FolderKanban className="h-2 w-2 mr-0.5 shrink-0" />
-                <span className="truncate">{(task as any).projectName}</span>
-              </Badge>
-            )}
-
-            {/* Linked Checklist indicator */}
-            {(task as any).checklistInstanceId && (
-              <Badge 
-                variant="outline" 
-                className="text-data px-1.5 py-0 h-4 rounded-full bg-primary/10 text-primary border-primary/20 no-default-hover-elevate no-default-active-elevate max-w-[100px] truncate"
-              >
-                <ClipboardList className="h-2 w-2 mr-0.5 shrink-0" />
-                <span className="truncate">{(task as any).checklistInstanceName || 'Checklist'}</span>
-              </Badge>
-            )}
-          </div>
-
-          {/* Assignee avatar(s) - supports multiple assignees */}
-          {(displaySettings?.showAssignee !== false) && (
-            (() => {
-              const assigneeNames = (task as any).assigneeNames as string[] | undefined;
-              const hasMultiple = assigneeNames && assigneeNames.length > 0;
-              const hasSingle = task.assigneeName;
-              
-              if (hasMultiple) {
-                return (
-                  <div className="flex -space-x-1.5 shrink-0">
-                    {assigneeNames.slice(0, 3).map((name, idx) => (
-                      <Avatar key={idx} className="h-5 w-5 border-2 border-background">
-                        <AvatarFallback className="text-data bg-primary/10 text-primary">
-                          {getInitials(name)}
-                        </AvatarFallback>
-                      </Avatar>
-                    ))}
-                    {assigneeNames.length > 3 && (
-                      <div className="h-5 w-5 rounded-full bg-muted flex items-center justify-center text-data border-2 border-background">
-                        +{assigneeNames.length - 3}
-                      </div>
-                    )}
-                  </div>
-                );
-              } else if (hasSingle) {
-                return (
-                  <Avatar className="h-5 w-5 border border-border/50">
-                    <AvatarFallback className="text-data bg-primary/10 text-primary">
-                      {getInitials(task.assigneeName)}
-                    </AvatarFallback>
-                  </Avatar>
-                );
-              } else {
-                return <div className="w-5 h-5 rounded-full border border-dashed border-muted-foreground/20" />;
-              }
-            })()
-          )}
-        </div>
-      </CardContent>
-    </Card>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-2 min-h-5 text-xs">
+        {shows("showAssignee") && <span data-testid={`card-assignee-${task.id}`}><Assignees names={assigneesOf(task).names} size={20} avatarsOnly /></span>}
+        <span className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">{extras}</span>
+        {shows("showDueDate") && <DueDateText due={task.dueDate} done={done} testId={`card-due-${task.id}`} />}
+        {shows("showPriority") && <PriorityLabel priority={task.priority} options={priorityOptions} dotOnly />}
+      </div>
+    </div>
   );
 }

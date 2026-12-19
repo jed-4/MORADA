@@ -1,9 +1,11 @@
+import { isTaskOverdue } from "@shared/auDate";
+import { isAssignedTo } from "@shared/taskAssignees";
 import { type Task } from "@shared/schema";
 import { type FilterState, type DueDatePreset } from "@/components/FilterPanel";
 import { startOfDay, endOfDay, addDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isBefore, addWeeks } from "date-fns";
 
 // Calculate date range from preset
-function getDateRangeFromPreset(preset: DueDatePreset, weekStartDay: 0 | 1 = 1): { from?: Date; to?: Date } | { noDate: true } | null {
+export function getDateRangeFromPreset(preset: DueDatePreset, weekStartDay: 0 | 1 = 1): { from?: Date; to?: Date } | { noDate: true } | null {
   const today = startOfDay(new Date());
   
   switch (preset) {
@@ -37,15 +39,33 @@ function getDateRangeFromPreset(preset: DueDatePreset, weekStartDay: 0 | 1 = 1):
   }
 }
 
-export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartDay: 0 | 1 = 1): Task[] {
+/** What the filters need to know that isn't on the task itself. */
+export interface TaskFilterContext {
+  /** Names on a task, including one saved with only the older single assignee. */
+  namesOf?: (task: Task) => string[];
+  /** Done tasks are never overdue. */
+  isDone?: (status: string | null | undefined) => boolean;
+  /** Whose tasks "My tasks" means. */
+  userId?: string | null;
+}
+
+const storedNames = (task: Task): string[] => {
+  const names = (task.assigneeNames as string[] | null | undefined) ?? [];
+  return names.length > 0 ? names : task.assigneeName ? [task.assigneeName] : [];
+};
+
+export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartDay: 0 | 1 = 1, context: TaskFilterContext = {}): Task[] {
+  const { namesOf = storedNames, isDone, userId } = context;
   return tasks.filter(task => {
+    if (filters.mine && !(userId && isAssignedTo(task as any, userId))) return false;
+
     // Search filter
     if (filters.search) {
       const searchTerm = filters.search.toLowerCase();
       const searchableText = [
         task.title,
         task.content,
-        task.assigneeName,
+        ...namesOf(task),
         task.projectId,
         ...(Array.isArray(task.tags) ? task.tags : [])
       ].filter(Boolean).join(' ').toLowerCase();
@@ -71,7 +91,7 @@ export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartD
 
     // Assignee filter
     if (filters.assignee && filters.assignee.length > 0) {
-      if (!task.assigneeName || !filters.assignee.includes(task.assigneeName)) {
+      if (!namesOf(task).some((name) => filters.assignee!.includes(name))) {
         return false;
       }
     }
@@ -114,7 +134,10 @@ export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartD
     // Due date filter (preset takes priority over manual from/to)
     if (filters.dueDatePreset && filters.dueDatePreset !== 'all') {
       const range = getDateRangeFromPreset(filters.dueDatePreset, weekStartDay);
-      
+      if (filters.dueDatePreset === 'overdue') {
+        return isTaskOverdue(task.dueDate, !!isDone?.(task.status));
+      }
+
       if (range && 'noDate' in range) {
         // Filter for tasks with no due date
         if (task.dueDate) return false;
@@ -157,16 +180,14 @@ export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartD
   });
 }
 
-export function extractFilterOptions(tasks: Task[]) {
+export function extractFilterOptions(tasks: Task[], namesOf: (task: Task) => string[] = storedNames) {
   const assignees = new Set<string>();
   const projects = new Set<string>();
   const tags = new Set<string>();
   const labels = new Set<string>();
 
   tasks.forEach(task => {
-    if (task.assigneeName) {
-      assignees.add(task.assigneeName);
-    }
+    namesOf(task).forEach((name) => assignees.add(name));
     if (task.projectId) {
       projects.add(task.projectId);
     }

@@ -669,6 +669,7 @@
     "server/routes.ts GET /api/systems/workflow-templates/:id",
     "server/routes.ts GET /api/systems/workflow-templates/:id/runs",
     "server/routes.ts GET /api/takeoff-templates",
+    "server/routes.ts GET /api/task-field-options",
     "server/routes.ts GET /api/task-tags",
     "server/routes.ts GET /api/task-tags/:id",
     "server/routes.ts GET /api/task-template-statuses",

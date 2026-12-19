@@ -45,9 +45,11 @@ export function AddTaskButton({ projectId, onAddTask, onTaskCreated }: AddTaskBu
   const canUse = usePermission("operations.tasks", "view");
   const canAdd = usePermission("operations.tasks", "add");
   const [newTemplateOpen, setNewTemplateOpen] = useState(false);
-  const { data: templates = [] } = useQuery<TaskTemplate[]>({
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Asked for when the ▾ opens, not on every visit to a task list.
+  const { data: templates = [], isLoading: templatesLoading } = useQuery<TaskTemplate[]>({
     queryKey: ["/api/systems/task-templates"],
-    enabled: canUse,
+    enabled: canUse && menuOpen,
   });
   const fitting = templatesFor(templates, projectId);
 
@@ -61,7 +63,7 @@ export function AddTaskButton({ projectId, onAddTask, onTaskCreated }: AddTaskBu
     onError: (e: any) => toast({ title: "Couldn't add the task", description: e?.message, variant: "destructive" }),
   });
 
-  const base = "h-6 text-xs border bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center";
+  const base = "h-6 text-xs font-medium border bg-primary text-primary-foreground border-primary/20 hover:bg-primary/90 flex items-center whitespace-nowrap";
 
   if (!canUse) {
     return (
@@ -78,7 +80,7 @@ export function AddTaskButton({ projectId, onAddTask, onTaskCreated }: AddTaskBu
         <Plus className="w-3 h-3" />
         <span>Add Task</span>
       </button>
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             className={`${base} px-1 rounded-r-md border-l-white/30`}
@@ -93,7 +95,7 @@ export function AddTaskButton({ projectId, onAddTask, onTaskCreated }: AddTaskBu
           <DropdownMenuLabel className="text-xs text-muted-foreground font-normal">Templates</DropdownMenuLabel>
           {fitting.length === 0 && (
             <div className="px-2 py-1.5 text-xs text-muted-foreground">
-              No templates for {projectId ? "projects" : "the business"} yet.
+              {templatesLoading ? "Loading…" : <>No templates for {projectId ? "projects" : "the business"} yet.</>}
             </div>
           )}
           {fitting.map((t) => (
