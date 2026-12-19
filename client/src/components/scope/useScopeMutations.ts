@@ -6,12 +6,15 @@ import { useToast } from "@/hooks/use-toast";
 import type { ScopeItem, ScopeStage } from "@shared/schema";
 import type { StageLabourTracker } from "./types";
 
+/** Every save of one scope item on a project. */
+export const scopeItemMutationKey = (projectId: string | undefined) => ["scope-item-save", projectId];
+
 export interface UseScopeMutationsOptions {
   projectId: string | undefined;
   /** Current scope items — only read to derive the new item's displayOrder. */
   scopeItems: ScopeItem[];
-  /** Collapse a stage by name when it is marked complete. */
-  collapseStage: (stageName: string) => void;
+  /** Collapse a stage when it is marked complete. */
+  collapseStage: (stageId: string) => void;
   /** Clear the pending delete once the item delete resolves either way. */
   onItemDeleteSettled: () => void;
   /** Close the template dialog after a template applies. */
@@ -31,17 +34,6 @@ export function useScopeMutations({
   onTemplateApplied,
 }: UseScopeMutationsOptions) {
   const { toast } = useToast();
-
-  // Initialize default stages if empty
-  const initializeStagesMutation = useMutation({
-    mutationFn: async () => {
-      return apiRequest(`/api/projects/${projectId}/scope-stages/initialize`, 'POST');
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
-      toast({ title: "Default stages initialized" });
-    },
-  });
 
   // Create stage mutation
   const createStageMutation = useMutation({
@@ -149,13 +141,8 @@ export function useScopeMutations({
         if (!old) return old;
         return old.map(stage => stage.id === id ? { ...stage, isCompleted } : stage);
       });
-      // Also collapse the stage if marking complete (find stage name for the key)
-      if (isCompleted) {
-        const stageName = previousStages?.find(s => s.id === id)?.name;
-        if (stageName) {
-          collapseStage(stageName);
-        }
-      }
+      // Also collapse the stage if marking complete
+      if (isCompleted) collapseStage(id);
       return { previousStages };
     },
     onError: (_err, _variables, context) => {
@@ -275,7 +262,11 @@ export function useScopeMutations({
   });
 
   // Update mutation with optimistic updates for better UX
+  // One at a time, in the order they were made, so a slow earlier save can't
+  // land on top of a later one.
   const updateItemMutation = useMutation({
+    mutationKey: scopeItemMutationKey(projectId),
+    scope: { id: `scope-items:${projectId}` },
     mutationFn: async ({ id, data }: { id: string; data: Partial<ScopeItem> }) => {
       return apiRequest(`/api/scope/${id}`, 'PATCH', data);
     },
@@ -295,13 +286,18 @@ export function useScopeMutations({
       return { previousItems };
     },
     onError: (err, variables, context) => {
-      // Rollback on error
-      if (context?.previousItems) {
-        queryClient.setQueryData([`/api/projects/${projectId}/scope`], context.previousItems);
+      // Put back only what this save changed; other edits stay.
+      const before = context?.previousItems?.find(i => i.id === variables.id);
+      if (before) {
+        const undo = Object.fromEntries(Object.keys(variables.data).map(k => [k, (before as any)[k]]));
+        queryClient.setQueryData<ScopeItem[]>([`/api/projects/${projectId}/scope`], (old) =>
+          old?.map(i => i.id === variables.id ? { ...i, ...undo } : i));
       }
       toast({ title: "Failed to update item", variant: "destructive" });
     },
     onSettled: () => {
+      // With more saves waiting, a refetch now would show their old values.
+      if (queryClient.isMutating({ mutationKey: scopeItemMutationKey(projectId) }) > 1) return;
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
     },
   });
@@ -362,10 +358,17 @@ export function useScopeMutations({
 
   // Apply template mutation
   const applyTemplateMutation = useMutation({
-    mutationFn: async (templateId: string) => {
-      return apiRequest(`/api/scope-templates/${templateId}/apply`, 'POST', { projectId });
+    mutationFn: async ({ templateId, replace = false }: { templateId: string; replace?: boolean }) => {
+      return apiRequest(`/api/scope-templates/${templateId}/apply`, 'POST', { projectId, mode: replace ? "replace" : "add" });
     },
     onSuccess: (result: any) => {
+      if (result?.removed) {
+        // Their stage links went with the old stages.
+        queryClient.invalidateQueries({ queryKey: ['/api/purchase-orders', { projectId }] });
+        queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/schedule-items`] });
+        queryClient.invalidateQueries({ queryKey: ['/api/checklist-instances', { projectId }] });
+        queryClient.invalidateQueries({ queryKey: ['/api/systems/task-templates'] });
+      }
       // Invalidate both scope items and stages queries
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
@@ -380,11 +383,12 @@ export function useScopeMutations({
 
   // Create scope item mutation
   const createItemMutation = useMutation({
-    mutationFn: async ({ title, description, stage }: { title: string; description: string; stage: string }) => {
+    mutationFn: async ({ title, description = "", stage, itemType }: { title: string; description?: string; stage: string; itemType?: string }) => {
       return apiRequest(`/api/projects/${projectId}/scope`, 'POST', {
         title,
         description, // Store as HTML (consistent with existing items)
         stage,
+        ...(itemType ? { itemType } : {}),
         displayOrder: scopeItems.filter(i => i.stage === stage).length,
         needsRfi: false,
         needsRfq: false,
@@ -392,6 +396,9 @@ export function useScopeMutations({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
+    },
+    onError: (_err, { title }) => {
+      toast({ title: "Item not added", description: `"${title}" wasn't saved. Try again.`, variant: "destructive" });
     },
   });
 
@@ -473,7 +480,6 @@ export function useScopeMutations({
   });
 
   return {
-    initializeStagesMutation,
     createStageMutation,
     updateStageMutation,
     toggleStageCompleteMutation,

@@ -111,6 +111,8 @@ export interface TemplateListConfig<T extends TemplateEntity, TForm extends obje
     legacyConfigKey?: string;
     /** Data columns, WITHOUT the actions column (appended automatically). */
     columns: ColumnDef<T, unknown>[];
+    /** Second line of a card on a phone. Default: the second column. */
+    mobileMeta?: (t: T) => ReactNode;
     /** Column-picker entries from the old table. Kept for reference; Properties lists the columns now. */
     pickerColumns?: TemplateListPickerColumn[];
     /**
@@ -416,7 +418,7 @@ export function TemplateListPage<T extends TemplateEntity, TForm extends object>
             addLabel="New template"
             mobileCard={{
               title: (t) => t.name,
-              meta: second ? (t) => <span className="truncate">{second.cell(t)}</span> : undefined,
+              meta: config.table.mobileMeta ?? (second ? (t) => <span className="truncate">{second.cell(t)}</span> : undefined),
             }}
           />
         )}

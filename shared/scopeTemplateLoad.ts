@@ -6,7 +6,10 @@
  * writes the plan in ONE transaction with batched inserts.
  *
  * The rules (Jed, 2026-12-16):
- *  - Never replace, overwrite or delete anything already on the project.
+ *  - Never replace, overwrite or delete anything already on the project,
+ *    unless the person picks "Replace current scope" and confirms it
+ *    (2026-12-19); storage then clears the scope in the same transaction and
+ *    plans against an empty project.
  *  - Groups match by name, ignoring case and surrounding spaces. Missing
  *    groups are created after the project's existing ones, in template order.
  *  - An item whose title already exists in that group (same case-insensitive
@@ -106,6 +109,8 @@ export interface ScopeLoadResult {
   skipped: number;
   /** Tagged items for the other crew type. Optional so older callers still type-check. */
   leftOut?: number;
+  /** Only when the load replaced the project's scope: what it removed first. */
+  removed?: { stages: number; items: number };
 }
 
 export const normName = (s: string | null | undefined) => (s ?? "").toLowerCase().trim();
@@ -132,6 +137,12 @@ export function parseScopeTemplateData(raw: unknown): ParsedScopeTemplate {
     return { stages: Array.isArray(data.stages) ? data.stages : [], items: Array.isArray(data.items) ? data.items : [] };
   }
   return { stages: [], items: [] };
+}
+
+/** "63 stages · 393 items": the same count on the list, the dialogs and the editor. */
+export function scopeTemplateCounts(raw: unknown): { stages: number; items: number } {
+  const { stages, items } = parseScopeTemplateData(raw);
+  return { stages: stages.length, items: items.length };
 }
 
 export interface PlanOptions {

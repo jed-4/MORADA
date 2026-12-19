@@ -14831,24 +14831,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/scope-templates/:id/apply", requireAuth, requireTeamMember, async (req, res) => {
     try {
       const companyId = req.user!.companyId!;
-      const { projectId, itemIds } = req.body ?? {};
+      const { projectId, itemIds, mode } = req.body ?? {};
       if (!projectId || typeof projectId !== "string") {
         return res.status(400).json({ error: "Project ID is required" });
       }
       if (itemIds != null && (!Array.isArray(itemIds) || itemIds.some((x: unknown) => typeof x !== "string"))) {
         return res.status(400).json({ error: "itemIds must be a list of ids" });
       }
+      if (mode != null && mode !== "add" && mode !== "replace") {
+        return res.status(400).json({ error: 'mode must be "add" or "replace"' });
+      }
+      const replace = mode === "replace";
+      let replaceItemCount: number | undefined;
+      if (replace) {
+        if (itemIds != null) return res.status(400).json({ error: "Replace loads the whole template" });
+        const project = await storage.getProject(projectId);
+        if (!project || project.companyId !== companyId) return res.status(404).json({ error: "Project not found" });
+        if (project.isArchived) return res.status(409).json({ error: "This project is archived" });
+        // Nobody removes items their role can't see.
+        const all = await storage.getScopeItems(projectId);
+        const seen = await scopeItemsForViewer(req, all);
+        if (seen.length !== all.length) {
+          return res.status(403).json({ error: "This scope has items your role can't see, so you can't replace it. Ask an admin, or add to the existing stages." });
+        }
+        replaceItemCount = all.length;
+      }
 
-      // Adds only — never replaces or deletes — and skips items already in
+      // Adds only, unless "replace" was confirmed, and skips items already in
       // their group. Returns the new rows plus the counts the toast shows.
       // Both the template read and the project write are scoped to the
       // caller's company inside loadScopeTemplate.
       const result = await storage.loadScopeTemplate(req.params.id, projectId, companyId, {
         itemIds: itemIds ?? undefined,
+        replace,
+        replaceItemCount,
       });
       res.status(201).json(result);
     } catch (error: any) {
       console.error("Error applying scope template:", error);
+      if (error.message === "Scope changed while replacing") {
+        return res.status(409).json({ error: "The scope changed while you were replacing it, so nothing was removed. Refresh and try again." });
+      }
       if (error.message?.includes("not found") || error.message?.includes("Access denied")) {
         return res.status(404).json({ error: error.message });
       }

@@ -1,11 +1,8 @@
 // Shared types and constants for the Project Scope page.
 //
 // Extracted verbatim from client/src/pages/ProjectScope.tsx (Scope-PR2). This
-// module is intentionally value-light: the two constants below are the only
-// runtime exports, and both are shared by more than one scope component.
-
-// Primary color variable for inline styles (uses CSS variable fallback)
-export const PRIMARY_COLOR = 'hsl(261, 44%, 70%)';
+// module is intentionally value-light: the constant below is the only
+// runtime export.
 
 // Scope item types
 export const SCOPE_TYPES = ['e-note', 'scope', 'note', 'tool', 'material', 'proposal', 'checklist'] as const;
@@ -17,10 +14,6 @@ export type ChecklistItem = {
   text: string;
   completed: boolean;
 };
-
-export interface StageState {
-  [key: string]: boolean;
-}
 
 // Linked PO interface for stage display
 export interface LinkedPOForStage {

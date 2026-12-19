@@ -12,13 +12,15 @@ interface ChecklistEditorProps {
   scope: ChecklistScope;
   /** Called with the whole list after any add / tick / reorder / delete. */
   onChange: (lines: ChecklistItem[]) => void;
+  /** Phone: tall rows and big tick boxes. */
+  large?: boolean;
 }
 
 /**
  * A checklist's lines plus the "Add checklist item" row. The one editor for
  * both the project Scope page and the scope template editor.
  */
-export function ChecklistEditor({ itemId, lines, scope, onChange }: ChecklistEditorProps) {
+export function ChecklistEditor({ itemId, lines, scope, onChange, large = false }: ChecklistEditorProps) {
   const [text, setText] = useState("");
 
   const add = () => {
@@ -40,8 +42,9 @@ export function ChecklistEditor({ itemId, lines, scope, onChange }: ChecklistEdi
         onToggle={(id) => onChange(lines.map((l) => (l.id === id ? { ...l, completed: !l.completed } : l)))}
         onDelete={(id) => onChange(lines.filter((l) => l.id !== id))}
         onReorder={onChange}
+        large={large}
       />
-      <div className="flex items-center gap-2 mt-2">
+      <div className="flex items-center gap-2 mt-1">
         <Plus className="h-4 w-4 text-muted-foreground" />
         <input
           type="text"
@@ -54,7 +57,7 @@ export function ChecklistEditor({ itemId, lines, scope, onChange }: ChecklistEdi
             }
           }}
           placeholder="Add checklist item..."
-          className="flex-1 min-w-0 h-7 text-sm bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2"
+          className="flex-1 min-w-0 h-7 text-base md:text-xs bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2"
           data-testid={`input-new-checklist-item-${itemId}`}
         />
         <Button
@@ -62,7 +65,7 @@ export function ChecklistEditor({ itemId, lines, scope, onChange }: ChecklistEdi
           variant="ghost"
           onClick={add}
           disabled={!text.trim()}
-          className="h-6"
+          className={text.trim() ? "h-6" : "hidden"}
           data-testid={`button-add-checklist-item-${itemId}`}
         >
           Add

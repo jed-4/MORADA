@@ -101,3 +101,40 @@ export function settingsChange(
   if (value === now) return null;
   return { [field]: field === "name" ? value : (value === "" ? null : value) };
 }
+
+/**
+ * The template after a drag: a stage onto a stage, or an item onto another
+ * item or a stage. The same object back when nothing moves, so nothing saves.
+ */
+export function moveInTemplate<D extends ScopeTemplateData<any, any>>(d: D, activeId: string, overId: string): D {
+  if (activeId === overId) return d;
+  const bySort = (a: { sortOrder: number }, b: { sortOrder: number }) => a.sortOrder - b.sortOrder;
+  const move = <T>(list: T[], from: number, to: number) => {
+    const next = list.slice();
+    const [x] = next.splice(from, 1);
+    next.splice(to, 0, x);
+    return next.map((v, sortOrder) => ({ ...v, sortOrder }));
+  };
+  const stages = [...d.stages].sort(bySort);
+  const stageFrom = stages.findIndex((s) => s.id === activeId);
+  const stageTo = stages.findIndex((s) => s.id === overId);
+  if (stageFrom >= 0) {
+    return stageTo < 0 ? d : { ...d, stages: move(stages, stageFrom, stageTo) };
+  }
+  const item = d.items.find((i) => i.id === activeId);
+  if (!item) return d;
+  const over = d.items.find((i) => i.id === overId);
+  const stageId = stageTo >= 0 ? overId : over?.stageId;
+  if (!stageId) return d;
+  if (stageId === item.stageId) {
+    if (!over) return d;
+    const list = d.items.filter((i) => i.stageId === stageId).sort(bySort);
+    const moved = new Map(move(list, list.indexOf(item), list.indexOf(over)).map((i: any) => [i.id, i]));
+    return { ...d, items: d.items.map((i) => moved.get(i.id) ?? i) };
+  }
+  // Another stage: below the row it was dropped on, or last in the stage.
+  const list = d.items.filter((i) => i.stageId === stageId).sort(bySort);
+  list.splice(over ? list.indexOf(over) + 1 : list.length, 0, { ...item, stageId });
+  const placed = new Map(list.map((i, sortOrder) => [i.id, { ...i, sortOrder }]));
+  return { ...d, items: d.items.map((i) => placed.get(i.id) ?? i) };
+}

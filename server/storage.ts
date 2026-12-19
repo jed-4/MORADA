@@ -711,7 +711,7 @@ export interface IStorage {
   updateScopeTemplate(id: string, template: Partial<InsertScopeTemplate>, companyId: string): Promise<ScopeTemplate | undefined>;
   deleteScopeTemplate(id: string, companyId: string): Promise<boolean>;
   applyScopeTemplate(templateId: string, projectId: string, companyId: string): Promise<ScopeItem[]>;
-  loadScopeTemplate(templateId: string, projectId: string, companyId: string, opts?: { stageName?: string; itemIds?: string[] }): Promise<{ items: ScopeItem[] } & ScopeLoadResult>;
+  loadScopeTemplate(templateId: string, projectId: string, companyId: string, opts?: { stageName?: string; itemIds?: string[]; replace?: boolean; replaceItemCount?: number }): Promise<{ items: ScopeItem[] } & ScopeLoadResult>;
   addItemToScopeTemplate(templateId: string, scopeItem: any, companyId: string): Promise<ScopeTemplate | undefined>;
   
   // Scope Gear Photos CRUD
@@ -15481,8 +15481,10 @@ export class DbStorage implements IStorage {
         .returning();
       return updated;
     } catch (error) {
+      // Rethrow: undefined means "no such template", and the route answered a
+      // dropped connection with 404 "Template not found".
       console.error("Database error in updateScopeTemplate:", error);
-      return undefined;
+      throw error;
     }
   }
 
@@ -15515,7 +15517,9 @@ export class DbStorage implements IStorage {
 
   /**
    * Load Template → project scope. Adds only: never replaces, overwrites or
-   * deletes a project group or item. Groups match by name (case and spaces
+   * deletes a project group or item, unless `replace` is asked for (the route
+   * checks who may), which clears the project's scope first, in the same
+   * transaction. Groups match by name (case and spaces
    * ignored), missing ones are created; an item whose title is already in its
    * group is skipped. One transaction, batched inserts — all or nothing.
    * The plan itself is shared/scopeTemplateLoad.ts (unit-tested).
@@ -15524,7 +15528,7 @@ export class DbStorage implements IStorage {
     templateId: string,
     projectId: string,
     companyId: string,
-    opts: { stageName?: string; itemIds?: string[] } = {},
+    opts: { stageName?: string; itemIds?: string[]; replace?: boolean; replaceItemCount?: number } = {},
   ): Promise<{ items: ScopeItem[] } & ScopeLoadResult> {
     // Template read scoped to the caller's company — no cross-tenant reads.
     const [template] = await db.select().from(schema.scopeTemplates)
@@ -15546,6 +15550,22 @@ export class DbStorage implements IStorage {
     }
 
     return await db.transaction(async (tx) => {
+      // A load that fails leaves the old scope exactly as it was. POs, schedule
+      // items, checklists and tasks stay; the database clears their stage link.
+      let removed: ScopeLoadResult["removed"];
+      if (opts.replace) {
+        const goneItems = await tx.delete(schema.scopeItems)
+          .where(and(eq(schema.scopeItems.projectId, projectId), eq(schema.scopeItems.companyId, companyId)))
+          .returning({ id: schema.scopeItems.id });
+        // Only what the route checked may go: an item added meanwhile (or a
+        // failed read that looked like "no items") stops the whole load.
+        if (goneItems.length !== opts.replaceItemCount) throw new Error("Scope changed while replacing");
+        const goneStages = await tx.delete(schema.scopeStages)
+          .where(and(eq(schema.scopeStages.projectId, projectId), eq(schema.scopeStages.companyId, companyId)))
+          .returning({ id: schema.scopeStages.id });
+        removed = { stages: goneStages.length, items: goneItems.length };
+      }
+
       const [existingStages, existingItems] = await Promise.all([
         tx.select({
           name: schema.scopeStages.name,
@@ -15600,6 +15620,7 @@ export class DbStorage implements IStorage {
         groupsCreated,
         skipped: plan.skipped,
         leftOut: plan.leftOut,
+        ...(removed ? { removed } : {}),
       };
     });
   }

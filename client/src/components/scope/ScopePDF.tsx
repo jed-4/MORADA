@@ -7,6 +7,7 @@ import type { ScopeItem } from "@shared/schema";
 const PRIMARY_COLOR = PDF_COLORS.brandFallback;
 import { registerPdfFonts, PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import { PDF_COLORS } from "@/components/pdf/shared/pdfTokens";
+import { checklistLines, isChecklistItem } from "./checklistCollapse";
 
 registerPdfFonts();
 
@@ -118,26 +119,45 @@ const ItemDescription = ({ description }: { description: string }) => {
   );
 };
 
-// PDF Document Component
-export const ScopePDF = ({ stage, items, hideClientCosts = false }: { stage: string; items: ScopeItem[]; hideClientCosts?: boolean }) => (
+export interface ScopePDFSection {
+  stage: string;
+  items: ScopeItem[];
+}
+
+/** One stage, or every stage one after another. Item numbers start again in each. */
+export const ScopePDF = ({ projectName, sections }: { projectName?: string; sections: ScopePDFSection[] }) => (
   <Document>
     <Page size="A4" style={pdfStyles.page}>
       <View style={pdfStyles.header}>
-        <Text style={pdfStyles.title}>Scope of Works - {stage}</Text>
-        {hideClientCosts && (
-          <Text style={pdfStyles.subtitle}>Client Version</Text>
-        )}
+        <Text style={pdfStyles.title}>
+          {sections.length === 1 ? `Scope of Works - ${sections[0].stage}` : "Scope of Works"}
+        </Text>
+        {projectName ? <Text style={pdfStyles.subtitle}>{projectName}</Text> : null}
       </View>
-      {items.map((item, index) => (
-        <View key={item.id} style={pdfStyles.item}>
-          <Text style={pdfStyles.itemNumber}>{index + 1}.</Text>
-          <View style={pdfStyles.itemContent}>
-            <Text style={pdfStyles.itemTitle}>{item.title}</Text>
-            {item.description && <ItemDescription description={item.description} />}
-            {!hideClientCosts && item.costCodeTitle && (
-              <Text style={pdfStyles.itemCostCode}>Cost Code: {item.costCodeTitle}</Text>
-            )}
-          </View>
+      {sections.map((section, s) => (
+        <View key={s}>
+          {sections.length > 1 ? (
+            <Text style={pdfStyles.stageTitle} minPresenceAhead={60}>{section.stage}</Text>
+          ) : null}
+          {section.items.map((item, index) => {
+            const lines = checklistLines(item);
+            return (
+              <View key={item.id} style={pdfStyles.item}>
+                <Text style={pdfStyles.itemNumber}>{index + 1}.</Text>
+                <View style={pdfStyles.itemContent}>
+                  <Text style={pdfStyles.itemTitle}>{item.title}</Text>
+                  {item.description ? <ItemDescription description={item.description} /> : null}
+                  {isChecklistItem(item) ? lines.map((l) => (
+                    <View key={l.id} style={pdfStyles.bulletRow}>
+                      <View style={l.completed ? pdfStyles.boxTicked : pdfStyles.box} />
+                      <Text style={pdfStyles.itemDescription}>{l.text}</Text>
+                    </View>
+                  )) : null}
+                  {item.costCodeTitle ? <Text style={pdfStyles.itemCostCode}>Cost Code: {item.costCodeTitle}</Text> : null}
+                </View>
+              </View>
+            );
+          })}
         </View>
       ))}
     </Page>
@@ -148,7 +168,10 @@ const pdfStyles = StyleSheet.create({
   page: { padding: 40, fontSize: 11, fontFamily: PDF_FONT_FAMILY },
   header: { marginBottom: 20, borderBottom: `2px solid ${PRIMARY_COLOR}` },
   title: { fontSize: 24, fontWeight: 'bold', color: PRIMARY_COLOR, marginBottom: 10 },
-  subtitle: { fontSize: 12, color: PDF_COLORS.inkFaint, fontStyle: 'italic', marginTop: 4 },
+  subtitle: { fontSize: 12, color: PDF_COLORS.inkFaint, marginTop: 0, marginBottom: 8 },
+  stageTitle: { fontSize: 14, fontWeight: 'bold', marginTop: 10, marginBottom: 8 },
+  box: { width: 7, height: 7, marginTop: 2, marginRight: 5, border: `1px solid ${PDF_COLORS.inkMuted}` },
+  boxTicked: { width: 7, height: 7, marginTop: 2, marginRight: 5, backgroundColor: PRIMARY_COLOR },
   item: { flexDirection: 'row', marginBottom: 12 },
   itemNumber: { width: 30, fontWeight: 'bold' },
   itemContent: { flex: 1 },

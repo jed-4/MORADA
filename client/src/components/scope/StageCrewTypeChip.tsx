@@ -34,7 +34,8 @@ const ICON: Record<StageCrewType, typeof Users> = {
 const TONE: Record<StageCrewType, string> = {
   our_crew: "bg-teal-light text-foreground border-teal/50 dark:bg-teal/15 dark:border-teal/40",
   subcontractor: "bg-amber-light text-foreground border-amber/60 dark:bg-amber/15 dark:border-amber/40",
-  both: "bg-primary/10 text-primary border-primary/20",
+  // The usual case, so it stays quiet on the stage bar.
+  both: "bg-[hsl(var(--sheet,var(--card)))] text-muted-foreground border-[hsl(var(--sheet-border,var(--border)))]",
 };
 
 const DOT: Record<StageCrewType, string> = {

@@ -119,18 +119,23 @@ test("search opens a matching checklist, then hands back the saved state", () =>
 
 test("toggling never writes the scope item (source check)", () => {
   const row = readFileSync(join(process.cwd(), "client/src/components/scope/ScopeItemRow.tsx"), "utf8");
-  // Both controls are found and call only the view-preference toggle.
+  // The chevron and the count call only the view toggle, never the drawer or a save.
   const blocks = row.split("<button").filter((b) => /button-checklist-toggle-|checklist-count-/.test(b.split("</button>")[0]));
   assert.equal(blocks.length, 2);
   for (const b of blocks) {
     const head = b.split("</button>")[0];
-    assert.ok(head.includes("checklist.toggle(item.id)"));
-    assert.ok(!head.includes("onUpdate"));
+    assert.ok(head.includes("actions.toggle(item.id)"));
+    assert.ok(!/changeLines|actions\.open|complete/.test(head.replace(/progress\.complete/g, "")));
   }
-  const page = readFileSync(join(process.cwd(), "client/src/pages/ProjectScope.tsx"), "utf8");
-  const fnBody = page.slice(page.indexOf("const checklistState"), page.indexOf("const collapseAllChecklists"));
-  assert.ok(!/updateItem|handleUpdateItem|\/api\/scope\//.test(fnBody));
-  assert.ok(fnBody.includes("setSavedChecklistOpen"));
+  for (const file of ["ProjectScope", "ScopeTemplateDetail"]) {
+    const page = readFileSync(join(process.cwd(), `client/src/pages/${file}.tsx`), "utf8");
+    const at = page.indexOf("const toggleItem = ");
+    assert.ok(at > 0, file);
+    const body = page.slice(at, page.indexOf("\n  };\n", at));
+    assert.ok(!/updateItem|updateTemplateData|commitTemplate|\/api\/scope\//.test(body), file);
+  }
+  const hook = readFileSync(join(process.cwd(), "client/src/components/scope/useItemExpansion.ts"), "utf8");
+  assert.ok(!/apiRequest|fetch\(|useMutation/.test(hook));
 });
 
 test("drag reorder: moves a line down, up, and keeps every line once", () => {
@@ -165,7 +170,7 @@ test("drag reorder: one PATCH of the scope item's checklistItems, own DndContext
   const editor = readFileSync(join(process.cwd(), "client/src/components/scope/ChecklistEditor.tsx"), "utf8");
   assert.ok(editor.includes("onReorder={onChange}"));
   const row = readFileSync(join(process.cwd(), "client/src/components/scope/ScopeItemRow.tsx"), "utf8");
-  assert.ok(/<ChecklistEditor[\s\S]*?scope="project"[\s\S]*?onChange=\{\(lines\) => onUpdate\(item\.id, \{ checklistItems: lines as any \}\)\}/.test(row));
+  assert.ok(/<ChecklistEditor[\s\S]*?scope=\{mode\}[\s\S]*?onChange=\{\(next\) => actions\.changeLines\(item\.id, next\)\}/.test(row));
 });
 
 test("template checklists: same component, no tick box", () => {

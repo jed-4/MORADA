@@ -1,544 +1,355 @@
-import { useState, useEffect, useCallback, useRef, useLayoutEffect, CSSProperties } from "react";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { memo, useLayoutEffect, useRef } from "react";
+import { useSortable } from "@dnd-kit/sortable";
+import { Check, CheckCircle2, CheckSquare, ChevronRight, Circle, Flag, GripVertical, MoreHorizontal } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { RichText, richTextToPlain } from "@/components/RichText";
-import { useToast } from "@/hooks/use-toast";
-import {
-  Plus,
-  GripVertical,
-  Trash2,
-  CheckSquare,
-  Upload,
-  Pen,
-  Save,
-  Circle,
-  CheckCircle2,
-  X,
-  Flag,
-  ChevronRight,
-} from "lucide-react";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { Badge } from "@/components/ui/badge";
-import { useSortable } from '@dnd-kit/sortable';
-import type { ScopeItem } from "@shared/schema";
-import { AddToTemplateDialog } from "./AddToTemplateDialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { RichText } from "@/components/RichText";
+import { cn } from "@/lib/utils";
 import { ChecklistEditor } from "./ChecklistEditor";
+import { ItemCrewTagBadge } from "./StageCrewTypeChip";
 import type { ChecklistItem } from "./types";
-import { checklistProgress, isChecklistItem } from "./checklistCollapse";
-import { useScopeChecklist } from "./ScopeChecklistContext";
+import { checklistLines, checklistProgress, isChecklistItem } from "./checklistCollapse";
+import { descriptionHtml, descriptionLines, isExpandable, itemLineCount } from "./scopeText";
+import { FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, TypePill } from "./ScopeUI";
+import { plural } from "./scopeView";
 
-export interface ScopeItemRowProps {
-  item: ScopeItem;
-  onUpdate: (id: string, data: Partial<ScopeItem>) => void;
-  onDelete: (id: string) => void;
-  onToggleSelect: (id: string) => void;
-  isSelected: boolean;
-  level?: number;
-  children?: ScopeItem[];
-  allItems?: ScopeItem[];
-  selectedItems?: Set<string>;
-  isCollapsed?: boolean; // Scope 2.0: minimize/expand state
-  onToggleCollapse?: (itemId: string) => void; // Scope 2.0: toggle function
-  getTypeLabel?: (type: string | null | undefined) => string; // Scope 2.0: type label helper
-  collapsedItems?: Set<string>; // Scope 2.0: full collapsed items set
-  showDescriptionInline?: boolean; // Show full description inline instead of hover
-  dropIndicator?: 'above' | 'below' | null; // Drop indicator position
-  dropTarget?: { id: string; position: 'above' | 'below' } | null; // Drop target for nested items
-  onOpenDetail?: (itemId: string) => void; // Open the side detail panel for this item
-  isDetailOpen?: boolean; // Whether this item is the one shown in the detail panel
+/** A project scope item or a template item: what a row draws. */
+export interface RowItem {
+  id: string;
+  title: string;
+  description?: string | null;
+  itemType?: string | null;
+  checklistItems?: unknown;
+  isCompleted?: boolean | null;
+  isTodo?: boolean | null;
+  gearList?: unknown;
+  crewType?: unknown;
 }
 
-export function ScopeItemRow({ item, onUpdate, onDelete, onToggleSelect, isSelected, level = 0, children = [], allItems = [], selectedItems = new Set(), isCollapsed = false, onToggleCollapse, getTypeLabel, collapsedItems, showDescriptionInline = false, dropIndicator, dropTarget, onOpenDetail, isDetailOpen = false }: ScopeItemRowProps) {
-  const [showGearList, setShowGearList] = useState(false);
-  const [showAddToTemplate, setShowAddToTemplate] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(true);
-  const [uploadingGearIndex, setUploadingGearIndex] = useState<number | null>(null);
-  const [localTitle, setLocalTitle] = useState(item.title);
-  const { toast } = useToast();
+/** What a row can do. One object that never changes, so rows only redraw for their own data. */
+export interface RowActions {
+  /** Opens the drawer. */
+  open: (id: string) => void;
+  /** Shows or hides the full text. A view choice: never saves the item. */
+  toggle: (id: string) => void;
+  complete?: (id: string) => void;
+  check?: (id: string) => void;
+  changeLines: (id: string, lines: ChecklistItem[]) => void;
+  gear?: (id: string) => void;
+  menu: (id: string) => React.ReactNode;
+}
 
-  useEffect(() => {
-    setLocalTitle(item.title);
-  }, [item.title]);
+export interface ScopeItemRowProps {
+  item: RowItem;
+  /** "project": tick things off. "template": pick items, no done state. */
+  mode: "project" | "template";
+  depth: number;
+  open: boolean;
+  typeLabel: string;
+  /** Shown in the drawer now. */
+  active: boolean;
+  /** Template bulk select. */
+  checked?: boolean;
+  phone: boolean;
+  drop: "above" | "below" | null;
+  actions: RowActions;
+}
 
-  // Height preservation refs for smooth drag placeholder
-  const lastHeightRef = useRef<number>(40);
-  const rowRef = useRef<HTMLDivElement>(null);
+/** How many checklist lines a phone card shows before "Show N more". */
+const PHONE_LINES = 5;
 
-  // Checklist items for checklist-type scope items
-  const checklistItems = (item.checklistItems as ChecklistItem[] || []);
-  // Collapsed by default; open/closed is this user's view preference (never
-  // written to the item). The count reads the same lines the list shows.
-  const isChecklist = isChecklistItem(item);
-  const checklist = useScopeChecklist();
-  const checklistOpen = isChecklist && checklist.isOpen(item.id);
-  const progress = checklistProgress(item);
-  // "ticked / total" + thin bar. On a phone it sits beside the name, with the
-  // bar under the number (compact); on wider screens it leads the description
-  // column so the name keeps its room.
-  const renderChecklistCount = (compact = false) => (
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => checklist.toggle(item.id)}
-            className={`shrink-0 flex h-6 px-1 rounded hover-elevate text-xs tabular-nums ${
-              compact ? 'flex-col justify-center items-stretch gap-0.5 leading-none' : 'items-center gap-1.5'
-            } ${
-              progress.complete ? 'text-[#3B8160] dark:text-[#7CC9A0]' : 'text-muted-foreground'
-            }`}
-            title={`${progress.done} of ${progress.total} done`}
-            data-testid={`checklist-count-${item.id}`}
-          >
-            <span className="whitespace-nowrap">{progress.done} / {progress.total}</span>
-            <span className={`${compact ? 'h-0.5 w-full' : 'h-1 w-10'} rounded-full bg-muted dark:bg-muted-foreground/25 overflow-hidden`} aria-hidden="true">
-              <span
-                className={`block h-full rounded-full ${progress.complete ? 'bg-[#3B8160] dark:bg-[#7CC9A0]' : 'bg-muted-foreground/60'}`}
-                style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : '0%' }}
-              />
-            </span>
-          </button>
-  );
-
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
+function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked = false, phone, drop, actions }: ScopeItemRowProps) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
     id: item.id,
-    animateLayoutChanges: () => false, // Disable jank, use CSS transitions
+    animateLayoutChanges: () => false,
   });
-
-  // Measure height synchronously before drag state changes
+  const node = useRef<HTMLDivElement | null>(null);
+  const height = useRef(40);
   useLayoutEffect(() => {
-    if (rowRef.current && !isDragging) {
-      const height = rowRef.current.offsetHeight;
-      if (height > 0) {
-        lastHeightRef.current = height;
-      }
-    }
+    if (node.current && !isDragging) height.current = node.current.offsetHeight || height.current;
   });
+  const ref = (el: HTMLDivElement | null) => { node.current = el; setNodeRef(el); };
 
-  // Combine refs for measurement and sortable
-  const combinedRef = useCallback((node: HTMLDivElement | null) => {
-    (rowRef as { current: HTMLDivElement | null }).current = node;
-    setNodeRef(node);
-  }, [setNodeRef]);
+  const isChecklist = isChecklistItem(item as any);
+  const lines = checklistLines(item as any);
+  const progress = checklistProgress(item as any);
+  const text = descriptionLines(item.description);
+  const canExpand = isExpandable(item);
+  const showText = open && canExpand;
+  const done = mode === "project" && !!item.isCompleted;
+  const gear = Array.isArray(item.gearList) ? (item.gearList as { checked?: boolean }[]) : [];
 
-  // Smooth Y-axis only transform with CSS transition
-  const style: CSSProperties = {
-    transform: transform ? `translateY(${Math.round(transform.y)}px)` : undefined,
-    transition: transition || 'transform 150ms ease',
-  };
-
-  const gearList = (item.gearList as any[] || []);
-
-  const handleToggleGearItem = (index: number) => {
-    const updated = [...gearList];
-    updated[index] = { ...updated[index], checked: !updated[index].checked };
-    onUpdate(item.id, { gearList: updated as any });
-  };
-
-  const handleGearPhotoUpload = async (index: number, file: File) => {
-    setUploadingGearIndex(index);
-    try {
-      const formData = new FormData();
-      formData.append('photo', file);
-      formData.append('scopeItemId', item.id);
-      formData.append('gearItemName', gearList[index].name);
-
-      const response = await fetch('/api/scope/gear-photos', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) throw new Error('Upload failed');
-
-      const result = await response.json();
-      const updated = [...gearList];
-      updated[index] = { ...updated[index], photoUrl: result.photoUrl };
-      onUpdate(item.id, { gearList: updated as any });
-      toast({ title: "Photo uploaded successfully" });
-    } catch (error) {
-      toast({ title: "Failed to upload photo", variant: "destructive" });
-    } finally {
-      setUploadingGearIndex(null);
-    }
-  };
-
-  const hasChildren = children.length > 0;
-
-  const isCompleted = item.isCompleted || false;
-
-  const handleToggleComplete = () => {
-    onUpdate(item.id, {
-      isCompleted: !isCompleted,
-      completedAt: !isCompleted ? new Date().toISOString() : null,
-    });
-  };
-
-  // When dragging, render a placeholder that maintains height
   if (isDragging) {
     return (
-      <div
-        ref={combinedRef}
-        style={{ height: lastHeightRef.current, minHeight: lastHeightRef.current }}
-        className={`${level > 0 ? 'ml-8' : ''} relative bg-muted/50 border-b border-border rounded`}
-        data-testid={`scope-item-placeholder-${item.id}`}
-      >
-        <div className="absolute inset-1 rounded border-2 border-dashed border-muted-foreground/30 pointer-events-none" />
+      <div ref={ref} style={{ height: height.current }} className="border-b border-dashed border-primary/40 bg-primary/5" data-testid={`scope-item-placeholder-${item.id}`} />
+    );
+  }
+
+  const openUnlessControl = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button, a, input, textarea, [role="checkbox"], [role="menuitem"], [data-no-detail-open="true"]')) return;
+    if (window.getSelection()?.toString()) return;
+    actions.open(item.id);
+  };
+
+  const leading = mode === "template" ? (
+    <Checkbox
+      checked={checked}
+      onCheckedChange={() => actions.check?.(item.id)}
+      aria-label={`Select ${item.title}`}
+      className={cn("shrink-0", phone ? "h-[18px] w-[18px]" : "h-3.5 w-3.5")}
+      data-testid={`checkbox-item-${item.id}`}
+    />
+  ) : (
+    <button
+      type="button"
+      onClick={() => actions.complete?.(item.id)}
+      className={cn("flex shrink-0 items-center justify-center", phone ? "-m-2 h-9 w-9" : "h-5 w-5")}
+      title={done ? "Mark as not done" : "Mark as done"}
+      aria-label={done ? `Mark ${item.title} as not done` : `Mark ${item.title} as done`}
+      aria-pressed={done}
+      data-testid={`button-toggle-complete-${item.id}`}
+    >
+      {done
+        ? <CheckCircle2 className={cn(GREEN_TEXT, phone ? "h-5 w-5" : "h-4 w-4")} />
+        : <Circle className={cn("text-muted-foreground/50 hover:text-muted-foreground", phone ? "h-5 w-5" : "h-4 w-4")} />}
+    </button>
+  );
+
+  const chevron = canExpand ? (
+    <button
+      type="button"
+      onClick={() => actions.toggle(item.id)}
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40",
+        phone ? "-my-1.5 h-9 w-9" : "h-5 w-5",
+      )}
+      aria-expanded={open}
+      aria-controls={`scope-item-text-${item.id}`}
+      aria-label={open ? `Hide the text of ${item.title}` : `Show all the text of ${item.title}`}
+      data-testid={isChecklist ? `button-checklist-toggle-${item.id}` : `button-expand-item-${item.id}`}
+    >
+      <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90", phone && "h-4 w-4")} />
+    </button>
+  ) : <span className={phone ? "hidden" : "w-5 shrink-0"} aria-hidden />;
+
+  const count = isChecklist && mode === "project" && (
+    <button
+      type="button"
+      onClick={() => actions.toggle(item.id)}
+      className={cn("flex shrink-0 items-center gap-2 rounded px-1 text-[11px] tabular-nums", progress.complete ? GREEN_TEXT : "text-muted-foreground")}
+      title={`${progress.done} of ${progress.total} done`}
+      data-testid={`checklist-count-${item.id}`}
+    >
+      <span className={cn("h-[5px] overflow-hidden rounded-full bg-[#EFECE7] dark:bg-white/15", phone ? "w-24" : "w-[84px]")} aria-hidden>
+        <span className="block h-full rounded-full bg-[#3B8160] dark:bg-[#7CC9A0]" style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "0%" }} />
+      </span>
+      <span className="whitespace-nowrap">{progress.done} / {progress.total}</span>
+    </button>
+  );
+
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10",
+            phone ? "-my-1.5 -mr-2 h-9 w-9" : "h-5 w-6 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100",
+          )}
+          aria-label={`More for ${item.title}`}
+          data-testid={`button-menu-scope-${item.id}`}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">{actions.menu(item.id)}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const extras = (
+    <>
+      <ItemCrewTagBadge tag={item.crewType} testId={`badge-item-crew-${item.id}`} />
+      {item.isTodo && <Flag className="h-3 w-3 shrink-0 text-status-warning" aria-label="Action item" />}
+      {gear.length > 0 && (
+        <button
+          type="button"
+          onClick={() => actions.gear?.(item.id)}
+          className={cn("flex h-[17px] shrink-0 items-center gap-0.5 rounded bg-status-success-bg px-1.5 text-[9.5px] font-semibold text-status-success")}
+          title={`${gear.filter((g) => g.checked).length} of ${gear.length} gear items checked`}
+          data-testid={`button-gear-${item.id}`}
+        >
+          <CheckSquare className="h-2.5 w-2.5" />{gear.filter((g) => g.checked).length}/{gear.length}
+        </button>
+      )}
+    </>
+  );
+
+  const editor = (
+    <ChecklistEditor
+      itemId={item.id}
+      lines={lines}
+      scope={mode}
+      large={phone}
+      onChange={(next) => actions.changeLines(item.id, next)}
+    />
+  );
+
+  const dropLine = drop && (
+    <div className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary", drop === "above" ? "-top-px" : "-bottom-px")} data-testid="drop-line" />
+  );
+
+  // ── Phone: a full-width card ─────────────────────────────────────────────
+  if (phone) {
+    const hiddenLines = lines.length - PHONE_LINES;
+    return (
+      <div ref={ref} className="px-3 pb-2" style={{ paddingLeft: 12 + Math.min(depth, 3) * 12 }} data-sortable-id={item.id}>
+        <div
+          className={cn(
+            "rounded-[10px] border border-[hsl(var(--sheet-border))] bg-[hsl(var(--sheet))] px-3.5 py-3",
+            done && "opacity-60",
+            item.isTodo && "border-l-2 border-l-amber",
+            (active || checked) && "border-[#87749A]",
+          )}
+          onClick={openUnlessControl}
+          data-testid={`scope-item-row-${item.id}`}
+        >
+          <div className="flex items-start gap-2.5">
+            <span className="flex h-5 shrink-0 items-center">{leading}</span>
+            <div className="min-w-0 flex-1">
+              <button type="button" className={cn("block w-full break-words text-left text-sm font-semibold leading-5", done && "line-through")} onClick={() => actions.open(item.id)} data-testid={`text-scope-title-${item.id}`}>
+                {item.title}
+              </button>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <TypePill type={item.itemType} label={typeLabel} testId={`badge-type-${item.id}`} />
+                {mode === "template" && itemLineCount(item) > 0 && (
+                  <span className={cn("text-[11px] tabular-nums", FAINT_TEXT)} data-testid={`text-line-count-${item.id}`}>{plural(itemLineCount(item), "line")}</span>
+                )}
+                {count}
+                {extras}
+              </div>
+            </div>
+            {chevron}
+            {menu}
+          </div>
+          <div id={`scope-item-text-${item.id}`}>
+            {text.length > 0 && (
+              showText
+                ? <RichText html={descriptionHtml(item.description)} className="mt-2 break-words text-[12.5px] leading-[18px] text-muted-foreground" />
+                : <p className="mt-2 line-clamp-3 whitespace-pre-line break-words text-[12.5px] leading-[18px] text-muted-foreground">{text.join("\n")}</p>
+            )}
+            {isChecklist && (showText ? (
+              <div className="mt-2" data-no-detail-open="true" data-testid={`scope-checklist-lines-${item.id}`}>{editor}</div>
+            ) : lines.length > 0 && (
+              <div className="mt-2" data-testid={`scope-checklist-preview-${item.id}`}>
+                {lines.slice(0, PHONE_LINES).map((l) => mode === "project" ? (
+                  <button
+                    key={l.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={l.completed}
+                    onClick={() => actions.changeLines(item.id, lines.map((x) => (x.id === l.id ? { ...x, completed: !x.completed } : x)))}
+                    className="flex min-h-[40px] w-full items-center gap-2.5 py-1 text-left"
+                    data-testid={`checkbox-checklist-item-${l.id}`}
+                  >
+                    {/* Only the box's look: the whole line is the checkbox. */}
+                    <span className={cn("flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border border-primary", l.completed && "bg-primary text-primary-foreground")} aria-hidden>
+                      {l.completed && <Check className="h-3.5 w-3.5" />}
+                    </span>
+                    <span className={cn("min-w-0 flex-1 break-words text-[13px] leading-[18px]", l.completed && "text-muted-foreground line-through")}>{l.text}</span>
+                  </button>
+                ) : (
+                  <div key={l.id} className="flex items-start gap-2.5 py-1 text-[13px] leading-[18px] text-muted-foreground">
+                    <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-muted-foreground/50" aria-hidden />
+                    <span className="min-w-0 flex-1 break-words">{l.text}</span>
+                  </div>
+                ))}
+                {hiddenLines > 0 && (
+                  <button type="button" className={cn("min-h-[40px] text-[12.5px] font-medium", PLUM_TEXT)} onClick={() => actions.toggle(item.id)} data-testid={`button-show-more-lines-${item.id}`}>
+                    Show {hiddenLines} more checklist {hiddenLines === 1 ? "item" : "items"}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
 
+  // ── Desktop: a flush row ─────────────────────────────────────────────────
+  const preview = text.length > 0 ? text.join(" · ") : isChecklist ? lines.map((l) => l.text).join(" · ") : "";
   return (
     <div
-      ref={combinedRef}
-      style={style}
-      className={`${level > 0 ? 'ml-8' : ''} relative`}
+      ref={ref}
+      className={cn(
+        "group relative border-b", HAIRLINE,
+        active ? "bg-[#F3EFF7] dark:bg-[#332D3B]" : checked ? "bg-[#F8F5FA] dark:bg-[#2C2832]" : "hover:bg-[hsl(var(--mdt-hover))]",
+        item.isTodo && "border-l-2 border-l-amber",
+      )}
       data-sortable-id={item.id}
     >
-      {/* Drop indicator line - shows above or below based on position */}
-      {dropIndicator === 'above' && (
-        <div className="absolute -top-[2px] left-0 right-0 h-1 bg-primary z-50 rounded-full shadow-[0_0_8px_hsl(var(--primary)/0.6)]" />
-      )}
-      {dropIndicator === 'below' && (
-        <div className="absolute -bottom-[2px] left-0 right-0 h-1 bg-primary z-50 rounded-full shadow-[0_0_8px_hsl(var(--primary)/0.6)]" />
-      )}
-
-      {/* Grid Row - compact by default; grows to fit when descriptions are inline */}
+      {dropLine}
       <div
-        className={`grid gap-2 px-2 border-b border-border/50 transition-all hover-elevate group cursor-pointer ${
-          showDescriptionInline && item.description
-            ? 'min-h-10 items-start py-2'
-            : 'h-10 items-center'
-        } ${
-          isDetailOpen ? 'bg-primary/5' : isSelected ? 'bg-primary/5 border-primary/30' : ''
-        } ${isCompleted ? 'opacity-60' : ''} ${item.isTodo ? 'border-l-2 border-amber bg-amber/5' : ''} ${
-          // Checklist rows fit a phone: type + description columns drop out.
-          isChecklist ? 'grid-cols-[24px_24px_minmax(0,1fr)_24px] sm:grid-cols-[24px_24px_minmax(200px,1fr)_100px_minmax(150px,2fr)_24px]' : ''
-        }`}
-        style={isChecklist ? undefined : {
-          gridTemplateColumns: '24px 24px minmax(200px, 1fr) 100px minmax(150px, 2fr) 24px',
-        }}
+        className={cn("flex min-h-[38px] cursor-pointer items-start gap-2 py-[9px] pr-3", done && "opacity-60")}
+        style={{ paddingLeft: 14 + depth * 24 }}
+        onClick={openUnlessControl}
         data-testid={`scope-item-row-${item.id}`}
-        onClick={(e) => {
-          // Ignore clicks on interactive controls within the row
-          const target = e.target as HTMLElement;
-          if (target.closest('input, textarea, button, a, [role="checkbox"], [role="menuitem"], [data-no-detail-open="true"]')) {
-            return;
-          }
-          onOpenDetail?.(item.id);
-        }}
       >
-        {/* Completion Toggle - 24px */}
         <button
-          onClick={handleToggleComplete}
-          className="flex items-center justify-center hover:scale-110 transition-transform"
-          title={isCompleted ? "Mark as incomplete" : "Mark as complete"}
-          data-testid={`button-toggle-complete-${item.id}`}
+          type="button"
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          aria-label={`Move ${item.title}`}
+          className="absolute left-0 flex h-5 w-3.5 cursor-grab touch-none items-center justify-center text-muted-foreground/60 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+          data-testid={`drag-handle-item-${item.id}`}
         >
-          {isCompleted ? (
-            <CheckCircle2 className="h-4 w-4 text-status-success" />
-          ) : (
-            <Circle className="h-4 w-4 text-muted-foreground/50 hover:text-muted-foreground" />
-          )}
+          <GripVertical className="h-3 w-3" />
         </button>
-
-        {/* Multi-select checkbox removed with the scope→estimate/RFQ/PO push
-            (Scope-PR1). The selectedItems state and the onToggleSelect /
-            isSelected plumbing are deliberately left in place — bulk actions
-            return in PR4 and this is the render site to restore. */}
-
-        {/* Drag - 24px */}
-        <div {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-          <GripVertical className="h-3 w-3 text-muted-foreground" />
-        </div>
-
-        {/* Item Name - minmax(200px, 1fr). Checklist items add a chevron
-            (and, on a phone, the count) around the name. */}
-        <div className="flex items-center gap-1 min-w-0">
-        {isChecklist && (
-          <button
-            type="button"
-            onClick={() => checklist.toggle(item.id)}
-            className="h-6 w-6 shrink-0 flex items-center justify-center rounded text-muted-foreground hover-elevate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/40"
-            aria-expanded={checklistOpen}
-            aria-controls={`scope-checklist-lines-${item.id}`}
-            aria-label={checklistOpen ? 'Collapse checklist' : 'Expand checklist'}
-            data-testid={`button-checklist-toggle-${item.id}`}
-          >
-            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${checklistOpen ? 'rotate-90' : ''}`} />
+        {chevron}
+        <span className="flex h-5 shrink-0 items-center">{leading}</span>
+        <button
+          type="button"
+          onClick={() => actions.open(item.id)}
+          className={cn(
+            "w-[34%] min-w-[180px] max-w-[440px] shrink-0 break-words text-left text-[12.5px] font-medium leading-5 text-foreground hover:underline decoration-[#87749A]/50 underline-offset-2",
+            done && "text-muted-foreground line-through",
+          )}
+          data-testid={`text-scope-title-${item.id}`}
+        >
+          {item.title}
+        </button>
+        <span className="flex h-5 w-[78px] shrink-0 items-center">
+          <TypePill type={item.itemType} label={typeLabel} className="max-w-full overflow-hidden" testId={`badge-type-${item.id}`} />
+        </span>
+        <span className="flex min-h-5 min-w-0 flex-1 items-center gap-2">
+          {count}
+          {extras}
+          {!showText && (
+            <span className="min-w-0 truncate text-[11.5px] leading-5 text-muted-foreground" data-testid={`text-preview-${item.id}`}>{preview}</span>
+          )}
+        </span>
+        {mode === "template" && (
+          <button type="button" className={cn("flex h-5 shrink-0 items-center gap-1 text-[11px] tabular-nums", FAINT_TEXT)} onClick={() => actions.open(item.id)} aria-label={`Edit ${item.title}`} data-testid={`text-line-count-${item.id}`}>
+            {itemLineCount(item) > 0 && plural(itemLineCount(item), "line")}
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         )}
-        <input
-          value={localTitle}
-          onChange={(e) => setLocalTitle(e.target.value)}
-          onBlur={() => {
-            if (localTitle !== item.title) {
-              onUpdate(item.id, { title: localTitle });
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.currentTarget.blur();
-            }
-          }}
-          className={`h-7 min-w-0 flex-1 text-sm font-medium bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-primary/30 rounded px-2 ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
-          placeholder="Item name"
-          data-testid={`input-scope-title-${item.id}`}
-        />
-        {isChecklist && <span className="flex shrink-0 sm:hidden">{renderChecklistCount(true)}</span>}
-        </div>
-
-        {/* Type - 100px */}
-        <div className={`${isChecklist ? 'hidden sm:flex' : 'flex'} items-center`}>
-          {getTypeLabel && (
-            <span
-              className="h-4 px-1.5 text-data font-semibold rounded bg-primary/10 text-primary border border-primary/20 truncate"
-              data-testid={`badge-type-${item.id}`}
-            >
-              {getTypeLabel(item.itemType)}
-            </span>
-          )}
-        </div>
-
-        {/* Description - minmax(150px, 2fr) */}
-        <div className={`${isChecklist ? 'hidden sm:flex min-w-0' : 'flex'} gap-1 ${showDescriptionInline && item.description ? 'items-start pt-1' : 'items-center'}`}>
-          {isChecklist && renderChecklistCount()}
-          {showDescriptionInline ? (
-            <div
-              className="text-xs text-muted-foreground hover:text-foreground flex-1 break-words"
-            >
-              {item.description ? (
-                <RichText
-                  html={item.description}
-                  className="text-xs leading-relaxed whitespace-normal"
-                />
-              ) : (
-                <span className="italic">-</span>
-              )}
-            </div>
-          ) : (
-            <HoverCard openDelay={200} closeDelay={100}>
-              <HoverCardTrigger asChild>
-                <div
-                  className="text-xs text-muted-foreground truncate hover:text-foreground flex-1"
-                >
-                  {item.description ? (
-                    <span className="line-clamp-1">{richTextToPlain(item.description)}</span>
-                  ) : (
-                    <span className="italic">-</span>
-                  )}
-                </div>
-              </HoverCardTrigger>
-              {item.description && (
-                <HoverCardContent
-                  className="w-80 p-3 z-[9999] bg-popover shadow-xl border border-border"
-                  align="start"
-                  side="bottom"
-                  sideOffset={8}
-                >
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Description</div>
-                    <RichText
-                      html={item.description}
-                      className="text-sm leading-relaxed text-foreground max-h-72 overflow-y-auto"
-                    />
-                  </div>
-                </HoverCardContent>
-              )}
-            </HoverCard>
-          )}
-          {gearList.length > 0 && (
-            <button
-              onClick={() => setShowGearList(true)}
-              className="h-4 px-1.5 text-data font-semibold rounded bg-status-success-bg text-status-success border border-status-success/30 hover-elevate flex items-center gap-0.5"
-              title={`${gearList.filter(g => g.checked).length}/${gearList.length} gear items checked`}
-              data-testid={`button-gear-${item.id}`}
-            >
-              <CheckSquare className="h-2.5 w-2.5" />
-              <span>{gearList.filter(g => g.checked).length}/{gearList.length}</span>
-            </button>
-          )}
-        </div>
-
-        {/* Menu - 24px */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="h-6 w-6 flex items-center justify-center rounded opacity-0 group-hover:opacity-100 transition-opacity hover-elevate"
-              data-testid={`button-menu-scope-${item.id}`}
-            >
-              <span className="text-sm leading-none">⋯</span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onClick={() => onOpenDetail?.(item.id)}
-              data-testid={`menu-edit-description-${item.id}`}
-            >
-              <Pen className="h-3 w-3 mr-2" />
-              Open Details
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => onUpdate(item.id, { isTodo: !item.isTodo })}
-              data-testid={`menu-toggle-todo-${item.id}`}
-              className={item.isTodo ? 'text-status-warning' : ''}
-            >
-              <Flag className="h-3 w-3 mr-2" />
-              {item.isTodo ? 'Clear Action Flag' : 'Flag as Action Item'}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => setShowAddToTemplate(true)}
-              data-testid={`menu-add-to-template-${item.id}`}
-            >
-              <Save className="h-3 w-3 mr-2" />
-              Add to Template
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => onDelete(item.id)}
-              className="text-destructive"
-              data-testid={`menu-delete-scope-${item.id}`}
-            >
-              <Trash2 className="h-3 w-3 mr-2" />
-              Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {menu}
       </div>
-
-      {/* Checklist Items - for itemType="checklist" */}
-      {checklistOpen && (
-        <div id={`scope-checklist-lines-${item.id}`} className="ml-16 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20">
-          <ChecklistEditor
-            itemId={item.id}
-            lines={checklistItems}
-            scope="project"
-            onChange={(lines) => onUpdate(item.id, { checklistItems: lines as any })}
-          />
-        </div>
-      )}
-
-      {/* Gear Checklist Dialog */}
-      {gearList.length > 0 && (
-        <Dialog open={showGearList} onOpenChange={setShowGearList}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Gear Checklist</DialogTitle>
-              <DialogDescription>
-                Track gear items for {item.title}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-2 max-h-[400px] overflow-y-auto">
-              {gearList.map((gear, idx) => (
-                <div key={idx} className="flex items-center gap-2 p-2 rounded hover:bg-muted/50">
-                  <Checkbox
-                    checked={gear.checked}
-                    onCheckedChange={() => handleToggleGearItem(idx)}
-                    data-testid={`checkbox-gear-${item.id}-${idx}`}
-                  />
-                  <span className={`text-sm flex-1 ${gear.checked ? 'line-through text-muted-foreground' : ''}`}>
-                    {gear.name}
-                  </span>
-                  {gear.photoUrl && (
-                    <Badge variant="outline" className="h-5 text-xs bg-status-success-bg text-status-success">
-                      Photo
-                    </Badge>
-                  )}
-                  <label className="cursor-pointer">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6"
-                      disabled={uploadingGearIndex === idx}
-                      asChild
-                    >
-                      <span>
-                        <Upload className="h-3 w-3" />
-                        {uploadingGearIndex === idx && <span className="ml-1 text-xs">...</span>}
-                      </span>
-                    </Button>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) handleGearPhotoUpload(idx, file);
-                      }}
-                      data-testid={`input-gear-photo-${item.id}-${idx}`}
-                    />
-                  </label>
-                </div>
-              ))}
-            </div>
-            <DialogFooter>
-              <Button onClick={() => setShowGearList(false)}>
-                Done
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      {/* Add to Template Dialog */}
-      {showAddToTemplate && (
-        <AddToTemplateDialog
-          open={showAddToTemplate}
-          onOpenChange={setShowAddToTemplate}
-          scopeItem={item}
-        />
-      )}
-
-      {/* Render nested child items */}
-      {hasChildren && (
-        <div className="ml-8">
-          {children.map((child) => {
-            const childCollapsed = collapsedItems?.has(child.id) ?? false;
-            return (
-              <ScopeItemRow
-                key={child.id}
-                item={child}
-                onUpdate={onUpdate}
-                onDelete={onDelete}
-                onToggleSelect={onToggleSelect}
-                isSelected={selectedItems.has(child.id)}
-                level={level + 1}
-                children={allItems?.filter(i => i.parentId === child.id) || []}
-                allItems={allItems}
-                selectedItems={selectedItems}
-                isCollapsed={childCollapsed}
-                onToggleCollapse={onToggleCollapse}
-                getTypeLabel={getTypeLabel}
-                collapsedItems={collapsedItems}
-                showDescriptionInline={showDescriptionInline}
-                dropIndicator={dropTarget?.id === child.id ? dropTarget.position : null}
-                dropTarget={dropTarget}
-                onOpenDetail={onOpenDetail}
-                isDetailOpen={isDetailOpen}
-              />
-            );
-          })}
+      {showText && (
+        <div id={`scope-item-text-${item.id}`} className="pb-3 pr-10" style={{ paddingLeft: 66 + depth * 24 }} data-testid={`scope-item-text-${item.id}`}>
+          {text.length > 0 && (
+            <RichText html={descriptionHtml(item.description)} className="max-w-[860px] break-words text-xs leading-[18px] text-muted-foreground" />
+          )}
+          {isChecklist && (
+            <div className={cn("max-w-[860px]", text.length > 0 && "mt-2")} data-testid={`scope-checklist-lines-${item.id}`}>{editor}</div>
+          )}
         </div>
       )}
     </div>
   );
 }
 
+export const ScopeItemRow = memo(ScopeItemRowInner);
 export default ScopeItemRow;
