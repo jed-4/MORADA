@@ -23,7 +23,8 @@ import {
 } from './proposalContext';
 import { CoverPageSection } from './sections/CoverPageSection';
 import { EstimateSection } from './sections/EstimateSection';
-import { SummarySection, summaryHasContent } from './sections/SummarySection';
+import { SummarySection } from './sections/SummarySection';
+import { summaryHasContent } from './summaryHasContent';
 import { AllowancesSection } from './sections/AllowancesSection';
 import { PaymentScheduleSection } from './sections/PaymentScheduleSection';
 import { ScopeSection } from './sections/ScopeSection';

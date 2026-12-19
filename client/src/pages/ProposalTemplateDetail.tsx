@@ -6,7 +6,7 @@ import { ChevronRight, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ProposalBuilder } from "@/components/proposals/ProposalBuilder";
 import { useProposalTemplateSource } from "@/components/proposals/useProposalTemplateSource";
-import { AddSectionDialog } from "@/components/proposals/AddSectionDialog";
+import { AddSectionDialog } from "@/components/proposals/lazyEditors";
 import type { ProposalTemplate } from "@shared/schema";
 
 /**

@@ -1,5 +1,6 @@
 import type { Proposal, Project, Contact, ProposalSection } from '@shared/schema';
 import { revisionLabel } from '../proposalDisplay';
+import { expiryDayLongText } from '@shared/proposalExpiry';
 
 export interface PlaceholderContext {
   proposal: Proposal;
@@ -107,7 +108,7 @@ export function buildSubstitutionMap(ctx: PlaceholderContext): Record<string, st
     'proposal.number': proposal.proposalNumber || '',
     'proposal.revision': revisionLabel((proposal as ProposalVersionField).version),
     'proposal.date': formatDate(p.sentDate) || formatDate(p.createdAt) || todayString(),
-    'proposal.expiry': formatDate(p.expiryDate),
+    'proposal.expiry': expiryDayLongText(p.expiryDate) ?? '',
     // Both names for the price resolve to the same figure. `proposal.total`
     // used to read proposals.totalAmount alone — a column written only on
     // send — so every draft substituted it as "$0.00".

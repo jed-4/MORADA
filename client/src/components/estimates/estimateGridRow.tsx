@@ -53,7 +53,7 @@ import { AllowanceToggle } from "@/components/estimates/AllowanceToggle";
 import QuantityFormulaEditor from "@/components/estimates/QuantityFormulaEditor";
 import { extractNameRefs, formulaToDisplay, normaliseTakeoffName } from "@shared/quantityFormula";
 import { isFixedPriceLine, isLumpSumLine, orderQuantity } from "@shared/pricing";
-import { isAssemblyComponentLine, isAssemblyLine, recipeToDisplay, type AssemblyInputValue } from "@shared/assemblies";
+import { factorFirst, isAssemblyComponentLine, isAssemblyLine, recipeToDisplay, type AssemblyInputValue } from "@shared/assemblies";
 import { AssemblyInputsPopover } from "@/components/estimates/AssemblyInputsPopover";
 import type {
   EstimateItem,
@@ -1088,7 +1088,7 @@ export function renderEstimateCell(ctx: EstimateGridCtx, item: EstimateItem, col
               ) : (
                 (item as any).assemblyQtyMode === 'formula' ? (() => {
                   const parent = item.parentItemId ? getItem?.(item.parentItemId) : undefined;
-                  const recipe = recipeToDisplay((item as any).assemblyQtyFormula, {
+                  const recipe = recipeToDisplay(factorFirst((item as any).assemblyQtyFormula), {
                     mainLabel: (parent as any)?.assemblyQtyLabel,
                     inputs: ((parent as any)?.assemblyInputs as AssemblyInputValue[] | undefined) ?? [],
                   });

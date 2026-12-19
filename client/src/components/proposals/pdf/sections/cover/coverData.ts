@@ -1,4 +1,5 @@
 import type { Proposal, ProposalSection, Project, Contact } from '@shared/schema';
+import { expiryDayLongText } from '@shared/proposalExpiry';
 import { brandRamp, type PdfBrandRamp } from '@/components/pdf/shared/pdfTokens';
 
 /**
@@ -82,7 +83,7 @@ export function coverFacts(args: {
     projectAddress: (project as { address?: string | null } | undefined)?.address || project?.location || '',
     reference: proposal.proposalNumber || '',
     dateText: formatCoverDate(proposal.createdAt),
-    expiryText: proposal.expiryDate ? formatCoverDate(proposal.expiryDate) : null,
+    expiryText: expiryDayLongText(proposal.expiryDate),
     price: showPrice
       ? `$${((totals?.totalCents ?? 0) / 100).toLocaleString('en-AU', {
           minimumFractionDigits: 2,

@@ -8,8 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Loader2, FileText, CheckCircle2, XCircle, Building, Clock } from "lucide-react";
-import { format } from "date-fns";
-import { meaningfulDate } from "@shared/proposalExpiry";
+import { expiryDayText } from "@shared/proposalExpiry";
 import { useToast } from "@/hooks/use-toast";
 import { PortalLayout } from "@/components/portal/PortalLayout";
 import { PortalLoading, PortalError } from "@/components/portal/PortalStateBoundary";
@@ -403,10 +402,10 @@ export default function ProposalPortal() {
                       v{proposal.version}
                     </Badge>
                   )}
-                  {meaningfulDate(proposal.expiryDate) && (
+                  {expiryDayText(proposal.expiryDate) && (
                     <span className="inline-flex items-center gap-1 text-xs">
                       <Clock className="w-3 h-3" />
-                      Valid until {format(meaningfulDate(proposal.expiryDate)!, "d MMM yyyy")}
+                      Valid until {expiryDayText(proposal.expiryDate)}
                     </span>
                   )}
                 </CardDescription>

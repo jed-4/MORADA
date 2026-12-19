@@ -4,10 +4,11 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { DatePicker } from '@/components/DatePicker';
 import { Label } from '@/components/ui/label';
 import { formatCents } from '@shared/money';
-import { expiryBeforeSentError, expiryFromInput, expiryToInput } from '@shared/proposalExpiry';
+import { format } from 'date-fns';
+import { expiryBeforeSentError, expiryFromInput, expiryToInput, meaningfulDate } from '@shared/proposalExpiry';
 import type { Contact, InsertProposal, Project, Proposal } from '@shared/schema';
 import { formatViewedTooltip, revisionLabel } from './proposalDisplay';
-import { formatProposalDate, type LinkedEstimateFacts } from './proposalFacts';
+import { formatProposalDate, formatProposalExpiry, type LinkedEstimateFacts } from './proposalFacts';
 import { ProposalStatusChip, RevisionChip } from './ProposalStatusChip';
 
 interface Props {
@@ -75,7 +76,7 @@ export function ProposalInfoSheet({ open, onOpenChange, proposal, displayStatus,
               <>
                 <DatePicker
                   value={expiry}
-                  min={expiryToInput(proposal.sentDate) || undefined}
+                  min={meaningfulDate(proposal.sentDate) ? format(meaningfulDate(proposal.sentDate)!, 'yyyy-MM-dd') : undefined}
                   onChange={(value) => {
                     setExpiry(value);
                     const next = expiryFromInput(value);
@@ -88,11 +89,11 @@ export function ProposalInfoSheet({ open, onOpenChange, proposal, displayStatus,
                   data-testid="input-info-valid-until"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  {error ?? `Currently ${formatProposalDate(proposal.expiryDate)}. Moving it later re-opens a lapsed quote — no revision needed.`}
+                  {error ?? `Currently ${formatProposalExpiry(proposal.expiryDate)}. Moving it later re-opens a lapsed quote — no revision needed.`}
                 </p>
               </>
             ) : (
-              <p className="text-[13px]">{formatProposalDate(proposal.expiryDate)}</p>
+              <p className="text-[13px]">{formatProposalExpiry(proposal.expiryDate)}</p>
             )}
           </div>
           <div className="py-2.5 space-y-1">

@@ -18,7 +18,7 @@ import { Loader2, Plus, Send, X, AlertTriangle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
 import { formatCents } from "@shared/money";
-import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
+import { expiryDayText, expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { proposalFileName } from "@/components/proposals/proposalDisplay";
 import { format } from "date-fns";
 import { blobToBase64 } from "./blobToBase64";
@@ -276,8 +276,8 @@ export function SendProposalDialog({
               <Label>Pricing valid until</Label>
               <p className={expiryProblem ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
                 {expiryProblem
-                  ? `${format(existingExpiry, "d MMM yyyy")} has already passed. ${locked ? 'Unlock the proposal and give' : 'Give'} it a later date in Details before sending.`
-                  : `${format(existingExpiry, "d MMM yyyy")} — ${locked ? 'unlock the proposal to change it' : "change it in the proposal's Details"}.`}
+                  ? `${expiryDayText(existingExpiry)} has already passed. ${locked ? 'Unlock the proposal and give' : 'Give'} it a later date in Details before sending.`
+                  : `${expiryDayText(existingExpiry)} — ${locked ? 'unlock the proposal to change it' : "change it in the proposal's Details"}.`}
               </p>
             </div>
           )}

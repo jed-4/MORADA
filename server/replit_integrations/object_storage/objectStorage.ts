@@ -110,20 +110,29 @@ export class ObjectStorageService {
   }
 
   // Downloads an object to the response.
-  async downloadObject(file: StoredFile, res: Response, cacheTtlSec: number = 3600) {
+  /**
+   * `cache` is a lifetime in seconds, or the exact headers for a caller that
+   * knows the file can never change.
+   */
+  async downloadObject(
+    file: StoredFile,
+    res: Response,
+    cache: number | { cacheControl: string; etag: string } = 3600,
+  ) {
     try {
       // Get file metadata
       const [metadata] = await file.getMetadata();
       // Get the ACL policy for the object.
-      const aclPolicy = await getObjectAclPolicy(file);
+      // Only asked for when it decides the header: it is another trip to storage.
+      const aclPolicy = typeof cache === "number" ? await getObjectAclPolicy(file) : null;
       const isPublic = aclPolicy?.visibility === "public";
       // Set appropriate headers
       res.set({
         "Content-Type": metadata.contentType || "application/octet-stream",
         "Content-Length": metadata.size,
-        "Cache-Control": `${
-          isPublic ? "public" : "private"
-        }, max-age=${cacheTtlSec}`,
+        ...(typeof cache === "number"
+          ? { "Cache-Control": `${isPublic ? "public" : "private"}, max-age=${cache}` }
+          : { "Cache-Control": cache.cacheControl, ETag: cache.etag }),
       });
 
       // Stream the file to the response

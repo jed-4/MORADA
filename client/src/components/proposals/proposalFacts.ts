@@ -4,10 +4,12 @@ import type { Estimate, EstimateGroup, EstimateItem, Proposal } from '@shared/sc
 import { computeProposalTotals } from '@shared/proposalTotals';
 import { gstRuleFor } from '@shared/pricing';
 import { estimateLifecycle } from '@shared/estimateStatus';
-import { meaningfulDate } from '@shared/proposalExpiry';
-import { isProposalEditable } from '@shared/proposalLock';
+import { expiryDayText, meaningfulDate } from '@shared/proposalExpiry';
+import { frozenPdfHref } from './frozenPdf';
 import { formatDate } from '@/lib/formatters';
 import { revisionLabel } from './proposalDisplay';
+
+export { frozenPdfHref };
 
 interface EstimateFull {
   estimate: Estimate;
@@ -82,23 +84,6 @@ export function useLinkedEstimate(
   }, [data, row, frozen]);
 }
 
-type FrozenFacts = Pick<Proposal, 'id' | 'status' | 'sentPdfPath'> & { hasSentPdf?: boolean };
-
-/**
- * Where a locked proposal's stored PDF is served from, or null if it has none.
- *
- * Sent proposals store the file the client was given; a Ready one stores the
- * document as it was when it was locked. The version in the query string is
- * the file itself: unlock, edit and lock again and the same proposal has a new
- * file, which a browser holding yesterday's would otherwise never ask for.
- */
-export function frozenPdfHref(proposal: FrozenFacts | null | undefined): string | null {
-  if (!proposal || isProposalEditable(proposal.status)) return null;
-  if (!(proposal.hasSentPdf ?? !!proposal.sentPdfPath)) return null;
-  const file = proposal.sentPdfPath?.split('/').pop();
-  return `/api/proposals/${proposal.id}/frozen-pdf${file ? `?v=${encodeURIComponent(file)}` : ''}`;
-}
-
 /**
  * The total to show for a proposal.
  *
@@ -127,4 +112,12 @@ export function proposalDisplayTotalCents(
 export function formatProposalDate(value: Date | string | null | undefined): string {
   const d = meaningfulDate(value);
   return d ? formatDate(d, 'd MMM yyyy') : '—';
+}
+
+/**
+ * A proposal's "Valid until" — "31 Oct 2026" — or "—". A calendar day, so it
+ * reads the same in Sydney, Perth and London (see expiryDay).
+ */
+export function formatProposalExpiry(value: Date | string | null | undefined): string {
+  return expiryDayText(value) ?? '—';
 }

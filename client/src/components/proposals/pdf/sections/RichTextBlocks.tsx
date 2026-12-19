@@ -1,5 +1,6 @@
 import { Text, View, StyleSheet } from '@react-pdf/renderer';
 import { PDF_COLORS, PDF_LEADING } from "@/components/pdf/shared/pdfTokens";
+import { expiryDayText } from "@shared/proposalExpiry";
 import { registerPdfFonts, PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
 import {
   DEFAULT_SECTION_TEXT_STYLE,
@@ -190,9 +191,9 @@ export function PageHeader({ proposalName, proposalNumber, expiryDate, primaryCo
     <View style={styles.header}>
       <Text style={styles.title}>{proposalName}</Text>
       {proposalNumber && <Text style={styles.subtitle}>Proposal #{proposalNumber}</Text>}
-      {expiryDate && (
+      {expiryDayText(expiryDate) && (
         <Text style={styles.subtitle}>
-          Valid until: {new Date(expiryDate).toLocaleDateString()}
+          Valid until: {expiryDayText(expiryDate)}
         </Text>
       )}
     </View>

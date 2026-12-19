@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { format } from 'date-fns';
 import { AlertCircle, Lock } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -174,7 +175,7 @@ export function ProposalDetailsCard({
         <DatePicker
           value={expiry}
           onChange={pickExpiry}
-          min={expiryToInput(new Date())}
+          min={format(new Date(), 'yyyy-MM-dd')}
           allowClear
           placeholder="No end date"
           triggerClassName={field}

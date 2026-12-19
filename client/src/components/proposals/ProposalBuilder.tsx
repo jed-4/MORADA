@@ -1,7 +1,6 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@/hooks/use-auth';
-import { pdf } from '@react-pdf/renderer';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useSortable } from '@dnd-kit/sortable';
@@ -25,22 +24,27 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { useLocation } from 'wouter';
 import { format as formatDate } from 'date-fns';
 import type { Proposal, ProposalSection, Project, ProposalPaymentMilestone, ProposalAcceptance, ProposalItem, Contact, Estimate, EstimateGroup, EstimateItem, InsertProposal } from '@shared/schema';
-import { ProposalDocument } from './pdf/ProposalDocument';
-import { PDFPreview } from './PDFPreview';
 import { useProposalPdf, useProposalEstimates } from './useProposalPdf';
 import { ProposalSectionList } from './ProposalSectionList';
 import { ProposalSidePanel, type SidePanelTab } from './ProposalSidePanel';
 import { ProposalInfoSheet } from './ProposalInfoSheet';
 import { ProposalStatusChip, RevisionChip } from './ProposalStatusChip';
-import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, frozenPdfHref } from './proposalFacts';
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate } from './proposalFacts';
+import { frozenPdfHref, loadFrozenPdf, useFrozenPdf } from './frozenPdf';
 import { proposalActions, patchProposalList } from './proposalActions';
 import { ProposalDecisionDialog, type DecisionDetails, type ProposalDecision } from './ProposalDecisionDialog';
 import { blobToBase64 } from './blobToBase64';
 import { displayStatus } from '@shared/proposalExpiry';
-import { AllowanceColumnsEditor, EstimateEditor, TermsTemplatePicker, TextStyleEditor } from './SectionEditor';
-import { ImportedPdfEditor } from './ImportedPdfEditor';
-import { CoverTemplatePicker } from './CoverTemplatePicker';
 import { RichTextEditor } from '@/components/RichTextEditor';
+import {
+  AllowanceColumnsEditor,
+  CoverTemplatePicker,
+  EstimateEditor,
+  ImportedPdfEditor,
+  preloadProposalEditors,
+  TermsTemplatePicker,
+  TextStyleEditor,
+} from './lazyEditors';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { PROPOSAL_PLACEHOLDER_TOKENS } from './pdf/placeholders';
 import { SendProposalDialog } from './SendProposalDialog';
@@ -51,7 +55,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { apiRequest, queryClient } from '@/lib/queryClient';
 import { cn } from '@/lib/utils';
 import { revisionLabel, proposalFileName } from '@/components/proposals/proposalDisplay';
-import { summaryHasContent } from '@/components/proposals/pdf/sections/SummarySection';
+import { summaryHasContent } from '@/components/proposals/pdf/summaryHasContent';
 import { ProposalDetailsCard } from '@/components/proposals/ProposalDetailsCard';
 import { documentToTemplatePayload, type ProposalDocumentSource } from '@/components/proposals/proposalDocumentSource';
 import {
@@ -62,9 +66,12 @@ import {
 } from '@/components/proposals/templateProvenance';
 import { PDF_COLORS } from '@/components/pdf/shared/pdfTokens';
 import { buildDefaultSections, type CompanySettingsForSections } from '@/components/proposals/defaultSections';
-import { mergeImportedPages, importedSectionsInOrder } from '@/components/proposals/pdf/mergeImportedPages';
-import { buildProposalPlaceholderContext } from '@/components/proposals/pdf/proposalContext';
-import { substitutePlaceholders } from '@/components/proposals/pdf/placeholders';
+
+/* Nothing here may import the PDF generator (@react-pdf/renderer) or the
+   section editors directly: a sent proposal is shown from its stored file and
+   uses neither. See pdf/renderProposalPdf.tsx and lazyEditors.tsx; guarded by
+   server/__tests__/proposals-r3.test.ts. */
+const PDFPreview = lazy(() => import('./PDFPreview').then((m) => ({ default: m.PDFPreview })));
 
 const PROPOSAL_PLACEHOLDERS = PROPOSAL_PLACEHOLDER_TOKENS;
 
@@ -1311,6 +1318,7 @@ export function ProposalBuilder({
    */
   const frozenPdfUrl = source.kind === 'proposal' ? frozenPdfHref(proposal) : null;
   const buildsPdf = !frozenPdfUrl;
+  const frozenPdf = useFrozenPdf(frozenPdfUrl);
 
   // Fetch payment milestones for PDF rendering
   const { data: milestones = NO_MILESTONES, isFetched: milestonesFetched } = useQuery<ProposalPaymentMilestone[]>({
@@ -1383,73 +1391,43 @@ export function ProposalBuilder({
   const buildPdf = async (over: { expiryDate?: Date } = {}): Promise<Blob> => {
     // A date chosen in the Send dialog is not on the proposal yet.
     const doc = over.expiryDate ? { ...proposal, expiryDate: over.expiryDate } : proposal;
-    const blob = await pdf(
-      <ProposalDocument
-        proposal={doc}
-        sections={sections}
-        project={project}
-        client={client}
-        companyLogo={companyLogo}
-        companyName={companyName}
-        companyPhone={companyPhone}
-        primaryColor={primaryColor}
-        brandColor={brandColor}
-        companySecondaryColor={companySecondaryColor}
-        /* A template has no estimate, so its money sections would all be
-           blank — the sections a builder most needs to see while laying one
-           out. Stand-ins only here; see ProposalDocument's sampleData. */
-        sampleData={!source.can.linkEstimate}
-        documentStyle={documentStyle}
-        estimatesData={estimatesDataMap as never}
-        milestones={milestones}
-        acceptance={latestAcceptance}
-        proposalItems={proposalItems}
-      />
-    ).toBlob();
-
-    /* Imported pages are spliced in here, at the single point the proposal
-       PDF comes into existence — the preview, the download and the copy
-       that is emailed to the client all read this same blob, so none of
-       them can end up with a different document. */
-    const imports = importedSectionsInOrder(sections);
-    if (imports.length === 0) return blob;
-    try {
-      /* The text boxes a builder drags onto an imported cover resolve
-         here, against the same context the document itself used — so a
-         stamped price and the summary two pages later are the same
-         number by construction, not by coincidence. */
-      const stampCtx = buildProposalPlaceholderContext({
-        proposal: doc,
-        sections,
-        project,
-        client,
-        companyName,
-        companyPhone,
-        estimatesData: estimatesDataMap as never,
+    const { renderProposalPdf } = await import('./pdf/renderProposalPdf');
+    const { blob, failures, mergeFailed } = await renderProposalPdf({
+      proposal: doc,
+      sections,
+      project,
+      client,
+      companyLogo,
+      companyName,
+      companyPhone,
+      primaryColor,
+      brandColor,
+      companySecondaryColor,
+      /* A template has no estimate, so its money sections would all be
+         blank — the sections a builder most needs to see while laying one
+         out. Stand-ins only here; see ProposalDocument's sampleData. */
+      sampleData: !source.can.linkEstimate,
+      documentStyle,
+      estimatesData: estimatesDataMap as never,
+      milestones,
+      acceptance: latestAcceptance,
+      proposalItems,
+    });
+    if (failures.length > 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Some imported pages could not be loaded',
+        description: `${failures.join(', ')} — the rest of the proposal is unaffected.`,
       });
-      const { bytes, failures } = await mergeImportedPages(
-        await blob.arrayBuffer(),
-        imports,
-        { substitute: (text) => substitutePlaceholders(text, stampCtx) },
-      );
-      if (failures.length > 0) {
-        toast({
-          variant: 'destructive',
-          title: 'Some imported pages could not be loaded',
-          description: `${failures.join(', ')} — the rest of the proposal is unaffected.`,
-        });
-      }
-      return new Blob([bytes], { type: 'application/pdf' });
-    } catch (err) {
-      // A merge failure must not cost the builder their preview.
-      console.error('Failed to merge imported PDF pages:', err);
+    }
+    if (mergeFailed) {
       toast({
         variant: 'destructive',
         title: 'Imported pages were left out',
         description: 'The proposal rendered without them.',
       });
-      return blob;
     }
+    return blob;
   };
 
   const { blob: pdfBlob, url: pdfUrl, isGenerating } = useProposalPdf({
@@ -1467,15 +1445,15 @@ export function ProposalBuilder({
    * proposal is frozen, else the preview on screen, else one built now.
    */
   const getPdf = async (expiryDate?: Date): Promise<Blob> => {
-    if (frozenPdfUrl) {
-      const res = await fetch(frozenPdfUrl, { credentials: 'include' });
-      if (!res.ok) throw new Error('Could not load the saved PDF. Unlock the proposal and lock it again.');
-      return new Blob([await res.arrayBuffer()], { type: 'application/pdf' });
-    }
+    if (frozenPdfUrl) return loadFrozenPdf(frozenPdfUrl);
     if (!inputsReady) throw new Error('The proposal is still loading. Try again in a moment.');
-    if (expiryDate) return buildPdf({ expiryDate });
-    if (showPreview && isGenerating) throw new Error('The PDF is still being updated. Try again in a moment.');
-    return pdfBlob && showPreview ? pdfBlob : buildPdf();
+    if (!expiryDate && showPreview && isGenerating) throw new Error('The PDF is still being updated. Try again in a moment.');
+    const built = expiryDate
+      ? await buildPdf({ expiryDate })
+      : pdfBlob && showPreview ? pdfBlob : await buildPdf();
+    // This copy is stored and emailed, so it is worth making small.
+    const { compactPdf } = await import('./pdf/compactPdf');
+    return compactPdf(built);
   };
 
   // Arrived from the estimate's "Send to client" (?send=1): open the send
@@ -1500,6 +1478,12 @@ export function ProposalBuilder({
    * no builder panel; Ready's Unlock puts it back into the editable builder.
    */
   const readOnlyView = source.kind === 'proposal' && isLocked;
+  // Someone editing will open a section soon: have the editors ready.
+  useEffect(() => {
+    if (readOnlyView) return;
+    const t = setTimeout(preloadProposalEditors, 1500);
+    return () => clearTimeout(t);
+  }, [readOnlyView]);
   const [isInfoOpen, setIsInfoOpen] = useState(false);
   const linkedEstimate = useLinkedEstimate(source.kind === 'proposal' ? proposal.estimateId : null, { frozen: !!frozenPdfUrl });
   const shownStatus = isArchived ? 'archived' : displayStatus(proposal);
@@ -1944,13 +1928,16 @@ export function ProposalBuilder({
   const generatingIndicator = (
     <div className="flex h-full items-center justify-center gap-2 text-muted-foreground" data-testid="indicator-pdf-generating">
       <Loader2 className="h-5 w-5 animate-spin" />
-      <span className="text-sm">Generating preview…</span>
+      <span className="text-sm">{frozenPdfUrl ? 'Loading PDF…' : 'Generating preview…'}</span>
     </div>
   );
 
-  const readOnlyFile = frozenPdfUrl ?? pdfBlob;
+  // Just locked: the preview it was stored from stays up until the file arrives.
+  // If the download failed, the viewer tries the address itself and reports it.
+  const readOnlyFile = frozenPdfUrl ? frozenPdf.blob ?? (frozenPdf.failed ? frozenPdfUrl : pdfBlob) : pdfBlob;
   const preview = readOnlyView ? (
     readOnlyFile ? (
+      <Suspense fallback={generatingIndicator}>
       <PDFPreview
         pdfBlob={readOnlyFile}
         busy={!frozenPdfUrl && isGenerating}
@@ -1964,11 +1951,13 @@ export function ProposalBuilder({
           ) : null
         }
       />
+      </Suspense>
     ) : (
       generatingIndicator
     )
   ) : showPreview ? (
     pdfBlob ? (
+      <Suspense fallback={generatingIndicator}>
       <PDFPreview
         pdfBlob={pdfBlob}
         busy={isGenerating}
@@ -1984,6 +1973,7 @@ export function ProposalBuilder({
           setMobilePanelOpen(true);
         }}
       />
+      </Suspense>
     ) : (
       generatingIndicator
     )
