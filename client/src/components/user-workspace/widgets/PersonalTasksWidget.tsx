@@ -7,6 +7,7 @@ import { useTaskToggle } from "@/hooks/useTaskToggle";
 import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
 import { useToast } from "@/hooks/use-toast";
 import { useTaskDone } from "@/hooks/useTaskDone";
+import { companyTaskStatus } from "@shared/taskStatus";
 import { saveTask } from "@/lib/taskSaver";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -453,7 +454,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
           }
           break;
         case 'status': {
-          key = task.status || 'todo';
+          key = companyTaskStatus(task.status, statusOptions);
           const info = getStatusInfo(key) as any;
           label = info?.name || key;
           color = info?.color || undefined;
@@ -490,7 +491,7 @@ export default function PersonalTasksWidget({ widget, onUpdate, isConfiguring, o
     }
 
     return Array.from(groups.entries()).map(([key, value]) => ({ key, ...value }));
-  }, [filteredTasks, groupByForList, projectMap, today, orderedStatuses, getStatusInfo, showCompleted]);
+  }, [filteredTasks, groupByForList, projectMap, today, orderedStatuses, statusOptions, getStatusInfo, showCompleted]);
 
   const [prevGroupBy, setPrevGroupBy] = useState(groupByForList);
   useEffect(() => {

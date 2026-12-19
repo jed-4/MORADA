@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { auDateTime } from "@shared/auDate";
+import { auDateTime, padDatesIn } from "@shared/auDate";
 import type { TaskComment, TaskActivity } from "@shared/schema";
 
 function autoResizeTextarea(el: HTMLTextAreaElement | null) {
@@ -371,7 +371,7 @@ export default function TaskComments({ taskId, users, currentUserId }: TaskComme
           <ul className="pt-3 pl-[22px] space-y-2" data-testid="list-activity">
             {thread.activity.map((a) => (
               <li key={a.id} className="text-xs text-muted-foreground leading-snug" data-testid={`activity-${a.id}`}>
-                <span className="font-medium text-foreground/80">{a.actorName}</span> {a.summary}
+                <span className="font-medium text-foreground/80">{a.actorName}</span> {a.eventType === "due_date" ? padDatesIn(a.summary) : a.summary}
                 <span className="whitespace-nowrap"> · {auDateTime(a.createdAt)}</span>
               </li>
             ))}

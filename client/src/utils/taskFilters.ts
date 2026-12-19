@@ -1,5 +1,6 @@
 import { isTaskOverdue } from "@shared/auDate";
 import { isAssignedTo } from "@shared/taskAssignees";
+import { matchTaskStatus, type TaskStatusOption } from "@shared/taskStatus";
 import { type Task } from "@shared/schema";
 import { type FilterState, type DueDatePreset } from "@/components/FilterPanel";
 import { startOfDay, endOfDay, addDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isBefore, addWeeks } from "date-fns";
@@ -37,6 +38,19 @@ export function getDateRangeFromPreset(preset: DueDatePreset, weekStartDay: 0 | 
     default:
       return null;
   }
+}
+
+/**
+ * A saved filter may name a status that has since been renamed or deleted in
+ * Field Settings. Reworded ones become today's option; gone ones drop out, so
+ * the Filter panel only ever lists the company's own.
+ */
+export function withCompanyStatusFilter(filters: FilterState, options: readonly TaskStatusOption[]): FilterState {
+  if (!filters.status?.length || options.length === 0) return filters;
+  const status = Array.from(new Set(filters.status.map((s) => matchTaskStatus(s, options)).filter((s): s is string => !!s)))
+    .filter((s) => options.some((o) => o.key === s));
+  if (status.length === filters.status.length && status.every((s, i) => s === filters.status![i])) return filters;
+  return { ...filters, status: status.length ? status : undefined };
 }
 
 /** What the filters need to know that isn't on the task itself. */
@@ -77,7 +91,7 @@ export function applyTaskFilters(tasks: Task[], filters: FilterState, weekStartD
 
     // Status filter
     if (filters.status && filters.status.length > 0) {
-      if (!filters.status.includes(task.status || "todo")) {
+      if (!filters.status.includes(task.status || "")) {
         return false;
       }
     }

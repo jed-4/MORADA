@@ -14,7 +14,6 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { MoreHorizontal, Plus } from "lucide-react";
 import type { Task } from "@shared/schema";
-import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { TonePill } from "@/components/morada-data-table";
 import { useToast } from "@/hooks/use-toast";
@@ -24,10 +23,10 @@ import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 import { saveTask } from "@/lib/taskSaver";
 import { cn } from "@/lib/utils";
 import TaskCardCompact from "./TaskCardCompact";
-import { priorityOf } from "./tasks/taskBits";
+import { boardColumns, type BoardColumnInfo as Column, type BoardGroupByType } from "@/utils/taskBoardColumns";
 import type { CardDisplaySettings, CardWidth } from "./tasks/taskToolbar";
 
-export type BoardGroupByType = "status" | "priority" | "labels" | "project";
+export type { BoardGroupByType };
 
 interface TaskBoardProps {
   tasks: Task[];
@@ -48,17 +47,15 @@ interface TaskBoardProps {
   onEmptyColumns?: (count: number) => void;
 }
 
-interface Column { value: string; title: string; color?: string; done?: boolean }
-
 /** A column draws this many cards at a time: thousands of draggable cards freeze the tab. */
 const PAGE = 50;
 /** Finished work starts short. */
 const DONE_SHOWN = 6;
 
 const MIN_WIDTH: Record<CardWidth, string> = {
-  compact: "md:min-w-[240px] md:max-w-[300px]",
-  comfortable: "md:min-w-[280px] md:max-w-[380px]",
-  spacious: "md:min-w-[350px] md:max-w-[460px]",
+  compact: "md:min-w-[224px] md:max-w-[248px]",
+  comfortable: "md:min-w-[256px] md:max-w-[288px]",
+  spacious: "md:min-w-[304px] md:max-w-[340px]",
 };
 
 const labelsOf = (t: Task): string[] => (Array.isArray(t.labels) ? (t.labels as string[]).filter(Boolean) : []);
@@ -199,25 +196,10 @@ export default function TaskBoard({
     return out;
   }, [tasks, groupBy, isDone]);
 
-  const columns = useMemo<Column[]>(() => {
-    const known: Column[] =
-      groupBy === "status" ? statusOptions.map((o) => ({ value: o.key, title: o.name, color: o.color || undefined, done: isDone(o.key) }))
-      : groupBy === "priority" ? priorityOptions.map((o) => ({ value: o.key, title: priorityOf(o.key, priorityOptions)!.name, color: o.color || undefined }))
-      : groupBy === "labels" ? labelOptions.map((o) => ({ value: o.name, title: o.name, color: o.color || undefined }))
-      : projects.map((p) => ({ value: p.id, title: p.name, color: p.color || undefined }));
-    const titleOf = (value: string) =>
-      !value ? (groupBy === "status" ? "No status" : groupBy === "priority" ? "No priority" : groupBy === "labels" ? "No label" : businessNickname || "No project")
-      : groupBy === "status" ? taskStatusLabel(value, statusOptions)
-      : groupBy === "priority" ? priorityOf(value, priorityOptions)!.name
-      : groupBy === "project" ? tasks.find((t) => t.projectId === value && (t as any).projectName)?.projectName ?? "Other project"
-      : value;
-    const extra = Array.from(byColumn.keys())
-      .filter((value) => !known.some((c) => c.value === value))
-      .map((value) => ({ value, title: titleOf(value), done: groupBy === "status" && isDone(value) }));
-    // Somewhere to drop a card to clear its priority, label or project.
-    if (groupBy !== "status" && !extra.some((c) => !c.value)) extra.push({ value: "", title: titleOf(""), done: false });
-    return [...known, ...extra];
-  }, [groupBy, statusOptions, priorityOptions, labelOptions, projects, businessNickname, byColumn, isDone, tasks]);
+  const columns = useMemo<Column[]>(
+    () => boardColumns({ groupBy, used: Array.from(byColumn.keys()), statusOptions, priorityOptions, labelOptions, projects, businessNickname, tasks, isDone }),
+    [groupBy, statusOptions, priorityOptions, labelOptions, projects, businessNickname, byColumn, isDone, tasks],
+  );
 
   const emptyCount = columns.filter((c) => !byColumn.get(c.value)?.length).length;
   useEffect(() => { onEmptyColumns?.(emptyCount); }, [emptyCount, onEmptyColumns]);
@@ -267,7 +249,7 @@ export default function TaskBoard({
     return (
       <div className="flex gap-4 p-4 overflow-hidden" data-testid="task-board-loading">
         {[3, 2, 4].map((cards, i) => (
-          <div key={i} className="flex-1 min-w-[280px] max-w-[380px] rounded-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] p-2.5 space-y-2">
+          <div key={i} className="flex-1 min-w-[256px] max-w-[288px] rounded-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] p-2.5 space-y-2">
             <div className="h-5 w-20 rounded bg-muted animate-pulse" />
             {Array.from({ length: cards }, (_, n) => <div key={n} className="h-[72px] rounded-lg border border-border bg-card animate-pulse" />)}
           </div>

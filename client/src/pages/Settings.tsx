@@ -28,6 +28,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { refreshFieldSettings } from "@/lib/fieldSettings";
 import { cn } from "@/lib/utils";
 import {
   Building2,
@@ -4531,7 +4532,7 @@ function FieldCategoriesSection() {
       return response;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/field-categories"] });
+      void refreshFieldSettings(queryClient);
       toast({ title: "Field options updated successfully" });
       setIsDirty(false);
     },

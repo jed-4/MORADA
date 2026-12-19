@@ -13,7 +13,7 @@ import { alias } from "drizzle-orm/pg-core";
 import * as schema from "@shared/schema";
 import { zonedNow } from "@shared/reminderSchedule";
 import { personName, resolveTaskAssignees, type AssignableTask } from "@shared/taskAssignees";
-import { doneTaskStatuses, type TaskStatusOption } from "@shared/taskStatus";
+import { doneTaskStatuses, openTaskStatus, taskStatusSpellings, type TaskStatusOption } from "@shared/taskStatus";
 import { db } from "./db";
 import type { TaskPageQuery } from "./task-list-query";
 
@@ -50,6 +50,22 @@ const isRecurringSql = sql<boolean>`(
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
+/**
+ * A task's status as one of the company's own: `companyTaskStatus` in SQL, so
+ * what the list filters, sorts and counts by is what it shows.
+ */
+export function companyStatusSql(options: TaskStatusOption[]): SQL<string> {
+  const own = options.filter((o) => o.isActive !== false);
+  if (own.length === 0) return sql`${n.status}`;
+  const word = sql`regexp_replace(lower(${n.status}), '[^a-z0-9]', '', 'g')`;
+  const list = (values: string[]) => sql.join(values.map((v) => sql`${v}`), sql`, `);
+  return sql`case
+    when ${n.status} in (${list(own.map((o) => o.key))}) then ${n.status}
+    ${sql.join(own.filter((o) => o.id).map((o) => sql`when ${n.status} = ${o.id} then ${o.key}::text`), sql` `)}
+    ${sql.join(taskStatusSpellings(own).map(({ word: w, key }) => sql`when ${word} = ${w} then ${key}::text`), sql` `)}
+    else ${openTaskStatus(own)}::text end`;
+}
+
 export interface TaskPageScope {
   companyId: string;
   timeZone: string;
@@ -77,7 +93,8 @@ export async function taskPage(q: TaskPageQuery, scope: TaskPageScope) {
   const done = doneTaskStatuses(scope.statusOptions);
   const todayKey = zonedNow(scope.now ?? new Date(), scope.timeZone).dateKey;
   const dueDay = sql`((${n.dueDate} at time zone 'UTC') at time zone ${scope.timeZone}::text)::date`;
-  const isOpen = or(isNull(n.status), notInArray(n.status, done))!;
+  const status = companyStatusSql(scope.statusOptions);
+  const isOpen = or(isNull(status), notInArray(status, done))!;
   const isOverdue = and(isOpen, isNotNull(n.dueDate), sql`${dueDay} < ${todayKey}::date`)!;
 
   // Which tasks this list is about at all, before its own filters.
@@ -117,7 +134,7 @@ export async function taskPage(q: TaskPageQuery, scope: TaskPageScope) {
   const picked: SQL[] = [];
   if (q.status === "open") picked.push(isOpen);
   else if (q.status !== "all" && q.status.length) {
-    picked.push(or(inArray(n.status, q.status), q.status.includes("todo") ? isNull(n.status) : undefined)!);
+    picked.push(inArray(status, q.status));
   }
   if (q.overdue) picked.push(isOverdue);
 
@@ -150,7 +167,7 @@ export async function taskPage(q: TaskPageQuery, scope: TaskPageScope) {
   const sortBy: Record<string, SQL> = {
     due: sql`${n.dueDate}`,
     title: sql`lower(${n.title})`,
-    status: rank(n.status, scope.statusOptions.map((o) => o.key)),
+    status: rank(status, scope.statusOptions.map((o) => o.key)),
     priority: rank(n.priority, scope.priorityOptions.map((o) => o.key)),
     assignee: sql`lower(${n.assigneeName})`,
     project: sql`lower(${project.name})`,

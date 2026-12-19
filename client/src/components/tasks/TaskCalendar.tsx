@@ -136,7 +136,7 @@ function TaskPill({ task, ctx, onOpen, ghost, small }: { task: Task; ctx: TaskLi
       onClick={onOpen}
       title={[task.title, auDate(task.dueDate), overdue ? "Overdue" : "", who.join(", ")].filter(Boolean).join(" · ")}
       className={cn(
-        "w-full text-left rounded font-medium break-words",
+        "relative w-full min-w-0 text-left rounded font-medium break-words",
         small ? "block px-1 py-px text-[10px] leading-[14px] truncate" : "px-1.5 py-1 text-[11.5px] leading-[15px] line-clamp-2",
         done ? "bg-[hsl(var(--mdt-group))] text-muted-foreground line-through font-normal"
           : overdue ? "bg-[#FBEBEA] text-[#AE3737] dark:bg-[#4A2A2A] dark:text-[#E9A3A3]"
@@ -156,7 +156,7 @@ function TaskPill({ task, ctx, onOpen, ghost, small }: { task: Task; ctx: TaskLi
 function DraggableTask({ task, children, className }: { task: Task; children: React.ReactNode; className?: string }) {
   const { setNodeRef, listeners, isDragging } = useDraggable({ id: task.id, data: { task } });
   return (
-    <div ref={setNodeRef} {...listeners} className={cn("touch-manipulation", isDragging && "opacity-30", className)}>
+    <div ref={setNodeRef} {...listeners} className={cn("touch-manipulation min-w-0", isDragging && "opacity-30", className)}>
       {children}
     </div>
   );
@@ -361,7 +361,8 @@ export function TaskCalendar({ state, tasks, undatedTotal, ctx, projectId, onOpe
       onDragEnd={drop}
       onDragCancel={() => setDragging(null)}
     >
-      <div className={cn("h-full min-h-0 min-w-0", isMobile ? "overflow-y-auto overflow-x-hidden pb-24" : "flex")} data-testid="task-calendar">
+      {/* relative: keeps the pills' hidden (sr-only) text inside this scroller, not stretching the page. */}
+      <div className={cn("relative h-full w-full min-h-0 min-w-0", isMobile ? "overflow-y-auto overflow-x-hidden pb-24" : "flex")} data-testid="task-calendar">
         <div className={cn("min-w-0", isMobile ? (mode === "month" ? "" : "h-[70vh]") : "flex-1 overflow-y-auto", isLoading && "opacity-60")}>
           {mode === "month" ? month : timeGrid}
         </div>
@@ -378,7 +379,10 @@ const TRAY_SHOWN = 9;
 function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
   tasks: Task[]; total?: number; ctx: TaskListContext; onOpenTask: (task: Task) => void; phone: boolean;
 }) {
-  const [open, setOpen] = useState(!phone);
+  // Closed on a phone, open beside a desktop calendar, until someone says otherwise.
+  // Worked out each time: `phone` is false for the very first render.
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const open = chosen ?? !phone;
   const [showDone, setShowDone] = useState(false);
   const [shown, setShown] = useState(TRAY_SHOWN);
   const openTasks = tasks.filter((t) => !ctx.isDone(t.status));
@@ -407,7 +411,7 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
           <span className="px-1.5 h-[18px] rounded-full bg-[hsl(var(--mdt-group))] text-[11px] leading-[18px] tabular-nums text-muted-foreground" data-testid="text-unscheduled-count">{count}</span>
         </button>
         {open && (
-          <>
+          <div className={phone ? "animate-in fade-in slide-in-from-top-2 duration-200 motion-reduce:animate-none" : undefined}>
             <p className="text-xs text-muted-foreground pb-2">Tasks without a due date. Drag onto a day to schedule.</p>
             {doneTasks.length > 0 && (
               <label className="flex items-center gap-2 pb-2 text-xs font-normal text-muted-foreground cursor-pointer">
@@ -447,7 +451,7 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
                 Show {Math.min(left, 50)} more
               </button>
             )}
-          </>
+          </div>
         )}
       </div>
     </aside>

@@ -104,24 +104,46 @@ export const personName = (
   p: { firstName?: string | null; lastName?: string | null } | null | undefined,
 ): string => (p ? `${p.firstName || ""} ${p.lastName || ""}`.trim() : "");
 
+/** Each name once, ignoring case and stray spaces. */
+export function uniqueNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return names.filter((name) => {
+    const key = name.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * Ids and names together, for showing who is on a task. The ids decide and
  * `nameOf` (the people list) names them; a cached name is only used for someone
  * it doesn't know. Older rows have ids with no cached name at all, which lists
  * used to draw as "—".
+ *
+ * One person can be on a task under two logins, or be cached twice: each name
+ * comes back once. Every id is kept (both logins should still find the task
+ * under "My tasks"), repeats last, so `names[i]` always belongs to `ids[i]`.
  */
 export function resolveTaskAssignees(
   task: AssignableTask | null | undefined,
   nameOf: (id: string) => string | null | undefined,
 ): { ids: string[]; names: string[] } {
-  const ids = taskAssigneeIds(task);
-  if (ids.length === 0) {
+  const all = taskAssigneeIds(task);
+  if (all.length === 0) {
     const cached = Array.isArray(task?.assigneeNames)
       ? (task!.assigneeNames as unknown[]).filter((n): n is string => typeof n === "string" && !!n.trim())
       : [];
     const legacy = task?.assigneeName?.trim();
-    return { ids, names: cached.length ? cached : legacy ? [legacy] : [] };
+    return { ids: all, names: cached.length ? uniqueNames(cached) : legacy ? [legacy] : [] };
   }
   const cached = cachedAssigneeNameById(task);
-  return { ids, names: ids.map((id) => nameOf(id)?.trim() || cached.get(id) || "Unnamed person") };
+  // Fewer names than ids means repeats were already taken out (by this, on the
+  // server): an id with no name is that repeat, not somebody new.
+  const stored = Array.isArray(task?.assigneeNames) ? task!.assigneeNames.length : 0;
+  const unknown = stored > 0 && stored < (task?.assigneeIds?.length ?? 0) ? "" : "Unnamed person";
+  const named = all.map((id) => ({ id, name: nameOf(id)?.trim() || cached.get(id) || unknown }));
+  const names = uniqueNames(named.map((p) => p.name));
+  const first = names.map((name) => named.find((p) => p.name === name)!);
+  return { ids: [...first, ...named.filter((p) => !first.includes(p))].map((p) => p.id), names };
 }
