@@ -68,7 +68,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ProjectIcon } from "./ProjectIcon";
 import { BUSINESS_TABS } from "@/pages/businessTabs";
-type SectionId = "user" | "project" | "management" | "finance" | "allitems" | "system" | "projects" | "business";
+type SectionId = "user" | "project" | "management" | "finance" | "allitems" | "system" | "projects" | "business" | "workspace";
 
 interface NavItem {
   title: string;
@@ -158,6 +158,19 @@ const sections: Record<Exclude<SectionId, "projects" | "business">, { label: str
       { title: "Site Diary", url: "/site-diary", icon: BookOpen },
     ],
   },
+  workspace: {
+    label: "Workspace",
+    icon: LayoutDashboard,
+    items: [
+      { title: "Dashboard", url: "/users/me", icon: LayoutDashboard },
+      { title: "Projects", url: "/business/projects", icon: Building2 },
+      { title: "Tasks", url: "/business/tasks", icon: CheckSquare },
+      { title: "Scope templates", url: "/scope-templates", icon: ListTree },
+      { title: "Assemblies", url: "/assemblies", icon: Package },
+      { title: "Contacts", url: "/contacts", icon: Users },
+      { title: "Settings", url: "/settings", icon: Settings },
+    ],
+  },
   system: {
     label: "Resources",
     icon: Library,
@@ -176,6 +189,12 @@ const sections: Record<Exclude<SectionId, "projects" | "business">, { label: str
     ],
   },
 };
+
+/**
+ * Company-wide pages that get the workspace list instead of the last
+ * project's sidebar.
+ */
+const isWorkspacePage = (path: string) => /^\/scope-templates(\/|$)/.test(path);
 
 const sectionOrder: SectionId[] = ["projects", "system"];
 const favoriteSections: SectionId[] = ["user", "project", "management", "finance"];
@@ -263,6 +282,7 @@ function useFavorites() {
     finance: true,
     allitems: false,
     system: false,
+    workspace: false,
   });
   
   useEffect(() => {
@@ -506,6 +526,7 @@ export function SidebarNav() {
     if (typeof window !== "undefined" && window.location.pathname.startsWith('/business')) {
       return "business";
     }
+    if (!isClient && typeof window !== "undefined" && isWorkspacePage(window.location.pathname)) return "workspace";
     const pinned = (() => { try { return JSON.parse(localStorage.getItem("sidebar_pinned") ?? "false"); } catch { return false; } })();
     if (pinned) return "projects";
     const saved = sessionStorage.getItem(LAST_SECTION_KEY);
@@ -569,6 +590,10 @@ export function SidebarNav() {
         ...sections.user,
         items: [...getBaseUserItems(currentUser.id), ...getUserWorkspaceItems(currentUser.id)],
       };
+      result.workspace = {
+        ...sections.workspace,
+        items: sections.workspace.items.map((i) => (i.title === "Dashboard" ? { ...i, url: `/users/${currentUser.id}` } : i)),
+      };
     }
     return result;
   }, [currentUser?.id]);
@@ -616,6 +641,7 @@ export function SidebarNav() {
   // don't leave an empty panel hanging around).
   useEffect(() => {
     const onBusiness = location.startsWith('/business');
+    const onWorkspacePage = !isClient && isWorkspacePage(location);
     if (onBusiness && activeSection !== "business") {
       setActiveSection("business");
       // Open it by itself only when pinned: pinned, the drawer is a column
@@ -625,7 +651,11 @@ export function SidebarNav() {
       // hover as usual. Phone: select the section, leave the sheet shut.
       if (!isNarrowNow() && isPinned) setIsDrawerOpen(true);
       setIsFavoritesOpen(false);
-    } else if (!onBusiness && activeSection === "business") {
+    } else if (onWorkspacePage && activeSection !== "workspace") {
+      setActiveSection("workspace");
+      if (!isNarrowNow() && isPinned) setIsDrawerOpen(true);
+      setIsFavoritesOpen(false);
+    } else if ((!onBusiness && activeSection === "business") || (!onWorkspacePage && activeSection === "workspace")) {
       setActiveSection(isPinned ? "projects" : null);
       if (!isPinned) setIsDrawerOpen(false);
     }
@@ -636,7 +666,7 @@ export function SidebarNav() {
       setIsFavoritesOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location]);
+  }, [location, isClient]);
 
   useEffect(() => {
     localStorage.setItem("sidebar_pinned", JSON.stringify(pinnedSetting));
@@ -644,7 +674,7 @@ export function SidebarNav() {
 
   useEffect(() => {
     if (isPinned) {
-      if (!activeSection) setActiveSection("projects");
+      if (!activeSection) setActiveSection(!isClient && isWorkspacePage(location) ? "workspace" : "projects");
       setIsDrawerOpen(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -730,7 +760,7 @@ export function SidebarNav() {
       return item.url;
     }
     
-    if (sectionId === "system" || sectionId === "allitems") {
+    if (sectionId === "system" || sectionId === "allitems" || sectionId === "workspace") {
       return item.url;
     }
     
@@ -767,7 +797,7 @@ export function SidebarNav() {
     }
     if (!isDrawerOpen) {
       hoverOpenTimeoutRef.current = setTimeout(() => {
-        if (!activeSection) setActiveSection("projects");
+        if (!activeSection) setActiveSection(!isClient && isWorkspacePage(location) ? "workspace" : "projects");
         setIsDrawerOpen(true);
         setIsFavoritesOpen(false);
       }, 150);

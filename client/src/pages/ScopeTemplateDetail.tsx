@@ -1,106 +1,55 @@
-import { useState, useRef, useEffect, useMemo } from "react";
-import { useParams, useLocation } from "wouter";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest } from "@/lib/queryClient";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useParams } from "wouter";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu";
+  DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent,
+} from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import NotionEditor from "@/components/NotionEditor";
-import { useToast, toast as toastFn } from "@/hooks/use-toast";
-import { ToastAction } from "@/components/ui/toast";
-import { templateSaveQueue, type TemplateItemsSaveQueue, type TemplateSaveStatus } from "@/components/estimates/TemplateItemsSaveQueue";
-import { parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "@/components/scope/scopeTemplateSave";
-import { Checkbox } from "@/components/ui/checkbox";
-import { 
-  ArrowLeft, 
-  Plus, 
-  MoreVertical, 
-  Trash2, 
-  Edit3, 
-  GripVertical,
-  ChevronDown,
-  ChevronRight,
-  Layers,
-  Settings,
-  Pen,
-  Filter,
-  FolderPlus,
-  Check,
+  ArrowLeft, CheckSquare, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, FolderPlus, Layers, MoreHorizontal, Pencil, Plus,
+  Search, Settings, Trash2, WrapText,
 } from "lucide-react";
-import type { ScopeTemplate, Project } from "@shared/schema";
-import { SCOPE_TYPES, type ChecklistItem } from "@/components/scope/types";
-import { ChecklistEditor } from "@/components/scope/ChecklistEditor";
-import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
-import { visibleTypeDefsFor, isItemVisibleToRole } from "@/components/scope/checklistCollapse";
-import { useAuth } from "@/hooks/use-auth";
-import { StageCrewTypeChip, ItemCrewTagBadge } from "@/components/scope/StageCrewTypeChip";
+import { EmptyState } from "@/components/EmptyState";
+import { usePageCrumbs } from "@/components/layout/PageFrame";
+import { PageToolbar, ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
+import { templateSaveQueue, type TemplateItemsSaveQueue, type TemplateSaveStatus } from "@/components/estimates/TemplateItemsSaveQueue";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { ToastAction } from "@/components/ui/toast";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { toast as toastFn, useToast } from "@/hooks/use-toast";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
+import { auDate } from "@shared/auDate";
+import type { ScopeTemplate } from "@shared/schema";
 import { normItemCrewTag, type ItemCrewTag, type StageCrewType } from "@shared/scopeCrewType";
-import type { ScopeItemTypeDefinition } from "@shared/schema";
-
-// Same item types as the project Scope page (one list, client/src/components/scope/types.ts).
-const ITEM_TYPES = SCOPE_TYPES;
-type ItemType = typeof ITEM_TYPES[number];
-
-const getTypeLabel = (type: string | null | undefined): string => {
-  const typeMap: Record<string, string> = {
-    'e-note': 'E-NOTE',
-    'scope': 'SCOPE',
-    'note': 'NOTE',
-    'tool': 'TOOL',
-    'material': 'MATERIAL',
-    'proposal': 'PROPOSAL',
-    'checklist': 'CHECKLIST',
-    // Legacy types - map to closest equivalent
-    'Labour': 'SCOPE',
-    'Material': 'MATERIAL',
-    'Equipment': 'TOOL',
-    'Subcontractor': 'SCOPE',
-    'Other': 'SCOPE',
-  };
-  return typeMap[type || 'scope'] || type?.toUpperCase() || 'SCOPE';
-};
-
-// Normalize legacy item type to new format
-const normalizeItemType = (type: string | null | undefined): string => {
-  const legacyMap: Record<string, string> = {
-    'Labour': 'scope',
-    'Material': 'material',
-    'Equipment': 'tool',
-    'Subcontractor': 'scope',
-    'Other': 'scope',
-  };
-  if (!type) return 'scope';
-  return legacyMap[type] || type;
-};
-import { DndContext, closestCenter, DragEndEvent, useSensor, useSensors, PointerSensor } from '@dnd-kit/core';
-import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-
-const CASVA_LILAC = 'hsl(var(--primary))';
+import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
+import { AddToProjectDialog } from "@/components/scope/AddToProjectDialog";
+import { ChecklistEditor } from "@/components/scope/ChecklistEditor";
+import { InlineAddItemRow } from "@/components/scope/InlineAddItemRow";
+import { AddItemDialog, AddStageDialog } from "@/components/scope/ScopeDialogs";
+import { DrawerHeading, ScopeItemDrawer } from "@/components/scope/ScopeItemDrawer";
+import { ScopeItemRow, type RowActions } from "@/components/scope/ScopeItemRow";
+import { ScopeStageSection } from "@/components/scope/ScopeStageSection";
+import {
+  CollapseStagesButton, CollapsingSearch, ExpandItemsToggle, FAINT_TEXT, HAIRLINE, PhoneSearchRow, PhoneStagePicker,
+  SaveStatePill, ScopeFilter, StageRail, TypeChips, useStageScroll, type SaveState,
+} from "@/components/scope/ScopeUI";
+import { StageCrewTypeChip } from "@/components/scope/StageCrewTypeChip";
+import { checklistLineMatches, isChecklistItem, normaliseSearch } from "@/components/scope/checklistCollapse";
+import { dropStageId, noShift, scopeCollision } from "@/components/scope/scopeDnd";
+import { moveInTemplate, parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "@/components/scope/scopeTemplateSave";
+import { buildStageViews, countsLabel, plural, scopeTotals } from "@/components/scope/scopeView";
+import type { ChecklistItem } from "@/components/scope/types";
+import { useItemExpansion } from "@/components/scope/useItemExpansion";
+import { normaliseType, useScopeVisibility } from "@/components/scope/useScopeVisibility";
 
 interface TemplateStage {
   id: string;
@@ -125,270 +74,37 @@ interface TemplateItem {
   crewType?: ItemCrewTag | null;
 }
 
-/** "For" picker value ⇄ stored tag. */
-const CREW_FOR_EVERYONE = "everyone";
-const crewForValue = (tag: unknown) => normItemCrewTag(tag) ?? CREW_FOR_EVERYONE;
-const crewTagFromValue = (v: string): ItemCrewTag | null => normItemCrewTag(v);
-
-/** Who an item is for — used in the add and edit dialogs. */
-function CrewForSelect({ value, onChange, testId }: { value: unknown; onChange: (tag: ItemCrewTag | null) => void; testId: string }) {
-  return (
-    <div className="space-y-2">
-      <Label>For</Label>
-      <Select value={crewForValue(value)} onValueChange={(v) => onChange(crewTagFromValue(v))}>
-        <SelectTrigger data-testid={testId}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={CREW_FOR_EVERYONE}>Everyone</SelectItem>
-          <SelectItem value="our_crew">Our crew only</SelectItem>
-          <SelectItem value="subcontractor">Subcontractor only</SelectItem>
-        </SelectContent>
-      </Select>
-      <p className="text-xs text-muted-foreground leading-snug">
-        Load Template copies a tagged item only into a group of that type, or a Both group.
-      </p>
-    </div>
-  );
+interface TemplateData {
+  stages: TemplateStage[];
+  items: TemplateItem[];
 }
+
+const FOR_EVERYONE = "everyone";
+const SAVE_STATE: Record<TemplateSaveStatus, SaveState> = { idle: "saved", saving: "saving", retrying: "saving", failed: "failed" };
 
 /** Template lines ⇄ the shared editor's shape (always unticked). */
 const toEditorLines = (lines?: Array<{ id: string; text: string }>): ChecklistItem[] =>
   (lines || []).map((l) => ({ id: l.id, text: l.text, completed: false }));
 const fromEditorLines = (lines: ChecklistItem[]) => lines.map((l) => ({ id: l.id, text: l.text }));
 
-interface TemplateData {
-  stages: TemplateStage[];
-  items: TemplateItem[];
-}
-
-interface SortableItemProps {
-  item: TemplateItem;
-  onEdit: (item: TemplateItem) => void;
-  onDelete: (id: string) => void;
-  isSelected: boolean;
-  onToggleSelect: (id: string) => void;
-  onChangeLines: (id: string, lines: Array<{ id: string; text: string }>) => void;
-}
-
-function stripHtml(html: string): string {
-  if (!html) return '';
-  return html
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function SortableItem({ item, onEdit, onDelete, isSelected, onToggleSelect, onChangeLines }: SortableItemProps) {
-  const isChecklist = item.itemType === 'checklist';
-  const [linesOpen, setLinesOpen] = useState(false);
-  const lineCount = item.checklistItems?.length ?? 0;
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: item.id });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  const combinedStyle = {
-    ...style,
-    '--tw-ring-color': isSelected ? CASVA_LILAC : undefined,
-  } as React.CSSProperties;
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={combinedStyle}
-      className={`border rounded-lg bg-card ${isSelected ? 'ring-2' : ''}`}
-      data-testid={`template-item-${item.id}`}
-    >
-    <div className="flex items-center gap-2 p-2 hover-elevate group rounded-lg">
-      <Checkbox
-        checked={isSelected}
-        onCheckedChange={() => onToggleSelect(item.id)}
-        className="data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-        data-testid={`checkbox-item-${item.id}`}
-      />
-      
-      <div
-        {...attributes}
-        {...listeners}
-        className="cursor-grab hover:bg-muted rounded p-1"
-      >
-        <GripVertical className="h-4 w-4 text-muted-foreground" />
-      </div>
-      
-      {isChecklist && (
-        <button
-          type="button"
-          onClick={() => setLinesOpen((o) => !o)}
-          className="h-5 w-5 -mx-1 shrink-0 flex items-center justify-center rounded hover-elevate text-muted-foreground"
-          aria-expanded={linesOpen}
-          aria-label={linesOpen ? `Hide lines of ${item.title}` : `Show lines of ${item.title}`}
-          data-testid={`button-toggle-lines-${item.id}`}
-        >
-          {linesOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        </button>
-      )}
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-0.5">
-          <span className="font-medium text-sm min-w-0 break-words sm:truncate">{item.title}</span>
-          {item.itemType && (
-            <Badge variant="outline" className="h-4 text-data shrink-0">
-              {getTypeLabel(item.itemType)}
-            </Badge>
-          )}
-          <ItemCrewTagBadge tag={item.crewType} testId={`badge-item-crew-${item.id}`} />
-          {isChecklist && (
-            <button
-              type="button"
-              onClick={() => setLinesOpen((o) => !o)}
-              className="text-xs text-muted-foreground tabular-nums whitespace-nowrap hover:text-foreground"
-              data-testid={`text-line-count-${item.id}`}
-            >
-              {lineCount} {lineCount === 1 ? 'line' : 'lines'}
-            </button>
-          )}
-        </div>
-        {stripHtml(item.description || '') && (
-          <p className="text-xs text-muted-foreground line-clamp-1">{stripHtml(item.description || '')}</p>
-        )}
-      </div>
-
-      {item.quantity && item.rate && (
-        <div className="text-xs text-muted-foreground">
-          {item.quantity} × ${(item.rate / 100).toFixed(2)}
-        </div>
-      )}
-
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-            data-testid={`button-menu-item-${item.id}`}
-          >
-            <MoreVertical className="h-3 w-3" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => onEdit(item)} data-testid={`menu-edit-${item.id}`}>
-            <Edit3 className="h-4 w-4 mr-2" />
-            Edit
-          </DropdownMenuItem>
-          <DropdownMenuItem 
-            onClick={() => onDelete(item.id)} 
-            className="text-destructive"
-            data-testid={`menu-delete-${item.id}`}
-          >
-            <Trash2 className="h-4 w-4 mr-2" />
-            Delete
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-    {isChecklist && linesOpen && (
-      <div className="ml-10 mr-2 mb-2 border-l-2 border-primary/20 pl-4 py-2 space-y-1 bg-muted/20 rounded-r" data-testid={`template-lines-${item.id}`}>
-        <ChecklistEditor
-          itemId={item.id}
-          lines={toEditorLines(item.checklistItems)}
-          scope="template"
-          onChange={(lines) => onChangeLines(item.id, fromEditorLines(lines))}
-        />
-      </div>
-    )}
-    </div>
-  );
-}
+type OpenDialog =
+  | { kind: "stage" }
+  | { kind: "item" }
+  | { kind: "itemsToProject" }
+  | { kind: "stageToProject"; stageId: string };
 
 export default function ScopeTemplateDetail() {
   const params = useParams<{ templateId: string }>();
   const [, navigate] = useLocation();
   const { toast } = useToast();
-  
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
-  const [addItemDialogOpen, setAddItemDialogOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<TemplateItem | null>(null);
-  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
-  const [expandedStages, setExpandedStages] = useState<Set<string>>(new Set());
-  const [addStageDialogOpen, setAddStageDialogOpen] = useState(false);
-  const [newStageName, setNewStageName] = useState("");
-  const [editingStageId, setEditingStageId] = useState<string | null>(null);
-  const [editingStageName, setEditingStageName] = useState("");
-  const editInputRef = useRef<HTMLInputElement>(null);
-  const [addingToStageId, setAddingToStageId] = useState<string | null>(null);
-  
-  const [newItem, setNewItem] = useState<Partial<TemplateItem>>({
-    title: "",
-    description: "",
-    itemType: "scope",
-    stageId: undefined,
-  });
-
-  // Filtering and selection state
-  const [activeTypeFilters, setActiveTypeFilters] = useState<Set<string>>(new Set(ITEM_TYPES));
-  const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
-  const [addToProjectDialogOpen, setAddToProjectDialogOpen] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-
-  // Stage → project state
-  const [addStageToProjectOpen, setAddStageToProjectOpen] = useState(false);
-  const [stageForProject, setStageForProject] = useState<TemplateStage | null>(null);
-  const [stageProjectId, setStageProjectId] = useState<string>("");
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: { distance: 8 },
-    })
-  );
-
-  const { data: template, isLoading } = useQuery<ScopeTemplate>({
-    queryKey: ["/api/scope-templates", params.templateId],
-    queryFn: async () => {
-      const res = await fetch(`/api/scope-templates/${params.templateId}`, {
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Failed to fetch template");
-      return res.json();
-    },
-    enabled: !!params.templateId,
-  });
-
-  // Same role rule as the project Scope page: a type the company has limited
-  // to some roles (e.g. Proposal) is hidden from everyone else unless admin.
-  const { user } = useAuth();
-  const { data: scopeItemTypeDefs = [] } = useQuery<ScopeItemTypeDefinition[]>({
-    queryKey: ['/api/scope-item-types'],
-  });
-  const roleName = (user as any)?.roleName ?? '';
-  const isAdmin = /admin|owner|general manager/i.test(roleName);
-  const visibleTypeDefs = visibleTypeDefsFor(scopeItemTypeDefs, (user as any)?.roleId ?? null);
-  const canSeeItem = (item: TemplateItem) =>
-    isItemVisibleToRole({ itemType: normalizeItemType(item.itemType) }, scopeItemTypeDefs, visibleTypeDefs, isAdmin);
-
-  // Fetch projects for bulk add
-  const { data: projects = [] } = useQuery<Project[]>({
-    queryKey: ["/api/projects"],
-  });
+  const phone = useIsMobile();
 
   // ── Saving (round 9 follow-up) ─────────────────────────────────────────────
   // Every change is an updater on the LATEST cached template: it shows at once
-  // and the complete state goes through one save queue per template — one
+  // and the complete state goes through one save queue per template: one
   // PATCH at a time, newest state only, failed edits kept with a Retry.
-  // Nothing says "saved" until the server has confirmed it.
+  // "Saved" shows only while that queue is empty, so only once the server has
+  // confirmed everything.
   const detailKey = ["/api/scope-templates", params.templateId];
   const [saveStatus, setSaveStatus] = useState<TemplateSaveStatus>("idle");
   const saveQueue = useMemo(() => {
@@ -396,6 +112,8 @@ export default function ScopeTemplateDetail() {
     const id = params.templateId;
     const q: TemplateItemsSaveQueue<ScopeTemplateBlob> = templateSaveQueue<ScopeTemplateBlob>(`scope-template:${id}`, () => ({
       send: (blob) => apiRequest(`/api/scope-templates/${id}`, "PATCH", blob),
+      // For "Last updated".
+      onSent: () => queryClient.setQueryData<ScopeTemplate>(["/api/scope-templates", id], (old) => old && { ...old, updatedAt: new Date() }),
       onRetrying: () => toastFn({
         title: "Couldn't save — your changes are kept; retrying",
         variant: "destructive",
@@ -417,12 +135,36 @@ export default function ScopeTemplateDetail() {
     return saveQueue.subscribe(() => setSaveStatus(saveQueue.getStatus()));
   }, [saveQueue]);
 
-  /** Apply a change to the newest cached template, show it, and queue the full state. */
-  const commitTemplate = (change: (cur: ScopeTemplateBlob) => Partial<ScopeTemplateBlob>) => {
+  const { data: template, isLoading, isError, refetch } = useQuery<ScopeTemplate | null>({
+    queryKey: detailKey,
+    queryFn: async () => {
+      // Read after anything still being sent, and keep edits that failed to
+      // send: the next save would otherwise start from a copy without them.
+      await saveQueue?.whenIdle();
+      const res = await fetch(`/api/scope-templates/${params.templateId}`, { credentials: "include" });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("Failed to fetch template");
+      const row = await res.json();
+      const kept = saveQueue?.peekPending();
+      return kept ? { ...row, ...kept } : row;
+    },
+    enabled: !!params.templateId,
+  });
+
+  usePageCrumbs([
+    { label: "Templates", href: "/templates" },
+    { label: "Scope templates", href: "/scope-templates" },
+    { label: template?.name ?? (isLoading ? "Scope template" : "Not found"), pending: isLoading },
+  ]);
+
+  /** Apply a change to the newest cached template, show it, and queue the full state. Null = nothing changed. */
+  const commitTemplate = (change: (cur: ScopeTemplateBlob) => Partial<ScopeTemplateBlob> | null) => {
     const cached = queryClient.getQueryData<ScopeTemplate>(detailKey);
     if (!cached || !saveQueue) return;
     const cur = scopeTemplateBlob(cached as any);
-    const next: ScopeTemplateBlob = { ...cur, ...change(cur) };
+    const changed = change(cur);
+    if (!changed) return;
+    const next: ScopeTemplateBlob = { ...cur, ...changed };
     // A refetch landing now would put the old copy back over this edit.
     void queryClient.cancelQueries({ queryKey: detailKey, exact: true });
     queryClient.setQueryData<ScopeTemplate>(detailKey, {
@@ -435,86 +177,118 @@ export default function ScopeTemplateDetail() {
     void saveQueue.push(next);
   };
 
-  const templateData = parseScopeTemplateData(template?.templateData) as unknown as TemplateData;
-  const stages = [...templateData.stages].sort((a, b) => a.sortOrder - b.sortOrder);
-  const items = templateData.items;
-
-  useEffect(() => {
-    if (stages.length > 0 && expandedStages.size === 0) {
-      setExpandedStages(new Set(stages.map(s => s.id)));
-    }
-  }, [template?.id]);
-
   /** Structural edits: each one starts from the newest stages + items, never a render-time copy. */
   const updateTemplateData = (fn: (d: TemplateData) => TemplateData) =>
-    commitTemplate(cur => ({ templateData: fn(cur.templateData as unknown as TemplateData) as any }));
-
-  const getItemsByStage = (stageId: string) => {
-    return items.filter(item => item.stageId === stageId)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-  };
-
-  const getStageTotal = (stageId: string) => {
-    return getItemsByStage(stageId).reduce((sum, item) => {
-      const qty = item.quantity || 0;
-      const rate = item.rate || 0;
-      return sum + (qty * rate);
-    }, 0);
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    updateTemplateData(d => {
-      const activeItem = d.items.find(item => item.id === active.id);
-      const overItem = d.items.find(item => item.id === over.id);
-      if (!activeItem || !overItem || activeItem.stageId !== overItem.stageId) return d;
-      const stageItems = d.items.filter(item => item.stageId === activeItem.stageId)
-        .sort((a, b) => a.sortOrder - b.sortOrder);
-      const otherItems = d.items.filter(item => item.stageId !== activeItem.stageId);
-      const oldIndex = stageItems.findIndex(item => item.id === active.id);
-      const newIndex = stageItems.findIndex(item => item.id === over.id);
-      const reordered = arrayMove(stageItems, oldIndex, newIndex).map((item, idx) => ({ ...item, sortOrder: idx }));
-      return { ...d, items: [...otherItems, ...reordered] };
+    commitTemplate((cur) => {
+      const now = cur.templateData as unknown as TemplateData;
+      const next = fn(now);
+      return next === now ? null : { templateData: next as any };
     });
-  };
 
-  const handleAddStage = () => {
-    if (!newStageName.trim()) {
-      toast({
-        title: "Missing name",
-        description: "Please enter a stage name.",
-        variant: "destructive",
-      });
-      return;
+  const templateData = useMemo(() => parseScopeTemplateData(template?.templateData) as unknown as TemplateData, [template?.templateData]);
+  const { items } = templateData;
+  const stageById = new Map(templateData.stages.map((s) => [s.id, s]));
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  const { canSee, typeLabel, typeOptions, typeGroups } = useScopeVisibility();
+
+  // ── What's on screen ──────────────────────────────────────────────────────
+  const [search, setSearch] = useState("");
+  const [types, setTypes] = useState<ReadonlySet<string>>(new Set());
+  const [hideEmpty, setHide] = useState(false);
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [railOpen, setRailOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 1100);
+  const [searching, setSearching] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [selectedItems, setSelectedItems] = useState<ReadonlySet<string>>(new Set());
+  const closeDialog = () => setDialog(null);
+  const setHideEmpty = (on: boolean) => { setHide(on); if (on) setRevealed(new Set()); };
+  const searchActive = normaliseSearch(search) !== "";
+  const narrowed = searchActive || types.size > 0;
+
+  const itemsByStage = useMemo(() => {
+    const map = new Map<string, TemplateItem[]>();
+    for (const item of items) {
+      const key = item.stageId ?? "";
+      const list = map.get(key);
+      if (list) list.push(item); else map.set(key, [item]);
     }
-    const newStage: TemplateStage = {
-      id: `stage-${Date.now()}`,
-      name: newStageName.trim(),
-      sortOrder: 0,
-    };
-    updateTemplateData(d => ({ ...d, stages: [...d.stages, { ...newStage, sortOrder: d.stages.length }] }));
-    setExpandedStages(prev => new Set([...prev, newStage.id]));
-    setAddStageDialogOpen(false);
-    setNewStageName("");
+    map.forEach((list) => list.sort((a, b) => a.sortOrder - b.sortOrder));
+    return map;
+  }, [items]);
+
+  const views = useMemo(() => buildStageViews(
+    templateData.stages.map((s) => ({ id: s.id, name: s.name, order: s.sortOrder })),
+    { canSee, itemsOf: (id) => itemsByStage.get(id) ?? [], search, types, typeGroups, hideEmpty, revealed },
+  ), [templateData.stages, canSee, itemsByStage, search, types, typeGroups, hideEmpty, revealed]);
+  const shown = views.filter((v) => v.visible);
+  const totals = scopeTotals(views);
+
+  const [closedDuringSearch, setClosedDuringSearch] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => { if (!searchActive) setClosedDuringSearch(new Set()); }, [searchActive]);
+  const searchOpened = useMemo(
+    () => new Set(searchActive ? items.filter((i) => isChecklistItem(i as any) && checklistLineMatches(i as any, search)).map((i) => i.id) : []),
+    [items, searchActive, search],
+  );
+  const expansion = useItemExpansion({ searchOpened, closedDuringSearch });
+  /** A row's chevron. View only: the template is never touched. */
+  const toggleItem = (id: string) => {
+    const open = expansion.isOpen(id);
+    if (searchOpened.has(id)) {
+      setClosedDuringSearch((prev) => { const next = new Set(prev); if (open) next.add(id); else next.delete(id); return next; });
+    } else expansion.override(id, !open);
   };
 
-  const handleRenameStage = (stageId: string) => {
-    const name = editingStageName.trim();
-    setEditingStageId(null);
-    setEditingStageName("");
-    if (!name) return;
-    updateTemplateData(d => ({ ...d, stages: d.stages.map(stage => (stage.id === stageId ? { ...stage, name } : stage)) }));
+  const { activeId, jump, sync, scrollerProps } = useStageScroll();
+  useEffect(() => { sync(); }, [sync, shown.length, collapsed, expansion.all, phone]);
+  const openStage = (id: string) => {
+    setRevealed((prev) => new Set(prev).add(id));
+    setCollapsed((prev) => { const next = new Set(prev); next.delete(id); return next; });
+  };
+  const jumpTo = (id: string) => {
+    if (narrowed && !shown.some((v) => v.stage.id === id)) { setSearch(""); setTypes(new Set()); }
+    openStage(id);
+    jump(id);
+  };
+  const allStagesOpen = shown.every((v) => !collapsed.has(v.stage.id));
+  const toggleAllStages = () => setCollapsed(allStagesOpen ? new Set(templateData.stages.map((s) => s.id)) : new Set());
+  const toggleStage = (id: string) => setCollapsed((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+
+  // ── Edits ─────────────────────────────────────────────────────────────────
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  const handleDragEnd = (event: DragEndEvent) => {
+    setDragId(null);
+    setOverId(null);
+    if (!event.over) return;
+    const from = String(event.active.id);
+    const to = dropStageId(String(event.over.id)) ?? String(event.over.id);
+    updateTemplateData(d => moveInTemplate(d, from, to));
+  };
+
+  const handleAddStage = (name: string) => {
+    const id = crypto.randomUUID();
+    updateTemplateData(d => ({ ...d, stages: [...d.stages, { id, name, sortOrder: d.stages.length }] }));
+    closeDialog();
+    openStage(id);
+    jump(id);
+  };
+
+  const handleRenameStage = (stageId: string, name: string) => {
+    updateTemplateData(d => ({ ...d, stages: d.stages.map((s) => (s.id === stageId ? { ...s, name } : s)) }));
   };
 
   // Stage type: only changes what Load Template copies into a project group
   // created from this one. Nothing in the template is removed.
   const handleChangeStageType = (stageId: string, type: StageCrewType) => {
-    updateTemplateData(d => ({ ...d, stages: d.stages.map(stage => (stage.id === stageId ? { ...stage, type } : stage)) }));
+    updateTemplateData(d => ({ ...d, stages: d.stages.map((s) => (s.id === stageId ? { ...s, type } : s)) }));
   };
 
   const handleDeleteStage = (stageId: string) => {
-    if (getItemsByStage(stageId).length > 0) {
+    if ((itemsByStage.get(stageId)?.length ?? 0) > 0) {
       toast({
         title: "Cannot delete stage",
         description: "Stage must be empty before deleting. Move or delete items first.",
@@ -524,82 +298,52 @@ export default function ScopeTemplateDetail() {
     }
     updateTemplateData(d => ({
       ...d,
-      stages: d.stages.filter(stage => stage.id !== stageId)
+      stages: d.stages.filter((s) => s.id !== stageId)
         .sort((a, b) => a.sortOrder - b.sortOrder)
-        .map((stage, idx) => ({ ...stage, sortOrder: idx })),
+        .map((s, sortOrder) => ({ ...s, sortOrder })),
     }));
   };
 
-  const handleAddItem = () => {
-    if (!newItem.title?.trim()) {
-      toast({
-        title: "Missing title",
-        description: "Please enter an item title.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    const targetStageId = addingToStageId || newItem.stageId || stages[0]?.id;
-    if (!targetStageId) {
-      toast({
-        title: "No stage available",
-        description: "Please create a stage first.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    const base: Omit<TemplateItem, "sortOrder"> = {
-      id: crypto.randomUUID(),
-      title: newItem.title.trim(),
-      description: newItem.description?.trim(),
-      itemType: newItem.itemType,
-      stageId: targetStageId,
-      ...(newItem.itemType === 'checklist' ? { checklistItems: newItem.checklistItems || [] } : {}),
-      ...(normItemCrewTag(newItem.crewType) ? { crewType: normItemCrewTag(newItem.crewType) } : {}),
-    };
+  const handleAddItem = (item: { title: string; itemType: string; stageId: string }) => {
+    const id = crypto.randomUUID();
     updateTemplateData(d => ({
       ...d,
-      items: [...d.items, { ...base, sortOrder: d.items.filter(i => i.stageId === targetStageId).length } as TemplateItem],
+      items: [...d.items, {
+        id,
+        description: "",
+        ...item,
+        ...(item.itemType === "checklist" ? { checklistItems: [] } : {}),
+        sortOrder: Math.max(-1, ...d.items.filter((i) => i.stageId === item.stageId).map((i) => i.sortOrder)) + 1,
+      }],
     }));
-    setAddItemDialogOpen(false);
-    setAddingToStageId(null);
-    setNewItem({
-      title: "",
-      description: "",
-      itemType: "scope",
-      stageId: undefined,
-      checklistItems: [],
-      crewType: null,
-    });
+    openStage(item.stageId);
+    return id;
   };
 
-  const handleEditItem = (item: TemplateItem) => {
-    setEditingItem({ ...item });
-    setEditDialogOpen(true);
-  };
-
-  const handleSaveEdit = () => {
-    if (!editingItem) return;
-    const edited = editingItem;
+  /** One item's changed fields only: quantity, rate and everything else on it stay as they are. */
+  const handleSaveEdit = (itemId: string, patch: Partial<TemplateItem>) => {
     updateTemplateData(d => ({
       ...d,
-      items: d.items.map(item => (item.id === edited.id ? { ...edited, quantity: item.quantity, rate: item.rate } : item)),
+      items: d.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)),
     }));
-    setEditDialogOpen(false);
-    setEditingItem(null);
+  };
+
+  const handleMoveToStage = (itemId: string, stageId: string) => {
+    updateTemplateData(d => moveInTemplate(d, itemId, stageId));
   };
 
   const handleChangeLines = (itemId: string, lines: Array<{ id: string; text: string }>) => {
-    updateTemplateData(d => ({ ...d, items: d.items.map(item => (item.id === itemId ? { ...item, checklistItems: lines } : item)) }));
+    updateTemplateData(d => ({ ...d, items: d.items.map((i) => (i.id === itemId ? { ...i, checklistItems: lines } : i)) }));
   };
 
   const handleDeleteItem = (itemId: string) => {
-    updateTemplateData(d => ({ ...d, items: d.items.filter(item => item.id !== itemId) }));
+    if (detailId === itemId) setDetailId(null);
+    setSelectedItems((prev) => { const next = new Set(prev); next.delete(itemId); return next; });
+    updateTemplateData(d => ({ ...d, items: d.items.filter((i) => i.id !== itemId) }));
   };
 
   // Settings: typed into a local draft, saved once when you leave the field.
+  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState({ name: "", category: "", description: "" });
   useEffect(() => {
     if (settingsDialogOpen && template) {
@@ -627,772 +371,399 @@ export default function ScopeTemplateDetail() {
     setSettingsDialogOpen(false);
   };
 
-  // Filter and selection functions
-  const toggleTypeFilter = (type: string) => {
-    setActiveTypeFilters(prev => {
-      const next = new Set(prev);
-      if (next.has(type)) {
-        next.delete(type);
-      } else {
-        next.add(type);
-      }
-      return next;
-    });
-  };
+  // ── Bulk select and Add to project ────────────────────────────────────────
+  const onScreen = shown.flatMap((v) => v.shown.map((r) => r.item.id));
+  const allSelected = onScreen.length > 0 && onScreen.every((id) => selectedItems.has(id));
+  const toggleSelectAll = () => setSelectedItems(allSelected ? new Set() : new Set(onScreen));
 
-  const toggleSelectAll = () => {
-    const filteredItemIds = items
-      .filter(passesFilter)
-      .map(item => item.id);
-    
-    const allSelected = filteredItemIds.every(id => selectedItems.has(id));
-    if (allSelected) {
-      setSelectedItems(new Set());
-    } else {
-      setSelectedItems(new Set(filteredItemIds));
-    }
-  };
-
-  const toggleItemSelect = (itemId: string) => {
-    setSelectedItems(prev => {
-      const next = new Set(prev);
-      if (next.has(itemId)) {
-        next.delete(itemId);
-      } else {
-        next.add(itemId);
-      }
-      return next;
-    });
-  };
-
-  // Add selected items to project mutation
-  const addToProjectMutation = useMutation({
-    mutationFn: async ({ projectId, itemIds }: { projectId: string; itemIds: string[] }) => {
-      // Same safe load as Scope > Load Template: adds only, skips duplicates,
-      // one transaction.
-      return await apiRequest(`/api/scope-templates/${params.templateId}/apply`, 'POST', { projectId, itemIds });
+  // The same safe load as Scope › Load Template: adds only, skips what's
+  // already there, one transaction.
+  const addToProject = useMutation({
+    mutationFn: async ({ project, ...what }: { project: { id: string; name: string }; itemIds?: string[]; stageName?: string }): Promise<ScopeLoadResult> => {
+      // The server copies its own saved template, so send any edits first.
+      if (saveQueue?.hasUnsaved() && !(await saveQueue.retry())) throw new Error("The template has changes that aren't saved yet.");
+      await saveQueue?.whenIdle();
+      const path = what.stageName ? "apply-stage" : "apply";
+      return apiRequest(`/api/scope-templates/${params.templateId}/${path}`, "POST", { projectId: project.id, ...what });
     },
-    onSuccess: (result: ScopeLoadResult, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
-      setAddToProjectDialogOpen(false);
-      setSelectedItems(new Set());
-      setSelectedProjectId("");
-      toast({
-        title: `Added to ${projects.find(p => p.id === projectId)?.name ?? 'project'}`,
-        description: scopeLoadSummary(result),
-      });
+    onSuccess: (result, { project, itemIds }) => {
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${project.id}/scope`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/projects/${project.id}/scope-stages`] });
+      if (itemIds) setSelectedItems(new Set());
+      closeDialog();
+      toast({ title: `Added to ${project.name}`, description: scopeLoadSummary(result) });
     },
-    onError: () => {
-      toast({
-        title: "Error",
-        description: "Failed to add items to project.",
-        variant: "destructive",
-      });
-    },
+    onError: (err: any) => toast({ title: "Not added to the project", description: err?.message || "Nothing was added. Try again.", variant: "destructive" }),
   });
 
-  const handleAddToProject = () => {
-    if (!selectedProjectId || selectedItems.size === 0) return;
-    addToProjectMutation.mutate({ 
-      projectId: selectedProjectId, 
-      itemIds: Array.from(selectedItems) 
-    });
-  };
+  // ── Row actions: one object for the life of the page, always current ──────
+  const openItem = (id: string) => setDetailId(id);
+  const checkItem = (id: string) => setSelectedItems((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  const latest = useRef({ openItem, toggleItem, checkItem, handleChangeLines, handleDeleteItem });
+  latest.current = { openItem, toggleItem, checkItem, handleChangeLines, handleDeleteItem };
+  const actions = useMemo<RowActions>(() => ({
+    open: (id) => latest.current.openItem(id),
+    toggle: (id) => latest.current.toggleItem(id),
+    check: (id) => latest.current.checkItem(id),
+    changeLines: (id, lines) => latest.current.handleChangeLines(id, fromEditorLines(lines)),
+    menu: (id) => (
+      <>
+        <DropdownMenuItem onClick={() => latest.current.openItem(id)} data-testid={`menu-edit-${id}`}><Pencil className="mr-2 h-3.5 w-3.5" />Edit</DropdownMenuItem>
+        <DropdownMenuItem className="text-destructive" onClick={() => latest.current.handleDeleteItem(id)} data-testid={`menu-delete-${id}`}><Trash2 className="mr-2 h-3.5 w-3.5" />Delete</DropdownMenuItem>
+      </>
+    ),
+  }), []);
 
-  // Add a single stage's items to a project
-  const addStageToProjectMutation = useMutation({
-    mutationFn: async ({ projectId, stageName }: { projectId: string; stageName: string }) => {
-      return await apiRequest(
-        `/api/scope-templates/${params.templateId}/apply-stage`,
-        'POST',
-        { projectId, stageName },
-      );
-    },
-    onSuccess: (data: ScopeLoadResult, { projectId }) => {
-      const project = projects.find(p => p.id === projectId);
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope`] });
-      queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/scope-stages`] });
-      setAddStageToProjectOpen(false);
-      setStageForProject(null);
-      setStageProjectId("");
-      toast({
-        title: `Stage added to ${project?.name ?? 'project'}`,
-        description: scopeLoadSummary(data),
-      });
-    },
-    onError: () => {
-      toast({
-        title: "Error",
-        description: "Failed to add stage to project.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  // Check if item passes current filters
-  function passesFilter(item: TemplateItem) {
-    if (!canSeeItem(item)) return false;
-    if (!item.itemType) return true; // Items without type always show
-    const normalizedType = normalizeItemType(item.itemType);
-    return activeTypeFilters.has(normalizedType);
-  }
-
-  const toggleStage = (stageId: string) => {
-    setExpandedStages(prev => {
-      const next = new Set(prev);
-      if (next.has(stageId)) {
-        next.delete(stageId);
-      } else {
-        next.add(stageId);
-      }
-      return next;
-    });
-  };
-
-  const openAddItemForStage = (stageId: string) => {
-    setAddingToStageId(stageId);
-    setNewItem(prev => ({ ...prev, stageId }));
-    setAddItemDialogOpen(true);
-  };
-
-  const handleStageKeyDown = (e: React.KeyboardEvent, stageId: string) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleRenameStage(stageId);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setEditingStageId(null);
-      setEditingStageName("");
-    }
-  };
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const collision = useMemo(() => {
+    const ids = new Set(templateData.stages.map((s) => s.id));
+    return scopeCollision((id) => ids.has(id));
+  }, [templateData.stages]);
+  const sortableIds = useMemo(() => [...templateData.stages.map((s) => s.id), ...items.map((i) => i.id)], [templateData.stages, items]);
 
   if (isLoading) {
-    return (
-      <div className="h-full flex items-center justify-center">
-        <div className="text-sm text-muted-foreground">Loading template...</div>
-      </div>
-    );
+    return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading template…</div>;
   }
-
   if (!template) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-4">
-        <div className="text-sm text-muted-foreground">Template not found</div>
-        <Button variant="outline" onClick={() => navigate("/scope-templates")}>
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Templates
-        </Button>
-      </div>
+      <EmptyState
+        variant="inline"
+        icon={Layers}
+        title={isError ? "Template didn't load" : "Template not found"}
+        action={isError
+          ? { label: "Try again", onClick: () => void refetch() }
+          : { label: "Back to scope templates", onClick: () => navigate("/scope-templates"), icon: ArrowLeft }}
+        className="py-16"
+      />
     );
   }
 
+  const saveState = SAVE_STATE[saveStatus];
+  const savePill = <SaveStatePill state={saveState} onRetry={() => { void saveQueue?.retry(); }} testId="scope-template" />;
+  const counts = countsLabel(totals.stages, totals.items);
+  const updated = auDate(template.updatedAt ?? template.createdAt);
+  const currentStage = shown.some((v) => v.stage.id === activeId) ? activeId : shown[0]?.stage.id ?? null;
+  const dragKind = dragId ? (stageById.has(dragId) ? "stage" as const : "item" as const) : null;
+  const detail = detailId ? itemById.get(detailId) : undefined;
+  const detailView = detail ? views.find((v) => v.stage.id === detail.stageId) : undefined;
+  const orderedStages = views.map((v) => v.stage);
+
+  const pageMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className={cn("flex items-center justify-center rounded-md text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]", phone ? "h-10 w-10" : "h-7 w-7")} aria-label="More" data-testid="button-template-options">
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        {phone && (
+          <>
+            <DropdownMenuItem onClick={() => setSettingsDialogOpen(true)} data-testid="option-settings"><Settings className="mr-2 h-3.5 w-3.5" />Settings</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setDialog({ kind: "stage" })} data-testid="option-add-stage"><Plus className="mr-2 h-3.5 w-3.5" />Add stage</DropdownMenuItem>
+            <DropdownMenuItem onClick={toggleAllStages} data-testid="option-collapse-stages">
+              {allStagesOpen ? <ChevronsDownUp className="mr-2 h-3.5 w-3.5" /> : <ChevronsUpDown className="mr-2 h-3.5 w-3.5" />}{allStagesOpen ? "Collapse stages" : "Expand stages"}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={expansion.toggleAll} data-testid="option-expand-items"><WrapText className="mr-2 h-3.5 w-3.5" />{expansion.all ? "Collapse items" : "Expand items"}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuItem onClick={toggleSelectAll} disabled={onScreen.length === 0} data-testid="option-select-all"><CheckSquare className="mr-2 h-3.5 w-3.5" />{allSelected ? "Clear selection" : "Select all items"}</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => setDialog({ kind: "itemsToProject" })} disabled={selectedItems.size === 0} data-testid="option-add-to-project"><FolderPlus className="mr-2 h-3.5 w-3.5" />Add selected to project</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => setHideEmpty(!hideEmpty)} data-testid="option-hide-empty">
+          {hideEmpty ? <Eye className="mr-2 h-3.5 w-3.5" /> : <EyeOff className="mr-2 h-3.5 w-3.5" />}{hideEmpty ? `Show empty stages (${totals.empty})` : "Hide empty stages"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const stageTotal = (stageId: string) => (itemsByStage.get(stageId) ?? []).reduce((sum, i) => sum + (i.quantity || 0) * (i.rate || 0), 0);
+  const dropFor = (item: TemplateItem): "above" | "below" | null => {
+    const moving = dragId ? itemById.get(dragId) : undefined;
+    if (!moving || overId !== item.id || moving.id === item.id) return null;
+    return moving.stageId === item.stageId && moving.sortOrder > item.sortOrder ? "above" : "below";
+  };
+
   return (
-    <div className="h-full flex flex-col">
-      {/* Header Row 1 - Back + Title */}
-      <div className="h-9 bg-background flex items-center px-2 gap-3 border-b border-border flex-shrink-0">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7"
-          onClick={() => navigate("/scope-templates")}
-          data-testid="button-back"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </Button>
-        <h2 className="text-sm font-semibold" data-testid="text-template-name">
-          {template.name}
-        </h2>
-        {template.category && (
-          <Badge variant="secondary" className="text-xs">
-            {template.category}
-          </Badge>
-        )}
-        <Badge variant="outline" className="text-xs">
-          {stages.length} {stages.length === 1 ? 'stage' : 'stages'}
-        </Badge>
-        <Badge variant="outline" className="text-xs">
-          {items.length} {items.length === 1 ? 'item' : 'items'}
-        </Badge>
-        {/* Never "Saved": only what is still going, or what failed and is kept. */}
-        <div className="ml-auto pr-1 text-xs">
-          {(saveStatus === "saving" || saveStatus === "retrying") && (
-            <span className="text-[#898680]" data-testid="scope-template-saving">Saving…</span>
-          )}
-          {saveStatus === "failed" && (
-            <button
-              type="button"
-              className="rounded-md px-1.5 py-0.5 font-medium text-[#AE3737] hover:bg-[#F9EFEC] dark:hover:bg-[#3A2A28]"
-              onClick={() => { void saveQueue?.retry(); }}
-              data-testid="scope-template-retry"
-            >
-              Not saved · Retry
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Header Row 2 - Actions */}
-      <div className="h-9 bg-background flex items-center justify-between px-2 gap-1.5 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 text-xs"
-            onClick={() => setSettingsDialogOpen(true)}
-            data-testid="button-settings"
-          >
-            <Settings className="h-3 w-3 mr-1" />
-            Settings
-          </Button>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-background hover-elevate active-elevate-2 flex items-center gap-0.5"
-            onClick={() => setAddStageDialogOpen(true)}
-            data-testid="button-add-stage"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Add Stage</span>
-          </button>
-          <button
-            className="h-6 w-auto px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5"
-            onClick={() => {
-              setAddingToStageId(null);
-              setAddItemDialogOpen(true);
-            }}
-            data-testid="button-add-item"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Add Item</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Filter Bar + Bulk Actions */}
-      <div className="h-10 bg-background flex items-center justify-between px-2 gap-2 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1">
-            <Checkbox
-              checked={items.length > 0 && items.every(item => selectedItems.has(item.id))}
-              onCheckedChange={toggleSelectAll}
-              className="data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-              data-testid="checkbox-select-all"
-            />
-            <span className="text-xs text-muted-foreground ml-1">
-              {selectedItems.size > 0 ? `${selectedItems.size} selected` : 'Select all'}
-            </span>
-          </div>
-          <div className="h-4 w-px bg-border mx-1" />
-          <div className="flex items-center gap-1">
-            <Filter className="h-3 w-3 text-muted-foreground" />
-            {ITEM_TYPES.map(type => (
-              <Badge
-                key={type}
-                variant={activeTypeFilters.has(type) ? "default" : "outline"}
-                className={`h-5 text-data cursor-pointer ${
-                  activeTypeFilters.has(type) 
-                    ? 'bg-primary hover:bg-primary/90 text-white' 
-                    : 'hover:bg-muted'
-                }`}
-                onClick={() => toggleTypeFilter(type)}
-                data-testid={`filter-${type.toLowerCase().replace('-', '')}`}
-              >
-                {getTypeLabel(type)}
-              </Badge>
-            ))}
-          </div>
-        </div>
-        
-        {selectedItems.size > 0 && (
-          <Button
-            size="sm"
-            className="h-6 text-xs bg-primary hover:bg-primary/90"
-            onClick={() => setAddToProjectDialogOpen(true)}
-            data-testid="button-add-to-project"
-          >
-            <FolderPlus className="h-3 w-3 mr-1" />
-            Add to Project
-          </Button>
-        )}
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 overflow-auto p-4">
-        {stages.length === 0 ? (
-          <div className="text-center py-12">
-            <Layers className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-            <h3 className="text-sm font-medium mb-2">No stages yet</h3>
-            <p className="text-xs text-muted-foreground mb-4">
-              Add stages to organize your scope items
-            </p>
-            <button
-              className="h-6 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 flex items-center gap-0.5 mx-auto"
-              onClick={() => setAddStageDialogOpen(true)}
-              data-testid="button-add-first-stage"
-            >
-              <Plus className="h-3 w-3" />
-              Add Stage
-            </button>
-          </div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-          >
-            <div className="space-y-3">
-              {stages.map(stage => {
-                const stageItems = getItemsByStage(stage.id);
-                const isExpanded = expandedStages.has(stage.id);
-                const stageTotal = getStageTotal(stage.id);
-                const isEditing = editingStageId === stage.id;
-                
-                return (
-                  <div 
-                    key={stage.id} 
-                    className="rounded-xl bg-muted/20 border border-border/50 overflow-hidden"
-                  >
-                    {/* Stage Header */}
-                    <div 
-                      className="h-9 px-3 flex items-center justify-between bg-background/50 group cursor-pointer hover-elevate"
-                      onClick={() => !isEditing && toggleStage(stage.id)}
-                      data-testid={`stage-header-${stage.id}`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {isExpanded ? (
-                          <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                        )}
-                        
-                        {isEditing ? (
-                          <Input
-                            ref={editInputRef}
-                            value={editingStageName}
-                            onChange={(e) => setEditingStageName(e.target.value)}
-                            onKeyDown={(e) => handleStageKeyDown(e, stage.id)}
-                            onBlur={() => handleRenameStage(stage.id)}
-                            autoFocus
-                            className="h-6 text-sm font-semibold px-2 w-40"
-                            data-testid={`input-edit-stage-${stage.id}`}
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        ) : (
-                          <span 
-                            className="text-sm font-semibold truncate min-w-0" 
-                            data-testid={`text-stage-name-${stage.id}`}
-                          >
-                            {stage.name}
-                          </span>
-                        )}
-
-                        {!isEditing && (
-                          <StageCrewTypeChip
-                            value={stage.type}
-                            onChange={(t) => handleChangeStageType(stage.id, t)}
-                            hint="A project group created by Load Template takes this type. Items tagged for the other crew type are left out of it."
-                            testId={`chip-template-stage-type-${stage.id}`}
-                          />
-                        )}
-
-                        {stageItems.length > 0 && (
-                          <span className="h-4 px-1.5 text-data font-semibold rounded bg-primary/10 text-primary border border-primary/20">
-                            {stageItems.length}
-                          </span>
-                        )}
-
-                        {stageTotal > 0 && (
-                          <span className="text-data text-muted-foreground font-medium">
-                            ${(stageTotal / 100).toLocaleString()}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {!isEditing && (
-                          <button
-                            className="h-6 w-6 flex items-center justify-center rounded-md opacity-0 group-hover:opacity-100 transition-opacity hover-elevate"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingStageId(stage.id);
-                              setEditingStageName(stage.name);
-                            }}
-                            data-testid={`button-edit-stage-${stage.id}`}
-                          >
-                            <Pen className="h-3 w-3" />
-                          </button>
-                        )}
-
-                        <button
-                          className="h-6 px-2 text-data font-medium rounded-md border border-border/50 hover-elevate active-elevate-2 flex items-center gap-0.5"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openAddItemForStage(stage.id);
-                          }}
-                          data-testid={`button-add-item-${stage.id}`}
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>Item</span>
-                        </button>
-
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              className="h-6 w-6 flex items-center justify-center rounded-md opacity-0 group-hover:opacity-100 transition-opacity hover-elevate"
-                              onClick={(e) => e.stopPropagation()}
-                              data-testid={`button-menu-stage-${stage.id}`}
-                            >
-                              <span className="text-sm leading-none">⋯</span>
-                            </button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingStageId(stage.id);
-                                setEditingStageName(stage.name);
-                              }}
-                              data-testid={`menu-rename-stage-${stage.id}`}
-                            >
-                              <Pen className="h-4 w-4 mr-2" />
-                              Rename Stage
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setStageForProject(stage);
-                                setStageProjectId("");
-                                setAddStageToProjectOpen(true);
-                              }}
-                              data-testid={`menu-add-stage-to-project-${stage.id}`}
-                            >
-                              <FolderPlus className="h-4 w-4 mr-2" />
-                              Add to Project
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteStage(stage.id);
-                              }}
-                              className="text-destructive"
-                              data-testid={`menu-delete-stage-${stage.id}`}
-                            >
-                              <Trash2 className="h-4 w-4 mr-2" />
-                              Delete Stage
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
-                    
-                    {/* Items Container */}
-                    {isExpanded && (
-                      <div className="p-2">
-                        {stageItems.length === 0 ? (
-                          <div 
-                            className="text-center text-muted-foreground text-xs border-2 border-dashed rounded-lg flex items-center justify-center"
-                            style={{ 
-                              height: '60px',
-                              borderColor: 'hsl(var(--primary) / 0.25)'
-                            }}
-                          >
-                            <div className="flex flex-col items-center gap-1">
-                              <span className="text-xs opacity-60">No items in this stage</span>
-                              <button
-                                className="text-data text-primary hover:underline"
-                                onClick={() => openAddItemForStage(stage.id)}
-                              >
-                                Add first item
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <SortableContext
-                            items={stageItems.map(item => item.id)}
-                            strategy={verticalListSortingStrategy}
-                          >
-                            <div className="space-y-2">
-                              {stageItems.filter(passesFilter).map(item => (
-                                <SortableItem
-                                  key={item.id}
-                                  item={item}
-                                  onEdit={handleEditItem}
-                                  onDelete={handleDeleteItem}
-                                  isSelected={selectedItems.has(item.id)}
-                                  onToggleSelect={toggleItemSelect}
-                                  onChangeLines={handleChangeLines}
-                                />
-                              ))}
-                            </div>
-                          </SortableContext>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </DndContext>
-        )}
-      </div>
-
-      {/* Add Stage Dialog */}
-      <Dialog open={addStageDialogOpen} onOpenChange={setAddStageDialogOpen}>
-        <DialogContent data-testid="dialog-add-stage">
-          <DialogHeader>
-            <DialogTitle>Add Stage</DialogTitle>
-            <DialogDescription>
-              Create a new stage to organize scope items.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Stage Name *</Label>
-              <Input
-                placeholder="e.g., Foundation, Framing, Electrical"
-                value={newStageName}
-                onChange={(e) => setNewStageName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddStage();
-                  }
-                }}
-                data-testid="input-stage-name"
-                autoFocus
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddStageDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleAddStage}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-confirm-add-stage"
-            >
-              Add Stage
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Add Item Dialog */}
-      <Dialog open={addItemDialogOpen} onOpenChange={setAddItemDialogOpen}>
-        <DialogContent data-testid="dialog-add-item">
-          <DialogHeader>
-            <DialogTitle>Add Scope Item</DialogTitle>
-            <DialogDescription>
-              Add a new item to this scope template.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Title *</Label>
-              <Input
-                placeholder="e.g., Foundation Works"
-                value={newItem.title || ""}
-                onChange={(e) => setNewItem({ ...newItem, title: e.target.value })}
-                data-testid="input-item-title"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>Description</Label>
-              <div className="border rounded-md px-3 py-2" data-testid="input-item-description">
-                <NotionEditor
-                  content={newItem.description || ""}
-                  onChange={(html) => setNewItem({ ...newItem, description: html })}
-                  placeholder={newItem.itemType === 'proposal' ? "Proposal text (optional — can stay empty)" : "Describe this scope item..."}
-                />
+    <div className="mdt-scope relative flex h-full min-h-0 flex-col overflow-hidden bg-[hsl(var(--sheet))]" data-testid="page-scope-template">
+      {phone ? (
+        <>
+          <div className="flex min-h-[52px] shrink-0 items-center gap-1 border-b border-[hsl(var(--sheet-border))] pr-1">
+            <button type="button" className="flex h-11 w-10 shrink-0 items-center justify-center text-muted-foreground" onClick={() => navigate("/scope-templates")} aria-label="Back to scope templates" data-testid="button-back"><ArrowLeft className="h-5 w-5" /></button>
+            <div className="min-w-0 flex-1 py-1.5">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-[15px] font-semibold leading-5" data-testid="text-template-name">{template.name}</h1>
+                {savePill}
               </div>
+              {/* Wraps rather than truncates: the year must never be cut off. */}
+              <p className={cn("text-[11px] leading-4 tracking-tight tabular-nums", FAINT_TEXT)} data-testid="text-template-subtitle">
+                {counts}{updated && <> · <span className="whitespace-nowrap">{updated}</span></>}
+              </p>
             </div>
-            {newItem.itemType === 'checklist' && (
-              <div className="space-y-2">
-                <Label>Checklist lines</Label>
-                <div className="border rounded-md px-3 py-2 space-y-1" data-testid="add-item-lines">
-                  <ChecklistEditor
-                    itemId="new"
-                    lines={toEditorLines(newItem.checklistItems)}
-                    scope="template"
-                    onChange={(lines) => setNewItem({ ...newItem, checklistItems: fromEditorLines(lines) })}
-                  />
-                </div>
-              </div>
+            <button type="button" className="flex h-10 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground" aria-label="Search" onClick={() => setSearching(true)} data-testid="button-open-search"><Search className="h-4 w-4" /></button>
+            {pageMenu}
+          </div>
+          {(searching || searchActive) && <PhoneSearchRow value={search} onChange={setSearch} onClose={() => setSearching(false)} placeholder="Search template" />}
+          <PhoneStagePicker views={views} activeId={currentStage} onJump={jumpTo} mode="count" />
+          <div className={cn("shrink-0 border-b bg-[#F9F6F1] dark:bg-transparent", HAIRLINE)}><TypeChips groups={typeGroups} picked={types} onChange={setTypes} /></div>
+        </>
+      ) : (
+        <>
+          <header className="shrink-0 px-5 pb-2.5 pt-3.5">
+            <div className="flex items-center gap-2.5">
+              <h1 className="truncate text-[19px] font-semibold leading-6" data-testid="text-template-name">{template.name}</h1>
+              {savePill}
+            </div>
+            <p className={cn("text-xs tabular-nums", FAINT_TEXT)} data-testid="text-template-subtitle">{[counts, updated && `Last updated ${updated}`].filter(Boolean).join(" · ")}</p>
+          </header>
+          <PageToolbar
+            className="border-t"
+            filter={(
+              <>
+                <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} emptyCount={totals.empty} />
+                <CollapsingSearch value={search} onChange={setSearch} placeholder="Search template" />
+                <CollapseStagesButton allOpen={allStagesOpen} onToggle={toggleAllStages} />
+                <ExpandItemsToggle on={expansion.all} onToggle={expansion.toggleAll} />
+              </>
             )}
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Type</Label>
-                <Select
-                  value={newItem.itemType || "scope"}
-                  onValueChange={(value) => setNewItem({ ...newItem, itemType: value })}
-                >
-                  <SelectTrigger data-testid="select-item-type">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ITEM_TYPES.map(type => (
-                      <SelectItem key={type} value={type}>{getTypeLabel(type)}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label>Stage</Label>
-                <Select
-                  value={addingToStageId || newItem.stageId || ""}
-                  onValueChange={(value) => {
-                    setAddingToStageId(value);
-                    setNewItem({ ...newItem, stageId: value });
-                  }}
-                >
-                  <SelectTrigger data-testid="select-item-stage">
-                    <SelectValue placeholder="Select a stage" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {stages.map(stage => (
-                      <SelectItem key={stage.id} value={stage.id}>
-                        {stage.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <CrewForSelect
-              value={newItem.crewType}
-              onChange={(tag) => setNewItem({ ...newItem, crewType: tag })}
-              testId="select-item-crew"
+            action={(
+              <>
+                <button type="button" className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[hsl(var(--sheet-border))] px-2 text-[11.5px] font-medium text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]" onClick={() => setSettingsDialogOpen(true)} data-testid="button-settings"><Settings className="h-3.5 w-3.5" />Settings</button>
+                <button type="button" className="inline-flex h-7 items-center gap-1 rounded-md border border-[hsl(var(--sheet-border))] px-2 text-[11.5px] font-medium text-foreground hover:bg-[hsl(var(--mdt-hover))]" onClick={() => setDialog({ kind: "stage" })} data-testid="button-add-stage"><Plus className="h-3.5 w-3.5" />Stage</button>
+                <ToolbarPrimaryButton icon={Plus} onClick={() => setDialog({ kind: "item" })} data-testid="button-add-item">Item</ToolbarPrimaryButton>
+                {pageMenu}
+              </>
+            )}
+          />
+        </>
+      )}
+
+      {selectedItems.size > 0 && (
+        <div className="flex min-h-[36px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[hsl(var(--sheet-border))] bg-[#F3EFF7] px-4 py-1 text-xs dark:bg-[#3A3344]" data-testid="template-selection-bar">
+          <span className="font-semibold tabular-nums">{selectedItems.size} selected</span>
+          <button type="button" className="min-h-[28px] font-medium text-primary hover:underline" onClick={() => setDialog({ kind: "itemsToProject" })} data-testid="button-add-to-project">Add to project</button>
+          {!allSelected && <button type="button" className="min-h-[28px] text-muted-foreground hover:underline" onClick={toggleSelectAll} data-testid="button-select-all">Select all</button>}
+          <button type="button" className="min-h-[28px] text-muted-foreground hover:underline" onClick={() => setSelectedItems(new Set())} data-testid="button-clear-selection">Clear</button>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1">
+        {!phone && (
+          <StageRail views={narrowed ? shown : views} total={totals.stages} activeId={currentStage} onJump={jumpTo} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} mode="count" open={railOpen} onOpenChange={setRailOpen} />
+        )}
+        <div {...scrollerProps} className={cn("relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden", phone && "bg-[#F9F6F1] dark:bg-transparent")} data-testid="scope-scroller">
+          {shown.length === 0 && narrowed ? (
+            <EmptyState
+              variant="inline"
+              icon={Search}
+              title="No matching scope items"
+              action={searchActive
+                ? { label: "Clear search", onClick: () => { setSearch(""); setTypes(new Set()); }, "data-testid": "button-clear-search" }
+                : { label: "Clear filter", onClick: () => setTypes(new Set()), "data-testid": "button-clear-filter" }}
+              className="py-16"
             />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddItemDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleAddItem}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-confirm-add"
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={collision}
+              onDragStart={(e) => setDragId(String(e.active.id))}
+              onDragOver={(e) => setOverId(e.over ? String(e.over.id) : null)}
+              onDragEnd={handleDragEnd}
+              onDragCancel={() => { setDragId(null); setOverId(null); }}
             >
-              Add Item
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Item Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent data-testid="dialog-edit-item">
-          <DialogHeader>
-            <DialogTitle>Edit Scope Item</DialogTitle>
-            <DialogDescription>
-              Update this scope item.
-            </DialogDescription>
-          </DialogHeader>
-          {editingItem && (
-            <div className="space-y-4 py-4">
-              <div className="space-y-2">
-                <Label>Title *</Label>
-                <Input
-                  value={editingItem.title}
-                  onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })}
-                  data-testid="input-edit-title"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Description</Label>
-                <div className="border rounded-md px-3 py-2" data-testid="input-edit-description">
-                  <NotionEditor
-                    key={editingItem.id}
-                    content={editingItem.description || ""}
-                    onChange={(html) => setEditingItem({ ...editingItem, description: html })}
-                    placeholder={editingItem.itemType === 'proposal' ? "Proposal text (optional — can stay empty)" : "Describe this scope item..."}
-                  />
-                </div>
-              </div>
-              {editingItem.itemType === 'checklist' && (
-                <div className="space-y-2">
-                  <Label>Checklist lines</Label>
-                  <div className="border rounded-md px-3 py-2 space-y-1" data-testid="edit-item-lines">
-                    <ChecklistEditor
-                      itemId={editingItem.id}
-                      lines={toEditorLines(editingItem.checklistItems)}
-                      scope="template"
-                      onChange={(lines) => setEditingItem({ ...editingItem, checklistItems: fromEditorLines(lines) })}
-                    />
+              <SortableContext items={sortableIds} strategy={noShift}>
+                {shown.map((v) => {
+                  const stage = stageById.get(v.stage.id)!;
+                  const total = stageTotal(stage.id);
+                  const adding = addingTo === stage.id;
+                  return (
+                    <ScopeStageSection
+                      key={stage.id}
+                      view={v}
+                      mode="template"
+                      phone={phone}
+                      collapsed={!narrowed && collapsed.has(stage.id)}
+                      onToggle={() => toggleStage(stage.id)}
+                      onAddItem={() => { openStage(stage.id); setAddingTo(stage.id); }}
+                      addItemTestId={`button-add-item-${stage.id}`}
+                      onRename={(name) => handleRenameStage(stage.id, name)}
+                      editing={renaming === stage.id}
+                      onEditing={(on) => setRenaming(on ? stage.id : null)}
+                      dragging={dragKind}
+                      hint={v.items.length > 0 ? "Click any item to edit" : undefined}
+                      audience={(
+                        <StageCrewTypeChip
+                          value={stage.type}
+                          onChange={(t) => handleChangeStageType(stage.id, t)}
+                          hint="A project group created by Load Template takes this type. Items tagged for the other crew type are left out of it."
+                          testId={`chip-template-stage-type-${stage.id}`}
+                        />
+                      )}
+                      actions={total > 0 ? <span className={cn("text-[11px] tabular-nums", FAINT_TEXT)}>${(total / 100).toLocaleString("en-AU")}</span> : undefined}
+                      menu={(
+                        <>
+                          {phone && <DropdownMenuItem onClick={() => { openStage(stage.id); setAddingTo(stage.id); }} data-testid={`menu-add-item-${stage.id}`}><Plus className="mr-2 h-3.5 w-3.5" />Add item</DropdownMenuItem>}
+                          <DropdownMenuItem onClick={() => setRenaming(stage.id)} data-testid={`menu-rename-stage-${stage.id}`}><Pencil className="mr-2 h-3.5 w-3.5" />Rename stage</DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setDialog({ kind: "stageToProject", stageId: stage.id })} data-testid={`menu-add-stage-to-project-${stage.id}`}><FolderPlus className="mr-2 h-3.5 w-3.5" />Add to project</DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem className="text-destructive" onClick={() => handleDeleteStage(stage.id)} data-testid={`menu-delete-stage-${stage.id}`}><Trash2 className="mr-2 h-3.5 w-3.5" />Delete stage</DropdownMenuItem>
+                        </>
+                      )}
+                    >
+                      {(v.shown.length > 0 || adding) && (
+                        <>
+                          {v.shown.map(({ item }) => (
+                            <ScopeItemRow
+                              key={item.id}
+                              item={item}
+                              mode="template"
+                              depth={0}
+                              open={expansion.isOpen(item.id)}
+                              typeLabel={typeLabel(item.itemType)}
+                              active={detailId === item.id}
+                              checked={selectedItems.has(item.id)}
+                              phone={phone}
+                              drop={dropFor(item)}
+                              actions={actions}
+                            />
+                          ))}
+                          {adding && <InlineAddItemRow stage={stage.name} onSave={(title) => handleAddItem({ title, itemType: "scope", stageId: stage.id })} onCancel={() => setAddingTo(null)} />}
+                        </>
+                      )}
+                    </ScopeStageSection>
+                  );
+                })}
+              </SortableContext>
+              <DragOverlay dropAnimation={null}>
+                {dragId && (
+                  <div className="flex h-9 w-[360px] max-w-[80vw] items-center rounded-md border border-[#87749A] bg-[hsl(var(--sheet))] px-3 text-[12.5px] font-medium shadow-lg">
+                    <span className="truncate">{stageById.get(dragId)?.name ?? itemById.get(dragId)?.title}</span>
                   </div>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label>Type</Label>
-                  <Select
-                    value={editingItem.itemType || "scope"}
-                    onValueChange={(value) => setEditingItem({ ...editingItem, itemType: value })}
-                  >
-                    <SelectTrigger data-testid="select-edit-type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ITEM_TYPES.map(type => (
-                        <SelectItem key={type} value={type}>{getTypeLabel(type)}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Stage</Label>
-                  <Select
-                    value={editingItem.stageId || ""}
-                    onValueChange={(value) => setEditingItem({ ...editingItem, stageId: value })}
-                  >
-                    <SelectTrigger data-testid="select-edit-stage">
-                      <SelectValue placeholder="Select a stage" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {stages.map(stage => (
-                        <SelectItem key={stage.id} value={stage.id}>
-                          {stage.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <CrewForSelect
-                value={editingItem.crewType}
-                onChange={(tag) => setEditingItem({ ...editingItem, crewType: tag })}
-                testId="select-edit-crew"
-              />
-            </div>
+                )}
+              </DragOverlay>
+            </DndContext>
           )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleSaveEdit}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-save-edit"
-            >
-              Save Changes
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          {!(shown.length === 0 && narrowed) && (
+            <p className={cn("px-4 py-3 text-[11px]", FAINT_TEXT, phone && "pb-28")} data-testid="text-scope-footer">
+              {[
+                narrowed ? `Showing ${shown.length} of ${plural(totals.stages, "stage")}` : `Showing ${plural(shown.length, "stage")}`,
+                !narrowed && hideEmpty && totals.empty > 0 && `${plural(totals.empty, "empty stage")} hidden`,
+                expansion.all ? "Full text shown inline" : "Expand items shows full text inline",
+                phone ? "Tap any item to edit" : "Click any item to edit",
+              ].filter(Boolean).join(" · ")}
+              {!narrowed && totals.empty > 0 && (
+                <button type="button" className="ml-2 font-medium text-primary hover:underline" onClick={() => setHideEmpty(!hideEmpty)} data-testid="button-toggle-empty-stages">
+                  {hideEmpty ? `Show empty stages (${totals.empty})` : "Hide empty"}
+                </button>
+              )}
+            </p>
+          )}
+        </div>
+      </div>
 
-      {/* Settings Dialog */}
+      {phone && !detail && (
+        <button type="button" className="absolute bottom-5 right-4 z-20 flex h-12 items-center gap-1.5 rounded-full bg-primary px-5 text-[13px] font-semibold text-white shadow-lg" onClick={() => setDialog({ kind: "item" })} data-testid="button-phone-add-item">
+          <Plus className="h-4 w-4" />Item
+        </button>
+      )}
+
+      {detail && !phone && <div className="pointer-events-none absolute inset-0 z-20 bg-[#2C2825]/[0.04]" aria-hidden />}
+      {detail && (
+        <ScopeItemDrawer
+          item={detail}
+          stageName={detailView?.stage.name ?? "Scope template"}
+          meta={[updated && `Template updated ${updated}`, detailView && `Stage ${detailView.position} of ${totals.stages}`].filter(Boolean).join(" · ")}
+          typeLabel={typeLabel(detail.itemType)}
+          typeOptions={typeOptions}
+          saveState={saveState}
+          onRetry={() => { void saveQueue?.retry(); }}
+          onSave={(patch) => handleSaveEdit(detail.id, patch)}
+          onClose={() => setDetailId(null)}
+          phone={phone}
+          testId="template-item-detail-panel"
+          pills={detailView && <StageCrewTypeChip value={stageById.get(detailView.stage.id)?.type} compactOnPhone={false} testId="detail-audience" />}
+        >
+          {normaliseType(detail.itemType) === "checklist" && (
+            <>
+              <DrawerHeading>Checklist</DrawerHeading>
+              <ChecklistEditor
+                itemId={detail.id}
+                lines={toEditorLines(detail.checklistItems)}
+                scope="template"
+                large={phone}
+                onChange={(lines) => handleChangeLines(detail.id, fromEditorLines(lines))}
+              />
+            </>
+          )}
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="min-w-0">
+              <Label className="text-xs">Stage</Label>
+              <Select value={detail.stageId ?? ""} onValueChange={(v) => { if (v && v !== detail.stageId) handleMoveToStage(detail.id, v); }}>
+                <SelectTrigger className="mt-1 [&>span]:text-left" data-testid="select-edit-stage"><SelectValue placeholder="Pick a stage" /></SelectTrigger>
+                <SelectContent>{orderedStages.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="min-w-0">
+              <Label className="text-xs">For</Label>
+              <Select value={normItemCrewTag(detail.crewType) ?? FOR_EVERYONE} onValueChange={(v) => { if (v && normItemCrewTag(v) !== normItemCrewTag(detail.crewType)) handleSaveEdit(detail.id, { crewType: normItemCrewTag(v) }); }}>
+                <SelectTrigger className="mt-1 [&>span]:text-left" data-testid="select-edit-crew"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={FOR_EVERYONE}>Everyone</SelectItem>
+                  <SelectItem value="our_crew">Our crew only</SelectItem>
+                  <SelectItem value="subcontractor">Subcontractor only</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <p className={cn("mt-1.5 text-[11px]", FAINT_TEXT)}>Load Template copies a tagged item only into a group of that type, or a Both group.</p>
+        </ScopeItemDrawer>
+      )}
+
+      {dialog?.kind === "stage" && <AddStageDialog pending={false} onAdd={handleAddStage} onClose={closeDialog} />}
+      {dialog?.kind === "item" && (
+        <AddItemDialog
+          stages={orderedStages}
+          initialStageId={currentStage}
+          typeOptions={typeOptions}
+          onAdd={(item) => setDetailId(handleAddItem(item))}
+          onClose={closeDialog}
+        />
+      )}
+      {dialog?.kind === "itemsToProject" && (
+        <AddToProjectDialog
+          title="Add Items to Project"
+          description={`Add ${plural(selectedItems.size, "selected item")} to a project's scope.`}
+          pending={addToProject.isPending}
+          onAdd={(project) => addToProject.mutate({ project, itemIds: Array.from(selectedItems) })}
+          onClose={closeDialog}
+          testId="dialog-add-to-project"
+        >
+          <ul className="max-h-40 space-y-1 overflow-auto text-sm text-muted-foreground">
+            {items.filter((i) => selectedItems.has(i.id)).map((i) => <li key={i.id}>{i.title}</li>)}
+          </ul>
+        </AddToProjectDialog>
+      )}
+      {dialog?.kind === "stageToProject" && (
+        <AddToProjectDialog
+          title="Add Stage to Project"
+          description={`Add "${stageById.get(dialog.stageId)?.name}" (${plural(itemsByStage.get(dialog.stageId)?.length ?? 0, "item")}) to a project's scope.`}
+          pending={addToProject.isPending}
+          onAdd={(project) => addToProject.mutate({ project, stageName: stageById.get(dialog.stageId)?.name })}
+          onClose={closeDialog}
+          testId="dialog-add-stage-to-project"
+        />
+      )}
+
       <Dialog open={settingsDialogOpen} onOpenChange={(o) => (o ? setSettingsDialogOpen(true) : closeSettings())}>
         <DialogContent data-testid="dialog-settings">
           <DialogHeader>
             <DialogTitle>Template Settings</DialogTitle>
-            <DialogDescription>
-              Update template name, category, and description.
-            </DialogDescription>
+            <DialogDescription>{updated ? `Last updated ${updated}. ` : ""}Changes save when you leave a field.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
+          <div className="space-y-4">
             <div className="space-y-2">
               <Label>Template Name</Label>
               <Input
@@ -1427,116 +798,6 @@ export default function ScopeTemplateDetail() {
           <DialogFooter>
             <Button onClick={closeSettings}>
               Done
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Add to Project Dialog */}
-      <Dialog open={addToProjectDialogOpen} onOpenChange={setAddToProjectDialogOpen}>
-        <DialogContent data-testid="dialog-add-to-project">
-          <DialogHeader>
-            <DialogTitle>Add Items to Project</DialogTitle>
-            <DialogDescription>
-              Add {selectedItems.size} selected item{selectedItems.size !== 1 ? 's' : ''} to a project scope.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Select Project</Label>
-              <Select value={selectedProjectId} onValueChange={setSelectedProjectId}>
-                <SelectTrigger data-testid="select-project">
-                  <SelectValue placeholder="Choose a project..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map(project => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="text-sm text-muted-foreground">
-              Selected items:
-              <ul className="mt-2 space-y-1 max-h-40 overflow-auto">
-                {Array.from(selectedItems).map(itemId => {
-                  const item = items.find(i => i.id === itemId);
-                  return item ? (
-                    <li key={item.id} className="flex items-center gap-2">
-                      <Check className="h-3 w-3 text-primary" />
-                      <span>{item.title}</span>
-                      {item.itemType && (
-                        <Badge variant="outline" className="h-4 text-data">{getTypeLabel(item.itemType)}</Badge>
-                      )}
-                    </li>
-                  ) : null;
-                })}
-              </ul>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddToProjectDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleAddToProject}
-              disabled={!selectedProjectId || addToProjectMutation.isPending}
-              className="bg-primary hover:bg-primary/90"
-              data-testid="button-confirm-add-to-project"
-            >
-              {addToProjectMutation.isPending ? "Adding..." : "Add to Project"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Add Stage to Project Dialog */}
-      <Dialog open={addStageToProjectOpen} onOpenChange={setAddStageToProjectOpen}>
-        <DialogContent data-testid="dialog-add-stage-to-project">
-          <DialogHeader>
-            <DialogTitle>Add Stage to Project</DialogTitle>
-            <DialogDescription>
-              {stageForProject && (
-                <>
-                  Add <strong>{stageForProject.name}</strong> ({getItemsByStage(stageForProject.id).length} item{getItemsByStage(stageForProject.id).length !== 1 ? 's' : ''}) to a project scope.
-                </>
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Select Project</Label>
-              <Select value={stageProjectId} onValueChange={setStageProjectId}>
-                <SelectTrigger data-testid="select-project-for-stage">
-                  <SelectValue placeholder="Choose a project..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map(project => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddStageToProjectOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                if (!stageProjectId || !stageForProject) return;
-                addStageToProjectMutation.mutate({
-                  projectId: stageProjectId,
-                  stageName: stageForProject.name,
-                });
-              }}
-              disabled={!stageProjectId || addStageToProjectMutation.isPending}
-              data-testid="button-confirm-add-stage-to-project"
-            >
-              {addStageToProjectMutation.isPending ? "Adding..." : "Add to Project"}
             </Button>
           </DialogFooter>
         </DialogContent>

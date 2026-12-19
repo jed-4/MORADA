@@ -130,9 +130,9 @@ test("the estimate's Scope view is gone; ?view=scope lands on Pricing", () => {
   assert.match(page, /if \(v === 'scope'\) \{[\s\S]{0,200}url\.searchParams\.delete\('view'\)/);
   assert.match(page, /return v === 'client' \? 'client' : 'pricing';/);
 });
-test("the project Scope page is untouched", () => {
+test("the project Scope page is still there", () => {
   assert.ok(read("client/src/App.tsx").match(/scope/i));
-  assert.ok(read("client/src/components/scope/StageCard.tsx").length > 0);
+  assert.ok(read("client/src/pages/ProjectScope.tsx").length > 0);
 });
 
 // ── 3. Pricing ↔ Client keeps your place ───────────────────────────────────

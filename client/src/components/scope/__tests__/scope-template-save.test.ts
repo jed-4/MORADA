@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "../scopeTemplateSave";
+import { moveInTemplate, parseScopeTemplateData, scopeTemplateBlob, settingsChange, type ScopeTemplateBlob } from "../scopeTemplateSave";
 import { TemplateItemsSaveQueue } from "../../estimates/TemplateItemsSaveQueue";
 
 let passed = 0;
@@ -90,10 +90,12 @@ test("every structural edit is an updater on the newest cached template", () => 
 test("one queue per template, shared with the estimate items template", () => {
   assert.match(src, /templateSaveQueue<ScopeTemplateBlob>\(`scope-template:\$\{id\}`/);
 });
-test("no success toasts before the server answers; no 'Saved' indicator", () => {
+test("no success toasts before the server answers; 'Saved' only while the queue is empty", () => {
   for (const t of ["Stage added", "Stage deleted", "Item added", "Item updated"]) assert.ok(!src.includes(`title: "${t}"`), t);
-  assert.ok(!/>\s*Saved\s*</.test(src));
-  assert.ok(src.includes('data-testid="scope-template-retry"') && src.includes("Not saved · Retry"));
+  assert.ok(src.includes('{ idle: "saved", saving: "saving", retrying: "saving", failed: "failed" }'));
+  assert.ok(src.includes('testId="scope-template"') && src.includes("onRetry={() => { void saveQueue?.retry(); }}"));
+  const ui = readFileSync(join(process.cwd(), "client/src/components/scope/ScopeUI.tsx"), "utf8");
+  assert.ok(ui.includes("Not saved · Retry"));
 });
 test("the detail query is not refetched after each save (it would overwrite queued edits)", () => {
   const a = src.indexOf("onDrained:");
@@ -138,6 +140,97 @@ test("a failed save never reports success and keeps the newest state for Retry",
   fail = false;
   assert.equal(await q.retry(), true);
   assert.deepEqual(sent, ["v1"]);
+});
+
+// ── Rapid edits against a pretend server ────────────────────────────────────
+const item = (id: string, stageId = "a", sortOrder = 0) => ({ id, stageId, sortOrder, title: id, checklistItems: [] as { id: string; text: string }[] });
+/** The page's commitTemplate: each edit starts from the newest cached copy, then the whole state is queued. */
+function editor(serverFails: () => boolean) {
+  let cache: ScopeTemplateBlob = {
+    ...cur,
+    templateData: { stages: [{ id: "a", name: "A", sortOrder: 0 }, { id: "b", name: "B", sortOrder: 1 }], items: [item("check")] },
+  };
+  let server = cache;
+  let requests = 0;
+  const q = new TemplateItemsSaveQueue<ScopeTemplateBlob>({
+    send: async (b) => {
+      requests++;
+      await new Promise((r) => setTimeout(r, 1 + (requests % 3) * 3));
+      if (serverFails()) throw new Error("timeout");
+      server = JSON.parse(JSON.stringify(b));
+    },
+    wait: async () => {},
+    unloadTarget: null,
+  });
+  return {
+    q,
+    edit: (fn: (d: any) => any) => { cache = { ...cache, templateData: fn(cache.templateData) }; return q.push(cache); },
+    server: () => server.templateData as any,
+    cache: () => cache.templateData as any,
+    requests: () => requests,
+  };
+}
+const addItem = (id: string) => (d: any) => ({ ...d, items: [...d.items, item(id, "a", d.items.length)] });
+const addLine = (id: string) => (d: any) => ({
+  ...d,
+  items: d.items.map((i: any) => (i.id === "check" ? { ...i, checklistItems: [...i.checklistItems, { id, text: id }] } : i)),
+});
+
+test("rapid edits of every kind all persist, in order, once each", async () => {
+  const t = editor(() => false);
+  const saves: Promise<boolean>[] = [];
+  for (let n = 1; n <= 10; n++) {
+    saves.push(t.edit(addItem(`item${n}`)));
+    saves.push(t.edit(addLine(`line${n}`)));
+    if (n % 3 === 0) await new Promise((r) => setTimeout(r, 2)); // some land while a save is in flight
+  }
+  saves.push(t.edit((d) => ({ ...d, stages: d.stages.map((s: any) => (s.id === "b" ? { ...s, name: "Renamed" } : s)) })));
+  saves.push(t.edit((d) => moveInTemplate(d, "item10", "item1")));
+  assert.notEqual(t.q.getStatus(), "idle", "not 'Saved' while anything is waiting");
+  assert.ok((await Promise.all(saves)).every(Boolean));
+  await t.q.whenIdle();
+  assert.equal(t.q.getStatus(), "idle");
+  assert.deepEqual(t.server(), t.cache());
+  assert.equal(t.server().items.length, 11);
+  assert.deepEqual(t.server().items.find((i: any) => i.id === "check").checklistItems.map((l: any) => l.id), Array.from({ length: 10 }, (_, i) => `line${i + 1}`));
+  assert.equal(t.server().stages[1].name, "Renamed");
+  assert.ok(t.requests() < 22);
+});
+test("a failure mid-burst says failed; Retry sends everything once, nothing doubled", async () => {
+  let down = true;
+  const t = editor(() => down);
+  const saves = [t.edit(addItem("one")), t.edit(addItem("two")), t.edit(addLine("line"))];
+  assert.ok((await Promise.all(saves)).every((ok) => ok === false));
+  assert.equal(t.q.getStatus(), "failed");
+  assert.equal(t.server().items.length, 1, "nothing reached the server");
+  down = false;
+  assert.equal(await t.q.retry(), true);
+  await t.q.whenIdle();
+  assert.equal(t.q.getStatus(), "idle");
+  assert.deepEqual(t.server().items.map((i: any) => i.id), ["check", "one", "two"]);
+  assert.equal(t.server().items[0].checklistItems.length, 1);
+});
+
+// ── Drags ───────────────────────────────────────────────────────────────────
+const data = () => ({
+  stages: [{ id: "a", name: "A", sortOrder: 0 }, { id: "b", name: "B", sortOrder: 1 }, { id: "c", name: "C", sortOrder: 2 }],
+  items: [item("1", "a", 0), item("2", "a", 1), item("3", "a", 2), item("4", "b", 0), item("5", "b", 1)],
+});
+const order = (d: any, stageId: string) => d.items.filter((i: any) => i.stageId === stageId).sort((x: any, y: any) => x.sortOrder - y.sortOrder).map((i: any) => i.id).join("");
+test("drag: within a stage, to another stage, into an empty stage, and stages", () => {
+  assert.equal(order(moveInTemplate(data(), "1", "3"), "a"), "231");
+  assert.equal(order(moveInTemplate(data(), "3", "1"), "a"), "312");
+  const across = moveInTemplate(data(), "1", "4");
+  assert.equal(order(across, "a"), "23");
+  assert.equal(order(across, "b"), "415");
+  const empty = moveInTemplate(data(), "2", "c");
+  assert.equal(order(empty, "c"), "2");
+  assert.equal(empty.items.length, 5);
+  assert.deepEqual(moveInTemplate(data(), "c", "a").stages.map((s) => s.id + s.sortOrder), ["c0", "a1", "b2"]);
+});
+test("drag: nothing moved = the same object, so nothing saves", () => {
+  const d = data();
+  for (const [from, to] of [["1", "1"], ["1", "a"], ["1", "gone"], ["gone", "1"], ["a", "4"]]) assert.equal(moveInTemplate(d, from, to), d, `${from} → ${to}`);
 });
 
 Promise.all(pending).then(() => {

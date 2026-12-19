@@ -5,7 +5,9 @@ import { type ColumnDef } from "@tanstack/react-table";
 import { type DataTableColumnMeta } from "@/components/morada-data-table";
 import { Layers } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
-import { format } from "date-fns";
+import { auDate } from "@shared/auDate";
+import { scopeTemplateCounts } from "@shared/scopeTemplateLoad";
+import { countsLabel } from "@/components/scope/scopeView";
 import {
   TemplateListPage,
   type TemplateListConfig,
@@ -20,19 +22,8 @@ interface ScopeTemplateForm {
   category: string;
 }
 
-// templateData is a union: the legacy shape is a bare item array, the current
-// shape is { stages, items }, and some live rows are double-nested inside a
-// further templateData key. Reading .length off the object form silently
-// reported 0 items for every non-legacy template. Mirrors parseTemplateData in
-// ScopeTemplateDetail.tsx.
-const getItemCount = (template: ScopeTemplate) => {
-  let raw = template.templateData as any;
-  if (raw?.templateData && typeof raw.templateData === "object") {
-    raw = raw.templateData;
-  }
-  if (Array.isArray(raw)) return raw.length;
-  return raw?.items?.length ?? 0;
-};
+const countsOf = (t: ScopeTemplate) => scopeTemplateCounts(t.templateData);
+const updatedOn = (t: ScopeTemplate) => auDate(t.updatedAt ?? t.createdAt);
 
 const getCategoryColor = (category: string) => {
   const colors: Record<string, string> = {
@@ -92,12 +83,24 @@ const columns: ColumnDef<ScopeTemplate, unknown>[] = [
     meta: { defaultWidth: 320, headerLabel: "Description" } satisfies DataTableColumnMeta,
   },
   {
+    id: "stages",
+    header: "Stages",
+    accessorFn: (t) => countsOf(t).stages,
+    cell: ({ row }) => (
+      <span className="text-xs tabular-nums" data-testid={`cell-stages-${row.original.id}`}>
+        {countsOf(row.original).stages}
+      </span>
+    ),
+    size: 80,
+    meta: { defaultWidth: 80, align: "right", headerLabel: "Stages" } satisfies DataTableColumnMeta,
+  },
+  {
     id: "items",
     header: "Items",
-    accessorFn: (t) => getItemCount(t),
+    accessorFn: (t) => countsOf(t).items,
     cell: ({ row }) => (
       <span className="text-xs tabular-nums" data-testid={`cell-items-${row.original.id}`}>
-        {getItemCount(row.original)}
+        {countsOf(row.original).items}
       </span>
     ),
     size: 80,
@@ -109,7 +112,7 @@ const columns: ColumnDef<ScopeTemplate, unknown>[] = [
     accessorFn: (t) => (t.updatedAt ? new Date(t.updatedAt).getTime() : 0),
     cell: ({ row }) => (
       <span className="text-xs text-muted-foreground" data-testid={`cell-updated-${row.original.id}`}>
-        {row.original.updatedAt ? format(new Date(row.original.updatedAt), "MMM d, yyyy") : "—"}
+        {updatedOn(row.original)}
       </span>
     ),
     size: 130,
@@ -121,6 +124,7 @@ const pickerColumns = [
   { id: "name", label: "Name" },
   { id: "category", label: "Category" },
   { id: "description", label: "Description" },
+  { id: "stages", label: "Stages" },
   { id: "items", label: "Items" },
   { id: "updatedAt", label: "Last Updated" },
 ];
@@ -141,6 +145,10 @@ export default function ScopeTemplates() {
         legacyConfigKey: LEGACY_CONFIG_KEY,
         columns,
         pickerColumns,
+        mobileMeta: (t) => {
+          const { stages, items } = countsOf(t);
+          return <span className="px-2 tabular-nums" data-testid={`meta-template-${t.id}`}>{[countsLabel(stages, items), updatedOn(t)].filter(Boolean).join(" · ")}</span>;
+        },
         editAction: { navigate: (t) => `/scope-templates/${t.id}` },
       },
       searchFields: (t) => [t.name, t.category],

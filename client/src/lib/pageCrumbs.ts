@@ -115,7 +115,7 @@ const DETAIL = "Details";
  * name arrives their last crumb is a skeleton bar, so "Details" never flashes
  * (r1b §3). Only add a route here if its page sets a title in every state.
  */
-const NAMED_DETAIL = new Set(["assemblies"]);
+const NAMED_DETAIL = new Set(["assemblies", "scope-templates"]);
 
 export function useDefaultCrumbs(path: string): PageCrumb[] {
   const segs = path.split("?")[0].split("/").filter(Boolean);

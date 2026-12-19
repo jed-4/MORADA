@@ -31,6 +31,8 @@ interface ChecklistLinesProps {
   onDelete: (lineId: string) => void;
   /** Saves the whole list in its new order (one PATCH per drop). */
   onReorder: (lines: ChecklistItem[]) => void;
+  /** Phone: tall rows, big tick boxes, and the text ticks too. */
+  large?: boolean;
 }
 
 /**
@@ -38,7 +40,7 @@ interface ChecklistLinesProps {
  * line can only move within its checklist and never sets off the page's
  * item / group drag.
  */
-export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle, onDelete, onReorder }: ChecklistLinesProps) {
+export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle, onDelete, onReorder, large = false }: ChecklistLinesProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     // Phone: press and hold the grip, so a swipe still scrolls the page.
@@ -62,6 +64,7 @@ export function ChecklistLines({ scopeItemId, lines, scope = "project", onToggle
             scope={scope}
             onToggle={onToggle}
             onDelete={onDelete}
+            large={large}
           />
         ))}
       </SortableContext>
@@ -74,12 +77,14 @@ function ChecklistLine({
   scope,
   onToggle,
   onDelete,
+  large,
 }: {
   scopeItemId: string;
   line: ChecklistItem;
   scope: ChecklistScope;
   onToggle?: (lineId: string) => void;
   onDelete: (lineId: string) => void;
+  large: boolean;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: line.id });
@@ -88,7 +93,7 @@ function ChecklistLine({
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={`flex items-center gap-2 group/ci rounded ${isDragging ? "relative z-10 bg-background shadow-sm ring-1 ring-border" : ""}`}
+      className={`flex items-start gap-2 group/ci rounded ${large ? "min-h-[40px] py-1.5" : "py-0.5"} ${isDragging ? "relative z-10 bg-background shadow-sm ring-1 ring-border" : ""}`}
       data-testid={`checklist-line-${line.id}`}
     >
       <button
@@ -106,13 +111,16 @@ function ChecklistLine({
         <Checkbox
           checked={line.completed}
           onCheckedChange={() => onToggle?.(line.id)}
-          className="h-4 w-4"
+          className={large ? "mt-px h-[22px] w-[22px]" : "mt-[3px] h-4 w-4"}
           data-testid={`checkbox-checklist-item-${line.id}`}
         />
       ) : (
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+        <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" aria-hidden="true" />
       )}
-      <span className={`text-sm flex-1 ${scope === "project" && line.completed ? "line-through text-muted-foreground" : ""}`}>
+      <span
+        onClick={large && scope === "project" ? () => onToggle?.(line.id) : undefined}
+        className={`min-w-0 flex-1 break-words ${large ? "text-[13px] leading-6" : "text-xs leading-[22px]"} ${scope === "project" && line.completed ? "line-through text-muted-foreground" : ""}`}
+      >
         {line.text}
       </span>
       <button

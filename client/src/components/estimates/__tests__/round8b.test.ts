@@ -19,7 +19,7 @@ const cells = read("client/src/components/estimates/InlineCells.tsx");
 const enotes = read("client/src/components/estimates/EstimateEnotes.tsx");
 const groupDesc = read("client/src/components/estimates/GroupDescriptionCell.tsx");
 const scope = read("client/src/pages/ProjectScope.tsx");
-const stage = read("client/src/components/scope/StageCard.tsx");
+const stage = read("client/src/components/scope/TrackLabourDialog.tsx");
 const toolbar = read("client/src/components/layout/PageToolbar.tsx");
 const storage = read("server/storage.ts");
 const server = read("server/" + "routes.ts");
@@ -96,7 +96,9 @@ test("grip: #898680 on row hover, #6B6561 on its own hover, #A39E98 dark — Det
 // ── 5. Scope labour line ─────────────────────────────────────────────────────
 test("Scope uses the real schedule-items route (no 404)", () => {
   assert.ok(!scope.includes("/api/schedule-items?projectId="));
-  assert.ok(scope.includes("`/api/projects/${projectId}/schedule-items`"));
+  const linked = read("client/src/components/scope/LinkedRecords.tsx");
+  assert.ok(linked.includes("`/api/projects/${projectId}/schedule-items`"));
+  assert.ok(!linked.includes("/api/schedule-items?projectId="));
   assert.ok(server.includes('"/api/projects/:projectId/schedule-items"'));
 });
 test("scope-labour is open to every team role and sends hours only", () => {
@@ -106,13 +108,13 @@ test("scope-labour is open to every team role and sends hours only", () => {
   const handler = server.slice(i, i + 2500);
   assert.ok(!/Cents|cost:|amount/.test(handler.slice(0, handler.indexOf("res.json") + 200)), "no dollars in the payload");
 });
-test("unlinked groups get a quiet 'Track labour…' hint; nothing links until Done", () => {
-  assert.ok(stage.includes('data-testid={`stage-track-labour-hint-${stageData.id}`}'));
-  assert.ok(stage.includes("canPickLabour && scopeLabourCodes.length > 0 && stageLabourTrackers.length === 0"));
+test("Track labour opens from the stage bar; nothing links until Done", () => {
+  assert.ok(scope.includes("<TrackLabourDialog"));
+  assert.ok(!scope.includes("stage-track-labour-hint"), "no leftover hint row");
   // Ticking only changes the draft; the save is in Done.
-  const pick = stage.slice(stage.indexOf("labour-picker-"), stage.indexOf("labour-picker-") + 10);
-  assert.ok(pick);
-  assert.ok(stage.includes("setLabourDraft(prev =>") && stage.includes("onClick={saveLabourPicker}"));
+  assert.ok(stage.includes("labour-picker-"));
+  assert.ok(stage.includes("setDraft((prev) =>") && stage.includes("onClick={save}"));
+  assert.equal(stage.split("onSave(").length, 2, "one save, in Done");
 });
 const codes: ScopeLabourCode[] = [
   { costCodeId: "a", label: "126 Demolition", categoryId: null, hoursSpent: 0, budgetedHours: 0, percentComplete: null },
