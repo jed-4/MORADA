@@ -9,8 +9,9 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Check, ChevronDown, Eye, GripVertical, Pencil, Plus, Save, Trash2 } from "lucide-react";
-import type { TaskView } from "@shared/schema";
+import { Check, ChevronDown, GripVertical, Pencil, Plus, Save, Trash2 } from "lucide-react";
+import type { Project, TaskView } from "@shared/schema";
+import { matchTaskStatus } from "@shared/taskStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,15 +23,16 @@ import {
 import { ResponsivePanel } from "@/components/morada-data-table";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { uniqueTaskViews } from "@/utils/taskViews";
+import { uniqueTaskViews, viewHints, viewNameTaken } from "@/utils/taskViews";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 import { cn } from "@/lib/utils";
-import { ToolbarChip } from "./taskToolbar";
+import { QuietButton } from "./taskToolbar";
 
 /** What a view remembers. A typed search is never part of it. */
 export interface TaskViewSnapshot { viewType: string; filters: object; groupBy: string; columnConfig: object }
 
-function ViewRow({ view, selected, onSelect, onEdit, onDelete }: {
-  view: TaskView; selected: boolean; onSelect: () => void; onEdit: () => void; onDelete: () => void;
+function ViewRow({ view, hint, selected, onSelect, onEdit, onDelete }: {
+  view: TaskView; hint?: string; selected: boolean; onSelect: () => void; onEdit: () => void; onDelete: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: view.id });
   const action = "h-7 w-7 flex items-center justify-center rounded text-muted-foreground md:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-foreground";
@@ -38,13 +40,16 @@ function ViewRow({ view, selected, onSelect, onEdit, onDelete }: {
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? 0.6 : 1 }}
-      className={cn("group flex items-center gap-1 h-9 px-2 rounded-md text-[13px]", selected ? "bg-[hsl(var(--mdt-selected))] font-medium" : "hover:bg-[hsl(var(--mdt-hover))]")}
+      className={cn("group flex items-center gap-1 min-h-9 px-2 rounded-md text-[13px]", selected ? "bg-[hsl(var(--mdt-selected))] font-medium" : "hover:bg-[hsl(var(--mdt-hover))]")}
       data-testid={`view-row-${view.id}`}
     >
       <span {...attributes} {...listeners} aria-label={`Reorder ${view.name}`} className="cursor-grab active:cursor-grabbing touch-none text-[hsl(var(--mdt-faint))]">
         <GripVertical className="h-3.5 w-3.5" />
       </span>
-      <button type="button" onClick={onSelect} className="flex-1 min-w-0 h-full text-left truncate px-1" data-testid={`button-select-view-${view.id}`}>{view.name}</button>
+      <button type="button" onClick={onSelect} className="flex-1 min-w-0 min-h-9 py-1 text-left px-1" data-testid={`button-select-view-${view.id}`}>
+        <span className="block truncate">{view.name}</span>
+        {hint && <span className="block truncate text-[11px] font-normal text-muted-foreground" title={hint} data-testid={`text-view-hint-${view.id}`}>{hint}</span>}
+      </button>
       {selected && <Check className="h-3.5 w-3.5 text-primary flex-shrink-0" />}
       <button type="button" className={action} onClick={onEdit} aria-label={`Rename ${view.name}`} data-testid={`button-edit-view-${view.id}`}><Pencil className="h-3 w-3" /></button>
       <button type="button" className={cn(action, "hover:text-destructive")} onClick={onDelete} aria-label={`Delete ${view.name}`} data-testid={`button-delete-view-${view.id}`}><Trash2 className="h-3 w-3" /></button>
@@ -64,6 +69,14 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
   const { data } = useQuery<TaskView[]>({ queryKey: key });
   const views = useMemo(() => uniqueTaskViews(data ?? []), [data]);
   const selected = views.find((v) => v.view.id === selectedId || v.copies.includes(selectedId ?? ""))?.view ?? null;
+  const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
+  const { status: statusOptions, priority: priorityOptions } = useTaskFieldOptions();
+  const hints = useMemo(() => viewHints(views.map((v) => v.view), (field, value) => (
+    field === "status" ? statusOptions.find((o) => o.key === matchTaskStatus(value, statusOptions))?.name ?? "a deleted status"
+    : field === "priority" ? priorityOptions.find((o) => o.key === value)?.name ?? value
+    : field === "project" ? projects?.find((p) => p.id === value)?.name ?? "another project"
+    : value
+  )), [views, statusOptions, priorityOptions, projects]);
   const idsOf = (view: TaskView) => [view.id, ...(views.find((v) => v.view.id === view.id)?.copies ?? [])];
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -127,9 +140,12 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
     setName(target === "new" ? "" : target.name);
     setNaming(target);
   };
+  // A saved view keeps its own name when it's only being looked at.
+  const unchanged = naming !== null && naming !== "new" && naming.name.trim() === name.trim();
+  const taken = !unchanged && !!name.trim() && viewNameTaken(name, views.map((v) => v.view), naming && naming !== "new" ? naming.id : undefined);
   const submit = () => {
     const trimmed = name.trim();
-    if (!trimmed || !naming) return;
+    if (!trimmed || !naming || taken) return;
     if (naming === "new") create.mutate(trimmed);
     else update.mutate({ view: naming, patch: { name: trimmed } });
   };
@@ -144,9 +160,7 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
       width={272}
       testId="panel-task-views"
       trigger={
-        <ToolbarChip icon={Eye} className="rounded-md" data-testid="button-views-menu">
-          Views<ChevronDown className="h-3 w-3 text-muted-foreground" />
-        </ToolbarChip>
+        <QuietButton data-testid="button-views-menu">Views<ChevronDown className="h-3 w-3 -ml-0.5" /></QuietButton>
       }
     >
       <button
@@ -164,6 +178,7 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
             <ViewRow
               key={view.id}
               view={view}
+              hint={hints.get(view.id)}
               selected={selected?.id === view.id}
               onSelect={() => { onSelect(view); setMenuOpen(false); }}
               onEdit={() => startNaming(view)}
@@ -204,11 +219,12 @@ export function useTaskViews({ selectedId, onSelect, snapshot }: {
           <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="grid gap-4">
             <div className="grid gap-2">
               <Label htmlFor="task-view-name">View name</Label>
-              <Input id="task-view-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Site this week" autoFocus data-testid="input-view-name" />
+              <Input id="task-view-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Site this week" autoFocus aria-invalid={taken} data-testid="input-view-name" />
+              {taken && <p className="text-xs text-destructive" data-testid="text-view-name-taken">You already have a view called "{name.trim()}". Pick another name.</p>}
             </div>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setNaming(null)} data-testid="button-cancel-view">Cancel</Button>
-              <Button type="submit" disabled={!name.trim() || busy} data-testid="button-save-view">{busy ? "Saving..." : "Save"}</Button>
+              <Button type="submit" disabled={!name.trim() || taken || busy} data-testid="button-save-view">{busy ? "Saving..." : "Save"}</Button>
             </div>
           </form>
         </DialogContent>

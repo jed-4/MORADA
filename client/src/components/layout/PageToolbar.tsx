@@ -9,7 +9,7 @@
  *
  * Phone: the same pieces; the tabs drop to a second 34px row.
  */
-import { forwardRef } from "react";
+import { forwardRef, useEffect, useRef, useState } from "react";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { Search, X, type LucideIcon } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -85,6 +85,54 @@ export function ToolbarSearchInput({ value, onChange, placeholder = "Search...",
           <X className="h-3 w-3" />
         </button>
       )}
+    </div>
+  );
+}
+
+/**
+ * Search as a 24px icon that widens into the box when pressed. Esc, or leaving
+ * it empty, folds it away again. Open is the page's to hold, so "/" can open it
+ * and a phone can give it the whole row.
+ */
+export function ToolbarSearchToggle({ value, onChange, open, onOpenChange, placeholder = "Search...", className, testId = "page-search" }: {
+  value: string;
+  onChange: (v: string) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  placeholder?: string;
+  /** The open width. */
+  className?: string;
+  testId?: string;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  // Starts at the icon's width, then widens, so opening is a movement and not a jump.
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    if (!open) { setWide(false); return; }
+    const frame = requestAnimationFrame(() => setWide(true));
+    box.current?.querySelector("input")?.focus();
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  if (!open) {
+    return (
+      <ToolbarIconButton
+        icon={Search}
+        label={placeholder.replace(/[.…]+$/, "")}
+        active={!!value}
+        aria-expanded={false}
+        onClick={() => onOpenChange(true)}
+        data-testid={`button-${testId}`}
+      />
+    );
+  }
+  return (
+    <div
+      ref={box}
+      className={cn("overflow-hidden flex-shrink-0 transition-[width] duration-200 ease-out motion-reduce:transition-none", wide ? cn("w-[180px]", className) : "w-6")}
+      onKeyDown={(e) => { if (e.key === "Escape") { onChange(""); onOpenChange(false); } }}
+      onBlur={(e) => { if (!value.trim() && !e.currentTarget.contains(e.relatedTarget)) { onChange(""); onOpenChange(false); } }}
+    >
+      <ToolbarSearchInput value={value} onChange={onChange} placeholder={placeholder} className="md:w-full" testId={testId} />
     </div>
   );
 }

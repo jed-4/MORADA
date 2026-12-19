@@ -76,6 +76,9 @@ import { setupAuth, isAuthenticated, sessionMiddleware, ensureLegacySessionField
 import { buildClientVariationDocument } from "./clientVariationDocument";
 import { registerSiteBoardRoutes, siteBoardUrl, qrPng, newSiteToken, publicBaseUrl, siteAttachmentAllowed, companyHasLogo } from "./siteBoard";
 import { resolveSiteSelectionFields } from "@shared/siteBoard";
+import { auDate } from "@shared/auDate";
+import { companyTaskStatus } from "@shared/taskStatus";
+import { taskStatusLabel as companyStatusLabel } from "@shared/taskStatusLabel";
 import {
   DefectError,
   actorFromReq,
@@ -9587,24 +9590,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   }, "Project not found");
 
   // ---- Task activity (audit lines merged into the comment feed) ----
-  const taskStatusLabel = (s?: string | null): string => {
-    switch (s) {
-      case "todo": return "To Do";
-      case "in-progress": return "In Progress";
-      case "done": return "Done";
-      default: return s ? s.charAt(0).toUpperCase() + s.slice(1) : "None";
-    }
-  };
+  // Named by the company's own options (Field Settings), like every task screen.
+  const taskStatusLabel = (s: string | null | undefined, options: any[]): string =>
+    s ? companyStatusLabel(companyTaskStatus(s, options), options) : "None";
   const taskPriorityLabel = (p?: string | null): string => {
     if (!p) return "None";
     return p.charAt(0).toUpperCase() + p.slice(1);
   };
-  const formatActivityDate = (d: Date | string | null | undefined): string => {
-    if (!d) return "";
-    const date = new Date(d);
-    if (isNaN(date.getTime())) return "";
-    return date.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
-  };
+  const formatActivityDate = auDate; // "03 Nov 2026"
   const assigneeNamesOf = (task: any): string[] => {
     const names = task?.assigneeNames;
     if (!Array.isArray(names)) return [];
@@ -9629,9 +9622,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Status
       if (existingTask.status !== updatedTask.status) {
+        const statuses = (await storage.getFieldCategoryWithOptions("task.status", companyId))?.options ?? [];
         entries.push({
           eventType: "status",
-          summary: `changed status from ${taskStatusLabel(existingTask.status)} to ${taskStatusLabel(updatedTask.status)}`,
+          summary: `changed status from ${taskStatusLabel(existingTask.status, statuses)} to ${taskStatusLabel(updatedTask.status, statuses)}`,
           previousValue: existingTask.status ?? null,
           newValue: updatedTask.status ?? null,
         });

@@ -14,7 +14,7 @@ import { personName } from "@shared/taskAssignees";
 import { EmptyState } from "@/components/EmptyState";
 import TaskBoard, { type BoardGroupByType } from "@/components/TaskBoard";
 import type { FilterState } from "@/components/FilterPanel";
-import { PageToolbar, ToolbarSearchInput } from "@/components/layout/PageToolbar";
+import { PageToolbar, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
 import { MoradaDataTable, useMoradaTableState } from "@/components/morada-data-table";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { CalendarLayerToggles, CalendarNav, TaskCalendar, useTaskCalendar } from "@/components/tasks/TaskCalendar";
@@ -22,8 +22,8 @@ import { ClearableChip } from "@/components/tasks/taskBits";
 import { TaskLayoutButtons } from "@/components/tasks/TaskLayoutButtons";
 import { newTaskInGroup, taskColumns, taskGroups, taskMobileCard, taskSorts } from "@/components/tasks/taskTableParts";
 import {
-  BoardDisplayButton, ChipRow, TaskFilterButton, TaskViewSwitch, TasksHeader, ToggleChip, ToolbarChip, ToolbarDivider,
-  type CardDisplaySettings, type TaskViewMode,
+  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, TasksHeader, ToolbarDivider,
+  type CardDisplaySettings, type CardWidth, type TaskViewMode,
 } from "@/components/tasks/taskToolbar";
 import { useTaskDialogs } from "@/components/tasks/useTaskDialogs";
 import { useTaskListContext } from "@/components/tasks/useTaskListContext";
@@ -34,7 +34,8 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { useTaskPages } from "@/hooks/useTaskPages";
 import { useTaskPeople } from "@/hooks/useTaskPeople";
 import { useViewPreferences } from "@/hooks/useViewPreferences";
-import { deserializeFilters } from "@/utils/taskFilters";
+import { deserializeFilters, withCompanyStatusFilter } from "@/utils/taskFilters";
+import { withCompanyStatus } from "@shared/taskStatus";
 import { serverSort, workspaceTaskQuery } from "@/utils/workspaceTaskQuery";
 
 const GROUPS: { id: BoardGroupByType; label: string }[] = [
@@ -66,12 +67,16 @@ export default function BusinessTasks() {
   // ── what's on screen ──────────────────────────────────────────────────────
   const [mode, setMode] = useState<TaskViewMode>("list");
   const [viewId, setViewId] = useState<string | null>(null);
-  const [filters, setFilters] = useState<FilterState>({});
+  const [savedFilters, setFilters] = useState<FilterState>({});
+  // What's on screen uses today's statuses; what was saved is left as it was.
+  const filters = useMemo(() => withCompanyStatusFilter(savedFilters, statusOptions), [savedFilters, statusOptions]);
   /** Typed into the search box. Never saved. */
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const searched = useDebounce(search, 300);
   const [boardGroup, setBoardGroup] = useState<BoardGroupByType>("status");
   const [cardSettings, setCardSettings] = useState<CardDisplaySettings>({});
+  const [cardWidth, setCardWidth] = useState<CardWidth>("comfortable");
   const [showEmptyColumns, setShowEmptyColumns] = useState(false);
   const [emptyColumns, setEmptyColumns] = useState(0);
 
@@ -91,7 +96,7 @@ export default function BusinessTasks() {
 
   const { ready, withoutSaving } = useViewPreferences({
     viewKey: "business_tasks",
-    current: { filters: withoutSearch(filters), groupBy: boardGroup, table: table.layout, cardDisplaySettings: cardSettings },
+    current: { filters: withoutSearch(savedFilters), groupBy: boardGroup, table: table.layout, cardDisplaySettings: cardSettings, cardWidth },
     extra: { activeTab: mode, selectedViewId: viewId },
     apply: (saved) => {
       if (!saved) return;
@@ -100,6 +105,7 @@ export default function BusinessTasks() {
       setFilters(withoutSearch(deserializeFilters(saved.filters ?? {})));
       setBoardGroup(asBoardGroup(saved.groupBy));
       if (saved.cardDisplaySettings) setCardSettings(saved.cardDisplaySettings);
+      if (saved.cardWidth) setCardWidth(saved.cardWidth);
       if (saved.table) table.applyLayout(saved.table);
     },
   });
@@ -143,7 +149,8 @@ export default function BusinessTasks() {
   }, [filters, searched, idsForName, meId]);
 
   // The calendar only needs this one's counts.
-  const list = useTaskPages(listQuery, { limit: isCalendar ? 1 : flat ? 100 : 250, upTo: flat || isCalendar ? 0 : LOAD_ALL_UP_TO, enabled: ready });
+  const listPages = useTaskPages(listQuery, { limit: isCalendar ? 1 : flat ? 100 : 250, upTo: flat || isCalendar ? 0 : LOAD_ALL_UP_TO, enabled: ready });
+  const list = { ...listPages, tasks: useMemo(() => withCompanyStatus(listPages.tasks, statusOptions), [listPages.tasks, statusOptions]) };
   const dated = useTaskPages(calendarQuery({ dueFrom: firstDay, dueTo: lastDay }), { limit: 250, upTo: LOAD_ALL_UP_TO, enabled: ready && isCalendar });
   const undated = useTaskPages(calendarQuery({ due: "none", sort: "newest", order: "desc" }), { limit: 100, upTo: LOAD_ALL_UP_TO, enabled: ready && isCalendar });
   const calendarTasks = useMemo(() => {
@@ -151,8 +158,8 @@ export default function BusinessTasks() {
     // Dropping a task on a day moves it in both lists at once, before either is fetched again.
     const all = new Map<string, Task>();
     for (const t of [...undated.tasks, ...dated.tasks]) if (!t.dueDate || days.has(dayKey(t.dueDate))) all.set(t.id, t);
-    return Array.from(all.values());
-  }, [dated.tasks, undated.tasks, calendar.days]);
+    return withCompanyStatus(Array.from(all.values()), statusOptions);
+  }, [dated.tasks, undated.tasks, calendar.days, statusOptions]);
 
   const loading = !ready || ctx.optionsLoading || list.isLoading;
   const counts = list.counts;
@@ -166,51 +173,28 @@ export default function BusinessTasks() {
     projects: projects.map((p) => ({ id: p.id, name: p.name })),
   }), [statusOptions, priorityOptions, labelOptions, people, projects]);
 
-  const filterButton = <TaskFilterButton filters={filters} onChange={setFilters} choices={choices} />;
-  const searchBox = <ToolbarSearchInput value={search} onChange={setSearch} placeholder="Search tasks…" className={isMobile ? "w-[160px] flex-shrink-0" : "md:w-[180px]"} testId="input-search-tasks" />;
-  const emptyToggle = mode === "board" && (emptyColumns > 0 || showEmptyColumns) && (
-    <ToolbarChip on={showEmptyColumns} aria-pressed={showEmptyColumns} onClick={() => setShowEmptyColumns(!showEmptyColumns)} className={showEmptyColumns ? "" : "bg-[hsl(var(--mdt-group))] border-transparent text-muted-foreground"} data-testid="toggle-empty-columns">
-      {showEmptyColumns ? "Hide" : "Show"} empty columns ({emptyColumns})
-    </ToolbarChip>
-  );
+  const filterButton = <TaskFilterButton filters={filters} onChange={setFilters} choices={choices} overdue={counts?.overdue} showAlso />;
+  const searchBox = <ToolbarSearchToggle value={search} onChange={setSearch} open={searchOpen} onOpenChange={setSearchOpen} placeholder="Search tasks…" className={isMobile ? "w-full min-w-0 flex-shrink" : undefined} testId="input-search-tasks" />;
   const layoutButtons = mode === "list"
     ? <TaskLayoutButtons state={table} columns={columns} groups={groups} sorts={sorts} />
-    : <BoardDisplayButton groupBy={boardGroup} groupOptions={GROUPS} onGroupBy={setBoardGroup} settings={cardSettings} onSettings={setCardSettings} showProject />;
+    : mode === "board" && (
+      <BoardDisplayButton
+        groupBy={boardGroup} groupOptions={GROUPS} onGroupBy={setBoardGroup} settings={cardSettings} onSettings={setCardSettings} showProject
+        width={cardWidth} onWidth={setCardWidth} emptyColumns={emptyColumns} showEmpty={showEmptyColumns} onShowEmpty={setShowEmptyColumns}
+      />
+    );
+  const narrowed = !!views.selected || !!filters.search || [...QUICK_FILTERS, ...SHOW_ALSO].some((q) => q.on(filters));
   const narrowing = (
     <>
       {views.selected && <ClearableChip onClear={() => pickView(null)} label="Leave this view" testId="chip-saved-view">{views.selected.name}</ClearableChip>}
       {filters.search && <ClearableChip onClear={() => setFilters(withoutSearch(filters))} label="Clear the saved search" testId="chip-saved-search">Search: {filters.search}</ClearableChip>}
+      <ActiveQuickFilters filters={filters} onChange={setFilters} />
     </>
   );
-  const chips = (
-    <>
-      <ToggleChip
-        tone="dark"
-        on={openOnly}
-        onToggle={(on) => setFilters({ ...filters, includeDone: on ? undefined : true, status: on ? undefined : filters.status })}
-        testId="chip-open-tasks"
-      >
-        Open tasks
-      </ToggleChip>
-      <ToggleChip
-        tone="overdue"
-        count={counts?.overdue}
-        on={filters.dueDatePreset === "overdue"}
-        onToggle={(on) => setFilters({ ...filters, dueDatePreset: on ? "overdue" : undefined, dueDateFrom: undefined, dueDateTo: undefined, dueDateToRelative: undefined })}
-        testId="chip-overdue"
-      >
-        Overdue
-      </ToggleChip>
-      <ToggleChip on={hidesRecurring} onToggle={(on) => setFilters({ ...filters, includeRecurring: on ? undefined : true })} testId="chip-hide-recurring">Hide recurring</ToggleChip>
-    </>
-  );
-
-  const what = openOnly ? "open tasks" : "tasks";
-  const footer = [
-    list.tasks.length < list.total ? `Showing ${n(list.tasks.length)} of ${n(list.total)} ${what}` : `Showing ${n(list.total)} ${what}`,
-    hidesRecurring && counts ? `${n(counts.recurringHidden)} recurring occurrences hidden` : null,
-    "AU dates (DD MMM YYYY)",
-  ].filter(Boolean).join(" · ");
+  // A grouped list loads up to a limit; say so, or its group counts read as the whole truth.
+  const partial = !flat && !list.isLoading && list.tasks.length < list.total
+    ? list.isFetchingMore ? `Loading ${n(list.tasks.length)} of ${n(list.total)}…` : `Showing the first ${n(list.tasks.length)} of ${n(list.total)} tasks. Filter to see the rest.`
+    : undefined;
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid="business-tasks">
@@ -218,37 +202,23 @@ export default function BusinessTasks() {
       <PageToolbar
         testId="toolbar-workspace-tasks"
         className={isMobile ? undefined : "px-4 md:px-6"}
-        filter={<><TaskViewSwitch value={mode} onChange={setMode} />{!(isCalendar && !isMobile) && views.menu}</>}
-        tabs={
+        // Phone: an open search has the row to itself.
+        search={isMobile && searchOpen ? searchBox : undefined}
+        filter={isMobile && searchOpen ? undefined : <><TaskViewSwitch value={mode} onChange={setMode} />{filterButton}</>}
+        tabs={(!isMobile || isCalendar || narrowed || views.views.length > 0) && (
           <ChipRow>
-            {isCalendar ? (
-              <>
-                <CalendarNav state={calendar} />
-                {narrowing}
-                {search && <ClearableChip onClear={() => setSearch("")} label="Clear search" testId="chip-search">Search: {search}</ClearableChip>}
-                {isMobile && <><CalendarLayerToggles state={calendar} />{filterButton}</>}
-              </>
-            ) : (
-              <>
-                {narrowing}
-                {!isMobile && <ToolbarDivider />}
-                {chips}
-                {filterButton}
-                {isMobile && <>{layoutButtons}{emptyToggle}{searchBox}</>}
-              </>
-            )}
+            {narrowing}
+            {isCalendar ? <CalendarNav state={calendar} /> : views.menu}
+            {isCalendar && isMobile && <CalendarLayerToggles state={calendar} />}
           </ChipRow>
-        }
-        right={
-          isCalendar ? (isMobile ? undefined : <><CalendarLayerToggles state={calendar} /><ToolbarDivider />{filterButton}</>)
-          : (
-            <>
-              {!isMobile && emptyToggle}
-              {!isMobile && layoutButtons}
-              {!isMobile && searchBox}
-            </>
-          )
-        }
+        )}
+        right={isMobile && searchOpen ? undefined : (
+          <>
+            {isCalendar && !isMobile && <><CalendarLayerToggles state={calendar} /><ToolbarDivider /></>}
+            {searchBox}
+            {layoutButtons}
+          </>
+        )}
         action={<AddTaskButton onAddTask={() => dialogs.add()} onTaskCreated={dialogs.open} />}
       />
 
@@ -264,6 +234,7 @@ export default function BusinessTasks() {
                 onTaskClick={dialogs.open}
                 onAddTask={(value) => dialogs.add(newTaskInGroup(boardGroup, value))}
                 displaySettings={cardSettings}
+                cardWidth={cardWidth}
                 onDelete={dialogs.askDelete}
                 groupBy={boardGroup}
                 projects={projects}
@@ -271,9 +242,9 @@ export default function BusinessTasks() {
                 onEmptyColumns={setEmptyColumns}
               />
             </div>
-            {!loading && list.tasks.length < list.total && (
+            {!loading && partial && (
               <p className="flex-shrink-0 px-6 py-1.5 text-xs text-muted-foreground border-t border-border" data-testid="text-board-partial">
-                {list.isFetchingMore ? `Loading ${n(list.tasks.length)} of ${n(list.total)}…` : `Showing the first ${n(list.tasks.length)} of ${n(list.total)} tasks. Filter to see the rest.`}
+                {partial}
               </p>
             )}
           </>
@@ -315,7 +286,7 @@ export default function BusinessTasks() {
                 </>
               )}
               mobileCard={mobileCard}
-              footer={loading ? undefined : list.isFetchingMore ? "Loading more…" : footer}
+              footer={loading ? undefined : partial}
               emptyState={
                 loading
                   ? <div className="text-xs text-muted-foreground py-8 text-center">Loading tasks...</div>

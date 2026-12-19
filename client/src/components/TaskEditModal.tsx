@@ -92,6 +92,7 @@ import {
   type TaskPatch,
 } from "@/lib/taskSaver";
 import {
+  companyTaskStatus,
   completedTaskStatus,
   isTaskStatusDone,
 } from "@shared/taskStatus";
@@ -1069,7 +1070,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
 
   // ── Pieces shared by the desktop rail and the phone card ──────────────────
   const scope = form.watch("scope");
-  const status = form.watch("status");
+  const status = companyTaskStatus(form.watch("status"), statusOptions);
   const priority = priorityOf(form.watch("priority"), priorityOptions);
   const dueDate = form.watch("dueDate") || "";
   const startTime = form.watch("startTime");

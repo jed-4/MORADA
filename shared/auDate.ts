@@ -53,3 +53,7 @@ export const DUE_CHIPS = [
   { id: "week", label: "+1 wk", days: 7 },
 ] as const;
 export const dueChipDay = (days: number, now: Date = new Date()) => dayKey(addDays(now, days));
+
+/** Older activity lines were stored with "3 Nov 2026" (or "3 Sept 2026") in the words. */
+export const padDatesIn = (text: string): string =>
+  text.replace(/\b(\d{1,2}) (Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec) (\d{4})\b/g, (_all, d: string, m: string, y: string) => `${d.padStart(2, "0")} ${m.slice(0, 3)} ${y}`);
