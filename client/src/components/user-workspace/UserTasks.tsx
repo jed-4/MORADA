@@ -62,6 +62,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnhancedCalendar, CalendarEvent, type EnhancedCalendarView } from "@/components/EnhancedCalendar";
 import type { User, Task, Project, FieldCategoryWithOptions, TaskView, Company } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { taskDeleteError } from "@/lib/taskDelete";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
 import { useToast } from "@/hooks/use-toast";
 import { useTaskDone } from "@/hooks/useTaskDone";
@@ -466,9 +467,9 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
       const undo = await updateTaskLists((tasks) => tasks.filter((task) => task.id !== taskId));
       return { undo };
     },
-    onError: (_error, _taskId, context: any) => {
+    onError: (error, _taskId, context: any) => {
       context?.undo?.();
-      toast({ title: "Failed to delete task", variant: "destructive" });
+      toast({ ...taskDeleteError(error), variant: "destructive" });
     },
     onSuccess: () => {
       toast({ title: "Task deleted" });
@@ -565,8 +566,8 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
   };
 
   const filteredTasks = useMemo(() => {
-    return applyTaskFilters(tasks, filters, weekStartDay);
-  }, [tasks, filters, weekStartDay]);
+    return applyTaskFilters(tasks, filters, weekStartDay, { isDone, userId: user?.id });
+  }, [tasks, filters, weekStartDay, isDone, user?.id]);
 
   const tasksWithProjects = useMemo(() => {
     return filteredTasks.map(task => ({
@@ -1245,7 +1246,6 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
               onDelete={handleDeleteTask}
               showActions={true}
               groupBy={groupBy === 'none' ? 'status' : groupBy as BoardGroupByType}
-              fieldCategories={fieldCategories}
               projects={projects.map(p => ({ id: p.id, name: p.name, color: p.color }))}
               businessNickname={businessNickname}
               displaySettings={cardDisplaySettings}

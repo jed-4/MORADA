@@ -48,7 +48,21 @@ export function mergeOrder(saved: string[] | null, canonical: string[]): string[
   return out;
 }
 
+/** The saved part of a table's layout. null = never changed from the page's default. */
+export interface MoradaTableLayout {
+  order: string[] | null;
+  hidden: string[] | null;
+  widths: Record<string, number>;
+  groupBy: string;
+  sortBy: string;
+  showEmptyGroups: boolean;
+}
+
 export interface MoradaTableState {
+  /** The layout as one value, for a page that also keeps it on the person's account. */
+  layout: MoradaTableLayout;
+  /** Puts a kept layout back. Anything missing is left as it is. */
+  applyLayout: (layout: Partial<MoradaTableLayout>) => void;
   order: string[];
   setOrder: (ids: string[]) => void;
   hidden: Set<string>;
@@ -130,6 +144,7 @@ export function useMoradaTableState<T>({
   defaultSortBy,
   legacyScope,
   legacyConfigKey,
+  defaultCollapsed,
 }: {
   storageKey: string;
   /** Collapsed groups are remembered per view tab. */
@@ -143,6 +158,8 @@ export function useMoradaTableState<T>({
   legacyScope?: string;
   /** The even older per-page layout key some pages still carry. */
   legacyConfigKey?: string;
+  /** Groups that start closed (a task list's Done) until the person opens them. */
+  defaultCollapsed?: (groupBy: string, groupKey: string) => boolean;
 }): MoradaTableState {
   const canonical = useMemo(() => columns.map((c) => c.id), [columns]);
   // Runs before the first load below reads localStorage.
@@ -197,16 +214,22 @@ export function useMoradaTableState<T>({
   const setShowEmptyGroups = useCallback((on: boolean) => { setShowEmptyState(on); save(lsKey(storageKey, "showEmpty"), on); }, [storageKey]);
 
   // Collapse state is per group-by too: "Admin" collapsed by category says nothing about a person group.
-  const isCollapsed = useCallback((k: string) => !!collapsed[`${groupBy}:${k}`], [collapsed, groupBy]);
+  const isCollapsed = useCallback(
+    (k: string) => collapsed[`${groupBy}:${k}`] ?? defaultCollapsed?.(groupBy, k) ?? false,
+    [collapsed, groupBy, defaultCollapsed],
+  );
   const toggleCollapsed = useCallback((k: string) => {
     setCollapsed((prev) => {
       const id = `${groupBy}:${k}`;
       const next = { ...prev };
-      if (next[id]) delete next[id]; else next[id] = true;
+      const starts = defaultCollapsed?.(groupBy, k) ?? false;
+      const now = !(prev[id] ?? starts);
+      // Only what differs from how the group starts is kept.
+      if (now === starts) delete next[id]; else next[id] = now;
       save(collapsedKey, next);
       return next;
     });
-  }, [groupBy, collapsedKey]);
+  }, [groupBy, collapsedKey, defaultCollapsed]);
 
   const isExpanded = useCallback((k: string) => !!expanded[k], [expanded]);
   const toggleExpanded = useCallback((k: string) => {
@@ -228,6 +251,24 @@ export function useMoradaTableState<T>({
     setGroupBy(defaultGroupBy); setSortBy(defaultSortBy); setShowEmptyGroups(false);
   }, [defaultGroupBy, defaultSortBy, setGroupBy, setSortBy, setShowEmptyGroups]);
 
+  const layout = useMemo<MoradaTableLayout>(
+    () => ({ order: savedOrder, hidden: savedHidden, widths, groupBy, sortBy, showEmptyGroups }),
+    [savedOrder, savedHidden, widths, groupBy, sortBy, showEmptyGroups],
+  );
+  const applyLayout = useCallback((l: Partial<MoradaTableLayout>) => {
+    const put = <V,>(part: string, value: V | undefined, set: (v: V) => void) => {
+      if (value === undefined) return;
+      set(value);
+      save(lsKey(storageKey, part), value ?? undefined);
+    };
+    put("order", l.order, setSavedOrder);
+    put("hidden", l.hidden, setSavedHidden);
+    put("widths", l.widths, setWidths);
+    put("group", l.groupBy, setGroupByState);
+    put("sort", l.sortBy, setSortByState);
+    put("showEmpty", l.showEmptyGroups, setShowEmptyState);
+  }, [storageKey]);
+
   const sortChanged = sortBy !== defaultSortBy;
   const columnsChanged = useMemo(() => {
     const defHidden = columns.filter((c) => !c.primary && c.hiddenByDefault).map((c) => c.id).sort().join();
@@ -236,7 +277,7 @@ export function useMoradaTableState<T>({
   }, [hidden, order, columns, canonical]);
 
   return {
-    order, setOrder, hidden, setHidden, widths, setWidth, groupBy, setGroupBy, sortBy, setSortBy,
+    layout, applyLayout, order, setOrder, hidden, setHidden, widths, setWidth, groupBy, setGroupBy, sortBy, setSortBy,
     showEmptyGroups, setShowEmptyGroups, isCollapsed, toggleCollapsed, isExpanded, toggleExpanded,
     resetColumns, resetGroupSort, propertiesOpen, setPropertiesOpen, sortChanged, columnsChanged,
   };

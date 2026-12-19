@@ -1,4 +1,7 @@
-import { usePeople } from "@/hooks/use-people";
+import { useTaskPeople } from "@/hooks/useTaskPeople";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
+import { usePermission } from "@/hooks/use-permission";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useState, useEffect, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -8,10 +11,15 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import TaskComments from "@/components/TaskComments";
-import { type Task, type FieldCategoryWithOptions, type Project, type Reminder } from "@shared/schema";
+import { type Task, type Project, type Reminder } from "@shared/schema";
 import { MINUTE_ACTION_REFERENCE } from "@shared/minuteActionItems";
 import { z } from "zod";
-import { format, addDays } from "date-fns";
+import { cn } from "@/lib/utils";
+import { auDate, auDateTime, dayKey } from "@shared/auDate";
+import { cachedAssigneeNameById, personName } from "@shared/taskAssignees";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
+import { InitialsAvatar, TonePill } from "@/components/morada-data-table/bits";
+import { Assignees, DayPopover, DueDateButton, DueDateChips, priorityOf } from "@/components/tasks/taskBits";
 import {
   DndContext,
   closestCenter,
@@ -34,9 +42,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { RichTextEditor } from "@/components/RichTextEditor";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { TimeSelect } from "@/components/ui/time-select";
 import {
   Dialog,
@@ -59,7 +65,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import {
   DropdownMenu,
@@ -69,34 +74,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Calendar,
-  X,
-  Paperclip,
-  MoreHorizontal,
-  Plus,
-  GripVertical,
-  Bell,
-  FileText,
-  ExternalLink,
-  Trash2,
-  ChevronDown,
-  ChevronRight,
-  User,
-  Flag,
-  CircleDot,
-  FolderOpen,
-  Clock,
-  RotateCcw,
-  Settings2,
-  Tag,
-  Check,
-  Upload,
-  HardDrive,
-  Lock,
-  ClipboardList,
-  BookOpen,
-  Copy,
-  CalendarPlus,
+  Bell, BookOpen, CalendarPlus, Check, ChevronRight, ClipboardList, Copy, ExternalLink, FileText, Flag,
+  GripVertical, HardDrive, MoreHorizontal, Paperclip, Plus, RotateCcw, Trash2, Upload, User, X,
 } from "lucide-react";
 import { useUpload } from "@/hooks/use-upload";
 import { SetReminderDialog, PendingReminderData } from "@/components/SetReminderDialog";
@@ -160,6 +139,10 @@ interface ChecklistItemData {
   assigneeName?: string;
 }
 
+const CHECK = "h-4 w-4 rounded border-[1.5px] border-[#CFCAC2] dark:border-[#5A554F] data-[state=checked]:border-primary [&_svg]:h-3 [&_svg]:w-3";
+/** Shown on hover; always there on a touch screen, which has no hover. */
+const HOVER_ONLY = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-within:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100";
+
 interface SortableChecklistItemProps {
   item: ChecklistItemData;
   onToggle: (id: string) => void;
@@ -168,7 +151,6 @@ interface SortableChecklistItemProps {
   onAssigneeChange: (id: string, userId: string | undefined, userName: string | undefined) => void;
   assignees: any[];
   getUserDisplayName: (user: any) => string;
-  getInitials: (name: string) => string;
 }
 
 function SortableChecklistItem({ 
@@ -179,7 +161,6 @@ function SortableChecklistItem({
   onAssigneeChange,
   assignees,
   getUserDisplayName,
-  getInitials,
 }: SortableChecklistItemProps) {
   const {
     attributes,
@@ -229,20 +210,22 @@ function SortableChecklistItem({
     <div
       ref={setNodeRef}
       style={style}
-      className="flex items-center gap-2 p-2 rounded-md hover:bg-muted/50 group"
+      className="relative flex items-start gap-2.5 py-1.5 group"
       data-testid={`checklist-item-${item.id}`}
     >
       <div
         {...attributes}
         {...listeners}
-        className="cursor-grab active:cursor-grabbing touch-none"
+        aria-label={`Move ${item.text}`}
+        className="absolute -left-4 top-2 cursor-grab active:cursor-grabbing touch-none opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
       >
-        <GripVertical className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100" />
+        <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
       </div>
-      <Checkbox 
-        className="h-4 w-4" 
+      <Checkbox
+        className={cn(CHECK, "mt-0.5")}
         checked={item.completed}
         onCheckedChange={() => onToggle(item.id!)}
+        aria-label={item.text}
         data-testid={`checkbox-checklist-${item.id}`}
       />
       {isEditing ? (
@@ -262,34 +245,30 @@ function SortableChecklistItem({
               cancelEdit();
             }
           }}
-          className="h-6 flex-1 text-sm border-0 shadow-none p-0 focus-visible:ring-0"
+          className="h-5 flex-1 text-base md:text-[13px] border-0 bg-transparent shadow-none p-0 focus-visible:ring-0"
           data-testid={`input-edit-checklist-${item.id}`}
         />
       ) : (
         <span
-          className={`text-sm flex-1 cursor-text ${item.completed ? 'line-through text-muted-foreground' : ''}`}
-          onDoubleClick={startEditing}
+          className={cn("text-[13px] leading-5 flex-1 min-w-0 break-words cursor-text", item.completed && "text-muted-foreground")}
+          onClick={startEditing}
           data-testid={`text-checklist-${item.id}`}
         >
           {item.text}
         </span>
       )}
-      
+
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="h-5 w-5 rounded-full hover:bg-muted flex items-center justify-center"
+            type="button"
+            className={cn("h-5 w-5 rounded-full hover:bg-muted flex items-center justify-center", !item.assigneeId && HOVER_ONLY)}
+            aria-label={item.assigneeName ? `Assigned to ${item.assigneeName}` : "Assign this item"}
             data-testid={`button-assignee-checklist-${item.id}`}
           >
-            {item.assigneeId ? (
-              <Avatar className="h-5 w-5 border border-border/50">
-                <AvatarFallback className="text-data">
-                  {getInitials(item.assigneeName || "")}
-                </AvatarFallback>
-              </Avatar>
-            ) : (
-              <User className="h-3 w-3 text-muted-foreground" />
-            )}
+            {item.assigneeId
+              ? <InitialsAvatar name={item.assigneeName || "?"} size={20} />
+              : <User className="h-3 w-3 text-muted-foreground" />}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
@@ -297,40 +276,44 @@ function SortableChecklistItem({
             <span className="text-muted-foreground">Unassigned</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {assignees.length > 0 ? (
-            assignees.map((user) => (
-              <DropdownMenuItem
-                key={user.id}
-                onClick={() => onAssigneeChange(item.id!, user.id, getUserDisplayName(user))}
-              >
-                <Avatar className="h-4 w-4 mr-2">
-                  <AvatarFallback className="text-data">
-                    {getInitials(getUserDisplayName(user))}
-                  </AvatarFallback>
-                </Avatar>
-                {getUserDisplayName(user)}
-                {item.assigneeId === user.id && (
-                  <Check className="h-3 w-3 ml-auto" />
-                )}
-              </DropdownMenuItem>
-            ))
-          ) : (
-            <DropdownMenuItem disabled className="text-xs text-muted-foreground">
-              Assign task users first
+          {assignees.map((person) => (
+            <DropdownMenuItem key={person.id} onClick={() => onAssigneeChange(item.id!, person.id, getUserDisplayName(person))}>
+              <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} size={18} /></span>
+              {getUserDisplayName(person)}
+              {item.assigneeId === person.id && <Check className="h-3 w-3 ml-auto" />}
             </DropdownMenuItem>
+          ))}
+          {assignees.length === 0 && (
+            <DropdownMenuItem disabled className="text-xs text-muted-foreground">Assign task users first</DropdownMenuItem>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      
+
       <button
+        type="button"
         onClick={() => onRemove(item.id!)}
-        className="p-1 hover:bg-destructive/10 rounded opacity-0 group-hover:opacity-100"
+        className={cn("h-5 w-5 flex items-center justify-center hover:bg-destructive/10 rounded", HOVER_ONLY)}
+        aria-label={`Remove ${item.text}`}
         data-testid={`button-remove-checklist-${item.id}`}
       >
         <X className="h-3 w-3 text-destructive" />
       </button>
     </div>
   );
+}
+
+/** A property: its name, then the control. */
+function PropRow({ label, top, children }: { label: string; top?: boolean; children: React.ReactNode }) {
+  return (
+    <div className={cn("grid grid-cols-[76px_minmax(0,1fr)] md:grid-cols-[100px_minmax(0,1fr)] gap-x-2 min-h-[36px] md:min-h-[38px] py-1", top ? "items-start" : "items-center")}>
+      <span className={cn("text-[13px] text-muted-foreground", top && "leading-7")}>{label}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+function Dot({ color, small }: { color?: string | null; small?: boolean }) {
+  return <span className={cn("rounded-full flex-shrink-0", small ? "h-1.5 w-1.5" : "h-2 w-2")} style={{ backgroundColor: color || "#898680" }} aria-hidden />;
 }
 
 /**
@@ -384,7 +367,6 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   const [checklistInput, setChecklistInput] = useState("");
   const [showChecklistInput, setShowChecklistInput] = useState(false);
   const [showDriveFilePicker, setShowDriveFilePicker] = useState(false);
-  const [showAttachmentMenu, setShowAttachmentMenu] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pendingAttachments, setPendingAttachments] = useState<Array<{ id: string; name: string; mimeType: string; webViewLink?: string }>>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -445,23 +427,22 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     enabled: open && !!fromTemplateId,
   });
 
-  const { data: fieldCategories = [] } = useQuery<FieldCategoryWithOptions[]>({
-    queryKey: ["/api/field-categories"],
-  });
-
-  const peopleIncludingArchived = usePeople();
+  const { status: statusOptions, priority: priorityOptions, labels: labelOptions } = useTaskFieldOptions();
+  const peopleIncludingArchived = useTaskPeople();
+  const isMobile = useIsMobile();
+  const canDelete = usePermission("tasks.manage", "delete");
 
   const { data: projects = [] } = useQuery<Project[]>({
     queryKey: ["/api/projects"],
+    enabled: open,
   });
 
-  // Fetch checklists for linking to tasks
+  // Fetched when Advanced is opened, where they're picked from. A copy of a
+  // task that has one linked needs its name to save.
   const { data: allChecklistGroups = [] } = useQuery<any[]>({
     queryKey: ["/api/checklist-instance-groups"],
+    enabled: open && (showAdvanced || (!task && !!(initialData as any)?.checklistInstanceId)),
   });
-
-  const labelCategory = fieldCategories.find(cat => cat.key === "task.labels");
-  const labelOptions = labelCategory?.options || [];
 
   /** Label NAMES, which is what notes.labels stores and every list reads. */
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
@@ -474,7 +455,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       if (!response.ok) return [];
       return response.json();
     },
-    enabled: !!task?.id,
+    enabled: open && !!task?.id,
   });
 
   const addAttachmentMutation = useMutation({
@@ -556,11 +537,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     }
   };
 
-  const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
-  const statusOptions = statusCategory?.options || [];
   const defaultStatusFromOptions = statusOptions.find(opt => opt.isDefault)?.key || statusOptions[0]?.key;
-  const priorityCategory = fieldCategories.find(cat => cat.key === "task.priority");
-  const priorityOptions = priorityCategory?.options || [];
   const defaultPriorityFromOptions = priorityOptions.find(opt => opt.isDefault)?.key || priorityOptions[0]?.key;
 
   // Use initialData for duplicate functionality, falling back to task or defaults
@@ -575,7 +552,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       priority: (sourceData?.priority as any) || defaultPriorityFromOptions || "low",
       assigneeId: sourceData?.assigneeId || defaultAssigneeId || undefined,
       assigneeIds: startingAssigneeIds(sourceData, defaultAssigneeId),
-      dueDate: sourceData?.dueDate ? format(new Date(sourceData.dueDate), "yyyy-MM-dd") : undefined,
+      dueDate: dayKey(sourceData?.dueDate) || undefined,
       startTime: sourceData?.startTime || undefined,
       endTime: sourceData?.endTime || undefined,
       isRecurring: sourceData?.isRecurring || false,
@@ -583,8 +560,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       recurringDays: (sourceData?.recurringDays as number[]) || [],
       includeSaturday: sourceData?.includeSaturday || false,
       includeSunday: sourceData?.includeSunday || false,
-      recurringStartDate: sourceData?.recurringStartDate ? format(new Date(sourceData.recurringStartDate), "yyyy-MM-dd") : undefined,
-      recurringEndDate: sourceData?.recurringEndDate ? format(new Date(sourceData.recurringEndDate), "yyyy-MM-dd") : undefined,
+      recurringStartDate: dayKey(sourceData?.recurringStartDate) || undefined,
+      recurringEndDate: dayKey(sourceData?.recurringEndDate) || undefined,
       dueDayOfMonth: (sourceData as any)?.dueDayOfMonth || 1,
       recurringSchedule: (sourceData as any)?.recurringSchedule || [],
       estimatedCost: sourceData?.estimatedCost || undefined,
@@ -667,7 +644,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
   useEffect(() => () => flushDescription.current(), []);
 
   const handleStartTimeChange = (startTime: string) => {
-    if (startTime === form.getValues("startTime")) return;
+    if (!startTime || startTime === form.getValues("startTime")) return;
     const values: Partial<TaskFormData> = { startTime };
     const [hours, minutes] = startTime.split(":").map(Number);
     if (!form.getValues("endTime") && !isNaN(hours) && !isNaN(minutes)) {
@@ -694,6 +671,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       if (!res.ok) return [];
       return res.json();
     },
+    enabled: open,
   });
 
   const watchedProjectId = form.watch("projectId");
@@ -718,7 +696,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         priority: (effectiveSourceData?.priority as any) || defaultPriorityFromOptions || "low",
         assigneeId: effectiveSourceData?.assigneeId || defaultAssigneeId || undefined,
         assigneeIds: startingAssigneeIds(effectiveSourceData, defaultAssigneeId),
-        dueDate: effectiveSourceData?.dueDate ? format(new Date(effectiveSourceData.dueDate), "yyyy-MM-dd") : undefined,
+        dueDate: dayKey(effectiveSourceData?.dueDate) || undefined,
         startTime: effectiveSourceData?.startTime || undefined,
         endTime: effectiveSourceData?.endTime || undefined,
         isRecurring: effectiveSourceData?.isRecurring || false,
@@ -726,8 +704,8 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         recurringDays: (effectiveSourceData?.recurringDays as number[]) || [],
         includeSaturday: effectiveSourceData?.includeSaturday || false,
         includeSunday: effectiveSourceData?.includeSunday || false,
-        recurringStartDate: effectiveSourceData?.recurringStartDate ? format(new Date(effectiveSourceData.recurringStartDate), "yyyy-MM-dd") : undefined,
-        recurringEndDate: effectiveSourceData?.recurringEndDate ? format(new Date(effectiveSourceData.recurringEndDate), "yyyy-MM-dd") : undefined,
+        recurringStartDate: dayKey(effectiveSourceData?.recurringStartDate) || undefined,
+        recurringEndDate: dayKey(effectiveSourceData?.recurringEndDate) || undefined,
         dueDayOfMonth: (effectiveSourceData as any)?.dueDayOfMonth || 1,
         recurringSchedule: (effectiveSourceData as any)?.recurringSchedule || [],
         estimatedCost: effectiveSourceData?.estimatedCost || undefined,
@@ -753,12 +731,10 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
         // else edited it. Follow it, but never over text still being typed.
         const current = form.getValues();
         const typingDescription = descriptionTimer.current !== null;
-        const typingDate = document.activeElement?.getAttribute("data-testid") === "input-due-date";
         if (!typingDescription && newDefaults.content !== current.content) setDescriptionVersion((v) => v + 1);
         form.reset({
           ...newDefaults,
           content: typingDescription ? current.content : newDefaults.content,
-          dueDate: typingDate ? current.dueDate : newDefaults.dueDate,
           // Not stored on a task yet, so the saved copy can't say otherwise.
           dueDayOfMonth: current.dueDayOfMonth,
           recurringSchedule: current.recurringSchedule,
@@ -778,6 +754,14 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       setPendingReminder(null);
     }
   }, [task, open, saving, initialData, initialStatus, projectId, defaultAssigneeId, form]);
+
+  // A new task opened before the company's options arrived starts on a guess:
+  // swap it for the real default rather than save a status nobody set up.
+  useEffect(() => {
+    if (!open || task) return;
+    if (defaultStatusFromOptions && !statusOptions.some((o) => o.key === form.getValues("status"))) form.setValue("status", defaultStatusFromOptions);
+    if (defaultPriorityFromOptions && !priorityOptions.some((o) => o.key === form.getValues("priority"))) form.setValue("priority", defaultPriorityFromOptions);
+  }, [open, task, statusOptions, priorityOptions]);
 
   useEffect(() => {
     if (isEditingTitle && titleInputRef.current) {
@@ -800,7 +784,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       }
       return response.json();
     },
-    enabled: !!linkedChecklistId,
+    enabled: open && !!linkedChecklistId,
   });
 
   // Fetch reminders linked to this task
@@ -812,7 +796,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
       if (!response.ok) return [];
       return response.json();
     },
-    enabled: !!task?.id,
+    enabled: open && !!task?.id,
   });
 
   // Mutation to update linked checklist item status
@@ -1014,32 +998,50 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     }
   };
 
-  const weekDays = [
-    { label: "M", value: 1 },
-    { label: "T", value: 2 },
-    { label: "W", value: 3 },
-    { label: "T", value: 4 },
-    { label: "F", value: 5 },
-    { label: "S", value: 6 },
-    { label: "S", value: 0 },
-  ];
+  /** Close before the route change: navigating first unmounts this dialog's
+   *  parent mid-exit and leaves it stranded over the next page. */
+  const leaveFor = (path: string) => {
+    handleOpenChange(false);
+    setTimeout(() => navigate(path), 0);
+  };
 
-  const selectedDays = form.watch("recurringDays");
-  const toggleDay = (day: number) => {
-    const current = selectedDays || [];
-    if (current.includes(day)) {
-      setFields({ recurringDays: current.filter(d => d !== day) });
-    } else {
-      setFields({ recurringDays: [...current, day] });
-    }
+  const handleDuplicate = () => {
+    if (!task || !onDuplicate) return;
+    const duplicateData: Partial<Task> = {
+      title: `${task.title} (Copy)`,
+      content: task.content,
+      status: task.status,
+      priority: task.priority,
+      assigneeId: task.assigneeId,
+      assigneeIds: task.assigneeIds,
+      labels: task.labels,
+      projectId: task.projectId,
+      dueDate: task.dueDate,
+      startTime: task.startTime,
+      endTime: task.endTime,
+      checklist: task.checklist,
+      estimatedCost: task.estimatedCost,
+      estimatedUnits: task.estimatedUnits,
+      isRecurring: task.isRecurring,
+      recurringType: task.recurringType,
+      recurringDays: task.recurringDays,
+      includeSaturday: task.includeSaturday,
+      includeSunday: task.includeSunday,
+      scope: task.scope as any,
+      checklistInstanceId: task.checklistInstanceId,
+      isPrivate: task.isPrivate,
+    };
+    handleOpenChange(false);
+    onDuplicate(duplicateData);
   };
 
   const assigneeIds = form.watch("assigneeIds") || [];
   // Resolved against archived people too, so a task assigned to someone who has
   // since left still shows their name rather than nobody.
   const assignees = assigneeIds.map((id: string) => peopleIncludingArchived.byId.get(id)).filter(Boolean) as any[];
-  const legacyAssigneeId = form.watch("assigneeId");
-  const assignee = legacyAssigneeId ? peopleIncludingArchived.byId.get(legacyAssigneeId) : undefined; // Legacy fallback
+  const cachedNames = cachedAssigneeNameById(task ?? initialData);
+  const assigneeNames = assigneeIds.map((id: string) =>
+    personName(peopleIncludingArchived.byId.get(id) ?? users.find((u) => u.id === id)) || cachedNames.get(id) || "Unnamed person");
   const selectedProject = projects.find(p => p.id === form.watch("projectId"));
   
   const getUserDisplayName = (user: { firstName?: string | null; lastName?: string | null; email?: string | null }) => {
@@ -1065,1046 +1067,804 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
     persist({ labels });
   };
 
-  const getInitials = (name: string) => name?.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) || '?';
+  // ── Pieces shared by the desktop rail and the phone card ──────────────────
+  const scope = form.watch("scope");
+  const status = form.watch("status");
+  const priority = priorityOf(form.watch("priority"), priorityOptions);
+  const dueDate = form.watch("dueDate") || "";
+  const startTime = form.watch("startTime");
+  const endTime = form.watch("endTime");
+  const placeName = scope === "business" || !selectedProject ? (scope === "business" ? businessLabel : "No project") : selectedProject.name;
+  const setDue = (day: string) => setFields({ dueDate: day }, { dueDate: day || null });
+  // Phone: white pills. Desktop: no borders, a tint on hover.
+  const control = isMobile
+    ? "h-7 w-auto max-w-full rounded-full border border-border bg-card px-2.5 text-[13px] shadow-none justify-start [&>svg]:hidden"
+    : "h-7 w-auto max-w-full rounded-md border-0 bg-transparent px-1.5 -mx-1.5 text-[13px] shadow-none justify-start hover:bg-black/5 dark:hover:bg-white/5 [&>svg]:hidden";
+
+  const projectField = (
+    <PropRow label="Project">
+      <Select
+        value={scope === "business" ? "business" : (form.watch("projectId") || "")}
+        onValueChange={(value) => {
+          if (value === "business") {
+            setFields({ scope: "business", projectId: undefined }, { scope: "business", projectId: null });
+          } else if (value) {
+            setFields({ scope: "project", projectId: value });
+          }
+        }}
+      >
+        <SelectTrigger className={control} data-testid="select-project" aria-label="Project">
+          <div className="flex items-center gap-2 min-w-0">
+            <Dot color={scope === "business" ? "hsl(var(--primary))" : selectedProject?.color} />
+            <span className="truncate font-medium">{placeName}</span>
+          </div>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="business">
+            <span className="flex items-center gap-2"><Dot color="hsl(var(--primary))" />{businessLabel}</span>
+          </SelectItem>
+          <div className="h-px bg-border my-1" />
+          {projects.map((project) => (
+            <SelectItem key={project.id} value={project.id}>
+              <span className="flex items-center gap-2"><Dot color={project.color} />{project.name}</span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </PropRow>
+  );
+
+  const assigneeField = (
+    <PropRow label="Assignee">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className={cn(control, "flex items-center")} data-testid="button-select-assignee">
+            {assigneeNames.length > 0
+              ? <span className="font-medium min-w-0"><Assignees names={assigneeNames} size={isMobile ? 18 : 22} /></span>
+              : <span className="text-muted-foreground">Unassigned</span>}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-60 max-h-80 overflow-y-auto" align="start">
+          {users.map((person) => {
+            const isSelected = assigneeIds.includes(person.id);
+            return (
+              <DropdownMenuItem
+                key={person.id}
+                onClick={(e) => {
+                  e.preventDefault();
+                  const current = form.getValues("assigneeIds") || [];
+                  setAssignees(isSelected ? current.filter((id: string) => id !== person.id) : [...current, person.id]);
+                }}
+              >
+                <Checkbox checked={isSelected} className="mr-2 pointer-events-none" />
+                <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} /></span>
+                <span className="flex-1 truncate">{getUserDisplayName(person)}</span>
+                {/* A client is assignable on their own project, but must never
+                    be mistaken for a staff member. */}
+                {person.isClient && (
+                  <Badge variant="secondary" className="ml-2 text-[10px] px-1 py-0 h-4 flex-shrink-0">Client</Badge>
+                )}
+              </DropdownMenuItem>
+            );
+          })}
+          {assigneeIds.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setAssignees([])}>
+                <span className="text-muted-foreground">Clear all</span>
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </PropRow>
+  );
+
+  const statusColor = statusOptions.find((o) => o.key === status)?.color;
+  const statusField = (
+    <PropRow label="Status">
+      <Select
+        value={status}
+        onValueChange={(value) => {
+          if (!value) return;
+          if (task) rememberOpenStatus(task.id, form.getValues("status"), statusOptions);
+          setFields({ status: value });
+        }}
+      >
+        <SelectTrigger
+          className="h-[22px] w-auto max-w-full rounded-full border-0 bg-transparent p-0 shadow-none justify-start [&>svg]:hidden"
+          data-testid="select-status"
+          aria-label="Status"
+        >
+          <div className="flex min-w-0">
+          <TonePill color={statusColor || undefined} className="h-[22px] rounded-full gap-1.5 min-w-0">
+            <Dot color={statusColor} small />
+            <span className="truncate">{taskStatusLabel(status, statusOptions)}</span>
+          </TonePill>
+          </div>
+        </SelectTrigger>
+        <SelectContent>
+          {statusOptions.map((option) => (
+            <SelectItem key={option.key} value={option.key}>
+              <span className="flex items-center gap-2"><Dot color={option.color} />{option.name}</span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </PropRow>
+  );
+
+  const priorityField = (
+    <PropRow label="Priority">
+      <Select value={form.watch("priority")} onValueChange={(value) => value && setFields({ priority: value })}>
+        <SelectTrigger className={control} data-testid="select-priority" aria-label="Priority">
+          <div className="flex items-center gap-2 min-w-0">
+            <Flag className="h-3.5 w-3.5 flex-shrink-0" style={{ color: priority?.color }} />
+            <span className={cn("truncate", priority ? "font-medium" : "text-muted-foreground")}>{priority?.name ?? "None"}</span>
+          </div>
+        </SelectTrigger>
+        <SelectContent>
+          {priorityOptions.map((option) => {
+            const p = priorityOf(option.key, priorityOptions);
+            return (
+              <SelectItem key={option.key} value={option.key}>
+                <span className="flex items-center gap-2"><Flag className="h-3.5 w-3.5" style={{ color: p?.color }} />{p?.name}</span>
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
+    </PropRow>
+  );
+
+  const activeLabels = labelOptions.filter((l) => l.isActive || selectedLabels.includes(l.name));
+  const labelsField = (
+    <PropRow label="Labels">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className={cn(control, "flex items-center h-auto min-h-7 py-0.5 text-left")} data-testid="select-labels">
+            {selectedLabels.length > 0 ? (
+              <span className="flex flex-wrap gap-1">
+                {selectedLabels.map((name) => (
+                  <TonePill key={name} color={labelOptions.find((l) => l.name === name)?.color || undefined} className="rounded-full">{name}</TonePill>
+                ))}
+              </span>
+            ) : <span className="text-muted-foreground">Add a label</span>}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-52 max-h-72 overflow-y-auto" align="start">
+          {activeLabels.length === 0 && <div className="px-2 py-1.5 text-sm text-muted-foreground">No labels set up yet</div>}
+          {activeLabels.map((label) => {
+            const on = selectedLabels.includes(label.name);
+            return (
+              <DropdownMenuItem
+                key={label.id}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setLabels(on ? selectedLabels.filter((l) => l !== label.name) : [...selectedLabels, label.name]);
+                }}
+                data-testid={`label-option-${label.id}`}
+              >
+                <Checkbox checked={on} className="mr-2 pointer-events-none" />
+                <span className="flex items-center gap-2 min-w-0"><Dot color={label.color} /><span className="truncate">{label.name}</span></span>
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </PropRow>
+  );
+
+  const dueField = (
+    <PropRow label="Due Date" top>
+      <div className="space-y-1.5">
+        <DayPopover value={dueDate} onChange={setDue}>
+          <DueDateButton value={dueDate} done={isCompleted} pill={isMobile} data-testid="input-due-date" />
+        </DayPopover>
+        <DueDateChips onPick={setDue} onClear={dueDate ? () => setDue("") : undefined} rounded={isMobile} />
+      </div>
+    </PropRow>
+  );
+
+  const timePill = "h-6 w-auto min-w-0 rounded-full border-0 bg-card px-2.5 text-xs shadow-none justify-center [&>svg]:hidden data-[placeholder]:text-muted-foreground";
+  const timeField = (
+    <PropRow label="Time">
+      <div className="flex items-center gap-1.5">
+        <TimeSelect value={startTime} onChange={handleStartTimeChange} placeholder="Start" showIcon={false} lowercase className={cn(timePill, !startTime && "text-muted-foreground")} data-testid="input-start-time" />
+        <span className="text-muted-foreground">–</span>
+        <TimeSelect value={endTime} onChange={(value) => value && setFields({ endTime: value })} placeholder="End" showIcon={false} lowercase className={cn(timePill, !endTime && "text-muted-foreground")} data-testid="input-end-time" />
+        {(startTime || endTime) && (
+          <button
+            type="button"
+            title="Clear time"
+            aria-label="Clear time"
+            className="h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:bg-black/5"
+            onClick={() => setFields({ startTime: undefined, endTime: undefined }, { startTime: null, endTime: null })}
+            data-testid="button-clear-time"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+    </PropRow>
+  );
+
+  const advancedFields = (
+    <div className="space-y-3">
+      <PropRow label="Private Task" top>
+        <div className="space-y-1 pt-1">
+          <Switch
+            checked={form.watch("isPrivate")}
+            onCheckedChange={(checked) => setFields({ isPrivate: checked })}
+            aria-label="Private task"
+            data-testid="switch-private-task"
+          />
+          <p className="text-xs text-muted-foreground">
+            {form.watch("isPrivate") ? "Only the people assigned, whoever created it and admins can see this task" : "Visible to all team members"}
+          </p>
+        </div>
+      </PropRow>
+      <PropRow label="Linked Checklist">
+        <Select
+          value={form.watch("checklistInstanceId") || "none"}
+          onValueChange={(value) => {
+            if (!value) return;
+            const checklistInstanceId = value === "none" ? null : value;
+            setFields({ checklistInstanceId }, {
+              checklistInstanceId,
+              checklistInstanceName: checklistGroups.find((g: any) => g.id === checklistInstanceId)?.name ?? null,
+            });
+          }}
+        >
+          <SelectTrigger className={control} data-testid="select-linked-checklist" aria-label="Linked checklist">
+            <span className={cn("truncate", !linkedChecklistId && "text-muted-foreground")}>
+              {linkedChecklistId
+                ? checklistGroups.find((g: any) => g.id === linkedChecklistId)?.name || (task as any)?.checklistInstanceName || "Linked"
+                : "None"}
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none"><span className="text-muted-foreground">None</span></SelectItem>
+            {checklistGroups.length > 0 && <div className="h-px bg-border my-1" />}
+            {checklistGroups.map((group: any) => (
+              <SelectItem key={group.id} value={group.id}>
+                <span className="flex items-center gap-2">
+                  <ClipboardList className="h-3 w-3 text-muted-foreground" />
+                  <span className="truncate">{group.instanceName} / {group.name}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </PropRow>
+      {/* Repeats live on task templates now. A task that still carries the old
+          per-task setting keeps repeating (the server still honours it) and can
+          be stopped here. */}
+      <PropRow label="Repeats" top>
+        <div className="space-y-1.5 pt-1.5 text-xs text-muted-foreground" data-testid="task-repeats-note">
+          {form.watch("isRecurring") && (
+            <div className="flex items-center justify-between gap-2 text-foreground">
+              <span>Repeats {form.watch("recurringType") || "weekly"} (older setting)</span>
+              <button type="button" className="underline" onClick={() => setFields({ isRecurring: false })} data-testid="button-stop-repeating">
+                Stop repeating
+              </button>
+            </div>
+          )}
+          <p>
+            To repeat a task, make it a{" "}
+            <button
+              type="button"
+              className="underline hover:text-foreground"
+              onClick={() => {
+                handleOpenChange(false);
+                setTimeout(() => navigate("/task-templates"), 0);
+              }}
+              data-testid="link-task-templates"
+            >
+              task template
+            </button>{" "}
+            with Repeat on.
+          </p>
+        </div>
+      </PropRow>
+    </div>
+  );
+
+  const advancedToggle = (label: string) => (
+    <button
+      type="button"
+      className="flex items-center gap-2 h-8 text-[13px] text-muted-foreground hover:text-foreground"
+      onClick={() => setShowAdvanced((v) => !v)}
+      aria-expanded={showAdvanced}
+      data-testid="button-toggle-advanced"
+    >
+      <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", showAdvanced && "rotate-90")} />
+      {label}
+    </button>
+  );
+
+  const iconButton = "h-8 w-8 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5";
+  const attachItems = (
+    <>
+      <DropdownMenuItem onClick={() => fileInputRef.current?.click()} data-testid="menu-item-upload-file">
+        <Upload className="h-4 w-4 mr-2" />Upload File
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => setShowDriveFilePicker(true)} data-testid="menu-item-google-drive">
+        <HardDrive className="h-4 w-4 mr-2" />From Google Drive
+      </DropdownMenuItem>
+    </>
+  );
+  const canDuplicate = !!task && !!onDuplicate;
+  const canDeleteHere = !!task && !!onDelete && canDelete;
+
+  const actions = (
+    <div className="flex items-center gap-0.5 flex-shrink-0">
+      {task && (
+        <span className="flex items-center gap-1.5 mr-2 text-xs text-muted-foreground" role="status" data-testid="text-task-save-state">
+          {saving ? "Saving…" : <><Check className="h-3.5 w-3.5 text-[#3B8160] dark:text-[#6DBB97]" />Saved</>}
+        </span>
+      )}
+      {!isMobile && (
+        <>
+          <button
+            type="button"
+            className={iconButton}
+            onClick={() => setShowReminderDialog(true)}
+            title={pendingReminder ? "Reminder pending" : "Set reminder"}
+            aria-label="Set reminder"
+            data-testid="button-set-reminder"
+          >
+            <Bell className={cn("h-4 w-4", pendingReminder && "text-amber-500")} />
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className={iconButton} title="Attach file" aria-label="Attach file" data-testid="button-attach-file">
+                <Paperclip className="h-4 w-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">{attachItems}</DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
+      {(isMobile || canDuplicate || canDeleteHere) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={iconButton} aria-label="More actions" data-testid="button-more-actions">
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {isMobile && (
+              <>
+                <DropdownMenuItem onClick={() => setShowReminderDialog(true)} data-testid="menu-item-set-reminder">
+                  <Bell className="h-4 w-4 mr-2" />Set Reminder
+                </DropdownMenuItem>
+                {attachItems}
+              </>
+            )}
+            {canDuplicate && (
+              <DropdownMenuItem onClick={handleDuplicate} data-testid="menu-item-duplicate">
+                <Copy className="h-4 w-4 mr-2" />Duplicate
+              </DropdownMenuItem>
+            )}
+            {canDeleteHere && (
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={() => setShowDeleteConfirm(true)}
+                data-testid="menu-item-delete"
+              >
+                <Trash2 className="h-4 w-4 mr-2" />Delete
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      <button type="button" className={iconButton} onClick={() => handleOpenChange(false)} aria-label="Close" data-testid="button-close-task">
+        <X className="h-[18px] w-[18px]" />
+      </button>
+    </div>
+  );
+
+  const crumbs = (
+    <div className="flex items-center gap-2 min-w-0 text-[13px] text-muted-foreground" data-testid="task-breadcrumb">
+      <span className="truncate">{placeName}</span>
+      <span aria-hidden>›</span>
+      <span className="text-foreground font-medium">{task ? "Tasks" : "New task"}</span>
+    </div>
+  );
+
+  const sectionLabel = "text-xs font-medium text-muted-foreground";
+  const checklistDone = checklistItems.filter((i) => i.completed).length;
+  const linkedDone = linkedChecklistItems.filter((i) => i.status === "completed").length;
+  const checklistHeading = (label: string, done: number, total: number) => (
+    <div className="flex items-center gap-2.5 h-5">
+      <h3 className={sectionLabel}>{label}</h3>
+      {total > 0 && (
+        <>
+          <span className="h-1 w-[72px] rounded-full bg-border overflow-hidden" aria-hidden>
+            <span className="block h-full rounded-full bg-[#3B8160] transition-[width]" style={{ width: `${(done / total) * 100}%` }} />
+          </span>
+          <span className="text-xs text-muted-foreground tabular-nums" data-testid="text-checklist-progress">{done}/{total}</span>
+        </>
+      )}
+    </div>
+  );
+
+  const titleText = form.watch("title") || "Untitled Task";
+  const titleRow = (
+    <div className="flex items-start gap-3">
+      {task && (
+        <Checkbox
+          checked={isCompleted}
+          onCheckedChange={(checked) => handleDoneChange(!!checked)}
+          className="mt-[5px] h-5 w-5 rounded-[5px] border-[1.5px] border-[#CFCAC2] dark:border-[#5A554F] data-[state=checked]:border-primary"
+          aria-label={isCompleted ? "Reopen this task" : "Mark this task done"}
+          data-testid="checkbox-complete-task"
+        />
+      )}
+      <div className="flex-1 min-w-0">
+        {isEditingTitle ? (
+          <Input
+            ref={titleInputRef}
+            data-escape-cancels
+            value={titleValue}
+            onChange={(e) => setTitleValue(e.target.value)}
+            onBlur={handleTitleSave}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleTitleSave();
+              if (e.key === "Escape") {
+                titleCancelled.current = true;
+                setTitleValue(form.getValues("title"));
+                setIsEditingTitle(false);
+              }
+            }}
+            aria-label="Task title"
+            className="text-xl md:text-[22px] font-semibold border-0 bg-transparent shadow-none p-0 h-[30px] leading-[30px] focus-visible:ring-0"
+            data-testid="input-task-title"
+          />
+        ) : (
+          <h2
+            className={cn("text-xl md:text-[22px] font-semibold leading-[30px] cursor-text break-words", isCompleted && "line-through text-muted-foreground")}
+            onClick={() => {
+              titleCancelled.current = false;
+              setTitleValue(form.getValues("title"));
+              setIsEditingTitle(true);
+            }}
+            data-testid="text-task-title"
+          >
+            {titleText}
+          </h2>
+        )}
+        {task?.isRecurring && (
+          <span className="text-xs text-muted-foreground flex items-center gap-1"><RotateCcw className="h-3 w-3" />Recurring</span>
+        )}
+      </div>
+    </div>
+  );
+
+  const originLine = "flex items-center gap-2 text-[13px] min-w-0";
+  const origins = (fromMinute || bookedAgainstItem || sop) && (
+    <div className="space-y-1.5">
+      {fromMinute && (
+        <div className={originLine}>
+          <ClipboardList className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+          <span className="text-muted-foreground flex-shrink-0">Agreed in</span>
+          <button type="button" className="font-medium hover:underline truncate text-left" onClick={() => leaveFor(`/minutes/${fromMinute.id}`)} data-testid="link-from-minute">
+            {fromMinute.title}
+          </button>
+          {fromMinute.meetingDate && <span className="text-muted-foreground flex-shrink-0">· {auDate(fromMinute.meetingDate)}</span>}
+        </div>
+      )}
+      {bookedAgainstItem && (
+        <div className={originLine} data-testid="task-booked-against">
+          <CalendarPlus className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+          <span className="text-muted-foreground flex-shrink-0">Booked against</span>
+          <button
+            type="button"
+            className="font-medium hover:underline truncate text-left"
+            onClick={() => {
+              const pid = bookedAgainstItem.projectId || task?.projectId;
+              if (pid) leaveFor(`/projects/${pid}/schedule`);
+            }}
+            data-testid="booked-against-link"
+          >
+            {bookedAgainstItem.name}
+          </button>
+          {bookedAgainstItem.startDate && (
+            <span className="text-muted-foreground flex-shrink-0">
+              · {auDate(bookedAgainstItem.startDate)}
+              {bookedAgainstItem.endDate && auDate(bookedAgainstItem.endDate) !== auDate(bookedAgainstItem.startDate) && ` – ${auDate(bookedAgainstItem.endDate)}`}
+            </span>
+          )}
+        </div>
+      )}
+      {sop && (
+        <div className={originLine} data-testid="task-sop">
+          <BookOpen className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+          <span className="text-muted-foreground flex-shrink-0">How to do it</span>
+          <button type="button" className="font-medium hover:underline truncate text-left" onClick={() => leaveFor(`/systems?tab=library&doc=${sop.id}`)} data-testid="link-task-sop">
+            View SOP: {sop.title || "Untitled"}
+          </button>
+          <span className="text-muted-foreground flex-shrink-0">{sop.currentVersion > 0 ? `· v${sop.currentVersion}` : "· not approved yet"}</span>
+        </div>
+      )}
+    </div>
+  );
+
+  const main = (
+    <>
+      <div className="space-y-1.5">
+        <h3 className={sectionLabel}>Description</h3>
+        <Controller
+          name="content"
+          control={form.control}
+          render={({ field }) => (
+            <RichTextEditor
+              key={descriptionVersion}
+              content={field.value}
+              onChange={handleDescriptionChange}
+              placeholder="Add a description…"
+              quiet
+              data-testid="editor-description"
+            />
+          )}
+        />
+      </div>
+
+      {/* Checklist: a linked checklist's items, or the task's own */}
+      {linkedChecklistId ? (
+        <div className="space-y-1.5">
+          {checklistHeading("Linked checklist", linkedDone, linkedChecklistItems.length)}
+          {isLoadingLinkedChecklist && <p className="text-xs text-muted-foreground py-2">Loading checklist…</p>}
+          {isLinkedChecklistError && <p className="text-xs text-destructive py-2">Failed to load checklist items. Please try again later.</p>}
+          {!isLoadingLinkedChecklist && !isLinkedChecklistError && linkedChecklistItems.map((item) => (
+            <label key={item.id} className="flex items-start gap-2.5 py-1.5 font-normal cursor-pointer" data-testid={`linked-checklist-item-${item.id}`}>
+              <Checkbox
+                className={cn(CHECK, "mt-0.5")}
+                checked={item.status === "completed"}
+                onCheckedChange={(checked) => updateLinkedChecklistItemMutation.mutate({ itemId: item.id, status: checked ? "completed" : "pending" })}
+                data-testid={`checkbox-linked-checklist-${item.id}`}
+              />
+              <span className="flex-1 min-w-0">
+                <span className={cn("text-[13px] block break-words", item.status === "completed" && "text-muted-foreground")}>{item.description}</span>
+                {item.groupName && <span className="text-xs text-muted-foreground">{item.groupName}</span>}
+              </span>
+            </label>
+          ))}
+          {!isLoadingLinkedChecklist && !isLinkedChecklistError && linkedChecklistItems.length === 0 && (
+            <p className="text-xs text-muted-foreground py-2">No checklist items</p>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-0.5">
+          {checklistHeading("Checklist", checklistDone, checklistItems.length)}
+          <DndContext sensors={checklistSensors} collisionDetection={closestCenter} onDragEnd={handleChecklistDragEnd}>
+            <SortableContext items={checklistItems.map((item) => item.id || "")} strategy={verticalListSortingStrategy}>
+              {checklistItems.map((item) => (
+                <SortableChecklistItem
+                  key={item.id}
+                  item={item}
+                  onToggle={handleToggleChecklistItem}
+                  onRemove={handleRemoveChecklistItem}
+                  onEdit={handleEditChecklistItem}
+                  onAssigneeChange={handleChecklistAssigneeChange}
+                  assignees={assignees}
+                  getUserDisplayName={getUserDisplayName}
+                />
+              ))}
+            </SortableContext>
+          </DndContext>
+          {showChecklistInput ? (
+            <div className="flex items-center gap-2.5 h-8">
+              <span className="h-4 w-4 rounded border-[1.5px] border-dashed border-[#CFCAC2] dark:border-[#5A554F] flex-shrink-0" aria-hidden />
+              <Input
+                ref={checklistInputRef}
+                data-escape-cancels
+                value={checklistInput}
+                onChange={(e) => setChecklistInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); handleAddChecklistItem(); }
+                  if (e.key === "Escape") {
+                    setShowChecklistInput(false);
+                    setChecklistInput("");
+                  }
+                }}
+                onBlur={() => {
+                  if (!checklistInput.trim()) {
+                    setShowChecklistInput(false);
+                    setChecklistInput("");
+                  }
+                }}
+                placeholder="Checklist item"
+                aria-label="New checklist item"
+                className="h-7 border-0 bg-transparent p-0 text-base md:text-[13px] shadow-none focus-visible:ring-0"
+                autoFocus
+                data-testid="input-add-checklist-item"
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="flex items-center gap-2.5 h-8 text-[13px] text-muted-foreground hover:text-foreground"
+              onClick={() => setShowChecklistInput(true)}
+              data-testid="button-add-checklist-item"
+            >
+              <Plus className="h-4 w-4" />Add item
+            </button>
+          )}
+        </div>
+      )}
+
+      {task && taskReminders.length > 0 && (
+        <div className="space-y-1.5">
+          <h3 className={sectionLabel}>Reminders</h3>
+          {taskReminders.map((reminder) => {
+            const over = reminder.status === "completed" || reminder.status === "dismissed";
+            return (
+              <div key={reminder.id} className="flex items-center gap-2 py-1 text-[13px]">
+                <Bell className={cn("h-3.5 w-3.5 flex-shrink-0", over ? "text-muted-foreground" : "text-amber-500")} />
+                <span className={cn("flex-1 min-w-0 truncate", over && "line-through text-muted-foreground")}>{reminder.title}</span>
+                <span className="text-xs text-muted-foreground whitespace-nowrap">{auDateTime(reminder.dueAt)}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {(attachments.length > 0 || pendingAttachments.length > 0) && (
+        <div className="space-y-1.5">
+          <h3 className={sectionLabel}>
+            Attachments {pendingAttachments.length > 0 && !task && `(${pendingAttachments.length} pending)`}
+          </h3>
+          {attachments.map((attachment: any) => (
+            <div key={attachment.id} className="flex items-center gap-2 py-1 group" data-testid={`attachment-${attachment.id}`}>
+              <FileText className="h-4 w-4 text-primary flex-shrink-0" />
+              <span className="text-[13px] flex-1 truncate">{attachment.fileName}</span>
+              <div className={cn("flex items-center gap-1", HOVER_ONLY)}>
+                {attachment.webViewLink && (
+                  <a
+                    href={attachment.webViewLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-1 hover:bg-muted rounded"
+                    aria-label={`Open ${attachment.fileName}`}
+                    data-testid={`button-open-attachment-${attachment.id}`}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => removeAttachmentMutation.mutate(attachment.id)}
+                  className="p-1 hover:bg-destructive/10 rounded"
+                  aria-label={`Remove ${attachment.fileName}`}
+                  data-testid={`button-remove-attachment-${attachment.id}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                </button>
+              </div>
+            </div>
+          ))}
+          {pendingAttachments.map((attachment, index) => (
+            <div key={`pending-${index}`} className="flex items-center gap-2 py-1 group" data-testid={`pending-attachment-${index}`}>
+              <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+              <span className="text-[13px] flex-1 truncate text-muted-foreground">{attachment.name}</span>
+              <Badge variant="secondary" className="text-xs">Pending</Badge>
+              <button
+                type="button"
+                onClick={() => setPendingAttachments((prev) => prev.filter((_, i) => i !== index))}
+                className="p-1 hover:bg-destructive/10 rounded"
+                aria-label={`Remove ${attachment.name}`}
+                data-testid={`button-remove-pending-${index}`}
+              >
+                <Trash2 className="h-3.5 w-3.5 text-destructive" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Comments, then the closed history (only once the task exists) */}
+      {task?.id && <TaskComments key={task.id} taskId={task.id} users={users} currentUserId={user?.id} />}
+    </>
+  );
+
+  const createFooter = !task && (
+    <div className="flex items-center justify-end gap-2 px-4 md:px-8 py-3 border-t border-border flex-shrink-0">
+      <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel">Cancel</Button>
+      <Button onClick={form.handleSubmit(onSubmit)} disabled={saveTaskMutation.isPending} data-testid="button-save-task">
+        {saveTaskMutation.isPending ? "Saving..." : "Create Task"}
+      </Button>
+    </div>
+  );
 
   return (
     <>
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        hideCloseButton
+        onOpenAutoFocus={(e) => {
+          // Opening a task shouldn't put the cursor on its done box.
+          e.preventDefault();
+          (e.currentTarget as HTMLElement | null)?.focus?.();
+        }}
         onEscapeKeyDown={(e) => {
           // Escape in one of these backs out of that edit, not the whole task.
           if (document.activeElement?.closest("[data-escape-cancels]")) e.preventDefault();
         }}
-        className="max-w-4xl p-0 gap-0 rounded-lg overflow-hidden flex flex-col max-h-[85vh]"
+        className={cn(
+          "mdt-scope p-0 gap-0 overflow-hidden flex bg-card focus:outline-none",
+          isMobile
+            ? "flex-col w-full max-w-none h-[100dvh] max-h-[100dvh] rounded-none border-0"
+            : "flex-col w-[calc(100vw-48px)] max-w-[960px] h-[700px] max-h-[90vh] rounded-xl border-border",
+        )}
         onKeyDown={handleKeyDown}
         data-testid="task-modal-asana"
       >
-        <DialogTitle className="sr-only">
-          {task ? "Edit Task" : "Create Task"}
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          Edit task details, assignee, due date, and other properties
-        </DialogDescription>
+        <DialogTitle className="sr-only">{task ? titleText : "New task"}</DialogTitle>
+        <DialogDescription className="sr-only">Task details, assignee, due date and other properties</DialogDescription>
+        <input
+          type="file"
+          ref={fileInputRef}
+          className="hidden"
+          multiple
+          onChange={handleFileUpload}
+          data-testid="file-input-upload"
+        />
 
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-3 border-b bg-muted/30">
-          <div className="flex items-center gap-3">
-            {task && (
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  checked={isCompleted}
-                  onCheckedChange={(checked) => handleDoneChange(!!checked)}
-                  className="h-5 w-5"
-                  data-testid="checkbox-complete-task"
-                />
-                {task.isRecurring && (
-                  <span className="text-xs text-muted-foreground flex items-center gap-1">
-                    <RotateCcw className="h-3 w-3" />
-                    Recurring
-                  </span>
-                )}
+        {isMobile ? (
+          <>
+            <div className="h-[52px] flex items-center justify-between gap-2 pl-4 pr-2 border-b border-border flex-shrink-0">
+              {crumbs}
+              {actions}
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-5">
+              {titleRow}
+              {origins}
+              <div className="rounded-xl bg-background px-3 py-2" data-testid="task-properties">
+                {assigneeField}
+                {statusField}
+                {priorityField}
+                {dueField}
+                {advancedToggle("Project, Labels, Time & Advanced")}
+                {showAdvanced && <div>{projectField}{labelsField}{timeField}{advancedFields}</div>}
               </div>
-            )}
-            <span className="text-sm font-medium text-muted-foreground">
-              {task ? "Edit Task" : "New Task"}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setShowReminderDialog(true)}
-              title={pendingReminder ? "Reminder pending" : "Set Reminder"}
-              data-testid="button-set-reminder"
-            >
-              <Bell className={`h-4 w-4 ${pendingReminder ? "text-amber-500" : ""}`} />
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  title="Attach File"
-                  data-testid="button-attach-file"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem 
-                  onClick={() => fileInputRef.current?.click()}
-                  data-testid="menu-item-upload-file"
-                >
-                  <Upload className="h-4 w-4 mr-2" />
-                  Upload File
-                </DropdownMenuItem>
-                <DropdownMenuItem 
-                  onClick={() => setShowDriveFilePicker(true)}
-                  data-testid="menu-item-google-drive"
-                >
-                  <HardDrive className="h-4 w-4 mr-2" />
-                  From Google Drive
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <input
-              type="file"
-              ref={fileInputRef}
-              className="hidden"
-              multiple
-              onChange={handleFileUpload}
-              data-testid="file-input-upload"
-            />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" data-testid="button-more-actions">
-                  <MoreHorizontal className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {task && (
-                  <DropdownMenuItem onClick={() => setShowReminderDialog(true)} data-testid="menu-item-set-reminder">
-                    <Bell className="h-4 w-4 mr-2" />
-                    Set Reminder
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem 
-                  onClick={() => {
-                    if (task && onDuplicate) {
-                      const duplicateData: Partial<Task> = {
-                        title: `${task.title} (Copy)`,
-                        content: task.content,
-                        status: task.status,
-                        priority: task.priority,
-                        assigneeId: task.assigneeId,
-                        assigneeIds: task.assigneeIds,
-                        labels: task.labels,
-                        projectId: task.projectId,
-                        dueDate: task.dueDate,
-                        startTime: task.startTime,
-                        endTime: task.endTime,
-                        checklist: task.checklist,
-                        estimatedCost: task.estimatedCost,
-                        estimatedUnits: task.estimatedUnits,
-                        isRecurring: task.isRecurring,
-                        recurringType: task.recurringType,
-                        recurringDays: task.recurringDays,
-                        includeSaturday: task.includeSaturday,
-                        includeSunday: task.includeSunday,
-                        scope: task.scope as any,
-                        checklistInstanceId: task.checklistInstanceId,
-                        isPrivate: task.isPrivate,
-                      };
-                      onOpenChange(false);
-                      onDuplicate(duplicateData);
-                    }
-                  }}
-                  data-testid="menu-item-duplicate"
-                >
-                  <Copy className="h-4 w-4 mr-2" />
-                  Duplicate
-                </DropdownMenuItem>
-                {task && onDelete && (
-                  <DropdownMenuItem 
-                    className="text-destructive focus:text-destructive"
-                    onClick={() => setShowDeleteConfirm(true)}
-                    data-testid="menu-item-delete"
-                  >
-                    <Trash2 className="h-4 w-4 mr-2" />
-                    Delete
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-
-        {/* Origin of this task, when it came from somewhere else in Morada */}
-        {fromMinute && (
-          <div className="flex items-center gap-2 px-6 py-2 border-b bg-muted/10 text-sm">
-            <ClipboardList className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-            <span className="text-muted-foreground flex-shrink-0">Agreed in</span>
-            <button
-              type="button"
-              className="font-medium hover:underline truncate text-left"
-              onClick={() => {
-                // Close before the route change: navigating first unmounts this
-                // modal's parent mid-exit and leaves the dialog stranded over
-                // the destination page.
-                onOpenChange(false);
-                setTimeout(() => navigate(`/minutes/${fromMinute.id}`), 0);
-              }}
-              data-testid="link-from-minute"
-            >
-              {fromMinute.title}
-            </button>
-            {fromMinute.meetingDate && (
-              <span className="text-muted-foreground flex-shrink-0">
-                · {format(new Date(fromMinute.meetingDate), "d MMM yyyy")}
-              </span>
-            )}
+              {main}
+            </div>
+            {createFooter}
+          </>
+        ) : (
+          <div className="flex flex-1 min-h-0">
+            <div className="flex-1 min-w-0 flex flex-col">
+              <div className="h-[52px] flex items-center px-8 flex-shrink-0">{crumbs}</div>
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-8 pt-2 pb-8 space-y-6">
+                {titleRow}
+                {origins}
+                {main}
+              </div>
+              {createFooter}
+            </div>
+            <div className="w-[300px] lg:w-[360px] flex-shrink-0 flex flex-col bg-background border-l border-border">
+              <div className="h-[52px] flex items-center justify-end px-4 flex-shrink-0">{actions}</div>
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 pb-6" data-testid="task-properties">
+                <h3 className="text-[11px] font-semibold text-muted-foreground tracking-[0.02em] h-7 flex items-center">Properties</h3>
+                <div className="pl-1.5">
+                  {projectField}
+                  {assigneeField}
+                  {statusField}
+                  {priorityField}
+                  {labelsField}
+                  {dueField}
+                  {timeField}
+                </div>
+                <div className="mt-2 pt-1.5 pl-1.5 border-t border-border">
+                  {advancedToggle("Advanced")}
+                  {showAdvanced && advancedFields}
+                </div>
+              </div>
+            </div>
           </div>
         )}
-
-        {bookedAgainstItem && (
-          <div className="flex items-center gap-2 px-6 py-2 border-b bg-muted/10 text-sm" data-testid="task-booked-against">
-            <CalendarPlus className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-            <span className="text-muted-foreground flex-shrink-0">Booked against</span>
-            <button
-              type="button"
-              className="font-medium hover:underline truncate text-left"
-              onClick={() => {
-                const pid = bookedAgainstItem.projectId || task?.projectId;
-                if (!pid) return;
-                // Same close-then-navigate order as the minutes link above.
-                onOpenChange(false);
-                setTimeout(() => navigate(`/projects/${pid}/schedule`), 0);
-              }}
-              data-testid="booked-against-link"
-            >
-              {bookedAgainstItem.name}
-            </button>
-            {bookedAgainstItem.startDate && (
-              <span className="text-muted-foreground flex-shrink-0">
-                · {format(new Date(bookedAgainstItem.startDate), "d MMM")}
-                {bookedAgainstItem.endDate &&
-                  format(new Date(bookedAgainstItem.endDate), "yyyy-MM-dd") !==
-                    format(new Date(bookedAgainstItem.startDate), "yyyy-MM-dd") &&
-                  ` – ${format(new Date(bookedAgainstItem.endDate), "d MMM")}`}
-              </span>
-            )}
-          </div>
-        )}
-
-        {sop && (
-          <div className="flex items-center gap-2 px-6 py-2 border-b bg-muted/10 text-sm" data-testid="task-sop">
-            <BookOpen className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-            <span className="text-muted-foreground flex-shrink-0">How to do it</span>
-            <button
-              type="button"
-              className="font-medium hover:underline truncate text-left"
-              onClick={() => {
-                // Same close-then-navigate order as the minutes link above.
-                onOpenChange(false);
-                setTimeout(() => navigate(`/systems?tab=library&doc=${sop.id}`), 0);
-              }}
-              data-testid="link-task-sop"
-            >
-              View SOP: {sop.title || "Untitled"}
-            </button>
-            {sop.currentVersion > 0 && (
-              <span className="text-muted-foreground flex-shrink-0">· v{sop.currentVersion}</span>
-            )}
-            {sop.currentVersion === 0 && (
-              <span className="text-muted-foreground flex-shrink-0">· not approved yet</span>
-            )}
-          </div>
-        )}
-
-        {/* Main Content - Two Columns */}
-        <div className="flex flex-1 overflow-hidden">
-          {/* Left Column - Main Content */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
-            {/* Task Title - Editable */}
-            <div className="space-y-1">
-              {isEditingTitle ? (
-                <Input
-                  ref={titleInputRef}
-                  data-escape-cancels
-                  value={titleValue}
-                  onChange={(e) => setTitleValue(e.target.value)}
-                  onBlur={handleTitleSave}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleTitleSave();
-                    if (e.key === "Escape") {
-                      titleCancelled.current = true;
-                      setTitleValue(form.getValues("title"));
-                      setIsEditingTitle(false);
-                    }
-                  }}
-                  className="text-xl md:text-xl font-semibold border-0 shadow-none p-0 h-auto leading-tight focus-visible:ring-0"
-                  data-testid="input-task-title"
-                />
-              ) : (
-                <h2
-                  className={`text-xl font-semibold leading-tight cursor-pointer hover:text-primary ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
-                  onClick={() => {
-                    titleCancelled.current = false;
-                    setTitleValue(form.watch("title"));
-                    setIsEditingTitle(true);
-                  }}
-                  data-testid="text-task-title"
-                >
-                  {form.watch("title") || "Untitled Task"}
-                </h2>
-              )}
-            </div>
-
-            {/* Description */}
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-muted-foreground">Description</label>
-              <Controller
-                name="content"
-                control={form.control}
-                render={({ field }) => (
-                  <RichTextEditor
-                    key={descriptionVersion}
-                    content={field.value}
-                    onChange={handleDescriptionChange}
-                    placeholder="Add a description..."
-                    className="min-h-[120px]"
-                    verticalToolbar
-                    toolbarSide="right"
-                    data-testid="editor-description"
-                  />
-                )}
-              />
-            </div>
-
-            {/* Reminders linked to this task */}
-            {task && taskReminders.length > 0 && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-muted-foreground flex items-center gap-1.5">
-                  <Bell className="h-3.5 w-3.5" />
-                  Reminders
-                </label>
-                <div className="space-y-1">
-                  {taskReminders.map((reminder) => (
-                    <div
-                      key={reminder.id}
-                      className="flex items-center gap-2 p-2 rounded-md bg-muted/30 text-sm"
-                    >
-                      <Bell className={`h-3.5 w-3.5 flex-shrink-0 ${
-                        reminder.status === 'completed' || reminder.status === 'dismissed' 
-                          ? 'text-muted-foreground' 
-                          : 'text-amber-500'
-                      }`} />
-                      <span className={`flex-1 ${
-                        reminder.status === 'completed' || reminder.status === 'dismissed' 
-                          ? 'line-through text-muted-foreground' 
-                          : ''
-                      }`}>
-                        {reminder.title}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {reminder.dueAt ? format(new Date(reminder.dueAt), "MMM d, h:mm a") : ""}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Checklist - shows linked checklist items OR inline checklist */}
-            <div className="space-y-3">
-              {linkedChecklistId ? (
-                <>
-                  {/* Linked Checklist View */}
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-muted-foreground flex items-center gap-2">
-                      <ClipboardList className="h-4 w-4" />
-                      Linked Checklist
-                    </label>
-                    {!isLoadingLinkedChecklist && (
-                      <span className="text-xs text-muted-foreground">
-                        {linkedChecklistItems.filter(i => i.status === "completed").length}/{linkedChecklistItems.length}
-                      </span>
-                    )}
-                  </div>
-                  
-                  <div className="space-y-1 max-h-[300px] overflow-y-auto">
-                    {isLoadingLinkedChecklist ? (
-                      <div className="flex items-center gap-2 py-4 justify-center text-muted-foreground">
-                        <div className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" />
-                        <span className="text-xs">Loading checklist...</span>
-                      </div>
-                    ) : isLinkedChecklistError ? (
-                      <div className="py-4 text-center">
-                        <p className="text-xs text-destructive">Failed to load checklist items</p>
-                        <p className="text-xs text-muted-foreground mt-1">Please try again later</p>
-                      </div>
-                    ) : (
-                      <>
-                        {linkedChecklistItems.map((item) => (
-                          <div
-                            key={item.id}
-                            className="flex items-center gap-2 p-2 rounded-md hover:bg-muted/50 group"
-                            data-testid={`linked-checklist-item-${item.id}`}
-                          >
-                            <Checkbox 
-                              className="h-4 w-4" 
-                              checked={item.status === "completed"}
-                              onCheckedChange={(checked) => {
-                                updateLinkedChecklistItemMutation.mutate({
-                                  itemId: item.id,
-                                  status: checked ? "completed" : "pending"
-                                });
-                              }}
-                              data-testid={`checkbox-linked-checklist-${item.id}`}
-                            />
-                            <div className="flex-1 min-w-0">
-                              <span className={`text-sm block ${item.status === "completed" ? 'line-through text-muted-foreground' : ''}`}>
-                                {item.description}
-                              </span>
-                              {item.groupName && (
-                                <span className="text-xs text-muted-foreground">{item.groupName}</span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                        
-                        {linkedChecklistItems.length === 0 && (
-                          <p className="text-xs text-muted-foreground italic py-2">No checklist items</p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <>
-                  {/* Inline Checklist View */}
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-muted-foreground">Checklist</label>
-                    <div className="flex items-center gap-2">
-                      {checklistItems.length > 0 && (
-                        <span className="text-xs text-muted-foreground">
-                          {checklistItems.filter(i => i.completed).length}/{checklistItems.length}
-                        </span>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => setShowChecklistInput(true)}
-                        data-testid="button-add-checklist-item"
-                      >
-                        <Plus className="h-3 w-3 mr-1" />
-                        Add
-                      </Button>
-                    </div>
-                  </div>
-                  
-                  {(checklistItems.length > 0 || showChecklistInput) && (
-                    <div className="space-y-1">
-                      <DndContext
-                        sensors={checklistSensors}
-                        collisionDetection={closestCenter}
-                        onDragEnd={handleChecklistDragEnd}
-                      >
-                        <SortableContext
-                          items={checklistItems.map(item => item.id || '')}
-                          strategy={verticalListSortingStrategy}
-                        >
-                          {checklistItems.map((item) => (
-                            <SortableChecklistItem
-                              key={item.id}
-                              item={item}
-                              onToggle={handleToggleChecklistItem}
-                              onRemove={handleRemoveChecklistItem}
-                              onEdit={handleEditChecklistItem}
-                              onAssigneeChange={handleChecklistAssigneeChange}
-                              assignees={assignees}
-                              getUserDisplayName={getUserDisplayName}
-                              getInitials={getInitials}
-                            />
-                          ))}
-                        </SortableContext>
-                      </DndContext>
-
-                      {showChecklistInput && (
-                        <div className="flex items-center gap-2 p-2">
-                          <Input
-                            ref={checklistInputRef}
-                            data-escape-cancels
-                            value={checklistInput}
-                            onChange={(e) => setChecklistInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") handleAddChecklistItem();
-                              if (e.key === "Escape") {
-                                setShowChecklistInput(false);
-                                setChecklistInput("");
-                              }
-                            }}
-                            onBlur={() => {
-                              if (!checklistInput.trim()) {
-                                setShowChecklistInput(false);
-                                setChecklistInput("");
-                              }
-                            }}
-                            placeholder="Checklist item..."
-                            className="h-8 text-sm"
-                            autoFocus
-                            data-testid="input-add-checklist-item"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Attachments */}
-            {(attachments.length > 0 || pendingAttachments.length > 0) && (
-              <div className="space-y-3">
-                <label className="text-sm font-medium text-muted-foreground">
-                  Attachments {pendingAttachments.length > 0 && !task && `(${pendingAttachments.length} pending)`}
-                </label>
-                <div className="space-y-2">
-                  {attachments.map((attachment: any) => (
-                    <div
-                      key={attachment.id}
-                      className="flex items-center gap-2 p-2 rounded-md border hover:bg-muted/50 group"
-                      data-testid={`attachment-${attachment.id}`}
-                    >
-                      <FileText className="h-4 w-4 text-primary flex-shrink-0" />
-                      <span className="text-sm flex-1 truncate">{attachment.fileName}</span>
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
-                        {attachment.webViewLink && (
-                          <a
-                            href={attachment.webViewLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1 hover:bg-muted rounded"
-                            data-testid={`button-open-attachment-${attachment.id}`}
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        <button
-                          onClick={() => removeAttachmentMutation.mutate(attachment.id)}
-                          className="p-1 hover:bg-destructive/10 rounded"
-                          data-testid={`button-remove-attachment-${attachment.id}`}
-                        >
-                          <Trash2 className="h-3 w-3 text-destructive" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {pendingAttachments.map((attachment, index) => (
-                    <div
-                      key={`pending-${index}`}
-                      className="flex items-center gap-2 p-2 rounded-md border border-dashed hover:bg-muted/50 group"
-                      data-testid={`pending-attachment-${index}`}
-                    >
-                      <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-                      <span className="text-sm flex-1 truncate text-muted-foreground">{attachment.name}</span>
-                      <Badge variant="secondary" className="text-xs">Pending</Badge>
-                      <button
-                        onClick={() => setPendingAttachments(prev => prev.filter((_, i) => i !== index))}
-                        className="p-1 hover:bg-destructive/10 rounded opacity-0 group-hover:opacity-100"
-                        data-testid={`button-remove-pending-${index}`}
-                      >
-                        <Trash2 className="h-3 w-3 text-destructive" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Comments thread (only for saved tasks) */}
-            {task?.id && (
-              <TaskComments taskId={task.id} users={users} currentUserId={user?.id} />
-            )}
-          </div>
-
-          {/* Right Column - Properties Sidebar */}
-          <div className="w-72 border-l bg-muted/20 overflow-y-auto">
-            <div className="p-4 space-y-4">
-              {/* Project / Business */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <FolderOpen className="h-3 w-3" />
-                  Assign To
-                </label>
-                <Select
-                  value={form.watch("scope") === "business" ? "business" : (form.watch("projectId") || "")}
-                  onValueChange={(value) => {
-                    if (value === "business") {
-                      setFields({ scope: "business", projectId: undefined }, { scope: "business", projectId: null });
-                    } else if (value) {
-                      setFields({ scope: "project", projectId: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger className="h-9" data-testid="select-project">
-                    <SelectValue placeholder="Select project or business..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="business">
-                      <div className="flex items-center gap-2">
-                        <div className="w-2 h-2 rounded-full bg-primary" />
-                        <span className="font-medium">{businessLabel}</span>
-                      </div>
-                    </SelectItem>
-                    <div className="h-px bg-border my-1" />
-                    {projects.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
-                        <div className="flex items-center gap-2">
-                          <div 
-                            className="w-2 h-2 rounded-full" 
-                            style={{ backgroundColor: project.color || '#6b7280' }}
-                          />
-                          {project.name}
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Assignee */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <User className="h-3 w-3" />
-                  Assignee
-                </label>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="outline"
-                      className="w-full justify-start h-9 font-normal"
-                      data-testid="button-select-assignee"
-                    >
-                      {assignees.length > 0 ? (
-                        <div className="flex items-center gap-2">
-                          <div className="flex -space-x-2">
-                            {assignees.slice(0, 3).map((user) => (
-                              <Avatar key={user.id} className="h-5 w-5 border-2 border-background">
-                                <AvatarFallback className="text-data">
-                                  {getInitials(getUserDisplayName(user))}
-                                </AvatarFallback>
-                              </Avatar>
-                            ))}
-                            {assignees.length > 3 && (
-                              <div className="h-5 w-5 rounded-full bg-muted flex items-center justify-center text-data border-2 border-background">
-                                +{assignees.length - 3}
-                              </div>
-                            )}
-                          </div>
-                          <span className="truncate text-xs">
-                            {assignees.length === 1 
-                              ? getUserDisplayName(assignees[0]) 
-                              : `${assignees.length} assigned`}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground">Unassigned</span>
-                      )}
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="w-56">
-                    {users.map((user) => {
-                      const isSelected = assigneeIds.includes(user.id);
-                      return (
-                        <DropdownMenuItem
-                          key={user.id}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            const currentIds = form.watch("assigneeIds") || [];
-                            let newIds: string[];
-                            if (isSelected) {
-                              newIds = currentIds.filter((id: string) => id !== user.id);
-                            } else {
-                              newIds = [...currentIds, user.id];
-                            }
-                            setAssignees(newIds);
-                          }}
-                        >
-                          <Checkbox 
-                            checked={isSelected} 
-                            className="mr-2 pointer-events-none"
-                          />
-                          <Avatar className="h-5 w-5 mr-2">
-                            <AvatarFallback className="text-data">
-                              {getInitials(getUserDisplayName(user))}
-                            </AvatarFallback>
-                          </Avatar>
-                          <span className="flex-1 truncate">{getUserDisplayName(user)}</span>
-                          {/* A client is assignable on their own project, but
-                              must never be mistaken for a staff member. */}
-                          {user.isClient && (
-                            <Badge variant="secondary" className="ml-2 text-[10px] px-1 py-0 h-4 flex-shrink-0">
-                              Client
-                            </Badge>
-                          )}
-                        </DropdownMenuItem>
-                      );
-                    })}
-                    {assigneeIds.length > 0 && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem 
-                          onClick={() => {
-                            setAssignees([]);
-                          }}
-                        >
-                          <span className="text-muted-foreground">Clear All</span>
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-
-              {/* Status */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <CircleDot className="h-3 w-3" />
-                  Status
-                </label>
-                <Select
-                  value={form.watch("status")}
-                  onValueChange={(value) => {
-                    if (!value) return;
-                    if (task) rememberOpenStatus(task.id, form.getValues("status"), statusOptions);
-                    setFields({ status: value });
-                  }}
-                >
-                  <SelectTrigger className="h-9" data-testid="select-status">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {statusOptions.map((option) => (
-                      <SelectItem key={option.key} value={option.key}>
-                        <div className="flex items-center gap-2">
-                          <div 
-                            className="w-2 h-2 rounded-full" 
-                            style={{ backgroundColor: option.color || '#6b7280' }}
-                          />
-                          {option.name}
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Priority */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <Flag className="h-3 w-3" />
-                  Priority
-                </label>
-                <Select
-                  value={form.watch("priority")}
-                  onValueChange={(value) => value && setFields({ priority: value })}
-                >
-                  <SelectTrigger className="h-9" data-testid="select-priority">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {priorityOptions.map((option) => (
-                      <SelectItem key={option.key} value={option.key}>
-                        {option.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Labels */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <Tag className="h-3 w-3" />
-                  Labels
-                </label>
-                <div className="flex flex-wrap gap-2 mb-2">
-                  {selectedLabels.map((name) => {
-                    const label = labelOptions.find(l => l.name === name) ?? { id: name, name, color: null };
-                    return (
-                      <div key={label.id} className="flex items-center gap-0.5" data-testid={`label-tag-${label.id}`}>
-                        <Badge variant="secondary">
-                          <div className="w-2 h-2 rounded-full mr-1.5" style={{ backgroundColor: label.color || '#6b7280' }} />
-                          {label.name}
-                        </Badge>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setLabels(selectedLabels.filter(l => l !== name))}
-                          data-testid={`button-remove-tag-${label.id}`}
-                        >
-                          <X className="h-3 w-3" />
-                        </Button>
-                      </div>
-                    );
-                  })}
-                </div>
-                <Select
-                  value=""
-                  onValueChange={(value) => {
-                    const name = labelOptions.find(l => l.id === value)?.name;
-                    if (name && !selectedLabels.includes(name)) setLabels([...selectedLabels, name]);
-                  }}
-                >
-                  <SelectTrigger className="h-9" data-testid="select-labels">
-                    <SelectValue placeholder="Add label..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {labelOptions.filter(l => l.isActive && !selectedLabels.includes(l.name)).length === 0 ? (
-                      <div className="px-2 py-1.5 text-sm text-muted-foreground">No more labels available</div>
-                    ) : (
-                      labelOptions.filter(l => l.isActive && !selectedLabels.includes(l.name)).map((label) => (
-                        <SelectItem key={label.id} value={label.id}>
-                          <div className="flex items-center gap-2">
-                            <div 
-                              className="w-2 h-2 rounded-full" 
-                              style={{ backgroundColor: label.color || '#6b7280' }}
-                            />
-                            {label.name}
-                          </div>
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Due Date */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <Calendar className="h-3 w-3" />
-                  Due Date
-                </label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    type="date"
-                    value={form.watch("dueDate") || ""}
-                    onChange={(e) => {
-                      const dueDate = e.target.value;
-                      form.setValue("dueDate", dueDate, { shouldDirty: true, shouldTouch: true });
-                      // Typing a year passes through 0002, 0020 and 0202; a part-typed
-                      // date reads as "". Neither is a date to save.
-                      if (dueDate && Number(dueDate.slice(0, 4)) >= 2000) persist({ dueDate });
-                    }}
-                    onBlur={(e) => {
-                      if (!e.target.value && task?.dueDate) persist({ dueDate: null });
-                    }}
-                    className="h-9 flex-1"
-                    data-testid="input-due-date"
-                  />
-                  <button
-                    type="button"
-                    className="h-7 px-2 text-xs border rounded-md hover-elevate active-elevate-2 text-muted-foreground shrink-0"
-                    onClick={() => setFields({ dueDate: format(new Date(), "yyyy-MM-dd") })}
-                    data-testid="button-due-today"
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className="h-7 px-2 text-xs border rounded-md hover-elevate active-elevate-2 text-muted-foreground shrink-0"
-                    onClick={() => setFields({ dueDate: format(addDays(new Date(), 1), "yyyy-MM-dd") })}
-                    data-testid="button-due-tomorrow"
-                  >
-                    Tmrw
-                  </button>
-                  {form.watch("dueDate") && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="shrink-0"
-                      onClick={() => setFields({ dueDate: "" }, { dueDate: null })}
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {/* Time Range */}
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <Clock className="h-3 w-3" />
-                  Time
-                </label>
-                <div className="flex items-center gap-2">
-                  <Controller
-                    name="startTime"
-                    control={form.control}
-                    render={({ field }) => (
-                      <TimeSelect
-                        value={field.value}
-                        onChange={handleStartTimeChange}
-                        placeholder="Start"
-                        className="flex-1"
-                        data-testid="input-start-time"
-                      />
-                    )}
-                  />
-                  <span className="text-muted-foreground">-</span>
-                  <Controller
-                    name="endTime"
-                    control={form.control}
-                    render={({ field }) => (
-                      <TimeSelect
-                        value={field.value}
-                        onChange={(endTime) => setFields({ endTime })}
-                        placeholder="End"
-                        className="flex-1"
-                        data-testid="input-end-time"
-                      />
-                    )}
-                  />
-                  {(form.watch("startTime") || form.watch("endTime")) && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="shrink-0"
-                      title="Clear time"
-                      onClick={() => setFields(
-                        { startTime: undefined, endTime: undefined },
-                        { startTime: null, endTime: null },
-                      )}
-                      data-testid="button-clear-time"
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {/* Advanced Options - Collapsible */}
-              <Collapsible open={showAdvanced} onOpenChange={setShowAdvanced}>
-                <CollapsibleTrigger asChild>
-                  <Button variant="ghost" className="w-full justify-between h-8 px-2 text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1.5">
-                      <Settings2 className="h-3 w-3" />
-                      Advanced
-                    </span>
-                    {showAdvanced ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="space-y-4 pt-3">
-                  {/* Private Task Toggle */}
-                  <div className="space-y-2">
-                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                      <Lock className="h-3 w-3" />
-                      Private Task
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        checked={form.watch("isPrivate")}
-                        onCheckedChange={(checked) => setFields({ isPrivate: checked })}
-                        data-testid="switch-private-task"
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        {form.watch("isPrivate") ? "Only the people assigned, whoever created it and admins can see this task" : "Visible to all team members"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Linked Checklist */}
-                  <div className="space-y-2">
-                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                      <ClipboardList className="h-3 w-3" />
-                      Linked Checklist
-                    </label>
-                    <Select
-                      value={form.watch("checklistInstanceId") || "none"}
-                      onValueChange={(value) => {
-                        const checklistInstanceId = value === "none" ? null : value;
-                        setFields({ checklistInstanceId }, {
-                          checklistInstanceId,
-                          checklistInstanceName: checklistGroups.find((g: any) => g.id === checklistInstanceId)?.name ?? null,
-                        });
-                      }}
-                    >
-                      <SelectTrigger className="h-9" data-testid="select-linked-checklist">
-                        <SelectValue placeholder="Select checklist..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">
-                          <span className="text-muted-foreground">None</span>
-                        </SelectItem>
-                        {checklistGroups.length > 0 && <div className="h-px bg-border my-1" />}
-                        {checklistGroups.map((group) => (
-                          <SelectItem key={group.id} value={group.id}>
-                            <div className="flex items-center gap-2">
-                              <ClipboardList className="h-3 w-3 text-muted-foreground" />
-                              <span className="truncate">{group.instanceName} / {group.name}</span>
-                            </div>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {/* Repeats live on task templates now. A task that still
-                      carries the old per-task setting keeps repeating (the
-                      server still honours it) and can be stopped here. */}
-                  <div className="space-y-2" data-testid="task-repeats-note">
-                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                      <RotateCcw className="h-3 w-3" />
-                      Repeats
-                    </label>
-                    {form.watch("isRecurring") && (
-                      <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-                        <span>
-                          Repeats {form.watch("recurringType") || "weekly"} (older setting)
-                        </span>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7"
-                          onClick={() => setFields({ isRecurring: false })}
-                          data-testid="button-stop-repeating"
-                        >
-                          Stop repeating
-                        </Button>
-                      </div>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      To repeat a task, make it a{" "}
-                      <button
-                        type="button"
-                        className="underline hover:text-foreground"
-                        onClick={() => {
-                          handleOpenChange(false);
-                          setTimeout(() => navigate("/task-templates"), 0);
-                        }}
-                        data-testid="link-task-templates"
-                      >
-                        task template
-                      </button>{" "}
-                      with Repeat on.
-                    </p>
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
-            </div>
-          </div>
-        </div>
-
-        {/* Footer - Sticky */}
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t bg-muted/30">
-          {task ? (
-            <>
-              <span className="mr-auto text-xs text-muted-foreground" data-testid="text-task-save-state">
-                {saving ? "Saving…" : "Changes save automatically"}
-              </span>
-              <Button onClick={() => handleOpenChange(false)} data-testid="button-close-task">
-                Close
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel">
-                Cancel
-              </Button>
-              <Button
-                onClick={form.handleSubmit(onSubmit)}
-                disabled={saveTaskMutation.isPending}
-                data-testid="button-save-task"
-              >
-                {saveTaskMutation.isPending ? "Saving..." : "Create Task"}
-              </Button>
-            </>
-          )}
-        </div>
       </DialogContent>
     </Dialog>
 

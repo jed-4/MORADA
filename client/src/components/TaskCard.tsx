@@ -1,3 +1,4 @@
+import { taskDeleteError } from "@/lib/taskDelete";
 import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -151,8 +152,7 @@ export default function TaskCard({
       setShowDeleteDialog(false);
     } catch (error) {
       toast({
-        title: "Failed to delete task",
-        description: error instanceof Error ? error.message : "Unknown error",
+        ...taskDeleteError(error),
         variant: "destructive",
       });
     }

@@ -41,6 +41,12 @@ export function isTaskStatusDone(
   return own ? !!own.isCompleted : LITERAL_DONE.has(status);
 }
 
+/** Every stored status that reads as done, for filtering in the database. */
+export function doneTaskStatuses(options?: readonly TaskStatusOption[] | null): string[] {
+  const keys = new Set([...Array.from(LITERAL_DONE), ...active(options).map((o) => o.key)]);
+  return Array.from(keys).filter((k) => isTaskStatusDone(k, options));
+}
+
 /** The status a tick writes. */
 export function completedTaskStatus(options?: readonly TaskStatusOption[] | null): string {
   const opts = active(options);

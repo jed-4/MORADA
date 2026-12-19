@@ -505,6 +505,8 @@ import { ensureCompanyReferralCode, getCompanyIdByReferralCode, getReferralStats
 import multer from "multer";
 import { promises as fsPromises } from "node:fs";
 import * as XLSX from "xlsx";
+import { companyPeopleNames, taskPage, withAssignees } from "./task-list";
+import { parseTaskPageQuery, wantsTaskPage } from "./task-list-query";
 import { isTaskStatusDone, normaliseTaskStatus, openTaskStatus, statusAfterChecklistChange, type TaskChecklistItem, type TaskStatusOption } from "@shared/taskStatus";
 import { canSeeTaskUnderRole, isTaskAdmin } from "@shared/taskAccess";
 import { loadTaskViewAccess } from "./task-view-access";
@@ -4506,27 +4508,70 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const user = req.user as any;
       const { projectId, status, businessTasks, assigneeId, startDate, endDate } = req.query;
-      
+
+      // A filtered page with counts (server/task-list.ts). Every other caller
+      // still gets the plain array below.
+      if (user?.id && user.companyId && wantsTaskPage(req.query as any)) {
+        const companyId = user.companyId as string;
+        const [access, canSee, names, config, statusCategory, priorityCategory] = await Promise.all([
+          loadTaskViewAccess(user),
+          taskVisibilityForReq(req),
+          companyPeopleNames(companyId),
+          storage.getSystemConfiguration(companyId).catch(() => undefined),
+          storage.getFieldCategoryWithOptions("task.status", companyId).catch(() => undefined),
+          storage.getFieldCategoryWithOptions("task.priority", companyId).catch(() => undefined),
+        ]);
+        return res.json(await taskPage(parseTaskPageQuery(req.query as any), {
+          companyId,
+          timeZone: (config as any)?.timezone || "Australia/Sydney",
+          statusOptions: (statusCategory?.options ?? []) as TaskStatusOption[],
+          priorityOptions: priorityCategory?.options ?? [],
+          seesAll: access.admin,
+          canSee,
+          names,
+        }));
+      }
+
       // Optional date range filtering for calendar performance
       const dateRange = (startDate || endDate) ? {
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined
       } : undefined;
       
-      let tasks = await storage.getTasks(
-        projectId as string | undefined,
-        status as string | undefined,
-        businessTasks === 'true',
-        assigneeId as string | undefined,
-        dateRange,
-        user?.companyId as string | undefined
-      );
-      
-      tasks = await visibleTasksFor(user, tasks);
-      res.json(tasks);
+      const [tasks, names] = await Promise.all([
+        storage.getTasks(
+          projectId as string | undefined,
+          status as string | undefined,
+          businessTasks === 'true',
+          assigneeId as string | undefined,
+          dateRange,
+          user?.companyId as string | undefined
+        ),
+        user?.companyId ? companyPeopleNames(user.companyId) : Promise.resolve(new Map<string, string>()),
+      ]);
+
+      res.json(withAssignees((await visibleTasksFor(user, tasks)) as any[], names));
     } catch (error) {
       console.error("[GET /api/tasks] Error:", error);
       res.status(500).json({ error: "Failed to fetch tasks" });
+    }
+  });
+
+  /**
+   * Just the choices a task list draws (status, priority, label), so a list
+   * opens without the company's whole field settings (hundreds of KB).
+   */
+  app.get("/api/task-field-options", requireAuth, async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Unauthorized - no company context" });
+      const [status, priority, labels] = await Promise.all(
+        ["task.status", "task.priority", "task.labels"].map((key) => storage.getFieldCategoryWithOptions(key, companyId)),
+      );
+      res.json({ status: status?.options ?? [], priority: priority?.options ?? [], labels: labels?.options ?? [] });
+    } catch (error) {
+      console.error("[GET /api/task-field-options] Error:", error);
+      res.status(500).json({ error: "Failed to fetch task options" });
     }
   });
 

@@ -43,6 +43,11 @@ export interface FilterState {
   dueDatePreset?: DueDatePreset;
   dueDateToRelative?: 'today';
   search?: string;
+  /** Only tasks the person looking is on. */
+  mine?: boolean;
+  /** Workspace tasks start with open, one-off work. These bring the rest back. */
+  includeDone?: boolean;
+  includeRecurring?: boolean;
 }
 
 interface FilterPanelProps {

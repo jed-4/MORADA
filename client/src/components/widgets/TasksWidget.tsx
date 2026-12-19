@@ -1,3 +1,5 @@
+import { useToast } from "@/hooks/use-toast";
+import { taskDeleteError } from "@/lib/taskDelete";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { TaskTooltip } from "@/components/ui/task-tooltip";
@@ -338,7 +340,9 @@ export default function TasksWidget({ widget, onUpdate, isConfiguring, onCloseCo
     return map;
   }, [statusOptions]);
 
+  const { toast } = useToast();
   const deleteTaskMutation = useMutation({
+    onError: (error) => { toast({ ...taskDeleteError(error), variant: "destructive" }); },
     mutationFn: async (taskId: string) => { await apiRequest(`/api/tasks/${taskId}`, "DELETE"); },
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/tasks"] }); setSelectedTaskId(null); },
   });

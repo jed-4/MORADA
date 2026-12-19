@@ -1,3 +1,4 @@
+import { taskDeleteError } from "@/lib/taskDelete";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -121,7 +122,7 @@ export function TaskDetailModal({ event, taskId, open, onOpenChange }: TaskDetai
       toast({ title: "Task deleted" });
     },
     onError: (error: any) => {
-      toast({ title: "Failed to delete task", description: error.message, variant: "destructive" });
+      toast({ ...taskDeleteError(error), variant: "destructive" });
     },
   });
 

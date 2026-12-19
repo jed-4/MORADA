@@ -37,6 +37,11 @@ interface RichTextEditorProps {
   /** Render the formatting buttons as a single vertical column on the left. */
   verticalToolbar?: boolean;
   toolbarSide?: 'left' | 'right';
+  /**
+   * Reads as plain text on the page: no border or padding, and the formatting
+   * buttons float above the text only while it's being edited.
+   */
+  quiet?: boolean;
 }
 
 const extensions = [
@@ -57,6 +62,7 @@ export function RichTextEditor({
   placeholders,
   verticalToolbar = false,
   toolbarSide = 'left',
+  quiet = false,
 }: RichTextEditorProps) {
   const initialContentRef = useRef(content);
   const isInternalChange = useRef(false);
@@ -114,7 +120,9 @@ export function RichTextEditor({
       variant={isActive ? 'default' : 'ghost'}
       size="sm"
       onClick={onClick}
-      className={cn('h-8 w-8 p-0', isActive && 'bg-primary text-primary-foreground')}
+      // Keep the caret in the text, or the buttons would close themselves.
+      onMouseDown={quiet ? (e) => e.preventDefault() : undefined}
+      className={cn(quiet ? 'h-6 w-6 p-0 [&_svg]:h-3.5 [&_svg]:w-3.5' : 'h-8 w-8 p-0', isActive && 'bg-primary text-primary-foreground')}
       data-testid={buttonTestId}
     >
       {children}
@@ -182,7 +190,7 @@ export function RichTextEditor({
     const prev = toolItems[index - 1];
     // In horizontal mode we keep the subtle dividers between button groups;
     // the vertical minimalist rail drops them for a clean single column.
-    const showDivider = !verticalToolbar && !!prev && prev.group !== item.group;
+    const showDivider = !verticalToolbar && !quiet && !!prev && prev.group !== item.group;
     return (
       <Fragment key={item.key}>
         {showDivider && <div className="w-px h-6 bg-border mx-1" />}
@@ -194,10 +202,12 @@ export function RichTextEditor({
   });
 
   return (
-    <div className={cn('border rounded-md', verticalToolbar && 'flex', className)} data-testid={testId}>
+    <div className={cn(quiet ? 'group/editor relative' : 'border rounded-md', verticalToolbar && 'flex', className)} data-testid={testId}>
       <div
         className={cn(
-          verticalToolbar
+          quiet
+            ? 'hidden group-focus-within/editor:flex absolute right-0 bottom-full mb-0.5 z-10 items-center gap-0.5 rounded-md border bg-popover p-0.5 shadow-sm'
+            : verticalToolbar
             ? cn(
                 'p-1.5 flex flex-col items-center gap-1 shrink-0',
                 toolbarSide === 'right' ? 'border-l order-2' : 'border-r'
@@ -237,9 +247,10 @@ export function RichTextEditor({
         <EditorContent
           editor={editor}
           className={cn(
-            'prose prose-sm dark:prose-invert max-w-none p-3 min-h-[120px]',
+            'prose prose-sm dark:prose-invert max-w-none',
+            quiet ? 'text-foreground [&_.ProseMirror]:min-h-[24px] [&_.ProseMirror>p]:my-0 [&_.ProseMirror>p+p]:mt-2' : 'p-3 min-h-[120px] [&_.ProseMirror]:min-h-[100px]',
             'focus-within:outline-none',
-            '[&_.ProseMirror]:outline-none [&_.ProseMirror]:min-h-[100px] [&_.ProseMirror]:whitespace-pre-wrap',
+            '[&_.ProseMirror]:outline-none [&_.ProseMirror]:whitespace-pre-wrap',
             '[&_ul]:list-disc [&_ul]:ml-6',
             '[&_ol]:list-decimal [&_ol]:ml-6',
             '[&_li]:list-item',
@@ -250,7 +261,7 @@ export function RichTextEditor({
 
         {(!content || content === '<p></p>') && (
           <div
-            className="absolute pointer-events-none text-muted-foreground px-3 py-3 top-0 left-0"
+            className={cn('absolute pointer-events-none text-muted-foreground top-0 left-0', quiet ? 'text-sm' : 'px-3 py-3')}
             data-testid={testId ? `${testId}-placeholder` : undefined}
           >
             {placeholder}

@@ -1,3 +1,4 @@
+import { taskDeleteError } from "@/lib/taskDelete";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useQueries, useMutation } from "@tanstack/react-query";
 import {
@@ -231,6 +232,7 @@ export default function UserCalendar({ user, isOwnPage }: UserCalendarProps) {
   const { isDone, setDone } = useTaskDone();
 
   const deleteTaskMutation = useMutation({
+    onError: (error) => { toast({ ...taskDeleteError(error), variant: "destructive" }); },
     mutationFn: async (taskId: string) => {
       await apiRequest(`/api/tasks/${taskId}`, "DELETE");
     },

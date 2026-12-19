@@ -1,5 +1,5 @@
 export { MoradaDataTable, type MoradaDataTableProps } from "./MoradaDataTable";
-export { useMoradaTableState, mergeOrder, parseColumnSort, type MoradaTableState } from "./useMoradaTableState";
+export { useMoradaTableState, mergeOrder, parseColumnSort, type MoradaTableLayout, type MoradaTableState } from "./useMoradaTableState";
 export {
   MoradaViewTabs, ToolbarButton, ToolbarSearch, ResponsivePanel, PropertiesPanel, GroupSortPanel,
   MoradaTableToolbar, ToolbarPrimaryButton,

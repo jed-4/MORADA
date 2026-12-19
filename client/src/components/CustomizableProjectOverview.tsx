@@ -362,7 +362,8 @@ export default function CustomizableProjectOverview() {
   // Fetch field categories for phase colors
   const { data: fieldCategories = [] } = useQuery<FieldCategoryWithOptions[]>({
     queryKey: ["/api/field-categories"],
-    enabled: !isClient,
+    // Colours the status on the overview; the tabs fetch their own.
+    enabled: !isClient && activeTab === "overview",
   });
 
   // Fetch project dashboard theme
@@ -1050,7 +1051,7 @@ export default function CustomizableProjectOverview() {
       case "schedule":
         return isClient ? <ClientSchedule /> : <Schedule />;
       case "tasks":
-        return <Tasks embedded />;
+        return <Tasks />;
       case "timesheets":
         return <Timesheets embedded />;
       case "files":

@@ -17,6 +17,8 @@ interface TimeSelectProps {
   className?: string;
   showIcon?: boolean;
   defaultScrollTime?: string;
+  /** "9:00 am" instead of "9:00 AM". */
+  lowercase?: boolean;
   "data-testid"?: string;
 }
 
@@ -41,7 +43,8 @@ const TIME_OPTIONS = generateTimeOptions();
 const DEFAULT_SCROLL_INDEX = 28;
 
 export const TimeSelect = forwardRef<HTMLButtonElement, TimeSelectProps>(
-  ({ value, onChange, placeholder = "Select time", disabled, className, showIcon = true, defaultScrollTime, "data-testid": testId }, ref) => {
+  ({ value, onChange, placeholder = "Select time", disabled, className, showIcon = true, defaultScrollTime, lowercase, "data-testid": testId }, ref) => {
+    const labelOf = (label: string) => (lowercase ? label.toLowerCase() : label);
     const selectedOption = TIME_OPTIONS.find(opt => opt.value === value);
 
     const defaultIndex = defaultScrollTime
@@ -82,7 +85,7 @@ export const TimeSelect = forwardRef<HTMLButtonElement, TimeSelectProps>(
           <div className="flex items-center gap-2">
             {showIcon && <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />}
             <SelectValue placeholder={placeholder}>
-              {selectedOption?.label || placeholder}
+              {selectedOption ? labelOf(selectedOption.label) : placeholder}
             </SelectValue>
           </div>
         </SelectTrigger>
@@ -95,7 +98,7 @@ export const TimeSelect = forwardRef<HTMLButtonElement, TimeSelectProps>(
               // invisible on the dark popover.
               className={cn(option.isWholeHour ? "font-semibold text-foreground" : "text-muted-foreground")}
             >
-              {option.label}
+              {labelOf(option.label)}
             </SelectItem>
           ))}
         </SelectContent>

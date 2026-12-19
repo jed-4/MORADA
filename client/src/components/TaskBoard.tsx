@@ -1,634 +1,277 @@
-import { useState, useRef, useEffect, useCallback } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { useToast } from "@/hooks/use-toast";
-import { saveTask } from "@/lib/taskSaver";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { type Task, type FieldCategoryWithOptions } from "@shared/schema";
-import { Plus, ChevronLeft, ChevronRight } from "lucide-react";
-import TaskCardCompact from "./TaskCardCompact";
-import TaskEditModal from "./TaskEditModal";
-import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
-
-// DnD Kit imports
+/**
+ * Tasks as columns, by status, priority, label or project. Drag a card to
+ * another column to change that field.
+ *
+ * Every task gets a column: one whose status isn't among the company's options
+ * any more shows under its own heading, never under somebody else's.
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  DndContext,
-  DragEndEvent,
-  DragOverEvent,
-  DragOverlay,
-  DragStartEvent,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  pointerWithin,
-  closestCenter,
-  type CollisionDetection,
-  useDroppable,
+  DndContext, DragOverlay, MouseSensor, TouchSensor, closestCenter, pointerWithin, useDroppable, useSensor, useSensors,
+  type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
 } from "@dnd-kit/core";
-import {
-  SortableContext,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import {
-  useSortable,
-} from "@dnd-kit/sortable";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { MoreHorizontal, Plus } from "lucide-react";
+import type { Task } from "@shared/schema";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { TonePill } from "@/components/morada-data-table";
+import { useToast } from "@/hooks/use-toast";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
+import { saveTask } from "@/lib/taskSaver";
+import { cn } from "@/lib/utils";
+import TaskCardCompact from "./TaskCardCompact";
+import { priorityOf } from "./tasks/taskBits";
+import type { CardDisplaySettings, CardWidth } from "./tasks/taskToolbar";
 
-interface CardDisplaySettings {
-  showPriority?: boolean;
-  showDescription?: boolean;
-  showTags?: boolean;
-  showLabels?: boolean;
-  showAssignee?: boolean;
-  showDueDate?: boolean;
-  showSubtasks?: boolean;
-  showStatus?: boolean;
-}
-
-export type BoardGroupByType = 'status' | 'priority' | 'labels' | 'project';
+export type BoardGroupByType = "status" | "priority" | "labels" | "project";
 
 interface TaskBoardProps {
-  tasks?: Task[];
+  tasks: Task[];
   isLoading?: boolean;
-  filters?: Record<string, any>;
-  onTaskClick?: (task: Task) => void;
-  onAddTask?: (status: string) => void;
-  projectId?: string;
+  onTaskClick: (task: Task) => void;
+  /** A column's + . Gets the column's value ("" for "No priority" and the like). */
+  onAddTask: (value: string) => void;
   displaySettings?: CardDisplaySettings;
-  cardWidth?: 'compact' | 'comfortable' | 'spacious';
-  scrollContainerRef?: React.RefObject<HTMLDivElement>;
-  onScrollOverflowChange?: (hasOverflow: boolean) => void;
+  cardWidth?: CardWidth;
   onDelete?: (task: Task) => void;
   showActions?: boolean;
   groupBy?: BoardGroupByType;
-  fieldCategories?: FieldCategoryWithOptions[];
   projects?: { id: string; name: string; color?: string | null }[];
   businessNickname?: string;
+  /** Columns with no tasks. Shown unless the page says otherwise. */
+  showEmptyColumns?: boolean;
+  /** How many columns are empty, for the page's own toggle. */
+  onEmptyColumns?: (count: number) => void;
 }
 
-// Draggable Task Card wrapper
-function DraggableTaskCard({ task, onTaskClick, displaySettings, onDelete, showActions }: { task: Task; onTaskClick?: (task: Task) => void; displaySettings?: any; onDelete?: (task: Task) => void; showActions?: boolean }) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
-    id: task.id,
-    data: {
-      type: "task",
-      task,
-    },
-  });
+interface Column { value: string; title: string; color?: string; done?: boolean }
 
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    // Hide original card completely while dragging - DragOverlay shows the dragged card
-    opacity: isDragging ? 0 : 1,
-    touchAction: 'none',
-  };
+/** A column draws this many cards at a time: thousands of draggable cards freeze the tab. */
+const PAGE = 50;
+/** Finished work starts short. */
+const DONE_SHOWN = 6;
 
+const MIN_WIDTH: Record<CardWidth, string> = {
+  compact: "md:min-w-[240px] md:max-w-[300px]",
+  comfortable: "md:min-w-[280px] md:max-w-[380px]",
+  spacious: "md:min-w-[350px] md:max-w-[460px]",
+};
+
+const labelsOf = (t: Task): string[] => (Array.isArray(t.labels) ? (t.labels as string[]).filter(Boolean) : []);
+
+function columnOf(task: Task, groupBy: BoardGroupByType): string {
+  if (groupBy === "priority") return task.priority || "";
+  if (groupBy === "labels") return labelsOf(task)[0] ?? "";
+  if (groupBy === "project") return task.projectId || "";
+  return task.status || "";
+}
+
+function patchFor(task: Task, groupBy: BoardGroupByType, value: string): Partial<Task> | null {
+  if (groupBy === "status") return value ? ({ status: value } as Partial<Task>) : null;
+  if (groupBy === "priority") return { priority: value || null } as Partial<Task>;
+  // The column is the task's first label; any others stay on it.
+  if (groupBy === "labels") {
+    const others = labelsOf(task).slice(1).filter((l) => l !== value);
+    return { labels: value ? [value, ...others] : [] } as Partial<Task>;
+  }
+  return { projectId: value || null } as Partial<Task>;
+}
+
+function DraggableCard({ task, children }: { task: Task; children: React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, data: { task } });
   return (
     <div
       ref={setNodeRef}
-      style={style}
+      style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0 : 1 }}
       {...attributes}
       {...listeners}
-      className="cursor-grab active:cursor-grabbing"
+      className="cursor-grab active:cursor-grabbing touch-manipulation"
     >
-      <TaskCardCompact task={task} onClick={() => onTaskClick?.(task)} isDragging={isDragging} displaySettings={displaySettings} onDelete={onDelete} showActions={showActions} />
+      {children}
     </div>
   );
 }
 
-// Loading skeleton card - exactly 90px (ClickUp style)
-function SkeletonCard() {
-  return (
-    <div className="h-[90px] rounded-xl border border-border/50 bg-muted/20 animate-pulse p-2 shadow-sm">
-      <div className="flex items-start gap-1.5">
-        <div className="w-3.5 h-3.5 bg-muted rounded mt-0.5" />
-        <div className="flex-1 space-y-1.5">
-          <div className="h-3 bg-muted rounded w-3/4" />
-          <div className="h-2 bg-muted rounded w-1/2" />
-        </div>
-      </div>
-      <div className="flex items-center justify-between mt-2">
-        <div className="h-3 w-16 bg-muted rounded-full" />
-        <div className="w-5 h-5 bg-muted rounded-full" />
-      </div>
-    </div>
-  );
-}
-
-// Droppable Column wrapper
-const BOARD_PAGE = 50;
-
-function DroppableColumn({ 
-  column, 
-  tasks, 
-  onAddTask,
-  onTaskClick,
-  displaySettings,
-  onDelete,
-  showActions,
-  isHighlighted,
-}: { 
-  column: { id: string; title: string; status: string; color?: string }; 
-  tasks: Task[]; 
-  onAddTask: () => void;
-  onTaskClick?: (task: Task) => void;
-  displaySettings?: any;
-  onDelete?: (task: Task) => void;
-  showActions?: boolean;
-  isHighlighted?: boolean;
+function BoardColumn({ column, tasks, highlighted, widthClass, onAdd, renderCard }: {
+  column: Column;
+  tasks: Task[];
+  highlighted: boolean;
+  widthClass: string;
+  onAdd: () => void;
+  renderCard: (task: Task) => React.ReactNode;
 }) {
-  const {
-    setNodeRef,
-  } = useDroppable({
-    id: column.id,
-    data: {
-      type: "column",
-      column,
-    },
-  });
-
-  // A column renders BOARD_PAGE cards at a time. Thousands of draggable cards
-  // at once (a business with years of repeating tasks) freezes the tab.
-  const [shown, setShown] = useState(BOARD_PAGE);
-  const visibleTasks = tasks.length > shown ? tasks.slice(0, shown) : tasks;
-  const hidden = tasks.length - visibleTasks.length;
-
-  // Get background color from column
-  const bgColor = column.color;
-  const bgStyle = bgColor ? { backgroundColor: `${bgColor}08` } : undefined;
-
+  const { setNodeRef } = useDroppable({ id: `column:${column.value}`, data: { column } });
+  const first = column.done ? DONE_SHOWN : PAGE;
+  const [shown, setShown] = useState(first);
+  const visible = tasks.slice(0, shown);
+  const left = tasks.length - visible.length;
+  // "Show all" really is all, until that would be more than a tab can drag.
+  const showAll = tasks.length <= 200;
+  const showMore = () => setShown(showAll ? tasks.length : shown + 100);
+  const moreLabel = showAll ? `Show all ${tasks.length}${column.done ? " done" : ""}` : `Show ${Math.min(100, left)} more · ${left} left`;
+  const iconButton = "h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5";
   return (
-    <div
+    <section
       ref={setNodeRef}
-      className={`flex flex-col flex-1 min-h-0 rounded-xl border transition-all duration-200 ${
-        isHighlighted ? 'border-2 border-primary border-dashed bg-primary/10' : 'border-border/50'
-      }`}
-      style={!isHighlighted ? bgStyle : undefined}
+      aria-label={column.title}
+      className={cn(
+        "flex flex-col max-h-full min-h-0 rounded-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] ring-1 ring-transparent transition-shadow",
+        "flex-shrink-0 w-[calc(100%-20px)] snap-center md:w-auto md:flex-1",
+        widthClass,
+        highlighted && "ring-2 ring-primary/50",
+      )}
+      data-testid={`board-column-${column.value || "none"}`}
     >
-      {/* Column Header - ClickUp style */}
-      <div className={`px-3 py-2.5 border-b border-border/30 transition-colors ${isHighlighted ? 'bg-primary/5' : ''}`}>
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-foreground">{column.title}</h3>
-          <span className="text-xs tabular-nums text-muted-foreground" data-testid={`board-count-${column.id}`}>{tasks.length}</span>
-        </div>
-      </div>
-
-      {/* Cards Container - fills column height, scrolls internally when overflowing */}
-      <div className="flex-1 min-h-0 p-2 space-y-1.5 overflow-y-auto">
-        <SortableContext items={visibleTasks.map(task => task.id)} strategy={verticalListSortingStrategy}>
-          {visibleTasks.map((task) => (
-            <DraggableTaskCard key={task.id} task={task} onTaskClick={onTaskClick} displaySettings={displaySettings} onDelete={onDelete} showActions={showActions} />
-          ))}
+      <header className="flex items-center gap-2 h-10 pl-3 pr-2 flex-shrink-0">
+        <TonePill color={column.color} caps><span className="truncate max-w-[180px]">{column.title}</span></TonePill>
+        <span className="text-xs tabular-nums text-muted-foreground" data-testid={`board-count-${column.value || "none"}`}>{tasks.length}</span>
+        <span className="flex-1" />
+        <button type="button" className={iconButton} onClick={onAdd} aria-label={`Add a task to ${column.title}`} data-testid={`add-task-top-${column.value || "none"}`}>
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={iconButton} aria-label={`${column.title} options`}><MoreHorizontal className="h-3.5 w-3.5" /></button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={onAdd}>Add task</DropdownMenuItem>
+            {left > 0 && <DropdownMenuItem onClick={showMore}>{moreLabel}</DropdownMenuItem>}
+            {shown > first && tasks.length > first && <DropdownMenuItem onClick={() => setShown(first)}>Show fewer</DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 pb-2 space-y-2">
+        <SortableContext items={visible.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+          {visible.map((task) => <DraggableCard key={task.id} task={task}>{renderCard(task)}</DraggableCard>)}
         </SortableContext>
-
-        {hidden > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full h-7 text-xs text-muted-foreground"
-            onClick={() => setShown((n) => n + BOARD_PAGE)}
-            data-testid={`board-more-${column.id}`}
-          >
-            Show {Math.min(BOARD_PAGE, hidden)} more · {hidden} left
-          </Button>
+        {left > 0 && (
+          <button type="button" className="h-7 px-1 text-xs font-medium text-primary hover:underline" onClick={showMore} data-testid={`board-more-${column.value || "none"}`}>
+            {moreLabel}
+          </button>
         )}
-
-        {/* Add Task Button - compact */}
-        <Button 
-          variant="ghost" 
-          size="sm"
-          className="w-full h-7 text-xs border border-dashed border-muted-foreground/20 hover:border-muted-foreground/40 hover:bg-muted/30 mt-1"
-          onClick={onAddTask}
-          data-testid={`add-task-${column.id}`}
+        <button
+          type="button"
+          className="flex items-center gap-2 h-7 px-1 w-full rounded text-[13px] text-muted-foreground hover:text-foreground"
+          onClick={onAdd}
+          data-testid={`add-task-${column.value || "none"}`}
         >
-          <Plus className="h-3 w-3 mr-1" />
-          Add
-        </Button>
+          <Plus className="h-3.5 w-3.5" />Add task
+        </button>
       </div>
-    </div>
+    </section>
   );
 }
 
-export default function TaskBoard({ tasks: propTasks, isLoading: propIsLoading, filters, onTaskClick, onAddTask: propOnAddTask, projectId, displaySettings, cardWidth: propCardWidth = 'comfortable', onDelete, showActions, groupBy = 'status', fieldCategories = [], projects = [], businessNickname }: TaskBoardProps = {}) {
-  const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false);
-  const [selectedColumnStatus, setSelectedColumnStatus] = useState<string>("todo");
-  const [activeTask, setActiveTask] = useState<Task | null>(null);
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-  const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
-  const [hoveredColumnId, setHoveredColumnId] = useState<string | null>(null);
+export default function TaskBoard({
+  tasks, isLoading, onTaskClick, onAddTask, displaySettings, cardWidth = "comfortable", onDelete, showActions = true,
+  groupBy = "status", projects = [], businessNickname, showEmptyColumns = true, onEmptyColumns,
+}: TaskBoardProps) {
   const { toast } = useToast();
-  
-  // Use cardWidth from props
-  const cardWidth = propCardWidth;
-  
-  
-  // Scroll container ref for navigation
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const [showNavigation, setShowNavigation] = useState(false);
-  
-  // Placeholder for checkOverflow - will be defined after columns
+  const isMobile = useIsMobile();
+  const { status: statusOptions, priority: priorityOptions, labels: labelOptions, isLoading: optionsLoading } = useTaskFieldOptions();
+  const { isDone } = useTaskDone();
+  const [dragging, setDragging] = useState<Task | null>(null);
+  const [over, setOver] = useState<string | null>(null);
 
-  // Navigation functions for smooth scrolling
-  const scrollLeft = () => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollBy({
-        left: -344, // Scroll by column width (320px) + gap (24px)
-        behavior: 'smooth'
+  const byColumn = useMemo(() => {
+    const out = new Map<string, Task[]>();
+    for (const task of tasks) {
+      const value = columnOf(task, groupBy);
+      if (!out.has(value)) out.set(value, []);
+      out.get(value)!.push(task);
+    }
+    // Soonest first; finished work, latest first. No due date goes last.
+    const due = (t: Task) => (t.dueDate ? new Date(t.dueDate).getTime() : null);
+    out.forEach((list, value) => {
+      const latestFirst = groupBy === "status" && isDone(value);
+      list.sort((a, b) => {
+        const da = due(a); const db = due(b);
+        if (da === db) return 0;
+        if (da === null) return 1;
+        if (db === null) return -1;
+        return latestFirst ? db - da : da - db;
       });
-    }
-  };
-  
-  const scrollRight = () => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollBy({
-        left: 344, // Scroll by column width (320px) + gap (24px)
-        behavior: 'smooth'
-      });
-    }
-  };
-  
-  // Get column width class based on setting (ClickUp-style)
-  const getColumnWidthClass = () => {
-    switch (cardWidth) {
-      case 'compact':
-        return 'w-60'; // 240px
-      case 'spacious':
-        return 'w-[350px]'; // 350px
-      case 'comfortable':
-      default:
-        return 'w-[280px]'; // 280px (default - ClickUp style)
-    }
-  };
+    });
+    return out;
+  }, [tasks, groupBy, isDone]);
 
-  // Set up drag sensors - distance threshold allows clicks to work on buttons/menus
+  const columns = useMemo<Column[]>(() => {
+    const known: Column[] =
+      groupBy === "status" ? statusOptions.map((o) => ({ value: o.key, title: o.name, color: o.color || undefined, done: isDone(o.key) }))
+      : groupBy === "priority" ? priorityOptions.map((o) => ({ value: o.key, title: priorityOf(o.key, priorityOptions)!.name, color: o.color || undefined }))
+      : groupBy === "labels" ? labelOptions.map((o) => ({ value: o.name, title: o.name, color: o.color || undefined }))
+      : projects.map((p) => ({ value: p.id, title: p.name, color: p.color || undefined }));
+    const titleOf = (value: string) =>
+      !value ? (groupBy === "status" ? "No status" : groupBy === "priority" ? "No priority" : groupBy === "labels" ? "No label" : businessNickname || "No project")
+      : groupBy === "status" ? taskStatusLabel(value, statusOptions)
+      : groupBy === "priority" ? priorityOf(value, priorityOptions)!.name
+      : groupBy === "project" ? tasks.find((t) => t.projectId === value && (t as any).projectName)?.projectName ?? "Other project"
+      : value;
+    const extra = Array.from(byColumn.keys())
+      .filter((value) => !known.some((c) => c.value === value))
+      .map((value) => ({ value, title: titleOf(value), done: groupBy === "status" && isDone(value) }));
+    // Somewhere to drop a card to clear its priority, label or project.
+    if (groupBy !== "status" && !extra.some((c) => !c.value)) extra.push({ value: "", title: titleOf(""), done: false });
+    return [...known, ...extra];
+  }, [groupBy, statusOptions, priorityOptions, labelOptions, projects, businessNickname, byColumn, isDone, tasks]);
+
+  const emptyCount = columns.filter((c) => !byColumn.get(c.value)?.length).length;
+  useEffect(() => { onEmptyColumns?.(emptyCount); }, [emptyCount, onEmptyColumns]);
+  // All of them empty: keep them, so there's somewhere to add the first task.
+  const visible = showEmptyColumns || emptyCount === columns.length ? columns : columns.filter((c) => byColumn.get(c.value)?.length);
+
+  // Distance for a mouse, so clicks still open; a press-and-hold on a phone, so swipes still scroll.
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 5,
-      },
-    })
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
-
-  // Custom collision detection for Kanban board:
-  // pointerWithin first (follows the actual pointer, not card corners) which is
-  // critical for horizontal column layouts where closestCorners incorrectly keeps
-  // detecting the source column instead of the destination column.
-  // Falls back to closestCenter for edge cases (e.g. pointer between columns).
-  const collisionDetectionStrategy: CollisionDetection = useCallback((args) => {
-    const pointerCollisions = pointerWithin(args);
-    if (pointerCollisions.length > 0) return pointerCollisions;
-    return closestCenter(args);
+  // Follows the pointer, not the card's corners, which kept finding the column it came from.
+  const collisions: CollisionDetection = useCallback((args) => {
+    const hits = pointerWithin(args);
+    return hits.length > 0 ? hits : closestCenter(args);
   }, []);
 
-  // Get dynamic status options
-  const { statusOptions, getStatusInfo, isLoading: statusOptionsLoading, hasLoadedButNoOptions } = useTaskStatusOptions();
-  
-  // Get priority and label options from field categories
-  const priorityCategory = fieldCategories.find(cat => cat.key === "task.priority");
-  const priorityOptions = priorityCategory?.options || [];
-  const labelCategory = fieldCategories.find(cat => cat.key === "task.labels");
-  const labelOptions = labelCategory?.options || [];
-  
-  // Fallback columns for different groupBy types
-  const fallbackStatusColumns = [
-    { id: "todo", title: "To Do", status: "todo", color: "#6B7280" },
-    { id: "in-progress", title: "In Progress", status: "in-progress", color: "#F59E0B" },
-    { id: "done", title: "Done", status: "done", color: "#10B981" }
-  ];
-  
-  const fallbackPriorityColumns = [
-    { id: "high", title: "High", status: "high", color: "#EF4444" },
-    { id: "medium", title: "Medium", status: "medium", color: "#F59E0B" },
-    { id: "low", title: "Low", status: "low", color: "#10B981" },
-    { id: "none", title: "No Priority", status: "none", color: "#6B7280" }
-  ];
-
-  // Create dynamic columns based on groupBy type
-  const columns = (() => {
-    switch (groupBy) {
-      case 'status':
-        return statusOptions.length > 0 
-          ? statusOptions.map(option => ({
-              id: option.key,
-              title: option.name,
-              status: option.key,
-              color: option.color || undefined
-            }))
-          : fallbackStatusColumns;
-      case 'priority':
-        const priorityCols = priorityOptions.length > 0
-          ? priorityOptions.map(option => ({
-              id: option.key,
-              title: option.name,
-              status: option.key,
-              color: option.color || undefined
-            }))
-          : fallbackPriorityColumns;
-        // Add "No Priority" column if not exists
-        if (!priorityCols.find(col => col.id === 'none' || col.id === 'no-priority')) {
-          priorityCols.push({ id: 'none', title: 'No Priority', status: 'none', color: '#6B7280' });
-        }
-        return priorityCols;
-      case 'labels':
-        const labelCols = labelOptions.map(option => ({
-          id: option.id,
-          title: option.name,
-          status: option.id, // Use id for grouping
-          color: option.color || undefined
-        }));
-        // Add "No Labels" column
-        labelCols.push({ id: 'no-labels', title: 'No Labels', status: 'no-labels', color: '#6B7280' });
-        return labelCols;
-      case 'project':
-        const projectCols = projects.map(proj => ({
-          id: proj.id,
-          title: proj.name,
-          status: proj.id,
-          color: proj.color || undefined
-        }));
-        // Add column for tasks without a project - use business nickname if available
-        const noProjectTitle = businessNickname || 'Business';
-        projectCols.push({ id: 'no-project', title: noProjectTitle, status: 'no-project', color: '#6B7280' });
-        return projectCols;
-      default:
-        return fallbackStatusColumns;
-    }
-  })();
-  
-  // Robust overflow detection using ResizeObserver
-  useEffect(() => {
-    const checkOverflow = () => {
-      if (scrollContainerRef.current) {
-        const container = scrollContainerRef.current;
-        const hasOverflow = container.scrollWidth > container.clientWidth;
-        setShowNavigation(hasOverflow);
-      }
-    };
-
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    // Use ResizeObserver for better detection of size changes
-    const resizeObserver = new ResizeObserver(() => {
-      // Small delay to ensure content layout is complete
-      requestAnimationFrame(checkOverflow);
+  const targetOf = (event: DragOverEvent | DragEndEvent): string | null => {
+    const data = event.over?.data.current as { column?: Column; task?: Task } | undefined;
+    if (data?.column) return data.column.value;
+    if (data?.task) return columnOf(data.task, groupBy);
+    return null;
+  };
+  const end = (event: DragEndEvent) => {
+    const task = dragging;
+    const value = targetOf(event);
+    setDragging(null);
+    setOver(null);
+    if (!task || value === null || columnOf(task, groupBy) === value) return;
+    const patch = patchFor(task, groupBy, value);
+    if (!patch) return;
+    saveTask(task.id, patch as any).catch((error: any) => {
+      toast({ title: "Couldn't move the task", description: error?.message, variant: "destructive" });
     });
-
-    resizeObserver.observe(container);
-
-    // Initial check after content loads
-    const timer = setTimeout(checkOverflow, 100);
-
-    return () => {
-      resizeObserver.disconnect();
-      clearTimeout(timer);
-    };
-  }, [columns]);
-  
-  // Use props tasks if provided, otherwise fetch all tasks
-  const { data: fetchedTasks = [], isLoading: fetchIsLoading } = useQuery<Task[]>({
-    queryKey: ["/api/tasks"],
-    enabled: !propTasks, // Only fetch if no tasks provided as props
-  });
-  
-  const tasks = propTasks || fetchedTasks;
-  const isLoading = (propIsLoading !== undefined ? propIsLoading : fetchIsLoading) || statusOptionsLoading;
-
-  // Move task to different column - updates different fields based on groupBy
-  const moveTaskMutation = useMutation({
-    mutationFn: async ({ taskId, newValue, currentTask }: { taskId: string; newValue: string; currentTask?: Task }) => {
-      let payload: Record<string, any> = {};
-      
-      switch (groupBy) {
-        case 'status':
-          payload = { status: newValue };
-          break;
-        case 'priority':
-          payload = { priority: newValue === 'none' ? null : newValue };
-          break;
-        case 'labels':
-          // For labels, preserve existing labels and update the primary (first) label
-          const existingTagIds = (currentTask?.tagIds as string[] | undefined) || [];
-          if (newValue === 'no-labels') {
-            payload = { tagIds: [] };
-          } else {
-            const otherLabels = existingTagIds.slice(1);
-            payload = { tagIds: [newValue, ...otherLabels] };
-          }
-          break;
-        case 'project':
-          payload = { projectId: newValue === 'no-project' ? null : newValue };
-          break;
-      }
-      
-      return await saveTask(taskId, payload);
-    },
-    onSuccess: () => {
-      toast({ title: "Task moved successfully" });
-    },
-    onError: (error: any) => {
-      toast({ 
-        title: "Failed to move task", 
-        description: error.message,
-        variant: "destructive" 
-      });
-    },
-  });
-
-  // Delete task mutation
-  const deleteTaskMutation = useMutation({
-    mutationFn: async (taskId: string) => {
-      await apiRequest(`/api/tasks/${taskId}`, "DELETE");
-    },
-    onSuccess: () => {
-      // Invalidate all task-related queries using partial match
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"], exact: false });
-      toast({ title: "Task deleted" });
-    },
-    onError: (error: any) => {
-      toast({ 
-        title: "Failed to delete task", 
-        description: error.message,
-        variant: "destructive" 
-      });
-    },
-  });
-
-  const handleDeleteTask = (task: Task) => {
-    deleteTaskMutation.mutate(task.id);
   };
 
-  // Board view displaySettings - hide the grouped field since tasks are organized by columns
-  const boardDisplaySettings = {
+  // The column already says it, so the card doesn't.
+  const settings: CardDisplaySettings = {
     ...displaySettings,
-    showStatus: groupBy === 'status' ? false : displaySettings?.showStatus,
-    showPriority: groupBy === 'priority' ? false : displaySettings?.showPriority,
-    showLabels: groupBy === 'labels' ? false : displaySettings?.showLabels,
-    showTags: groupBy === 'tags' ? false : displaySettings?.showTags,
+    ...(groupBy === "status" ? { showStatus: false } : {}),
+    ...(groupBy === "priority" ? { showPriority: false } : {}),
+    ...(groupBy === "labels" ? { showLabels: false } : {}),
+    ...(groupBy === "project" ? { showProject: false } : {}),
   };
 
-  // Group tasks by the selected groupBy field
-  const tasksByGroup = tasks.reduce((acc, task) => {
-    let groupKey: string;
-    
-    switch (groupBy) {
-      case 'status':
-        groupKey = task.status || "todo";
-        break;
-      case 'priority':
-        groupKey = task.priority || "none";
-        break;
-      case 'labels':
-        // Use first tagId if available, otherwise check labels array
-        const tagIds = task.tagIds as string[] | undefined;
-        if (tagIds && tagIds.length > 0) {
-          groupKey = tagIds[0];
-        } else if (task.labels && task.labels.length > 0) {
-          // Try to find the label ID by name
-          const labelName = task.labels[0];
-          const foundLabel = labelOptions.find(l => l.name === labelName);
-          groupKey = foundLabel?.id || 'no-labels';
-        } else {
-          groupKey = 'no-labels';
-        }
-        break;
-      case 'project':
-        groupKey = task.projectId || 'no-project';
-        break;
-      default:
-        groupKey = task.status || "todo";
-    }
-    
-    if (!acc[groupKey]) acc[groupKey] = [];
-    acc[groupKey].push(task);
-    return acc;
-  }, {} as Record<string, Task[]>);
-
-  const handleAddTaskToColumn = (status: string) => {
-    // If parent provides onAddTask callback, use it (for BusinessTasks without projectId)
-    if (propOnAddTask) {
-      propOnAddTask(status);
-    } else {
-      // Otherwise use internal modal (requires projectId)
-      setSelectedColumnStatus(status);
-      setIsCreateTaskOpen(true);
-    }
-  };
-
-  const handleDragStart = (event: DragStartEvent) => {
-    const { active } = event;
-    if (active.data.current?.type === "task") {
-      setActiveTask(active.data.current.task);
-    }
-  };
-
-  const handleDragOver = (event: DragOverEvent) => {
-    const { over } = event;
-    if (!over) {
-      setHoveredColumnId(null);
-      return;
-    }
-    
-    // If hovering over a column directly
-    if (over.data.current?.type === "column") {
-      setHoveredColumnId(over.id as string);
-    }
-    // If hovering over a task, find its column
-    else if (over.data.current?.type === "task") {
-      const overTask = over.data.current.task;
-      // Find which column this task belongs to
-      const getCurrentGroupValue = (task: Task): string => {
-        switch (groupBy) {
-          case 'status': return task.status || 'todo';
-          case 'priority': return task.priority || 'none';
-          case 'labels': 
-            const tagIds = task.tagIds as string[] | undefined;
-            return tagIds?.[0] || 'no-labels';
-          case 'project': return task.projectId || 'no-project';
-          default: return task.status || 'todo';
-        }
-      };
-      const columnId = columns.find(c => c.status === getCurrentGroupValue(overTask))?.id || null;
-      setHoveredColumnId(columnId);
-    }
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    setActiveTask(null);
-    setHoveredColumnId(null);
-
-    if (!over) return;
-
-    const activeTaskId = active.id as string;
-    const activeTask = tasks.find(task => task.id === activeTaskId);
-    
-    if (!activeTask) return;
-
-    // Get the current group value for the active task
-    const getCurrentGroupValue = (task: Task): string => {
-      switch (groupBy) {
-        case 'status': return task.status || 'todo';
-        case 'priority': return task.priority || 'none';
-        case 'labels': 
-          const tagIds = task.tagIds as string[] | undefined;
-          return tagIds?.[0] || 'no-labels';
-        case 'project': return task.projectId || 'no-project';
-        default: return task.status || 'todo';
-      }
-    };
-
-    // If dropped over a column
-    if (over.data.current?.type === "column") {
-      const newValue = over.data.current.column.status;
-      if (getCurrentGroupValue(activeTask) !== newValue) {
-        moveTaskMutation.mutate({ taskId: activeTaskId, newValue, currentTask: activeTask });
-      }
-    }
-    // If dropped over another task, move to that task's column
-    else if (over.data.current?.type === "task") {
-      const overTask = over.data.current.task;
-      const overTaskValue = getCurrentGroupValue(overTask);
-      if (getCurrentGroupValue(activeTask) !== overTaskValue) {
-        moveTaskMutation.mutate({ taskId: activeTaskId, newValue: overTaskValue, currentTask: activeTask });
-      }
-    }
-  };
-
-  if (isLoading) {
+  if (isLoading || optionsLoading) {
     return (
-      <div className="p-6" data-testid="task-board">
-        <div className="flex items-center justify-between mb-6">
-          <h1 className="text-2xl font-bold">Tasks</h1>
-        </div>
-        <div className="flex gap-4 overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100"
-             style={{ scrollbarWidth: 'thin' }}>
-          {columns.map((column) => (
-            <div key={column.id} className={`${getColumnWidthClass()} flex-shrink-0 rounded-lg border border-border bg-background`}>
-              <div className="px-3 py-2 border-b border-border/50 bg-muted/30">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold">{column.title}</h3>
-                  <Badge variant="secondary" className="text-xs px-2 py-0 h-5 rounded-full bg-muted/50">...</Badge>
-                </div>
-              </div>
-              <div className="p-2 space-y-1.5">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <SkeletonCard key={i} />
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
+      <div className="flex gap-4 p-4 overflow-hidden" data-testid="task-board-loading">
+        {[3, 2, 4].map((cards, i) => (
+          <div key={i} className="flex-1 min-w-[280px] max-w-[380px] rounded-[10px] bg-[#F9F6F1] dark:bg-[hsl(var(--mdt-group))] p-2.5 space-y-2">
+            <div className="h-5 w-20 rounded bg-muted animate-pulse" />
+            {Array.from({ length: cards }, (_, n) => <div key={n} className="h-[72px] rounded-lg border border-border bg-card animate-pulse" />)}
+          </div>
+        ))}
       </div>
     );
   }
@@ -636,84 +279,37 @@ export default function TaskBoard({ tasks: propTasks, isLoading: propIsLoading, 
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={collisionDetectionStrategy}
-      onDragStart={handleDragStart}
-      onDragOver={handleDragOver}
-      onDragEnd={handleDragEnd}
+      collisionDetection={collisions}
+      onDragStart={(e: DragStartEvent) => setDragging((e.active.data.current?.task as Task) ?? null)}
+      onDragOver={(e) => setOver(targetOf(e))}
+      onDragEnd={end}
+      onDragCancel={() => { setDragging(null); setOver(null); }}
     >
-      <div className="flex flex-col h-full px-2 pb-6" data-testid="task-board">
-        <div 
-          ref={scrollContainerRef}
-          className="flex flex-1 min-h-0 items-start gap-4 overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100"
-          style={{ 
-            scrollbarWidth: 'thin', 
-            scrollBehavior: 'smooth'
-          }}>
-            {columns.map((column) => {
-              const columnTasks = tasksByGroup[column.status] || [];
-              
-              return (
-                <div key={column.id} className={`${getColumnWidthClass()} flex-shrink-0 flex flex-col max-h-full`}>
-                  <DroppableColumn
-                    column={column}
-                    tasks={columnTasks}
-                    onAddTask={() => handleAddTaskToColumn(column.status)}
-                    onTaskClick={(task) => {
-                      // Use passed onTaskClick if provided, otherwise use internal modal
-                      if (onTaskClick) {
-                        onTaskClick(task);
-                      } else {
-                        setSelectedTask(task);
-                        setIsTaskModalOpen(true);
-                      }
-                    }}
-                    displaySettings={boardDisplaySettings}
-                    onDelete={onDelete || handleDeleteTask}
-                    showActions={showActions !== undefined ? showActions : true}
-                    isHighlighted={hoveredColumnId === column.id}
-                  />
-                </div>
-              );
-            })}
-        </div>
-        
-        {projectId && (
-          <>
-            <TaskEditModal 
-              open={isCreateTaskOpen}
-              onOpenChange={setIsCreateTaskOpen}
-              initialStatus={selectedColumnStatus}
-              projectId={projectId}
-            />
-            {selectedTask && (
-              <TaskEditModal
-                task={selectedTask}
-                open={isTaskModalOpen}
-                onOpenChange={(open) => {
-                  setIsTaskModalOpen(open);
-                  if (!open) setSelectedTask(null);
-                }}
-                projectId={projectId}
-                onDelete={(taskId) => {
-                  const task = (propTasks || tasks).find(t => t.id === taskId) || selectedTask;
-                  if (task) (onDelete || handleDeleteTask)(task);
-                  setIsTaskModalOpen(false);
-                  setSelectedTask(null);
-                }}
-              />
-            )}
-          </>
+      <div
+        className={cn(
+          // relative: keeps the cards' hidden (sr-only) text inside this scroller.
+          "relative h-full min-w-0 flex items-start gap-3 md:gap-4 overflow-x-auto overscroll-x-contain px-2.5 md:px-6 py-3 md:py-4",
+          isMobile && !dragging && "snap-x snap-mandatory",
         )}
-
-        {/* Drag Overlay - dropAnimation={null} prevents snap-back animation */}
-        <DragOverlay dropAnimation={null}>
-          {activeTask ? (
-            <div className="rotate-2">
-              <TaskCardCompact task={activeTask} onClick={() => {}} isDragging={true} displaySettings={boardDisplaySettings} />
-            </div>
-          ) : null}
-        </DragOverlay>
+        data-testid="task-board"
+      >
+        {visible.map((column) => (
+          <BoardColumn
+            key={`${groupBy}:${column.value}`}
+            column={column}
+            tasks={byColumn.get(column.value) ?? []}
+            highlighted={!!dragging && over === column.value && columnOf(dragging, groupBy) !== column.value}
+            widthClass={MIN_WIDTH[cardWidth] ?? MIN_WIDTH.comfortable}
+            onAdd={() => onAddTask(column.value)}
+            renderCard={(task) => (
+              <TaskCardCompact task={task} onClick={() => onTaskClick(task)} displaySettings={settings} onDelete={onDelete} showActions={showActions} />
+            )}
+          />
+        ))}
       </div>
+      <DragOverlay dropAnimation={null}>
+        {dragging && <div className="rotate-2"><TaskCardCompact task={dragging} isDragging displaySettings={settings} /></div>}
+      </DragOverlay>
     </DndContext>
   );
 }
