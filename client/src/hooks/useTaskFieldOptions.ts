@@ -18,6 +18,9 @@ export function useTaskFieldOptions() {
       if (!res.ok) throw new Error("Failed to fetch task options");
       return res.json();
     },
+    // Someone else, or another tab, may have changed Field Settings.
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
   });
   return { ...(data ?? NONE), isLoading, isError };
 }

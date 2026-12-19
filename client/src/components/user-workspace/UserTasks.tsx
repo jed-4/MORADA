@@ -66,6 +66,8 @@ import { taskDeleteError } from "@/lib/taskDelete";
 import { applyTaskFilters, extractFilterOptions, deserializeFilters } from "@/utils/taskFilters";
 import { useToast } from "@/hooks/use-toast";
 import { useTaskDone } from "@/hooks/useTaskDone";
+import { openTaskStatus, withCompanyStatus } from "@shared/taskStatus";
+import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { updateTaskLists } from "@/lib/taskSaver";
 import { type FilterState, type DueDatePreset } from "@/components/FilterPanel";
 import { useTaskPriorityOptions } from "@/hooks/useTaskPriorityOptions";
@@ -228,7 +230,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
   // offers — `onViewChange` hands back whatever the component supports.
   const [calendarMode, setCalendarMode] = useState<EnhancedCalendarView>("week");
 
-  const { data: tasks = [], isLoading } = useQuery<Task[]>({
+  const { data: storedTasks = [], isLoading } = useQuery<Task[]>({
     queryKey: ["/api/tasks", { assigneeId: user.id }],
     queryFn: async () => {
       const response = await fetch(`/api/tasks?assigneeId=${user.id}`, {
@@ -264,7 +266,9 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
   ];
 
   const statusCategory = fieldCategories.find(cat => cat.key === "task.status");
-  const statusOptions = statusCategory?.options || [];
+  const statusOptions = useMemo(() => statusCategory?.options || [], [statusCategory]);
+  // Every status on this page is one of the company's own.
+  const tasks = useMemo(() => withCompanyStatus(storedTasks, statusOptions), [storedTasks, statusOptions]);
   const { isDone, setDone } = useTaskDone();
 
   const projectMap = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects]);
@@ -441,7 +445,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
         title,
         content: title,
         scope: "personal",
-        status: "todo",
+        status: openTaskStatus(statusOptions),
         assigneeId: user.id,
       });
     },
@@ -589,7 +593,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
       
       switch (groupBy) {
         case 'status':
-          groupKey = task.status?.charAt(0).toUpperCase() + task.status?.slice(1) || 'No Status';
+          groupKey = taskStatusLabel(task.status, statusOptions);
           break;
         case 'priority':
           groupKey = task.priority?.charAt(0).toUpperCase() + task.priority?.slice(1) || 'No Priority';
@@ -621,12 +625,15 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
     });
     
     const sortedGroups: Record<string, typeof tasksWithProjects> = {};
-    Object.keys(groups).sort().forEach(key => {
+    // Statuses keep the company's order; everything else is A–Z.
+    const rank = new Map(statusOptions.map((o, i) => [o.name, i]));
+    const order = (a: string, b: string) => (groupBy === 'status' ? (rank.get(a) ?? 999) - (rank.get(b) ?? 999) : 0) || (a < b ? -1 : 1);
+    Object.keys(groups).sort(order).forEach(key => {
       sortedGroups[key] = groups[key];
     });
     
     return sortedGroups;
-  }, [tasksWithProjects, groupBy, fieldCategories]);
+  }, [tasksWithProjects, groupBy, fieldCategories, statusOptions]);
 
   const rescheduleTaskMutation = useMutation({
     mutationFn: async ({ taskId, dueDate, startTime }: { taskId: string; dueDate: string; startTime?: string }) => {
@@ -886,11 +893,7 @@ export default function UserTasks({ user, isOwnPage }: UserTasksProps) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Status</div>
-                {(statusOptions.length > 0 ? statusOptions : [
-                  { key: "todo", name: "To Do", color: null },
-                  { key: "in-progress", name: "In Progress", color: null },
-                  { key: "done", name: "Done", color: null },
-                ]).map(option => (
+                {statusOptions.map(option => (
                   <DropdownMenuItem key={option.key} className="flex items-center" onSelect={(e) => e.preventDefault()}>
                     <Checkbox
                       checked={filters.status?.includes(option.key) || false}

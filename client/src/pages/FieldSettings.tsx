@@ -19,6 +19,7 @@ import { Plus, Edit2, Trash2, Settings as SettingsIcon, GripVertical, List, Arro
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { refreshFieldSettings } from "@/lib/fieldSettings";
 import { FieldOption, FieldCategory, SupplierLabel, ScopeItemTypeDefinition, UserRole } from "@shared/schema";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent, DragStartEvent, DragOverlay } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -370,7 +371,7 @@ export default function FieldSettings() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Option created",
         description: "The field option has been created successfully.",
@@ -393,7 +394,7 @@ export default function FieldSettings() {
       return await apiRequest(`/api/field-options/${id}`, 'PATCH', data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Option updated",
         description: "The field option has been updated successfully.",
@@ -417,7 +418,7 @@ export default function FieldSettings() {
       return await apiRequest(`/api/field-options/${id}`, 'DELETE');
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Option deleted",
         description: "The field option has been deleted successfully.",
@@ -445,7 +446,7 @@ export default function FieldSettings() {
       return await apiRequest(`/api/field-options/${id}`, 'PATCH', { isDefault });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Default updated",
         description: "The default option has been updated.",
@@ -470,7 +471,7 @@ export default function FieldSettings() {
       return await apiRequest(`/api/field-options/${id}`, 'PATCH', { isCompleted });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Done status updated",
         description: "The done status flag has been updated.",
@@ -495,7 +496,7 @@ export default function FieldSettings() {
       return await apiRequest(`/api/field-options/${id}`, 'PATCH', { isActionable });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+      void refreshFieldSettings(queryClient);
       toast({
         title: "Actionable status updated",
         description: "The actionable flag has been updated.",
@@ -553,7 +554,7 @@ export default function FieldSettings() {
       // Background sync to ensure consistency (but don't invalidate immediately)
       // Only refetch after a delay to avoid fighting with optimistic state
       setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: ['/api/field-options'] });
+        void refreshFieldSettings(queryClient);
       }, 500);
     },
   });

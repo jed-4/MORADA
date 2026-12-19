@@ -9,6 +9,8 @@ import { useSocket, useChannelMessages, useTypingIndicator, useAllNewMessages, u
 import { useAuth } from "@/hooks/use-auth";
 import { useClientPortal } from "@/hooks/use-client-portal";
 import { useToast } from "@/hooks/use-toast";
+import { useTaskDone } from "@/hooks/useTaskDone";
+import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -177,6 +179,8 @@ function extractTaskLink(content: string): string | null {
 
 // Compact task preview card rendered below messages containing /tasks/UUID links
 function TaskLinkPreview({ taskId }: { taskId: string }) {
+  const { getStatusInfo } = useTaskStatusOptions();
+  const { isDone } = useTaskDone();
   const { data: task, isLoading, isError } = useQuery<any>({
     queryKey: ["/api/tasks", taskId],
     queryFn: async () => {
@@ -199,13 +203,10 @@ function TaskLinkPreview({ taskId }: { taskId: string }) {
   if (isError || !task) return null;
 
   const title = task.title || "(Untitled)";
-  const status: string = task.status || "todo";
   const assigneeName: string = task.assigneeName || (task.assigneeIds?.length ? "Assigned" : "Unassigned");
   const dueDate: string | null = task.dueDate ? new Date(task.dueDate).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) : null;
   const statusColor: string =
-    status === "done" ? "text-status-success" :
-    status === "in-progress" ? "text-status-info" :
-    "text-muted-foreground";
+    isDone(task.status) ? "text-status-success" : "text-muted-foreground";
 
   // Route to the correct tasks page based on task context
   const taskHref = task.projectId
@@ -223,7 +224,7 @@ function TaskLinkPreview({ taskId }: { taskId: string }) {
         <span className="text-xs font-medium text-foreground leading-tight line-clamp-2">{title}</span>
       </div>
       <div className="flex items-center gap-2 text-table text-muted-foreground">
-        <span className={`capitalize font-medium ${statusColor}`}>{status.replace("-", " ")}</span>
+        <span className={`font-medium ${statusColor}`}>{getStatusInfo(task.status).name}</span>
         {assigneeName && (
           <>
             <span>·</span>

@@ -49,6 +49,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { usePermission } from "@/hooks/use-permission";
 import { useTaskStatusOptions } from "@/hooks/useTaskStatusOptions";
+import { companyTaskStatus } from "@shared/taskStatus";
 import { useTaskTemplateCategoryOptions } from "@/hooks/useTaskTemplateCategoryOptions";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import type { Doc, Project, TaskTemplate, TaskTemplateStatus, UserRole } from "@shared/schema";
@@ -927,7 +928,7 @@ export default function TaskTemplateModal({ templateId: initialId, open, onOpenC
                     <CircleDot className="h-3 w-3" />
                     Status
                   </label>
-                  <Select value={draft.defaultTaskStatus} onValueChange={(v) => v && change({ defaultTaskStatus: v })}>
+                  <Select value={companyTaskStatus(draft.defaultTaskStatus, statusOptions)} onValueChange={(v) => v && change({ defaultTaskStatus: v })}>
                     <SelectTrigger className="h-9" data-testid="select-template-task-status"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {statusOptions.map((o) => (

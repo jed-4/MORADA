@@ -12,6 +12,8 @@ import { InitialsAvatar, TonePill } from "@/components/morada-data-table/bits";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 import { cn } from "@/lib/utils";
 import { DUE_CHIPS, auDate, dayKey, dueChipDay, isTaskOverdue, toDate } from "@shared/auDate";
+import { companyTaskStatus } from "@shared/taskStatus";
+import { uniqueNames } from "@shared/taskAssignees";
 import { taskStatusLabel } from "@shared/taskStatusLabel";
 import type { TaskOption } from "./taskTableParts";
 
@@ -52,10 +54,11 @@ export function PriorityLabel({ priority, options, dotOnly }: {
 }
 
 export function StatusPill({ status, options, caps }: { status: string | null | undefined; options: TaskOption[]; caps?: boolean }) {
-  if (!status) return <span className={FAINT}>—</span>;
+  const key = companyTaskStatus(status, options);
+  if (!key) return <span className={FAINT}>—</span>;
   return (
-    <TonePill color={options.find((o) => o.key === status)?.color || undefined} caps={caps}>
-      {taskStatusLabel(status, options)}
+    <TonePill color={options.find((o) => o.key === key)?.color || undefined} caps={caps}>
+      {taskStatusLabel(key, options)}
     </TonePill>
   );
 }
@@ -76,7 +79,8 @@ export function LabelPills({ labels, options, max = 2 }: { labels: unknown; opti
 }
 
 /** Avatar(s) and name(s); a dash only when nobody is on it. */
-export function Assignees({ names, size = 22, avatarsOnly }: { names: string[]; size?: number; avatarsOnly?: boolean }) {
+export function Assignees({ names: given, size = 22, avatarsOnly }: { names: string[]; size?: number; avatarsOnly?: boolean }) {
+  const names = uniqueNames(given);
   if (names.length === 0) return avatarsOnly ? null : <span className={FAINT}>—</span>;
   return (
     <span className="inline-flex items-center gap-2 min-w-0" title={names.join(", ")}>
