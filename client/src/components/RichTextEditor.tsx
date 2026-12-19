@@ -87,8 +87,11 @@ export function RichTextEditor({
     []
   );
 
+  /* tiptap discards an editor that is not on screen a moment after it is made,
+     which happens when this arrives with code still loading (a lazy parent).
+     It makes a fresh one straight after; touching the discarded one throws. */
   useEffect(() => {
-    if (editor && content !== editor.getHTML()) {
+    if (editor && !editor.isDestroyed && content !== editor.getHTML()) {
       if (!isInternalChange.current) {
         editor.commands.setContent(content);
       }
@@ -97,7 +100,7 @@ export function RichTextEditor({
   }, [editor, content]);
 
   useEffect(() => {
-    if (editor) {
+    if (editor && !editor.isDestroyed) {
       editor.setEditable(!disabled);
     }
   }, [editor, disabled]);

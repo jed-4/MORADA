@@ -137,6 +137,7 @@ import { isApprovedVariationStatus } from "@shared/projectMetrics";
 import { getAllowanceUsage } from "./services/allowanceUsage";
 import * as schema from "@shared/schema";
 import { withDerivedOrder, groupContainer, lineContainer } from "@shared/estimateTree";
+import { nextProposalNumber } from "@shared/proposalNumber";
 import { priceListSearchTokens } from "@shared/priceListSearch";
 import { normName, parseScopeTemplateData, planScopeTemplateLoad, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { orderGroups } from "@shared/templateGroupOrder";
@@ -21678,28 +21679,38 @@ export class DbStorage implements IStorage {
     });
   }
 
-  async getNextProposalNumber(companyId: string): Promise<string> {
+  /**
+   * The next PR26-027 for a company, counting on from this year's older
+   * PROP-2026-0026 numbers too (shared/proposalNumber.ts).
+   *
+   * Company-scoped lock + MAX: proposal numbers are unique per company, and
+   * one company's sequence must never advance off another company's proposals.
+   * The lock is held to the end of the caller's transaction.
+   */
+  private async takeProposalNumber(
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    companyId: string | null,
+  ): Promise<string> {
     const year = new Date().getFullYear();
-    const prefix = `PROP-${year}-`;
-    return await db.transaction(async (tx) => {
-      // Company-scoped lock + MAX: proposal numbers are unique per company, and
-      // one company's sequence must never advance off another company's proposals.
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(42, hashtext(${companyId + ':' + year}))`);
-      const result = await tx.execute(sql`
-        SELECT COALESCE(MAX(CAST(SUBSTRING(proposal_number FROM ${prefix.length + 1}::int) AS INTEGER)), 0) AS max_num
-        FROM proposals
-        WHERE proposal_number LIKE ${prefix + '%'}
-          AND company_id IS NOT DISTINCT FROM ${companyId}
-      `);
-      const row = (result as unknown as { rows: Array<{ max_num: number | string }> }).rows?.[0];
-      const max = row ? Number(row.max_num) || 0 : 0;
-      return `${prefix}${String(max + 1).padStart(4, '0')}`;
-    });
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(42, hashtext(${(companyId ?? '') + ':' + year}))`);
+    const rows = await tx
+      .select({ n: schema.proposals.proposalNumber })
+      .from(schema.proposals)
+      .where(and(
+        companyId === null ? isNull(schema.proposals.companyId) : eq(schema.proposals.companyId, companyId),
+        or(
+          sql`${schema.proposals.proposalNumber} LIKE ${`PROP-${year}-%`}`,
+          sql`${schema.proposals.proposalNumber} LIKE ${`PR${String(year % 100).padStart(2, '0')}-%`}`,
+        ),
+      ));
+    return nextProposalNumber(rows.map((r) => r.n), year);
+  }
+
+  async getNextProposalNumber(companyId: string): Promise<string> {
+    return await db.transaction((tx) => this.takeProposalNumber(tx, companyId));
   }
 
   async createProposalAtomic(proposal: Omit<InsertProposal, 'proposalNumber'>): Promise<Proposal> {
-    const year = new Date().getFullYear();
-    const prefix = `PROP-${year}-`;
     return await db.transaction(async (tx) => {
       // Derive the tenant from the owning project — never trust a client-supplied
       // companyId. Numbering, locking and the stored row all use this value.
@@ -21707,16 +21718,7 @@ export class DbStorage implements IStorage {
         .from(schema.projects)
         .where(eq(schema.projects.id, proposal.projectId));
       const companyId = projectRows[0]?.companyId ?? null;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(42, hashtext(${(companyId ?? '') + ':' + year}))`);
-      const result = await tx.execute(sql`
-        SELECT COALESCE(MAX(CAST(SUBSTRING(proposal_number FROM ${prefix.length + 1}::int) AS INTEGER)), 0) AS max_num
-        FROM proposals
-        WHERE proposal_number LIKE ${prefix + '%'}
-          AND company_id IS NOT DISTINCT FROM ${companyId}
-      `);
-      const row = (result as unknown as { rows: Array<{ max_num: number | string }> }).rows?.[0];
-      const max = row ? Number(row.max_num) || 0 : 0;
-      const proposalNumber = `${prefix}${String(max + 1).padStart(4, '0')}`;
+      const proposalNumber = await this.takeProposalNumber(tx, companyId);
       const inserted = await tx.insert(schema.proposals)
         .values({ ...proposal, proposalNumber, companyId })
         .returning();
@@ -21743,7 +21745,6 @@ export class DbStorage implements IStorage {
 
     return await db.transaction(async (tx) => {
       const year = new Date().getFullYear();
-      const numPrefix = `PROP-${year}-`;
       // Resolve the tenant: newer proposals carry companyId directly; legacy
       // rows fall back to the owning project. Numbering below is per company.
       let companyId: string | null = (parent as any).companyId ?? null;
@@ -21772,15 +21773,7 @@ export class DbStorage implements IStorage {
       const maxVersion = familyRows.reduce((m, r) => Math.max(m, r.version ?? 1), parent.version ?? 1);
       const nextVersion = maxVersion + 1;
 
-      const numResult = await tx.execute(sql`
-        SELECT COALESCE(MAX(CAST(SUBSTRING(proposal_number FROM ${numPrefix.length + 1}::int) AS INTEGER)), 0) AS max_num
-        FROM proposals
-        WHERE proposal_number LIKE ${numPrefix + '%'}
-          AND company_id IS NOT DISTINCT FROM ${companyId}
-      `);
-      const numRow = (numResult as unknown as { rows: Array<{ max_num: number | string }> }).rows?.[0];
-      const numMax = numRow ? Number(numRow.max_num) || 0 : 0;
-      const newNumber = `${numPrefix}${String(numMax + 1).padStart(4, '0')}`;
+      const newNumber = await this.takeProposalNumber(tx, companyId);
 
       const baseValues: typeof schema.proposals.$inferInsert = {
         proposalNumber: newNumber,

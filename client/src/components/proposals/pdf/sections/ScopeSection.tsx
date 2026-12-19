@@ -1,5 +1,6 @@
 import { Text, View, StyleSheet } from '@react-pdf/renderer';
 import type { Proposal, ProposalSection, Project } from '@shared/schema';
+import { expiryDayLongText } from '@shared/proposalExpiry';
 import { RichTextBlocks, sharedSectionStyle, SectionIntro } from './RichTextBlocks';
 import { PDF_COLORS } from "@/components/pdf/shared/pdfTokens";
 import { PDF_FONT_FAMILY } from "@/components/pdf/shared/registerPdfFonts";
@@ -26,14 +27,6 @@ type SummaryPlacement = 'none' | 'top' | 'bottom';
 
 const formatCurrency = (cents: number) =>
   `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-const formatDate = (value: unknown): string | null => {
-  if (!value) return null;
-  const d = new Date(value as string);
-  return Number.isNaN(d.getTime())
-    ? null
-    : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
-};
 
 export function ScopeSection({
   proposal,
@@ -78,7 +71,7 @@ export function ScopeSection({
   const total = totals?.totalCents ?? (Number(proposal.totalAmount) || 0);
   const subtotal = totals?.subtotalCents ?? (Number(proposal.subtotal) || 0);
   const gst = totals?.gstCents ?? (Number(proposal.gstAmount) || 0);
-  const validUntil = formatDate((proposal as { expiryDate?: unknown }).expiryDate);
+  const validUntil = expiryDayLongText(proposal.expiryDate);
 
   const facts: Array<{ label: string; value: string; strong?: boolean }> = [];
   if (proposal.proposalNumber) facts.push({ label: 'Proposal', value: proposal.proposalNumber });

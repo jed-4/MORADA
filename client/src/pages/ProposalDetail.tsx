@@ -45,15 +45,16 @@ import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ProposalBuilder } from "@/components/proposals/ProposalBuilder";
-import { AddSectionDialog } from "@/components/proposals/AddSectionDialog";
+import { AddSectionDialog } from "@/components/proposals/lazyEditors";
 import {
   PROPOSAL_CAPABILITIES,
   type ProposalDocumentSource,
 } from "@/components/proposals/proposalDocumentSource";
 import { buildDefaultSections } from "@/components/proposals/defaultSections";
 import { ProposalStatusChip, RevisionChip } from "@/components/proposals/ProposalStatusChip";
-import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, frozenPdfHref } from "@/components/proposals/proposalFacts";
+import { useLinkedEstimate, proposalDisplayTotalCents, formatProposalDate, formatProposalExpiry, frozenPdfHref } from "@/components/proposals/proposalFacts";
 import { displayStatus } from "@shared/proposalExpiry";
+import { formatProposalNumber } from "@shared/proposalNumber";
 import { isProposalEditable } from "@shared/proposalLock";
 import { formatCents } from "@shared/money";
 
@@ -120,7 +121,7 @@ export default function ProposalDetail() {
   // Stable default values for new proposals
   const newProposalDefaults = useMemo(() => ({
     name: "",
-    proposalNumber: nextProposalNumber?.proposalNumber || `PROP-${new Date().getFullYear()}-0001`,
+    proposalNumber: nextProposalNumber?.proposalNumber || formatProposalNumber(new Date().getFullYear(), 1),
     projectId: params.projectId || "",
     status: "draft" as const,
     subtotal: 0,
@@ -442,7 +443,7 @@ export default function ProposalDetail() {
     if (isReadOnly) {
       const sent = formatProposalDate(proposal.sentDate);
       if (sent !== "—") metaParts.push(`Sent ${sent}`);
-      metaParts.push(`Valid until ${formatProposalDate(proposal.expiryDate)}`);
+      metaParts.push(`Valid until ${formatProposalExpiry(proposal.expiryDate)}`);
       if (totalText) metaParts.push(<span className="font-medium text-foreground">{totalText}</span>);
       if (proposal.sentDate) {
         metaParts.push(

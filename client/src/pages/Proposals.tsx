@@ -62,12 +62,13 @@ import { type Proposal, type Project, type FieldCategoryWithOptions } from "@sha
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { displayStatus, meaningfulDate } from "@shared/proposalExpiry";
 import { ProposalStatusChip } from "@/components/proposals/ProposalStatusChip";
-import { formatProposalDate } from "@/components/proposals/proposalFacts";
+import { formatProposalDate, formatProposalExpiry } from "@/components/proposals/proposalFacts";
 import { patchProposalList } from "@/components/proposals/proposalActions";
 import { revisionLabel, formatViewedTooltip } from "@/components/proposals/proposalDisplay";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatCents } from "@shared/money";
+import { proposalNumberSortKey } from "@shared/proposalNumber";
 
 export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   const [, setLocation] = useLocation();
@@ -262,7 +263,8 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       {
         id: "proposalNumber",
         header: "Proposal #",
-        accessorFn: (p) => p.proposalNumber || "",
+        // PROP-2026-0026 and PR26-027 are one sequence, not two alphabets.
+        accessorFn: (p) => proposalNumberSortKey(p.proposalNumber),
         cell: ({ row }) => (
           <span className="text-xs font-mono text-muted-foreground" data-testid={`text-proposal-number-${row.original.id}`}>
             {row.original.proposalNumber || "—"}
@@ -376,7 +378,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
             className={displayStatus(row.original) === "expired" ? "text-xs font-medium text-[#B7791F]" : "text-xs text-muted-foreground"}
             data-testid={`text-proposal-valid-until-${row.original.id}`}
           >
-            {formatProposalDate(row.original.expiryDate)}
+            {formatProposalExpiry(row.original.expiryDate)}
           </span>
         ),
         size: 132,

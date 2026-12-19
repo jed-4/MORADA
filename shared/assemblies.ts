@@ -115,6 +115,21 @@ const labelIndex = (src: LabelSource) => {
   return { byKey, byLabel };
 };
 
+/**
+ * A recipe that is only an input times a number, written factor first.
+ *
+ * Switching a line from "× Qty" to a recipe used to start it as `Qty × 1`
+ * (it now starts `1 × Qty`), so lines that say the same thing read two ways
+ * down one column. Display only: what is stored, and what it works out to,
+ * is untouched. Anything longer than one input and one number is left as
+ * written.
+ */
+export function factorFirst(formula: string | null | undefined): string {
+  const f = canonicalRecipe(formula) ?? "";
+  const m = /^(\{input:[0-9a-zA-Z_-]+\}|[A-Za-z_][0-9A-Za-z_]*) \* (\d+(?:\.\d+)?|\.\d+)$/.exec(f);
+  return m ? `${m[2]} * ${m[1]}` : f;
+}
+
 /** `{input:qty} * {input:t}` → `Area × Thickness`, for showing a recipe. */
 export function recipeToDisplay(formula: string | null | undefined, src: LabelSource): string {
   if (!formula) return "";
@@ -570,7 +585,9 @@ export function qtyRuleText(
       mainLabel: main,
       inputs: src.inputs.map((i, n) => ({ key: i.key, label: NUMBER_ONLY.test(i.label.trim()) ? `Input ${n + 2}` : i.label })),
     };
-    return recipeToDisplay(c.qtyFormula, shown) || "—";
+    // A bare `qty` is the main input too, so it reads by its name.
+    const rule = factorFirst(c.qtyFormula).replace(/(^|[^\w{:])qty(?![\w}])/gi, `$1{input:${MAIN_INPUT_KEY}}`);
+    return recipeToDisplay(rule, shown) || "—";
   }
   return `${plainNumber(c.qtyFactor)} × ${main}`;
 }

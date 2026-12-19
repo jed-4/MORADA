@@ -1,5 +1,6 @@
 import { storage } from "../storage";
 import { sendGenericEmail } from "../utils/email";
+import { expiryDayText } from "@shared/proposalExpiry";
 import {
   renderProposalReminderText,
   proposalReminderDueAt,
@@ -131,7 +132,7 @@ async function expireLapsed(): Promise<number> {
         action: "status_changed",
         userName: "Morada",
         description: `proposal '${proposal.name}' expired — pricing was valid until ${
-          proposal.expiryDate ? new Date(proposal.expiryDate).toLocaleDateString("en-AU") : "an earlier date"
+          expiryDayText(proposal.expiryDate) ?? "an earlier date"
         }`,
         entityId: proposal.id,
         entityName: proposal.proposalNumber,

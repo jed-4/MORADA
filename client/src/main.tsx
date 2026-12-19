@@ -4,8 +4,12 @@ import * as Sentry from "@sentry/react";
 import App from "./App";
 import "./index.css";
 import { installChunkReloadHandlers, isDynamicImportError, attemptChunkReload } from "./lib/chunk-reload";
+import { warmProposalFromUrl } from "./lib/proposalWarmup";
 
 installChunkReloadHandlers();
+
+// A tab opened on a proposal starts fetching it now, not after sign-in is checked.
+warmProposalFromUrl();
 
 // Crisp support chat is deliberately NOT initialised here — it loads on first
 // use, when the user picks "Chat with Support". See lib/crisp.ts.

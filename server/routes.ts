@@ -34334,14 +34334,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!proposal) return;
       const stored = (proposal as any).sentPdfPath as string | null;
       if (!stored) return res.status(404).json({ error: "No PDF was stored for this proposal" });
+      // A stored file never changes: its name is a fresh id each time one is
+      // written. So the file name is the ETag, and a browser that already has
+      // it is answered without reading storage at all.
+      const version = stored.split("/").pop() ?? "";
+      const etag = `"${version}"`;
+      // A Ready proposal can be unlocked and locked again onto a NEW file under
+      // the same proposal, so the page asks with ?v=<file> (frozenPdfHref).
+      // Only that exact address can be kept for good; a bare one is rechecked.
+      const cacheControl = req.query.v === version
+        ? "private, max-age=31536000, immutable"
+        : "private, no-cache";
+      if (String(req.headers["if-none-match"] ?? "").includes(etag)) {
+        return res.status(304).set({ ETag: etag, "Cache-Control": cacheControl }).end();
+      }
       const oss = new ObjectStorageService();
       // Stored as /objects/company/<cid>/uploads/<id>; the lookup wants the raw form.
       const normalisedPath = stored.replace(/^\/objects\/company\/[^/]+\//, "/objects/");
       const objectFile = await oss.getObjectEntityFile(normalisedPath);
-      // A stored file never changes, so the browser may keep it for a day. A
-      // Ready proposal can be unlocked and locked again onto a NEW file under
-      // the same id, so the page asks with ?v=<file> (frozenPdfHref).
-      await oss.downloadObject(objectFile, res, 86400);
+      await oss.downloadObject(objectFile, res, { cacheControl, etag });
     } catch (error: any) {
       if (error?.name === "ObjectNotFoundError") {
         return res.status(404).json({ error: "Not found" });
@@ -35412,7 +35423,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Next sequential proposal number (PROP-YYYY-NNNN) — scoped to the caller's company
+  // Next sequential proposal number (PR26-027) — scoped to the caller's company
   app.get("/api/proposal-numbers/next", async (req, res) => {
     try {
       const companyId = (req as any).user?.companyId;

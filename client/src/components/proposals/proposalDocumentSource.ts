@@ -192,7 +192,7 @@ export function documentToTemplatePayload(
 export function templateProposal(template: ProposalTemplate): Proposal {
   return {
     id: template.id,
-    proposalNumber: 'PROP-0000',
+    proposalNumber: 'PR00-000',
     companyId: template.companyId,
     name: template.name,
     projectId: '',

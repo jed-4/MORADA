@@ -14,6 +14,7 @@
  * proposal.
  */
 import type { Proposal } from "./schema";
+import { expiryDayText } from "./proposalExpiry";
 
 export type ProposalReminderTrigger = "after_send" | "before_expiry";
 
@@ -29,14 +30,6 @@ export interface ProposalReminderContext {
   shareToken?: string | null;
   /** Injectable so previews and tests aren't clock-dependent. */
   now?: Date;
-}
-
-function formatDate(value: Date | string | null | undefined): string {
-  if (!value) return "no set date";
-  const d = typeof value === "string" ? new Date(value) : value;
-  if (Number.isNaN(d.getTime())) return "no set date";
-  // en-AU: a client reads 14 Mar 2026, not 3/14/2026.
-  return d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
 }
 
 function daysRemaining(expiry: Date | string | null | undefined, now: Date): string {
@@ -58,7 +51,7 @@ export function buildProposalReminderValues(ctx: ProposalReminderContext): Recor
     "{{client_name}}": ctx.recipientName || "there",
     "{{proposal_number}}": ctx.proposal.proposalNumber || "",
     "{{proposal_name}}": ctx.proposal.name || "",
-    "{{valid_until}}": formatDate(ctx.proposal.expiryDate),
+    "{{valid_until}}": expiryDayText(ctx.proposal.expiryDate) ?? "no set date",
     "{{days_remaining}}": daysRemaining(ctx.proposal.expiryDate, now),
     "{{portal_link}}": portalLink,
     "{{sender_name}}": ctx.senderName || "",

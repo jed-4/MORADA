@@ -42,6 +42,19 @@ export function ensurePdfWorker(): Promise<void> {
   return configuring;
 }
 
+/**
+ * Register the worker AND have its script (280KB) in the browser's cache.
+ *
+ * pdf.js only asks for the script when the first document opens. On a fresh
+ * tab that is just after the app shell has fired off its thirty-odd requests,
+ * so the PDF sat downloaded while its worker waited in the queue.
+ */
+export async function primePdfWorker(): Promise<void> {
+  await ensurePdfWorker();
+  const { pdfjs } = await import("react-pdf");
+  await fetch(pdfjs.GlobalWorkerOptions.workerSrc).then((r) => r.arrayBuffer());
+}
+
 export type PdfWorkerState = "loading" | "ready" | "error";
 
 /** Gate a pdf.js viewer on the worker being registered. */

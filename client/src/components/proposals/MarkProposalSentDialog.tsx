@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
-import { expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
+import { expiryDayText, expiryFromDays, expiryBeforeSentError, meaningfulDate } from "@shared/proposalExpiry";
 import { format } from "date-fns";
 import { blobToBase64 } from "./blobToBase64";
 import { DatePicker } from "@/components/DatePicker";
@@ -149,7 +149,7 @@ export function MarkProposalSentDialog({ open, onOpenChange, proposal, pdfReady,
 
           {existingExpiry && (
             <p className={expiryProblem ? "text-sm text-destructive" : "text-sm text-muted-foreground"} data-testid="text-mark-sent-valid-until">
-              Pricing valid until {format(existingExpiry, "d MMM yyyy")}
+              Pricing valid until {expiryDayText(existingExpiry)}
             </p>
           )}
           {expiryProblem && (

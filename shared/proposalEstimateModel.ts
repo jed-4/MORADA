@@ -27,6 +27,7 @@ import { computeClientLineValues, type HiddenMarginItemInput } from "./hiddenMar
 import { centsToDollars } from "./money";
 import { groupAssemblyComponents, isAssemblyLine, rollUpAssemblyLine, type AssemblyLineLike } from "./assemblies";
 import { plainName } from "./notePreview";
+import { compareTreeRows } from "./estimateTree";
 
 export type PricingMode = "lump_sum" | "itemised" | "section_totals";
 
@@ -494,6 +495,51 @@ export interface AllowanceRow {
   unitIncCents?: number | null;
 }
 
+/**
+ * Lines in the order the document prints the estimate: group by group down the
+ * tree (a group's own lines, then its sub-groups), lines in no group last, and
+ * an assembly's parts under their assembly.
+ *
+ * The API's `order` is a line's rank inside its own group, so a list sorted by
+ * it alone reads first-of-every-group, then second-of-every-group. Every
+ * schedule of lines that is not already grouped goes through this — the PDF's
+ * Allowances page and the estimate's Client tab — so one estimate has one order.
+ */
+export function inDocumentOrder<
+  I extends { id: string; groupId?: string | null; parentItemId?: string | null; position?: string | null; order?: number | null },
+>(items: I[], groups: DocGroupInput[]): I[] {
+  type G = DocGroupInput & { position?: string | null };
+  const known = new Set(groups.map((g) => g.id));
+  const groupsByParent = new Map<string, G[]>();
+  for (const g of groups as G[]) {
+    // A group whose parent is gone prints nowhere else, so treat it as a root.
+    const key = g.parentGroupId && known.has(g.parentGroupId) ? g.parentGroupId : "";
+    groupsByParent.set(key, [...(groupsByParent.get(key) ?? []), g]);
+  }
+  const groupRank = new Map<string, number>();
+  const walk = (parent: string) => {
+    for (const g of (groupsByParent.get(parent) ?? []).sort(compareTreeRows)) {
+      if (groupRank.has(g.id)) continue; // a corrupt parent loop
+      groupRank.set(g.id, groupRank.size);
+      walk(g.id);
+    }
+  };
+  walk("");
+
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const parentOf = (i: I) => (i.parentItemId ? byId.get(i.parentItemId) : undefined);
+  const rankOf = (i: I) => (i.groupId ? groupRank.get(i.groupId) : undefined) ?? Number.MAX_SAFE_INTEGER;
+  return [...items].sort((a, b) => {
+    const pa = parentOf(a);
+    const pb = parentOf(b);
+    const ta = pa ?? a;
+    const tb = pb ?? b;
+    if (ta.id !== tb.id) return rankOf(ta) - rankOf(tb) || compareTreeRows(ta, tb);
+    if (!pa !== !pb) return pa ? 1 : -1; // the assembly line before its parts
+    return compareTreeRows(a, b);
+  });
+}
+
 /** Which columns the schedule prints. Mirrors the estimate's toggles. */
 export const DEFAULT_ALLOWANCE_COLUMNS = {
   allowanceType: true,
@@ -558,7 +604,8 @@ export function buildAllowancesDocument(args: {
 
   const cents = (dollars: number) => Math.round(dollars * 100);
   const opts = { taxRate: estimateData?.estimate?.taxRate };
-  const allowanceLines = (estimateData?.items ?? []).filter((it) => allowanceKind(it));
+  const allowanceLines = inDocumentOrder(estimateData?.items ?? [], estimateData?.groups ?? [])
+    .filter((it) => allowanceKind(it));
   const hidden = collectHiddenGroupIds(estimateData?.groups ?? []);
   const estimateRows: AllowanceRow[] = allowanceLines
     .filter((it) => lineAppearsOnProposal(it, hidden))
