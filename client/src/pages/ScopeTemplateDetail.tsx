@@ -614,7 +614,7 @@ export default function ScopeTemplateDetail() {
                               actions={actions}
                             />
                           ))}
-                          {adding && <InlineAddItemRow stage={stage.name} typeOptions={typeOptions} onSave={(title, itemType) => handleAddItem({ title, itemType, stageId: stage.id })} onCancel={() => setAddingTo(null)} />}
+                          {adding && <InlineAddItemRow kind="select" stage={stage.name} typeOptions={typeOptions} onSave={(title, itemType) => handleAddItem({ title, itemType, stageId: stage.id })} onCancel={() => setAddingTo(null)} />}
                         </>
                       )}
                     </ScopeStageSection>
