@@ -6,6 +6,7 @@ import { RichText } from "@/components/RichText";
 import { cn } from "@/lib/utils";
 import { ChecklistEditor } from "./ChecklistEditor";
 import type { ChecklistItem } from "./types";
+import { isScopeItemDone } from "@shared/scopeDone";
 import { checklistLines, checklistProgress, isChecklistItem } from "./checklistCollapse";
 import { descriptionHtml, descriptionLines, isExpandable, itemLineCount } from "./scopeText";
 import { FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, ScopeTick, TickMark, TypePill } from "./ScopeUI";
@@ -77,7 +78,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
   const text = descriptionLines(item.description);
   const canExpand = isExpandable(item);
   const showText = open && canExpand;
-  const done = mode === "project" && !!item.isCompleted;
+  const done = mode === "project" && isScopeItemDone(item);
   const gear = Array.isArray(item.gearList) ? (item.gearList as { checked?: boolean }[]) : [];
 
   if (isDragging) {

@@ -5225,6 +5225,7 @@ export const insertScopeStageSchema = createInsertSchema(scopeStages).omit({
   createdAt: true,
   updatedAt: true,
 }).extend({
+  completedAt: z.coerce.date().nullish(), // arrives as ISO text in JSON
   name: z.string().min(1, "Stage name is required"),
   checklist: z.array(scopeStageChecklistItemSchema).optional(),
   attachments: z.array(scopeStageAttachmentSchema).optional(),
@@ -5304,6 +5305,7 @@ export const insertScopeItemSchema = createInsertSchema(scopeItems).omit({
   createdAt: true,
   updatedAt: true,
 }).extend({
+  completedAt: z.coerce.date().nullish(), // arrives as ISO text in JSON
   contentType: z.enum(["text", "bullet", "table", "image"]).default("text"),
   itemType: z.string().min(1).default("scope"), // free-text to support custom type definitions
   stage: z.string().min(1, "Stage is required"),

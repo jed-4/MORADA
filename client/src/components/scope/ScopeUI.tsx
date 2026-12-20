@@ -146,7 +146,7 @@ export function ScopeFilter({ groups, picked, onChange, phone = false }: {
       align="start"
       width={220}
       testId="scope-filter-panel"
-      trigger={<ToolbarIconButton icon={Filter} label="Filter" count={picked.size} className={phone ? "h-10 w-10 [&>svg]:h-4 [&>svg]:w-4" : "h-7 w-7"} data-testid="button-scope-filter" />}
+      trigger={<ToolbarIconButton icon={Filter} label="Filter" count={picked.size} className={phone ? "h-10 w-10 [&>svg]:h-4 [&>svg]:w-4" : undefined} data-testid="button-scope-filter" />}
     >
       <button type="button" role="checkbox" className={row} onClick={() => onChange(new Set())} aria-checked={picked.size === 0} data-testid="scope-filter-all">
         <TickMark on={picked.size === 0} className={box} />All
@@ -167,7 +167,7 @@ export function CollapsingSearch({ value, onChange, placeholder }: { value: stri
   const show = open || value !== "";
   useEffect(() => { if (open) box.current?.querySelector("input")?.focus(); }, [open]);
   if (!show) {
-    return <ToolbarIconButton icon={Search} label="Search" className="h-7 w-7" onClick={() => setOpen(true)} data-testid="button-open-search" />;
+    return <ToolbarIconButton icon={Search} label="Search" onClick={() => setOpen(true)} data-testid="button-open-search" />;
   }
   return (
     <div
@@ -186,7 +186,6 @@ export function CollapseStagesButton({ allOpen, onToggle }: { allOpen: boolean; 
     <ToolbarIconButton
       icon={allOpen ? ChevronsDownUp : ChevronsUpDown}
       label={allOpen ? "Collapse all stages" : "Expand all stages"}
-      className="h-7 w-7"
       onClick={onToggle}
       data-testid="button-toggle-all-stages"
     />
@@ -209,7 +208,6 @@ function HideEmptySwitch({ on, onChange, count, phone }: { on: boolean; onChange
   );
 }
 
-const stageProgress = (v: AnyView, mode: "progress" | "count") => (mode === "progress" ? `${v.done}/${v.items.length}` : `${v.items.length}`);
 
 export function StageRail({ views, emptyHidden, activeId, onJump, hideEmpty, onHideEmpty, mode, open, onOpenChange }: {
   /** The stages on the page: the outline hides what the page hides. */
@@ -220,7 +218,7 @@ export function StageRail({ views, emptyHidden, activeId, onJump, hideEmpty, onH
   onJump: (id: string) => void;
   hideEmpty: boolean;
   onHideEmpty: (on: boolean) => void;
-  /** "progress": done / items. "count": items only (templates). */
+  /** "progress": a green tick on finished stages. "count": how many items (templates). */
   mode: "progress" | "count";
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -263,21 +261,14 @@ export function StageRail({ views, emptyHidden, activeId, onJump, hideEmpty, onH
                 on ? "border-[#87749A] bg-[#EFECE7] font-semibold text-foreground dark:bg-[#35312D]" : "border-transparent font-medium text-muted-foreground hover:bg-[#F1EDE6] dark:hover:bg-white/5",
                 v.empty && !on && "opacity-60",
               )}
-              style={{ paddingLeft: 4 + Math.min(v.depth, 4) * 10 }}
+              style={{ paddingLeft: 8 + Math.min(v.depth, 4) * 10 }}
               data-rail-stage={v.stage.id}
               data-testid={`rail-stage-${v.stage.id}`}
             >
-              <span className={cn("min-w-[16px] shrink-0 text-right font-normal tabular-nums", FAINT_TEXT)}>{v.position}</span>
               <span className="min-w-0 flex-1 break-words">{v.stage.name}</span>
-              {mode === "progress" && v.complete ? (
-                <span className={cn("flex shrink-0 items-center gap-0.5 text-[10.5px] font-semibold tabular-nums", GREEN_TEXT)}>
-                  <Check className="h-3 w-3" aria-label="Complete" />{v.done}/{v.items.length}
-                </span>
-              ) : (
-                <span className={cn("shrink-0 text-[10.5px] font-normal tabular-nums", FAINT_TEXT)}>
-                  {stageProgress(v, mode)}
-                </span>
-              )}
+              {mode === "progress"
+                ? v.complete && <Check className={cn("mt-[1.5px] h-3 w-3 shrink-0", GREEN_TEXT)} aria-label="Complete" data-testid={`rail-complete-${v.stage.id}`} />
+                : <span className={cn("shrink-0 text-[10.5px] font-normal tabular-nums", FAINT_TEXT)}>{v.items.length}</span>}
             </button>
           );
         })}
@@ -310,7 +301,7 @@ export function PhoneStagePicker({ views: shown, emptyHidden, hideEmpty, onHideE
       <button type="button" className="flex h-11 min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => setOpen(true)} aria-haspopup="dialog" data-testid="button-phone-stage-picker">
         <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-          {now ? <>Stage {now.position} · {now.stage.name}</> : "Stages"}
+          {now?.stage.name ?? "Stages"}
         </span>
         {now && <span className={cn("shrink-0 text-[13px] tabular-nums", FAINT_TEXT)} data-testid="text-phone-stage-count">({now.items.length})</span>}
       </button>
@@ -331,11 +322,11 @@ export function PhoneStagePicker({ views: shown, emptyHidden, hideEmpty, onHideE
                 data-testid={`phone-stage-${v.stage.id}`}
               >
                 <span className={cn("min-w-0 flex-1 break-words text-sm", v.empty ? FAINT_TEXT : "text-foreground", v.stage.id === now?.stage.id && "font-semibold")}>
-                  {v.position}. {v.stage.name}
+                  {v.stage.name}
                 </span>
-                <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular-nums", mode === "progress" && v.complete ? `${GREEN_TEXT} font-semibold` : FAINT_TEXT)}>
-                  {mode === "progress" && v.complete && <Check className="h-3.5 w-3.5" />}{stageProgress(v, mode)}
-                </span>
+                {mode === "progress"
+                  ? v.complete && <Check className={cn("h-4 w-4 shrink-0", GREEN_TEXT)} aria-label="Complete" />
+                  : <span className={cn("shrink-0 text-xs tabular-nums", FAINT_TEXT)}>{v.items.length}</span>}
               </button>
             ))}
           </div>

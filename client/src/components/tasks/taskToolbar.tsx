@@ -15,15 +15,6 @@ import type { TaskOption } from "./taskTableParts";
 
 export type TaskViewMode = "list" | "board" | "calendar";
 
-export function TasksHeader({ subtitle }: { subtitle: React.ReactNode }) {
-  return (
-    <header className="flex-shrink-0 px-4 md:px-6 pt-3 pb-2.5">
-      <h1 className="text-xl font-semibold leading-7" data-testid="text-tasks-title">Tasks</h1>
-      <p className="text-[13px] text-muted-foreground truncate" data-testid="text-tasks-subtitle">{subtitle}</p>
-    </header>
-  );
-}
-
 /** A tinted strip of choices with the picked one raised. */
 export function Segmented<Id extends string>({ options, value, onChange, label, iconsOnly, testIdPrefix }: {
   options: { id: Id; label: string; icon?: LucideIcon }[];

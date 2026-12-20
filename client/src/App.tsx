@@ -32,7 +32,7 @@ import { hideCrispChat, identifyCrispUser, resetCrispSession } from "@/lib/crisp
 // module initialization order across a single giant static-import chunk.
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 import { clientAware } from "@/components/client/clientAware";
-const Tasks = lazy(() => import("@/pages/Tasks"));
+const AllTasks = lazy(() => import("@/pages/AllTasks"));
 const Notes = lazy(() => import("@/pages/Notes"));
 const Minutes = lazy(() => import("@/pages/Minutes"));
 const EmailLog = lazy(() => import("@/pages/EmailLog"));
@@ -188,7 +188,7 @@ function Router() {
         }}
       </Route>
       <Route path="/dashboard" component={Dashboard} />
-      <Route path="/tasks" component={Tasks} />
+      <Route path="/tasks" component={AllTasks} />
       <Route path="/messages" component={Messages} />
       <Route path="/notes" component={Notes} />
       {/* Docs now live in Operations → Library. */}

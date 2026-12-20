@@ -4,6 +4,8 @@ export const TASK_PAGE_MAX = 500;
 
 export interface TaskPageQuery {
   businessTasks: boolean;
+  /** Every project's tasks, leaving out archived projects and the workspace's own. */
+  projectTasks: boolean;
   /** Any of these projects. */
   projectIds: string[];
   assigneeIds: string[];
@@ -50,6 +52,7 @@ export function parseTaskPageQuery(q: Record<string, unknown>): TaskPageQuery {
   const due = str(q.due);
   return {
     businessTasks: q.businessTasks === "true",
+    projectTasks: q.projectTasks === "true",
     projectIds: list(q.projectId),
     assigneeIds: list(q.assigneeId),
     status: status === "open" ? "open" : !status || status === "all" ? "all" : list(status),

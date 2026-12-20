@@ -13,7 +13,7 @@ import {
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { usePageCrumbs } from "@/components/layout/PageFrame";
-import { PageToolbar, ToolbarPrimaryButton } from "@/components/layout/PageToolbar";
+import { PageToolbar, ToolbarIconButton, ToolbarPrimaryButton, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -26,6 +26,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { auDate } from "@shared/auDate";
 import type { Project, ScopeItem, ScopeStage, ScopeTemplate } from "@shared/schema";
+import { clearedChecklist, isScopeItemDone } from "@shared/scopeDone";
 import type { ScopeLabourCode } from "@shared/scopeLabour";
 import { normName, scopeTemplateCounts } from "@shared/scopeTemplateLoad";
 import { AddToTemplateDialog } from "@/components/scope/AddToTemplateDialog";
@@ -41,17 +42,18 @@ import { DrawerDisclosure, DrawerHeading, DrawerStatus, ScopeItemDrawer, type Dr
 import { ScopeItemRow, type RowActions } from "@/components/scope/ScopeItemRow";
 import { ScopeStageSection } from "@/components/scope/ScopeStageSection";
 import {
-  CollapseStagesButton, CollapsingSearch, FAINT_TEXT, HAIRLINE, PhoneSearchRow, PhoneStagePicker, SLIM_SCROLL,
+  CollapseStagesButton, CollapsingSearch, FAINT_TEXT, HAIRLINE, PhoneStagePicker, SLIM_SCROLL,
   ScopeFilter, StageRail, useStageScroll,
 } from "@/components/scope/ScopeUI";
 import { AddFile, FileChips, type StageFile } from "@/components/scope/StageFiles";
 import { StageLabourLine } from "@/components/scope/StageLabourLine";
 import { TrackLabourDialog, stageTrackers } from "@/components/scope/TrackLabourDialog";
 import {
-  checklistLineMatches, isChecklistItem, normaliseSearch, parseScopeChecklistPref, scopeChecklistPrefKey,
+  checklistLineMatches, checklistLines, isChecklistItem, normaliseSearch, parseScopeChecklistPref, scopeChecklistPrefKey,
 } from "@/components/scope/checklistCollapse";
 import { scopeCollision, dropStageId, noShift } from "@/components/scope/scopeDnd";
-import { buildStageViews, countsLabel, flattenStages, itemNeighbours, plural, reorderItems, scopeSubtitle, scopeTotals } from "@/components/scope/scopeView";
+import { buildStageViews, countsLabel, flattenStages, itemNeighbours, plural, reorderItems, scopeTotals } from "@/components/scope/scopeView";
+import type { ChecklistItem } from "@/components/scope/types";
 import { useItemExpansion } from "@/components/scope/useItemExpansion";
 import { scopeItemMutationKey, useScopeMutations } from "@/components/scope/useScopeMutations";
 import { normaliseType, useScopeVisibility } from "@/components/scope/useScopeVisibility";
@@ -141,6 +143,7 @@ export default function ProjectScope() {
     name: s.name,
     order: s.displayOrder,
     parentId: s.parentId,
+    isCompleted: s.isCompleted,
     hasExtras: filesOf(s).length > 0 || (labourByStage.get(s.id)?.length ?? 0) > 0,
   })), [scopeStages, labourByStage]);
 
@@ -223,11 +226,9 @@ export default function ProjectScope() {
   };
 
   // ── Saving ────────────────────────────────────────────────────────────────
-  const collapseStage = (id: string) => setCollapsed((prev) => new Set(prev).add(id));
   const m = useScopeMutations({
     projectId,
     scopeItems,
-    collapseStage,
     onItemDeleteSettled: () => {},
     onTemplateApplied: closeDialog,
   });
@@ -370,8 +371,18 @@ export default function ProjectScope() {
   const completeItem = (id: string) => {
     const item = scopeItems.find((i) => i.id === id);
     if (!item) return;
-    const isCompleted = !item.isCompleted;
-    updateItem(id, { isCompleted, completedAt: (isCompleted ? new Date().toISOString() : null) as any });
+    const isCompleted = !isScopeItemDone(item);
+    const lines = isCompleted ? null : clearedChecklist(item);
+    updateItem(id, {
+      isCompleted, completedAt: (isCompleted ? new Date().toISOString() : null) as any,
+      ...(lines ? { checklistItems: lines as any } : {}),
+    });
+  };
+  const changeLines = (id: string, lines: ChecklistItem[]) => {
+    const item = scopeItems.find((i) => i.id === id);
+    // Un-ticking a line of a finished checklist reopens it, and so its stage.
+    const reopened = !!item?.isCompleted && checklistLines(item).some((old) => old.completed && lines.some((l) => l.id === old.id && !l.completed));
+    updateItem(id, { checklistItems: lines as any, ...(reopened ? { isCompleted: false, completedAt: null } : {}) });
   };
   const itemMenu = (id: string) => {
     const item = scopeItems.find((i) => i.id === id);
@@ -388,13 +399,13 @@ export default function ProjectScope() {
       </>
     );
   };
-  const latest = useRef({ openItem, toggleItem, completeItem, updateItem, itemMenu });
-  latest.current = { openItem, toggleItem, completeItem, updateItem, itemMenu };
+  const latest = useRef({ openItem, toggleItem, completeItem, changeLines, itemMenu });
+  latest.current = { openItem, toggleItem, completeItem, changeLines, itemMenu };
   const actions = useMemo<RowActions>(() => ({
     open: (id) => latest.current.openItem(id),
     toggle: (id) => latest.current.toggleItem(id),
     complete: (id) => latest.current.completeItem(id),
-    changeLines: (id, lines) => latest.current.updateItem(id, { checklistItems: lines as any }),
+    changeLines: (id, lines) => latest.current.changeLines(id, lines),
     gear: (id) => setDialog({ kind: "gear", id }),
     menu: (id) => latest.current.itemMenu(id),
   }), []);
@@ -525,8 +536,8 @@ export default function ProjectScope() {
   const noScope = scopeStages.length === 0;
   const ordered = flattenStages(viewStages).map((s) => s.stage);
   const currentStage = activeStageId && viewById.get(activeStageId)?.visible ? activeStageId : shown[0]?.stage.id ?? null;
-  const subtitle = scopeSubtitle(totals);
   const emptyHidden = narrowed ? 0 : views.length - shown.length;
+  const searchOpen = searching || searchActive;
   const askAddStage = () => setDialog({ kind: "stage", afterId: null });
 
   const pageMenu = (
@@ -534,7 +545,7 @@ export default function ProjectScope() {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className={cn("flex items-center justify-center rounded-md text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]", phone ? "h-10 w-10" : "h-7 w-7")}
+          className={cn("flex items-center justify-center rounded-md text-muted-foreground hover:bg-[hsl(var(--mdt-hover))]", phone ? "h-[34px] w-9" : "h-6 w-6")}
           aria-label="More"
           data-testid="button-scope-options"
         >
@@ -605,8 +616,8 @@ export default function ProjectScope() {
               onToggle={() => toggleStage(stage.id)}
               onAddItem={() => { openStage(stage.id); setAddingTo(stage.id); }}
               addItemTestId={`button-add-item-${stage.name.toLowerCase().replace(/\s+/g, "-")}`}
-              stageDone={stage.isCompleted}
-              onToggleDone={() => m.toggleStageCompleteMutation.mutate({ id: stage.id, isCompleted: !stage.isCompleted })}
+              stageDone={v.complete}
+              onToggleDone={() => m.toggleStageCompleteMutation.mutate({ id: stage.id, isCompleted: !v.complete })}
               onRename={(name) => renameStage(stage.id, name)}
               editing={renaming === stage.id}
               onEditing={(on) => setRenaming(on ? stage.id : null)}
@@ -682,53 +693,30 @@ export default function ProjectScope() {
 
   return (
     <div className="mdt-scope relative flex h-full min-h-0 flex-col overflow-hidden bg-[hsl(var(--sheet))]" data-testid="page-project-scope">
-      {phone ? (
-        <>
-          <div className="flex h-12 shrink-0 items-center gap-1 border-b border-[hsl(var(--sheet-border))] pl-3 pr-1">
-            <div className="min-w-0 flex-1">
-              <h1 className="text-[15px] font-semibold leading-5">Scope</h1>
-              {subtitle && <p className={cn("truncate text-[11px] tabular-nums", FAINT_TEXT)} data-testid="text-scope-subtitle">{subtitle}</p>}
-            </div>
-            {!noScope && (
-              <>
-                <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} phone />
-                <button type="button" className="flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground" aria-label="Search" onClick={() => setSearching(true)} data-testid="button-open-search"><Search className="h-4 w-4" /></button>
-              </>
-            )}
+      <PageToolbar
+        testId="toolbar-scope"
+        // Phone: an open search has the row to itself.
+        search={phone && searchOpen ? (
+          <ToolbarSearchToggle value={search} onChange={setSearch} open onOpenChange={setSearching} placeholder="Search scope" className="w-full min-w-0 flex-shrink" testId="input-scope-search" />
+        ) : undefined}
+        filter={noScope || (phone && searchOpen) ? undefined : (
+          <>
+            <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} />
+            {phone
+              ? <ToolbarIconButton icon={Search} label="Search" onClick={() => setSearching(true)} data-testid="button-open-search" />
+              : <CollapsingSearch value={search} onChange={setSearch} placeholder="Search scope" />}
+            {!phone && <CollapseStagesButton allOpen={allStagesOpen} onToggle={toggleAllStages} />}
+          </>
+        )}
+        action={(
+          <>
+            {!phone && !noScope && <ToolbarPrimaryButton icon={Plus} onClick={askAddStage} data-testid="button-add-stage">Stage</ToolbarPrimaryButton>}
             {pageMenu}
-          </div>
-          {!noScope && (
-            <>
-              {(searching || searchActive) && <PhoneSearchRow value={search} onChange={setSearch} onClose={() => setSearching(false)} placeholder="Search scope" />}
-              <PhoneStagePicker views={shown} emptyHidden={emptyHidden} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} activeId={currentStage} onJump={jumpTo} mode="progress" />
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <header className="shrink-0 px-5 pb-2.5 pt-3.5">
-            <h1 className="text-[19px] font-semibold leading-6">Scope</h1>
-            <p className={cn("text-xs tabular-nums", FAINT_TEXT)} data-testid="text-scope-subtitle">{[project?.name, subtitle].filter(Boolean).join(" · ")}</p>
-          </header>
-          {!noScope && (
-            <PageToolbar
-              className="border-t"
-              filter={(
-                <>
-                  <ScopeFilter groups={typeGroups} picked={types} onChange={setTypes} />
-                  <CollapsingSearch value={search} onChange={setSearch} placeholder="Search scope" />
-                  <CollapseStagesButton allOpen={allStagesOpen} onToggle={toggleAllStages} />
-                </>
-              )}
-              action={(
-                <>
-                  <ToolbarPrimaryButton icon={Plus} onClick={askAddStage} data-testid="button-add-stage">Stage</ToolbarPrimaryButton>
-                  {pageMenu}
-                </>
-              )}
-            />
-          )}
-        </>
+          </>
+        )}
+      />
+      {phone && !noScope && (
+        <PhoneStagePicker views={shown} emptyHidden={emptyHidden} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} activeId={currentStage} onJump={jumpTo} mode="progress" />
       )}
 
       <div className="flex min-h-0 flex-1">
@@ -780,7 +768,7 @@ export default function ProjectScope() {
           onPrev={neighbours.prev ? () => stepTo(neighbours.prev!) : undefined}
           onNext={neighbours.next ? () => stepTo(neighbours.next!) : undefined}
           phone={phone}
-          status={<DrawerStatus done={!!detail.isCompleted} onToggle={() => completeItem(detail.id)} />}
+          status={<DrawerStatus done={isScopeItemDone(detail)} onToggle={() => completeItem(detail.id)} />}
         >
           {normaliseType(detail.itemType) === "checklist" && (
             <>
@@ -790,7 +778,7 @@ export default function ProjectScope() {
                 lines={Array.isArray(detail.checklistItems) ? (detail.checklistItems as any[]) : []}
                 scope="project"
                 large={phone}
-                onChange={(lines) => updateItem(detail.id, { checklistItems: lines as any })}
+                onChange={(lines) => changeLines(detail.id, lines)}
               />
             </>
           )}

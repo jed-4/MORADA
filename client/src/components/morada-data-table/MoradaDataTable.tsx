@@ -1204,8 +1204,8 @@ function GroupHeader<T>({ g, collapsed, onToggle, menu, testId, tinted, onAdd, a
       >
         {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
       </button>
-      <button type="button" onClick={onToggle} className="flex items-center gap-2.5">
-        <TonePill caps color={g.tone}>{g.label}</TonePill>
+      <button type="button" onClick={onToggle} className="flex items-center gap-2.5 min-w-0">
+        <TonePill caps color={g.tone} className="min-w-0"><span className="truncate">{g.label}</span></TonePill>
         <span className="text-xs tabular-nums text-[hsl(var(--mdt-faint))]">{g.rows.length}</span>
       </button>
       {menu != null && menu !== false && (
@@ -1215,7 +1215,7 @@ function GroupHeader<T>({ g, collapsed, onToggle, menu, testId, tinted, onAdd, a
         <button
           type="button"
           onClick={onAdd}
-          className="ml-auto h-8 w-8 -mr-1 flex items-center justify-center rounded text-muted-foreground"
+          className="ml-auto h-8 w-8 flex-shrink-0 -mr-1 flex items-center justify-center rounded text-muted-foreground"
           aria-label={`${addLabel} to ${g.label}`}
           data-testid={`${testId}-add-${g.key}`}
         >

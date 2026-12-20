@@ -48,6 +48,9 @@ const isRecurringSql = sql<boolean>`(
   or (${n.templateId} is not null and ${n.author} = 'System' and ${n.referenceType} is distinct from 'workflow_run')
 )`;
 
+/** The project a task belongs to: `taskProjectId` (shared/taskAccess.ts) in SQL. */
+const projectIdSql = sql<string | null>`coalesce(${n.projectId}, case when ${n.taskContextType} = 'project' then ${n.taskContextId} end)`;
+
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /**
@@ -101,6 +104,12 @@ export async function taskPage(q: TaskPageQuery, scope: TaskPageScope) {
   const base: SQL[] = [eq(n.type, "task"), eq(n.companyId, scope.companyId)];
   if (q.businessTasks) {
     base.push(or(eq(n.taskContextType, "business"), and(isNull(n.taskContextType), isNull(n.projectId)))!);
+  }
+  if (q.projectTasks) {
+    base.push(sql`${projectIdSql} in (
+      select ${schema.projects.id} from ${schema.projects}
+      where ${schema.projects.companyId} = ${scope.companyId} and not ${schema.projects.isArchived}
+    )`);
   }
   if (q.projectIds.length) {
     base.push(or(
@@ -181,7 +190,7 @@ export async function taskPage(q: TaskPageQuery, scope: TaskPageScope) {
     asc(n.id),
   ];
   const onProject = and(
-    eq(project.id, sql`coalesce(${n.projectId}, case when ${n.taskContextType} = 'project' then ${n.taskContextId} end)`),
+    eq(project.id, projectIdSql),
     eq(project.companyId, scope.companyId),
   );
   const fullRows = () => db

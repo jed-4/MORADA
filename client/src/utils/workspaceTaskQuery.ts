@@ -18,7 +18,7 @@ export function serverSort(sortBy: string): { sort: string; order?: "desc" } {
  * asks for open, one-off tasks: a workspace can hold thousands of finished and
  * repeating ones.
  */
-export function workspaceTaskQuery({ filters, search, idsForName, meId, ignoreDue }: {
+export function workspaceTaskQuery({ filters, search, idsForName, meId, ignoreDue, everyProject }: {
   filters: FilterState;
   search?: string;
   /** Saved filters hold names; the server wants ids. */
@@ -26,8 +26,10 @@ export function workspaceTaskQuery({ filters, search, idsForName, meId, ignoreDu
   meId?: string | null;
   /** The calendar sets its own dates. */
   ignoreDue?: boolean;
+  /** Every project's tasks instead of the workspace's own. */
+  everyProject?: boolean;
 }): URLSearchParams {
-  const q = new URLSearchParams({ businessTasks: "true" });
+  const q = new URLSearchParams(everyProject ? { projectTasks: "true" } : { businessTasks: "true" });
   q.set("status", filters.status?.length ? filters.status.join(",") : filters.includeDone ? "all" : "open");
   q.set("hideRecurring", String(!filters.includeRecurring));
   const words = [filters.search, search].map((s) => s?.trim()).filter(Boolean).join(" ");

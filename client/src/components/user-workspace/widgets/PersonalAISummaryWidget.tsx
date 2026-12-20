@@ -116,10 +116,10 @@ export default function PersonalAISummaryWidget({ widget, onUpdate, isConfigurin
   });
 
   const { data: scheduleItems = [] } = useQuery<ScheduleItem[]>({
-    queryKey: ["/api/schedule-items", { date: format(new Date(), 'yyyy-MM-dd') }],
+    queryKey: ["/api/schedule-items/all", { date: format(new Date(), 'yyyy-MM-dd') }],
     queryFn: async () => {
       const todayStr = format(new Date(), 'yyyy-MM-dd');
-      const response = await fetch(`/api/schedule-items?startDate=${todayStr}&endDate=${todayStr}`, { credentials: 'include' });
+      const response = await fetch(`/api/schedule-items/all?startDate=${todayStr}&endDate=${todayStr}`, { credentials: 'include' });
       if (!response.ok) return [];
       const items = await response.json();
       return items.filter((item: ScheduleItem) => isToday(new Date(item.startDate)));

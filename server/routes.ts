@@ -12,6 +12,7 @@ import { storage, estimatePricingColumns, InvalidProposalStateError, calendarDat
 import { summariseEstimates } from "./lib/estimateSummaries";
 import { groupDepth, MAX_GROUP_DEPTH } from "@shared/estimateTree";
 import { filterScopeItemsForRole } from "@shared/scopeVisibility";
+import { reopenStageChecklists, syncScopeStages } from "./scopeStageSync";
 import { canRecordDecision, isDecided, statusOnReopen } from "@shared/proposalLifecycle";
 import { respondAuthStoreUnavailable } from "./authSession";
 import { sessionUser } from "./sessionPrefetch";
@@ -14437,6 +14438,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         companyId,
       });
 
+      void syncScopeStages(req.params.projectId, [newItem.stage]);
       res.status(201).json(newItem);
     } catch (error) {
       console.error("Error creating scope item:", error);
@@ -14461,6 +14463,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
 
       const newItems = await storage.bulkCreateScopeItems(itemsWithProject);
+      void syncScopeStages(req.params.projectId, newItems.map((i) => i.stage));
       res.status(201).json(newItems);
     } catch (error) {
       console.error("Error bulk creating scope items:", error);
@@ -14496,6 +14499,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Scope item not found" });
       }
 
+      const { isCompleted, checklistItems, stage, itemType } = validationResult.data;
+      if ([isCompleted, checklistItems, stage, itemType].some((v) => v !== undefined)) {
+        void syncScopeStages(existingScopeItem.projectId, [existingScopeItem.stage, updatedItem.stage]);
+      }
       res.json(updatedItem);
     } catch (error) {
       console.error("Error updating scope item:", error);
@@ -14516,6 +14523,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!success) {
         return res.status(404).json({ error: "Scope item not found" });
       }
+      void syncScopeStages(existingScopeItem.projectId, [existingScopeItem.stage]);
       res.status(204).send();
     } catch (error) {
       console.error("Error deleting scope item:", error);
@@ -14678,6 +14686,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           isCompleted: false,
           completedAt: null,
         });
+        await reopenStageChecklists(updatedStage.projectId, updatedStage.name);
       }
 
       res.json(updatedStage);

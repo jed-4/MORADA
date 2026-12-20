@@ -23,6 +23,22 @@ const BUILT_IN: Record<string, { label: string; icon: LucideIcon; color: string 
   superseded: { label: 'Superseded', icon: FileCheck, color: '#898680' },
 };
 
+/**
+ * Every status a proposal can show, in the order it goes through them, then any
+ * the company added. For filters: a list that predates a status still finds it.
+ */
+export function proposalStatusChoices(configured: readonly { key: string; name?: string | null }[]): { value: string; label: string }[] {
+  const builtIn = Object.keys(BUILT_IN).filter((key) => key !== 'archived');
+  const choices = builtIn.map((key) => ({ value: key, label: proposalStatusLabel(key, configured.find((o) => o.key === key)?.name) }));
+  const labels = new Set(choices.map((c) => c.label.toLowerCase()));
+  for (const o of configured) {
+    const label = proposalStatusLabel(o.key, o.name);
+    if (o.key in BUILT_IN || labels.has(label.toLowerCase())) continue;
+    choices.push({ value: o.key, label });
+  }
+  return choices;
+}
+
 const SEEDED_PASTELS = ['#82C8A2', '#DA988A'];
 
 export function proposalStatusLabel(status: string | null | undefined, configured?: string | null): string {
