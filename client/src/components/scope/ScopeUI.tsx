@@ -56,7 +56,7 @@ export function ScopeTick({ kind, checked, onChange, label, phone, className, te
       className={cn(
         kind === "done" ? DONE_TICK : TICK,
         !phone ? "h-4 w-4"
-          : kind === "done" ? "relative h-[18px] w-[18px] after:absolute after:-inset-[11px] after:content-['']"
+          : kind === "done" ? "relative h-[18px] w-[18px] after:absolute after:-inset-[12.5px] after:content-['']"
           : "relative h-5 w-5 after:absolute after:-inset-2.5 after:content-['']",
         className,
         kind === "done" && checked && cn(DONE_FILL, "hover:border-[#3B8160] dark:hover:border-[#3B8160] data-[state=checked]:bg-[#3B8160] data-[state=checked]:text-white"),
