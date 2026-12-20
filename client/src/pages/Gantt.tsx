@@ -2,7 +2,7 @@ import { useParams } from "wouter";
 import { ScheduleItemInvoiceBadges } from "@/components/schedule/ScheduleInvoiceBadge";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { computeMoveCascade } from "@/lib/scheduleCascade";
+import { computeMoveCascade, outsidePhase } from "@/lib/scheduleCascade";
 import { MAX_NEST_DEPTH, resolveDisplayParents, buildNormalizedOrder } from "@/lib/scheduleNesting";
 import * as workingDaysLib from "@/lib/workingDays";
 import { cn } from "@/lib/utils";
@@ -1932,7 +1932,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         updateCacheOptimistically(parent.id, oldParentStart, newParentEnd);
 
         // Run cascade from parent to its successors
-        const parentCascade = computeMoveCascade({
+        const parentCascade = outsidePhase(computeMoveCascade({
           movedItemId: parent.id,
           originalStart: oldParentStart,
           originalEnd: oldParentEnd,
@@ -1940,7 +1940,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
           newEnd: newParentEnd,
           allItems: currentItems,
           isNonWorking: isNonWorkingDayRef.current,
-        });
+        }), parent.id, currentItems);
 
         // Preview only. The server rolls the parent's dates up from its children
         // on the child's own PATCH and cascades the parent's successors from

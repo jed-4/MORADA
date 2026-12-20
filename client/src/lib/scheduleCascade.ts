@@ -136,6 +136,17 @@ function getAllDownstreamSuccessors(
   return sorted;
 }
 
+/**
+ * A phase's cascade without the phase's own items. When one task's drag
+ * stretches its phase, only what follows the phase moves; the cascade also
+ * re-places every item inside it from its old dates, which put the dragged bar
+ * back where it came from until the refetch.
+ */
+export function outsidePhase(updates: CascadeUpdate[], phaseId: number | string, allItems: ScheduleItem[]): CascadeUpdate[] {
+  const inside = new Set(getChildrenRecursive(phaseId, allItems).map(c => String(c.id)));
+  return updates.filter(u => !inside.has(String(u.id)));
+}
+
 export function computeMoveCascade(params: {
   movedItemId: number | string;
   originalStart: Date;
