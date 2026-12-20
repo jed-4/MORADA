@@ -114,6 +114,7 @@ function ChecklistLine({
       </button>}
       {scope === "project" ? (
         <ScopeTick
+          kind="done"
           checked={line.completed}
           onChange={() => onToggle?.(line.id)}
           label={line.text}

@@ -7,8 +7,10 @@ import { cn } from "@/lib/utils";
  * cancels, leaving it saves what's typed (or cancels when empty). The type stays
  * for the next one, so several POs can be typed in a row.
  */
-export function InlineAddItemRow({ stage, typeOptions, onSave, onCancel }: {
+export function InlineAddItemRow({ stage, kind, typeOptions, onSave, onCancel }: {
   stage: string;
+  /** Matches the rows around it: a circle on a project, a square on a template. */
+  kind: "done" | "select";
   typeOptions: { value: string; label: string }[];
   onSave: (title: string, itemType: string) => void;
   onCancel: () => void;
@@ -31,7 +33,7 @@ export function InlineAddItemRow({ stage, typeOptions, onSave, onCancel }: {
         onCancel();
       }}
       data-testid={`inline-add-row-${slug}`}>
-      <TickMark on={false} className="h-4 w-4 opacity-60" />
+      <TickMark kind={kind} on={false} className="h-4 w-4 opacity-60" />
       <input
         ref={input}
         value={value}
