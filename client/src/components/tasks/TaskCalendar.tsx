@@ -19,7 +19,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { calendarDays, movedTimes, splitByDueDay, stepCalendar, type TaskCalendarMode } from "@/utils/taskCalendar";
-import { Assignees, TaskTick } from "./taskBits";
+import { Assignees, TaskTick, TaskTitle } from "./taskBits";
 import { Segmented, ToolbarChip } from "./taskToolbar";
 import type { TaskListContext } from "./taskTableParts";
 
@@ -432,9 +432,9 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
                       className="flex items-center gap-2 min-h-[50px] rounded-lg border border-border bg-card px-2.5 py-1.5"
                       data-testid={`unscheduled-task-${t.id}`}
                     >
-                      <TaskTick done={done} title={t.title} onChange={(d) => ctx.setDone(t.id, d)} />
+                      <TaskTick taskId={t.id} done={done} title={t.title} onChange={(d) => ctx.setDone(t.id, d)} />
                       <span className="flex-1 min-w-0">
-                        <span className={cn("block truncate text-[13px]", done ? "text-muted-foreground" : "font-medium")}>{t.title || "Untitled task"}</span>
+                        <TaskTitle task={t} done={done} className="block truncate text-[13px]" />
                         <span className="block truncate text-[11px] text-muted-foreground">
                           {t.status ? `${taskStatusLabel(t.status, ctx.statusOptions)} · ` : ""}no due date
                         </span>

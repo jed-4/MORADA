@@ -18,7 +18,7 @@ import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, LayoutTemplate, CornerDownRight, AlertCircle, Link2, SlidersHorizontal } from 'lucide-react';
+import { GripVertical, Plus, Download, Eye, EyeOff, Loader2, Trash2, Copy, History, FileText, ArrowRight, ArrowLeft, Send, CheckCircle, XCircle, FileCheck, MoreHorizontal, Lock, LockOpen, BellRing, LayoutTemplate, CornerDownRight, AlertCircle, Link2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useLocation } from 'wouter';
@@ -1589,17 +1589,18 @@ export function ProposalBuilder({
               Lock (Ready to send)
             </DropdownMenuItem>
           )}
-          {can.send && !readOnlyView && (
+          {can.send && !readOnlyView && isLocked && (
             <DropdownMenuItem onSelect={openPreviewAsClient} disabled={!pdfUrl} data-testid="menu-preview-as-client">
               <FileText className={menuIcon} />
               Preview as client
             </DropdownMenuItem>
           )}
-          {/* A locked proposal IS its preview; there is no builder to make room for. */}
+          {/* A locked proposal IS its preview; there is no builder to make room for.
+              A draft has one item: what the preview isn't doing now. */}
           {!isLocked && (
             <DropdownMenuItem onSelect={() => setShowPreview((v) => !v)} data-testid="menu-toggle-preview">
               {showPreview ? <EyeOff className={menuIcon} /> : <Eye className={menuIcon} />}
-              {showPreview ? 'Hide preview' : 'Show preview'}
+              {showPreview ? 'Hide preview' : can.send ? 'Preview as client' : 'Show preview'}
             </DropdownMenuItem>
           )}
           {/* The rest is about a document that goes to somebody. A template has
@@ -1746,7 +1747,6 @@ export function ProposalBuilder({
           onClick={toggleDetails}
           data-testid="button-proposal-details"
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
           Details
         </Button>
       )}

@@ -2,11 +2,11 @@
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { Task } from "@shared/schema";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { useTaskDone } from "@/hooks/useTaskDone";
 import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 import { useTaskPeople } from "@/hooks/useTaskPeople";
+import { useTaskTick } from "@/hooks/useTaskTick";
 import { cn } from "@/lib/utils";
-import { Assignees, DueDateText, LabelPills, PriorityLabel, StatusPill, TaskTick } from "./tasks/taskBits";
+import { Assignees, DueDateText, LabelPills, PriorityLabel, StatusPill, TaskTick, TaskTitle } from "./tasks/taskBits";
 import type { CardDisplaySettings } from "./tasks/taskToolbar";
 
 interface TaskCardCompactProps {
@@ -21,7 +21,7 @@ interface TaskCardCompactProps {
 
 export default function TaskCardCompact({ task, onClick, isDragging, displaySettings = {}, onDelete, showActions }: TaskCardCompactProps) {
   const { status: statusOptions, priority: priorityOptions, labels: labelOptions } = useTaskFieldOptions();
-  const { isDone, setDone } = useTaskDone();
+  const { isDone, setDone } = useTaskTick();
   const { assigneesOf } = useTaskPeople();
   const done = isDone(task.status);
   const shows = (key: string) => displaySettings[key] !== false;
@@ -41,13 +41,12 @@ export default function TaskCardCompact({ task, onClick, isDragging, displaySett
         isDragging && "shadow-lg",
       )}
       onClick={onClick}
+      data-tick-host
       data-testid={`task-card-${task.id}`}
     >
       <div className="flex items-start gap-2 min-w-0">
-        <span className="mt-0.5 flex"><TaskTick done={done} title={task.title} onChange={(d) => setDone(task.id, d)} testId={`checkbox-${task.id}`} /></span>
-        <span className={cn("flex-1 min-w-0 text-[13px] leading-5 line-clamp-2 break-words", done ? "line-through text-muted-foreground" : "font-medium")}>
-          {task.title || "Untitled task"}
-        </span>
+        <span className="mt-0.5 flex"><TaskTick taskId={task.id} done={done} title={task.title} onChange={(d) => setDone(task.id, d)} testId={`checkbox-${task.id}`} /></span>
+        <TaskTitle task={task} done={done} className="flex-1 min-w-0 text-[13px] leading-5 line-clamp-2 break-words" />
         {showActions && (
           <span onClick={stop} onPointerDown={stop} onKeyDown={stop} className="md:opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
             <DropdownMenu>

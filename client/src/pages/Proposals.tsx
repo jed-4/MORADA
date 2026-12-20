@@ -61,7 +61,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { type Proposal, type Project, type FieldCategoryWithOptions } from "@shared/schema";
 import { ProjectIcon } from "@/components/ProjectIcon";
 import { displayStatus, meaningfulDate } from "@shared/proposalExpiry";
-import { ProposalStatusChip, proposalStatusLabel } from "@/components/proposals/ProposalStatusChip";
+import { ProposalStatusChip, proposalStatusChoices, proposalStatusLabel } from "@/components/proposals/ProposalStatusChip";
 import { formatProposalDate, formatProposalExpiry } from "@/components/proposals/proposalFacts";
 import { proposalActions } from "@/components/proposals/proposalActions";
 import { useProposalCloseout } from "@/components/proposals/useProposalCloseout";
@@ -568,6 +568,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
   // acts on the proposal as it stands, so it lives on the current revision only.
   const proposalMenu = (proposal: Proposal) => {
     const isCurrent = historyByProposalId.has(proposal.id);
+    const actions = proposalActions(proposal);
     return (
       <>
         <DropdownMenuItem onSelect={() => handleRowClick(proposal.id)} className="gap-2" data-testid={`menu-item-open-${proposal.id}`}>
@@ -579,10 +580,15 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
             <DropdownMenuSeparator />
             <ProposalStatusMenuItems
               proposal={proposal}
-              actions={proposalActions(proposal)}
+              actions={actions}
               closeout={closeout}
               suffix={`-${proposal.id}`}
             />
+          </>
+        )}
+        {/* Drafts only. Anything that has been sent or locked is archived instead. */}
+        {isCurrent && actions.remove && (
+          <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => {
@@ -606,6 +612,8 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
     );
   };
 
+  // On a project's page the project isn't a filter: it's where you are.
+  const narrowed = !!searchTerm || (!isProjectContext && selectedProject !== "All") || selectedStatus !== "All";
   const proposalSelects = [
     {
       key: "project",
@@ -622,7 +630,7 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
       value: selectedStatus,
       defaultValue: "All",
       onChange: setSelectedStatus,
-      options: [{ value: "All", label: "All statuses" }, ...proposalStatuses.map((st) => ({ value: st.key, label: proposalStatusLabel(st.key, st.name) }))],
+      options: [{ value: "All", label: "All statuses" }, ...proposalStatusChoices(proposalStatuses)],
     },
   ];
 
@@ -731,11 +739,9 @@ export default function Proposals({ embedded }: { embedded?: boolean } = {}) {
               <EmptyState
                 variant="inline"
                 icon={FileText}
-                title="No proposals found"
-                description={searchTerm || selectedProject !== "All" || selectedStatus !== "All"
-                  ? "Try adjusting your filters"
-                  : "Create your first proposal to get started"}
-                action={!searchTerm && selectedProject === "All" && selectedStatus === "All" ? {
+                title={narrowed || activeTab === "active" ? "No proposals found" : `No ${activeTab} proposals yet`}
+                description={narrowed ? "Try adjusting your filters" : activeTab === "active" ? "Create your first proposal to get started" : undefined}
+                action={!narrowed && activeTab === "active" ? {
                   label: "Create Proposal",
                   onClick: handleNewProposal,
                   icon: Plus,

@@ -76,7 +76,7 @@ export function ScopeStageSection({
         className={cn(
           "scope-reveal-host relative flex items-center gap-2 border-b border-[hsl(var(--sheet-border))] pr-2 cursor-pointer",
           phone ? "min-h-[44px] py-1.5" : "h-9",
-          BAR_BG,
+          stageDone ? "bg-[#FBF9F6] dark:bg-[#262320]" : BAR_BG,
           target && "bg-[#EDE6F3] dark:bg-[#3A3344]",
         )}
         style={{ paddingLeft: 14 + Math.min(depth, 4) * 20 }}
@@ -84,6 +84,7 @@ export function ScopeStageSection({
           if ((e.target as HTMLElement).closest('button, input, a, [role="menuitem"]') || editing) return;
           onToggle();
         }}
+        data-complete={stageDone || undefined}
         data-testid={`stage-header-${stage.id}`}
       >
         {!phone && (
@@ -135,7 +136,7 @@ export function ScopeStageSection({
           />
         ) : (
           <span
-            className={cn("min-w-0 text-[12.5px] font-semibold text-foreground", phone ? "flex-1 break-words text-[13px] leading-[17px]" : "truncate")}
+            className={cn("min-w-0 text-[12.5px] transition-colors", stageDone ? "font-medium text-muted-foreground" : "font-semibold text-foreground", phone ? "flex-1 break-words text-[13px] leading-[17px]" : "truncate")}
             title={stage.name}
             data-testid={`text-stage-name-${stage.id}`}
           >

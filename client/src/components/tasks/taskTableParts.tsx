@@ -12,7 +12,7 @@ import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { InitialsAvatar, type MoradaColumn, type MoradaGroupOption, type MoradaMobileCard, type MoradaSortOption } from "@/components/morada-data-table";
 import { cn } from "@/lib/utils";
 import {
-  Assignees, DueDateCell, DueDateText, FAINT, LabelPills, PriorityLabel, StatusPill, TaskTick, priorityOf,
+  Assignees, DueDateCell, DueDateText, FAINT, LabelPills, PriorityLabel, StatusPill, TaskTick, TaskTitle, priorityOf,
 } from "./taskBits";
 
 export interface TaskOption { key: string; id?: string | null; name?: string | null; color?: string | null }
@@ -52,12 +52,7 @@ export function taskColumns(ctx: TaskListContext): MoradaColumn<Task>[] {
     id: "title", label: "Task", width: "flex", minWidth: 240, primary: true,
     sortValue: (t) => t.title || "",
     cell: (t) => (
-      <span
-        className={cn("truncate text-[13px]", isDone(t.status) ? "line-through text-muted-foreground" : "font-medium text-foreground")}
-        data-testid={`cell-title-${t.id}`}
-      >
-        {t.title || "Untitled task"}
-      </span>
+      <TaskTitle task={t} done={isDone(t.status)} className="truncate text-[13px]" openClass="font-medium text-foreground" testId={`cell-title-${t.id}`} />
     ),
     edit: {
       value: (t) => t.title || "",
@@ -173,11 +168,9 @@ export function newTaskInGroup(groupBy: string, key: string | null): Partial<Tas
 export function taskMobileCard(ctx: TaskListContext, opts: { showStatus?: boolean } = {}): MoradaMobileCard<Task> {
   const { statusOptions, priorityOptions, assigneesOf, isDone, setDone } = ctx;
   return {
-    icon: (t) => <TaskTick done={isDone(t.status)} title={t.title} onChange={(done) => setDone(t.id, done)} className="h-[18px] w-[18px]" testId={`checkbox-done-${t.id}`} />,
+    icon: (t) => <TaskTick taskId={t.id} done={isDone(t.status)} title={t.title} onChange={(done) => setDone(t.id, done)} className="h-[18px] w-[18px]" testId={`checkbox-done-${t.id}`} />,
     title: (t) => (
-      <span className={cn("text-[15px] leading-snug", isDone(t.status) ? "line-through text-muted-foreground" : "font-medium")}>
-        {t.title || "Untitled task"}
-      </span>
+      <TaskTitle task={t} done={isDone(t.status)} className="text-[15px] leading-snug" />
     ),
     meta: (t) => {
       const names = assigneesOf(t).names;

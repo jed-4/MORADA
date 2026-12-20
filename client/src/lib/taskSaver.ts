@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { Query } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { dropTick } from "@/lib/taskTickHold";
 import type { Task } from "@shared/schema";
 import {
   completedTaskStatus,
@@ -105,7 +106,7 @@ async function run(taskId: string, entry: Entry) {
     entry.pendingShown = null;
     entry.waiting = [];
     try {
-      const saved = await apiRequest(`${TASKS}/${taskId}`, "PATCH", patch);
+      const saved = await apiRequest(`${TASKS}/${taskId}`, "PATCH", patch, undefined, { keepalive: typeof document !== "undefined" && document.visibilityState === "hidden" });
       // Server truth, with anything typed since laid back over the top.
       const newer = entry.pendingShown as TaskPatch | null;
       entry.before.clear();
@@ -156,6 +157,8 @@ function mergePatch(earlier: TaskPatch | null, later: TaskPatch, laterShown: Tas
  *   `patch` — `reopen`, for one, is an instruction rather than a field.
  */
 export function saveTask(taskId: string, patch: TaskPatch, shown: TaskPatch = patch): Promise<Task> {
+  // Its status is being set here: a tick still waiting in a list has been overtaken.
+  if ("status" in shown) dropTick(taskId);
   let entry = entries.get(taskId);
   if (!entry) {
     entry = { inFlight: false, pending: null, pendingShown: null, waiting: [], before: new Map() };

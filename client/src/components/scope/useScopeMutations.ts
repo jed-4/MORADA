@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
-import { scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
+import { clearedChecklist } from "@shared/scopeDone";
+import { normName, scopeLoadSummary, type ScopeLoadResult } from "@shared/scopeTemplateLoad";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { ScopeItem, ScopeStage } from "@shared/schema";
@@ -12,8 +13,6 @@ export interface UseScopeMutationsOptions {
   projectId: string | undefined;
   /** Current scope items — only read to derive the new item's displayOrder. */
   scopeItems: ScopeItem[];
-  /** Collapse a stage when it is marked complete. */
-  collapseStage: (stageId: string) => void;
   /** Clear the pending delete once the item delete resolves either way. */
   onItemDeleteSettled: () => void;
   /** Close the template dialog after a template applies. */
@@ -22,13 +21,12 @@ export interface UseScopeMutationsOptions {
 
 /**
  * Every mutation the Project Scope page issues, extracted verbatim from
- * ProjectScope.tsx (Scope-PR2). The three callbacks above are the only places
+ * ProjectScope.tsx (Scope-PR2). The two callbacks above are the only places
  * a mutation reached back into page state; everything else is unchanged.
  */
 export function useScopeMutations({
   projectId,
   scopeItems,
-  collapseStage,
   onItemDeleteSettled,
   onTemplateApplied,
 }: UseScopeMutationsOptions) {
@@ -140,13 +138,22 @@ export function useScopeMutations({
         if (!old) return old;
         return old.map(stage => stage.id === id ? { ...stage, isCompleted } : stage);
       });
-      // Also collapse the stage if marking complete
-      if (isCompleted) collapseStage(id);
-      return { previousStages };
+      // The server ticks (or un-ticks) everything in the stage with it.
+      const itemsKey = [`/api/projects/${projectId}/scope`];
+      await queryClient.cancelQueries({ queryKey: itemsKey });
+      const previousItems = queryClient.getQueryData<ScopeItem[]>(itemsKey);
+      const name = normName(previousStages?.find((s) => s.id === id)?.name);
+      const completedAt = isCompleted ? new Date() : null;
+      queryClient.setQueryData<ScopeItem[]>(itemsKey, (old) =>
+        old?.map((i) => (normName(i.stage) === name ? { ...i, isCompleted, completedAt, checklistItems: ((!isCompleted && clearedChecklist(i)) || i.checklistItems) as any } : i)));
+      return { previousStages, previousItems };
     },
     onError: (_err, _variables, context) => {
       if (context?.previousStages) {
         queryClient.setQueryData([`/api/projects/${projectId}/scope-stages`], context.previousStages);
+      }
+      if (context?.previousItems) {
+        queryClient.setQueryData([`/api/projects/${projectId}/scope`], context.previousItems);
       }
       toast({ title: "Failed to update stage completion", variant: "destructive" });
     },

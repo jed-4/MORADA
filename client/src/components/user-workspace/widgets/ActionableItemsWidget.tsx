@@ -79,7 +79,7 @@ export default function ActionableItemsWidget({
   });
 
   const { data: scheduleItems = [], isLoading: scheduleLoading } = useQuery<ScheduleItem[]>({
-    queryKey: ["/api/schedule-items"],
+    queryKey: ["/api/schedule-items/all"],
     enabled: showSchedule,
   });
 

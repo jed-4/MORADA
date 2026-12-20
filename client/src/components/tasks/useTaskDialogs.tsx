@@ -11,6 +11,7 @@ import { usePermission } from "@/hooks/use-permission";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { taskDeleteError } from "@/lib/taskDelete";
+import { dropTick } from "@/lib/taskTickHold";
 import { invalidateTasks, updateTaskLists } from "@/lib/taskSaver";
 
 export function useTaskDialogs({ projectId, defaultScope }: { projectId?: string; defaultScope?: "business" }) {
@@ -40,6 +41,7 @@ export function useTaskDialogs({ projectId, defaultScope }: { projectId?: string
   const remove = async (id: string) => {
     setDeleting(null);
     setOpened(null);
+    dropTick(id);
     const undo = await updateTaskLists((tasks) => tasks.filter((t) => t.id !== id));
     try {
       await apiRequest(`/api/tasks/${id}`, "DELETE");

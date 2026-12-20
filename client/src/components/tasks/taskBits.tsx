@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { InitialsAvatar, TonePill } from "@/components/morada-data-table/bits";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
+import { useTickPhase } from "@/lib/taskTickHold";
 import { cn } from "@/lib/utils";
 import { DUE_CHIPS, auDate, dayKey, dueChipDay, isTaskOverdue, toDate } from "@shared/auDate";
 import { companyTaskStatus } from "@shared/taskStatus";
@@ -92,17 +93,23 @@ export function Assignees({ names: given, size = 22, avatarsOnly }: { names: str
   );
 }
 
-/** A task's done tick. Its clicks never open the task or start a drag. */
-export function TaskTick({ done, title, onChange, className, testId }: {
+/**
+ * A task's done tick. Its clicks never open the task or start a drag.
+ * `data-tick` marks its row while the tick waits (see index.css).
+ */
+export function TaskTick({ taskId, done: stored, title, onChange, className, testId }: {
+  taskId: string;
   done: boolean;
   title: string | null | undefined;
   onChange: (done: boolean) => unknown;
   className?: string;
   testId?: string;
 }) {
+  const phase = useTickPhase(taskId);
+  const done = stored || !!phase;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
-    <span className="inline-flex" onClick={stop} onKeyDown={stop} onPointerDown={stop}>
+    <span className="inline-flex" data-tick={phase} onClick={stop} onKeyDown={stop} onPointerDown={stop}>
       <Checkbox
         checked={done}
         onCheckedChange={(checked) => onChange(!!checked)}
@@ -110,6 +117,22 @@ export function TaskTick({ done, title, onChange, className, testId }: {
         className={cn("rounded border-[1.5px] border-[#CFCAC2] dark:border-[#5A554F] data-[state=checked]:border-primary [&_svg]:h-3 [&_svg]:w-3", className)}
         data-testid={testId}
       />
+    </span>
+  );
+}
+
+/** A task's title, struck through from the moment it's ticked. */
+export function TaskTitle({ task, done, className, openClass = "font-medium", testId }: {
+  task: { id: string; title?: string | null };
+  done: boolean;
+  className?: string;
+  openClass?: string;
+  testId?: string;
+}) {
+  const ticked = !!useTickPhase(task.id);
+  return (
+    <span className={cn(className, done || ticked ? "line-through text-muted-foreground" : openClass)} data-testid={testId}>
+      {task.title || "Untitled task"}
     </span>
   );
 }

@@ -8,6 +8,7 @@ import { isTaskOverdue } from "@shared/auDate";
 import { EmptyState } from "@/components/EmptyState";
 import TaskBoard, { type BoardGroupByType } from "@/components/TaskBoard";
 import type { FilterState } from "@/components/FilterPanel";
+import { usePageCrumbs } from "@/components/layout/PageFrame";
 import { PageToolbar, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
 import { MoradaDataTable, useMoradaTableState } from "@/components/morada-data-table";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
@@ -15,7 +16,7 @@ import { CalendarLayerToggles, CalendarNav, TaskCalendar, useTaskCalendar } from
 import { ClearableChip } from "@/components/tasks/taskBits";
 import { newTaskInGroup, taskColumns, taskGroups, taskMobileCard, taskSorts } from "@/components/tasks/taskTableParts";
 import {
-  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, TasksHeader, ToolbarDivider,
+  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, ToolbarDivider,
   type CardDisplaySettings, type CardWidth, type TaskViewMode,
 } from "@/components/tasks/taskToolbar";
 import { TaskLayoutButtons } from "@/components/tasks/TaskLayoutButtons";
@@ -53,6 +54,10 @@ export default function Tasks() {
 
   const { data: projects } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
   const projectName = projects?.find((p) => p.id === projectId)?.name ?? (currentProject?.id === projectId ? currentProject?.name : undefined);
+  // /tasks has no project in its address, so the breadcrumb has to say whose tasks these are.
+  usePageCrumbs(!params.projectId && projectId && projectName
+    ? [{ label: projectName, href: `/projects/${projectId}` }, { label: "Tasks" }]
+    : null);
   const { data: storedTasks, isLoading: tasksLoading, isError } = useQuery<Task[]>({
     queryKey: ["/api/tasks", projectId],
     queryFn: async () => {
@@ -149,8 +154,6 @@ export default function Tasks() {
     [filtered, filters, isDone],
   );
   const offered = useMemo(() => extractFilterOptions(allTasks, namesOf), [allTasks, namesOf]);
-  const doneCount = allTasks.reduce((n, t) => n + (isDone(t.status) ? 1 : 0), 0);
-  const openCount = allTasks.length - doneCount;
   const focusSearch = () => {
     setSearchOpen(true);
     document.querySelector<HTMLInputElement>('[data-testid="input-search-tasks"]')?.focus();
@@ -204,10 +207,8 @@ export default function Tasks() {
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid="project-tasks">
-      <TasksHeader subtitle={tasksLoading ? projectName ?? " " : [projectName, `${openCount} open`, `${doneCount} done`].filter(Boolean).join(" · ")} />
       <PageToolbar
         testId="toolbar-tasks"
-        className={isMobile ? undefined : "px-4 md:px-6"}
         // Phone: an open search has the row to itself.
         search={isMobile && searchOpen ? searchBox : undefined}
         filter={isMobile && searchOpen ? undefined : <><TaskViewSwitch value={mode} onChange={setMode} />{filterButton}</>}
@@ -228,7 +229,7 @@ export default function Tasks() {
         action={<AddTaskButton projectId={projectId} onAddTask={() => dialogs.add()} onTaskCreated={dialogs.open} />}
       />
 
-      <div className="flex-1 min-h-0 min-w-0" data-testid={`tasks-${mode}`}>
+      <div className="flex-1 min-h-0 min-w-0" data-tick-moves={(mode === "board" ? boardGroup : table.groupBy) === "status" || undefined} data-testid={`tasks-${mode}`}>
         {isError ? (
           <EmptyState variant="card" title="Couldn't load the tasks" description="Refresh the page to try again." className="m-6" />
         ) : mode === "board" ? (

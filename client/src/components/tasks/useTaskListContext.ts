@@ -1,8 +1,8 @@
 import { useCallback, useMemo } from "react";
 import type { Task } from "@shared/schema";
-import { useTaskDone } from "@/hooks/useTaskDone";
 import { useTaskFieldOptions } from "@/hooks/useTaskFieldOptions";
 import { useTaskPeople } from "@/hooks/useTaskPeople";
+import { useTaskTick } from "@/hooks/useTaskTick";
 import { useToast } from "@/hooks/use-toast";
 import { saveTask } from "@/lib/taskSaver";
 import type { TaskListContext } from "./taskTableParts";
@@ -11,7 +11,7 @@ import type { TaskListContext } from "./taskTableParts";
 export function useTaskListContext(projectOf?: TaskListContext["projectOf"]): TaskListContext & { meId: string | null; optionsLoading: boolean } {
   const { toast } = useToast();
   const { status, priority, labels, isLoading } = useTaskFieldOptions();
-  const { isDone, setDone } = useTaskDone();
+  const { isDone, setDone } = useTaskTick();
   const { assigneesOf, meId } = useTaskPeople();
   const save = useCallback((task: Task, patch: Partial<Task>) => {
     saveTask(task.id, patch as any).catch((error: any) => {

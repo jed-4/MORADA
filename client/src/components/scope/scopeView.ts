@@ -1,5 +1,6 @@
 // What the Scope page and the template editor show: which stages, which items,
 // and the counts beside them. Pure functions, shared by both screens.
+import { isScopeItemDone } from "@shared/scopeDone";
 import { itemMatchesSearch, normaliseSearch, checklistLines, isChecklistItem } from "./checklistCollapse";
 
 export interface ScopeViewStage {
@@ -9,6 +10,8 @@ export interface ScopeViewStage {
   parentId?: string | null;
   /** Holds something besides items (files, labour), so it isn't "empty". */
   hasExtras?: boolean;
+  /** Ticked off itself. Only counts for a stage with no items to go by. */
+  isCompleted?: boolean | null;
 }
 
 export interface ScopeViewItem {
@@ -56,13 +59,7 @@ export function matchesTypeGroups(itemType: string | null | undefined, picked: R
 }
 
 // ── Done ────────────────────────────────────────────────────────────────────
-/** Ticked off, or a checklist with every line ticked. */
-export function isItemDone(item: ScopeViewItem): boolean {
-  if (item.isCompleted) return true;
-  if (!isChecklistItem(item as any)) return false;
-  const lines = checklistLines(item as any);
-  return lines.length > 0 && lines.every((l) => l.completed);
-}
+export { isScopeItemDone as isItemDone };
 
 // ── Ordering ────────────────────────────────────────────────────────────────
 /** Stages top to bottom, each one's nested stages right after it. */
@@ -150,7 +147,7 @@ export function buildStageViews<S extends ScopeViewStage, I extends ScopeViewIte
     const hits = items.filter((it) =>
       matchesTypeGroups(it.itemType, o.types, o.typeGroups) && (nameHit || itemMatchesSearch(it as any, q)));
     const lines = items.filter((it) => isChecklistItem(it as any)).flatMap((it) => checklistLines(it as any));
-    const done = items.filter(isItemDone).length;
+    const done = items.filter(isScopeItemDone).length;
     const empty = items.length === 0 && !stage.hasExtras;
     const visible = narrowed
       ? hits.length > 0 || (nameHit && o.types.size === 0)
@@ -163,7 +160,8 @@ export function buildStageViews<S extends ScopeViewStage, I extends ScopeViewIte
       shown: flattenItems(hits),
       done,
       checks: { done: lines.filter((l) => l.completed).length, total: lines.length },
-      complete: items.length > 0 && done === items.length,
+      // Its items decide, so un-ticking or adding one reopens it there and then.
+      complete: items.length > 0 ? done === items.length : !!stage.isCompleted,
       empty,
       visible,
     };
@@ -198,20 +196,6 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocal
 
 /** "63 stages · 393 items" */
 export const countsLabel = (stages: number, items: number) => `${plural(stages, "stage")} · ${plural(items, "item")}`;
-
-/**
- * The project page's subtitle: "6 stages with items · 10 items", and the done
- * share only once something is done. Nothing at all for an empty scope.
- */
-export function scopeSubtitle(t: ReturnType<typeof scopeTotals>): string {
-  if (t.stages === 0) return "";
-  if (t.items === 0) return `${plural(t.stages, "stage")} · no items yet`;
-  return [
-    `${plural(t.withItems, "stage")} with items`,
-    plural(t.items, "item"),
-    t.done > 0 && `${t.percent === 0 ? "<1" : t.percent}% complete`,
-  ].filter(Boolean).join(" · ");
-}
 
 /** The item before and after one, in the order the page lists them. Null at either end, or when it isn't listed. */
 export function itemNeighbours(views: StageView<unknown, { id: string }>[], id: string | null): { prev: string | null; next: string | null } {

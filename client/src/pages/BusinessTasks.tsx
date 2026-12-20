@@ -22,7 +22,7 @@ import { ClearableChip } from "@/components/tasks/taskBits";
 import { TaskLayoutButtons } from "@/components/tasks/TaskLayoutButtons";
 import { newTaskInGroup, taskColumns, taskGroups, taskMobileCard, taskSorts } from "@/components/tasks/taskTableParts";
 import {
-  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, TasksHeader, ToolbarDivider,
+  ActiveQuickFilters, BoardDisplayButton, ChipRow, QUICK_FILTERS, SHOW_ALSO, TaskFilterButton, TaskViewSwitch, ToolbarDivider,
   type CardDisplaySettings, type CardWidth, type TaskViewMode,
 } from "@/components/tasks/taskToolbar";
 import { useTaskDialogs } from "@/components/tasks/useTaskDialogs";
@@ -150,7 +150,15 @@ export default function BusinessTasks() {
 
   // The calendar only needs this one's counts.
   const listPages = useTaskPages(listQuery, { limit: isCalendar ? 1 : flat ? 100 : 250, upTo: flat || isCalendar ? 0 : LOAD_ALL_UP_TO, enabled: ready });
-  const list = { ...listPages, tasks: useMemo(() => withCompanyStatus(listPages.tasks, statusOptions), [listPages.tasks, statusOptions]) };
+  const openOnly = !filters.includeDone && !filters.status?.length;
+  const list = {
+    ...listPages,
+    tasks: useMemo(() => {
+      const tasks = withCompanyStatus(listPages.tasks, statusOptions);
+      // One just finished leaves with its tick, not when the next fetch lands.
+      return openOnly ? tasks.filter((t) => !isDone(t.status)) : tasks;
+    }, [listPages.tasks, statusOptions, openOnly, isDone]),
+  };
   const dated = useTaskPages(calendarQuery({ dueFrom: firstDay, dueTo: lastDay }), { limit: 250, upTo: LOAD_ALL_UP_TO, enabled: ready && isCalendar });
   const undated = useTaskPages(calendarQuery({ due: "none", sort: "newest", order: "desc" }), { limit: 100, upTo: LOAD_ALL_UP_TO, enabled: ready && isCalendar });
   const calendarTasks = useMemo(() => {
@@ -163,8 +171,6 @@ export default function BusinessTasks() {
 
   const loading = !ready || ctx.optionsLoading || list.isLoading;
   const counts = list.counts;
-  const hidesRecurring = !filters.includeRecurring;
-  const openOnly = !filters.includeDone && !filters.status?.length;
 
   const choices = useMemo(() => ({
     statusOptions, priorityOptions,
@@ -198,10 +204,8 @@ export default function BusinessTasks() {
 
   return (
     <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid="business-tasks">
-      <TasksHeader subtitle={["Workspace", counts ? `${n(counts.open)} open` : null, hidesRecurring ? "recurring hidden" : "recurring shown"].filter(Boolean).join(" · ")} />
       <PageToolbar
         testId="toolbar-workspace-tasks"
-        className={isMobile ? undefined : "px-4 md:px-6"}
         // Phone: an open search has the row to itself.
         search={isMobile && searchOpen ? searchBox : undefined}
         filter={isMobile && searchOpen ? undefined : <><TaskViewSwitch value={mode} onChange={setMode} />{filterButton}</>}
@@ -222,7 +226,7 @@ export default function BusinessTasks() {
         action={<AddTaskButton onAddTask={() => dialogs.add()} onTaskCreated={dialogs.open} />}
       />
 
-      <div className="flex-1 min-h-0 min-w-0 flex flex-col" data-testid={`tasks-${mode}`}>
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col" data-tick-moves={openOnly || (mode === "board" ? boardGroup : table.groupBy) === "status" || undefined} data-testid={`tasks-${mode}`}>
         {list.isError ? (
           <EmptyState variant="card" title="Couldn't load the tasks" description="Refresh the page to try again." className="m-6" />
         ) : mode === "board" ? (

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { descriptionLines, descriptionPreview, isExpandable, itemLineCount } from "../scopeText";
-import { buildStageViews, countsLabel, isItemOpen, itemNeighbours, reorderItems, scopeSubtitle, scopeTotals, typeGroupsFor } from "../scopeView";
+import { buildStageViews, countsLabel, isItemOpen, itemNeighbours, reorderItems, scopeTotals, typeGroupsFor } from "../scopeView";
 import { isItemVisibleToRole, visibleTypeDefsFor } from "../checklistCollapse";
 import { planScopeTemplateLoad, scopeTemplateCounts } from "../../../../../shared/scopeTemplateLoad";
 import { auDate } from "../../../../../shared/auDate";
@@ -147,14 +147,6 @@ test("the Scope page itself asks for none of the six lazy endpoints", () => {
 test("counts label", () => assert.equal(countsLabel(1, 393), "1 stage · 393 items"));
 
 // ── r2 ──────────────────────────────────────────────────────────────────────
-test("subtitle: no 0%, nothing for an empty scope", () => {
-  const t = (over: object) => ({ stages: 45, withItems: 6, items: 10, done: 0, percent: 0, empty: 39, ...over }) as any;
-  assert.equal(scopeSubtitle(t({})), "6 stages with items · 10 items");
-  assert.equal(scopeSubtitle(t({ done: 5, percent: 50 })), "6 stages with items · 10 items · 50% complete");
-  assert.equal(scopeSubtitle(t({ items: 393, done: 1 })), "6 stages with items · 393 items · <1% complete");
-  assert.equal(scopeSubtitle(t({ withItems: 0, items: 0 })), "45 stages · no items yet");
-  assert.equal(scopeSubtitle(t({ stages: 0, withItems: 0, items: 0 })), "");
-});
 test("↑ ↓ steps through what's listed, across stages, and stops at the ends", () => {
   const all = views({ hideEmpty: false, itemsOf: (id: string) => (id === "plumb" ? [{ id: "p1", title: "Rough in" }] : items[id] ?? []) } as any);
   assert.deepEqual(itemNeighbours(all as any, "1"), { prev: null, next: "2" });

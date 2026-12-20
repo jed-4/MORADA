@@ -82,6 +82,8 @@ export async function apiRequest(
   method: string,
   data?: unknown | undefined,
   extraHeaders?: Record<string, string>,
+  /** Let it finish even if the page is closed while it's on its way. */
+  options?: { keepalive?: boolean },
 ): Promise<any> {
   const baseUrl = getApiBaseUrl();
   const fullUrl = `${baseUrl}${url}`;
@@ -91,6 +93,7 @@ export async function apiRequest(
     headers: { ...(data ? { "Content-Type": "application/json" } : {}), ...(extraHeaders ?? {}) },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
 
   await throwIfResNotOk(res);
