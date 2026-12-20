@@ -112,6 +112,7 @@ export function ScopeStageSection({
         </button>
         {onToggleDone && (
           <ScopeTick
+            kind="done"
             checked={!!stageDone}
             onChange={onToggleDone}
             label={stageDone ? `Mark ${stage.name} as not done` : `Mark ${stage.name} as done`}

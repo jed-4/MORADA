@@ -27,10 +27,19 @@ export const CHROME_BG = "bg-[#F9F6F1] dark:bg-[#211F1D]";
 export const SLIM_SCROLL = "scope-scroll";
 
 // ── Tick boxes ──────────────────────────────────────────────────────────────
-/** The one tick box on every Scope screen: the rounded square Tasks uses. */
+/** Square: picking things (template bulk select, the filter). Never "done". */
 export const TICK = "shrink-0 rounded border-[1.5px] border-[#CFCAC2] dark:border-[#5A554F] data-[state=checked]:border-primary [&_svg]:h-3 [&_svg]:w-3";
 
-export function ScopeTick({ checked, onChange, label, phone, className, testId }: {
+const DONE_FILL = "border-[#3B8160] bg-[#3B8160] text-white dark:border-[#3B8160]";
+/** Circle: marking something complete. Green with a white tick once done. */
+export const DONE_TICK = "shrink-0 rounded-full border-[1.5px] border-[#D5D0C8] hover:border-[#87749A] dark:border-[#5A554F] dark:hover:border-[#87749A] transition-colors [&_svg]:h-3 [&_svg]:w-3 [&_svg]:stroke-[3]";
+
+/** Fades a finished row but leaves its tick at full strength. */
+export const DONE_ROW = "[&>*:not([data-tick]):not(.scope-reveal)]:opacity-60";
+
+export function ScopeTick({ kind, checked, onChange, label, phone, className, testId }: {
+  /** "done" is a circle (mark complete), "select" a square (bulk select). */
+  kind: "done" | "select";
   checked: boolean;
   onChange: () => void;
   label: string;
@@ -43,8 +52,15 @@ export function ScopeTick({ checked, onChange, label, phone, className, testId }
       checked={checked}
       onCheckedChange={() => onChange()}
       aria-label={label}
-      // Phone: the box stays 20px, its touch area is 40px.
-      className={cn(TICK, phone ? "relative h-5 w-5 after:absolute after:-inset-2.5 after:content-['']" : "h-4 w-4", className)}
+      // Phone: the touch area is 40px, bigger than the tick itself.
+      className={cn(
+        kind === "done" ? DONE_TICK : TICK,
+        !phone ? "h-4 w-4"
+          : kind === "done" ? "relative h-[18px] w-[18px] after:absolute after:-inset-[11px] after:content-['']"
+          : "relative h-5 w-5 after:absolute after:-inset-2.5 after:content-['']",
+        className,
+        kind === "done" && checked && cn(DONE_FILL, "hover:border-[#3B8160] dark:hover:border-[#3B8160] data-[state=checked]:bg-[#3B8160] data-[state=checked]:text-white"),
+      )}
       data-testid={testId}
     />
   );
@@ -64,10 +80,18 @@ export function TypePill({ label, className, testId }: { label: string; classNam
   );
 }
 
-/** Only the box's look, for a line that is itself the checkbox. */
-export function TickMark({ on, className }: { on: boolean; className?: string }) {
+/** Only the tick's look, for a line that is itself the checkbox. */
+export function TickMark({ kind, on, className }: { kind: "done" | "select"; on: boolean; className?: string }) {
   return (
-    <span className={cn(TICK, "flex items-center justify-center", on && "border-primary bg-primary text-primary-foreground dark:border-primary", className)} aria-hidden>
+    <span
+      className={cn(
+        kind === "done" ? DONE_TICK : TICK,
+        "flex items-center justify-center",
+        on && (kind === "done" ? cn(DONE_FILL, "hover:border-[#3B8160] dark:hover:border-[#3B8160]") : "border-primary bg-primary text-primary-foreground dark:border-primary"),
+        className,
+      )}
+      aria-hidden
+    >
       {on && <Check />}
     </span>
   );
@@ -149,11 +173,11 @@ export function ScopeFilter({ groups, picked, onChange, phone = false }: {
       trigger={<ToolbarIconButton icon={Filter} label="Filter" count={picked.size} className={phone ? "h-10 w-10 [&>svg]:h-4 [&>svg]:w-4" : undefined} data-testid="button-scope-filter" />}
     >
       <button type="button" role="checkbox" className={row} onClick={() => onChange(new Set())} aria-checked={picked.size === 0} data-testid="scope-filter-all">
-        <TickMark on={picked.size === 0} className={box} />All
+        <TickMark kind="select" on={picked.size === 0} className={box} />All
       </button>
       {groups.map((g) => (
         <button key={g.id} type="button" role="checkbox" className={row} onClick={() => toggle(g.id)} aria-checked={picked.has(g.id)} data-testid={`scope-filter-${g.id}`}>
-          <TickMark on={picked.has(g.id)} className={box} />{g.label}
+          <TickMark kind="select" on={picked.has(g.id)} className={box} />{g.label}
         </button>
       ))}
     </ResponsivePanel>

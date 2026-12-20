@@ -643,6 +643,7 @@ export default function ProjectScope() {
                   ))}
                   {adding && (
                     <InlineAddItemRow
+                      kind="done"
                       stage={stage.name}
                       typeOptions={typeOptions}
                       onSave={(title, itemType) => m.createItemMutation.mutate({ title, itemType, stage: stage.name })}

@@ -9,7 +9,7 @@ import type { ChecklistItem } from "./types";
 import { isScopeItemDone } from "@shared/scopeDone";
 import { checklistLines, checklistProgress, isChecklistItem } from "./checklistCollapse";
 import { descriptionHtml, descriptionLines, isExpandable, itemLineCount } from "./scopeText";
-import { FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, ScopeTick, TickMark, TypePill } from "./ScopeUI";
+import { DONE_ROW, FAINT_TEXT, GREEN_TEXT, HAIRLINE, PLUM_TEXT, ScopeTick, TickMark, TypePill } from "./ScopeUI";
 import { plural } from "./scopeView";
 import { normaliseType } from "./useScopeVisibility";
 
@@ -94,9 +94,10 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
   };
 
   const leading = mode === "template" ? (
-    <ScopeTick checked={checked} onChange={() => actions.check?.(item.id)} label={`Select ${item.title}`} phone={phone} testId={`checkbox-item-${item.id}`} />
+    <ScopeTick kind="select" checked={checked} onChange={() => actions.check?.(item.id)} label={`Select ${item.title}`} phone={phone} testId={`checkbox-item-${item.id}`} />
   ) : (
     <ScopeTick
+      kind="done"
       checked={done}
       onChange={() => actions.complete?.(item.id)}
       label={done ? `Mark ${item.title} as not done` : `Mark ${item.title} as done`}
@@ -196,7 +197,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
         ref={ref}
         className={cn(
           "flex items-start gap-3 border-b py-3 pr-3", HAIRLINE,
-          done && "opacity-60",
+          done && DONE_ROW,
           item.isTodo && "border-l-2 border-l-amber",
           (active || checked) && "bg-[#F8F5FA] dark:bg-[#2C2832]",
         )}
@@ -205,7 +206,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
         data-sortable-id={item.id}
         data-testid={`scope-item-row-${item.id}`}
       >
-        <span className="flex h-5 shrink-0 items-center">{leading}</span>
+        <span data-tick className="flex h-5 shrink-0 items-center">{leading}</span>
         <div className="min-w-0 flex-1">
           <button type="button" className={cn("block w-full break-words text-left text-sm font-medium leading-5", done && "line-through")} onClick={() => actions.open(item.id)} data-testid={`text-scope-title-${item.id}`}>
             {item.title}
@@ -238,7 +239,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
                     className="flex min-h-[40px] w-full items-center gap-2.5 py-1 text-left"
                     data-testid={`checkbox-checklist-item-${l.id}`}
                   >
-                    <TickMark on={l.completed} className="h-5 w-5" />
+                    <TickMark kind="done" on={l.completed} className="h-[18px] w-[18px]" />
                     <span className={cn("min-w-0 flex-1 break-words text-[13px] leading-[18px]", l.completed && "text-muted-foreground line-through")}>{l.text}</span>
                   </button>
                 ) : (
@@ -275,7 +276,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
     >
       {dropLine}
       <div
-        className={cn("flex min-h-[38px] cursor-pointer items-start gap-2 py-[9px] pr-3", done && "opacity-60")}
+        className={cn("flex min-h-[38px] cursor-pointer items-start gap-2 py-[9px] pr-3", done && DONE_ROW)}
         style={{ paddingLeft: 14 + depth * 24 }}
         onClick={openUnlessControl}
         data-testid={`scope-item-row-${item.id}`}
@@ -292,7 +293,7 @@ function ScopeItemRowInner({ item, mode, depth, open, typeLabel, active, checked
           <GripVertical className="h-3 w-3" />
         </button>
         {chevron}
-        <span className="flex h-5 shrink-0 items-center">{leading}</span>
+        <span data-tick className="flex h-5 shrink-0 items-center">{leading}</span>
         <button
           type="button"
           onClick={() => actions.open(item.id)}
