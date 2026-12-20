@@ -19,7 +19,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { calendarDays, movedTimes, splitByDueDay, stepCalendar, type TaskCalendarMode } from "@/utils/taskCalendar";
-import { Assignees, TaskTick, TaskTitle } from "./taskBits";
+import { Assignees, ProjectChip, TaskTick, TaskTitle } from "./taskBits";
 import { Segmented, ToolbarChip } from "./taskToolbar";
 import type { TaskListContext } from "./taskTableParts";
 
@@ -130,17 +130,21 @@ function TaskPill({ task, ctx, onOpen, ghost, small }: { task: Task; ctx: TaskLi
   const done = ctx.isDone(task.status);
   const overdue = isTaskOverdue(task.dueDate, done);
   const who = ctx.assigneesOf(task).names;
+  const project = ctx.projectOf?.(task);
   return (
     <button
       type="button"
       onClick={onOpen}
-      title={[task.title, auDate(task.dueDate), overdue ? "Overdue" : "", who.join(", ")].filter(Boolean).join(" · ")}
+      // The project's colour down the left edge; its name on hover.
+      style={project?.color ? { boxShadow: `inset 3px 0 0 ${project.color}` } : undefined}
+      title={[task.title, project?.name, auDate(task.dueDate), overdue ? "Overdue" : "", who.join(", ")].filter(Boolean).join(" · ")}
       className={cn(
         "relative w-full min-w-0 text-left rounded font-medium break-words",
         small ? "block px-1 py-px text-[10px] leading-[14px] truncate" : "px-1.5 py-1 text-[11.5px] leading-[15px] line-clamp-2",
         done ? "bg-[hsl(var(--mdt-group))] text-muted-foreground line-through font-normal"
           : overdue ? "bg-[#FBEBEA] text-[#AE3737] dark:bg-[#4A2A2A] dark:text-[#E9A3A3]"
           : "bg-primary/10 text-[#5E4F70] dark:bg-primary/25 dark:text-[#D5CAE0]",
+        project?.color && (small ? "pl-1.5" : "pl-2.5"),
         ghost && "shadow-lg w-40",
       )}
       data-testid={`calendar-task-${task.id}`}
@@ -422,6 +426,7 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
             <div className="space-y-2">
               {visible.map((t) => {
                 const done = ctx.isDone(t.status);
+                const project = ctx.projectOf?.(t);
                 return (
                   <DraggableTask key={t.id} task={t} className="cursor-grab active:cursor-grabbing">
                     <div
@@ -435,9 +440,11 @@ function UnscheduledTray({ tasks, total, ctx, onOpenTask, phone }: {
                       <TaskTick taskId={t.id} done={done} title={t.title} onChange={(d) => ctx.setDone(t.id, d)} />
                       <span className="flex-1 min-w-0">
                         <TaskTitle task={t} done={done} className="block truncate text-[13px]" />
-                        <span className="block truncate text-[11px] text-muted-foreground">
-                          {t.status ? `${taskStatusLabel(t.status, ctx.statusOptions)} · ` : ""}no due date
-                        </span>
+                        {project ? <ProjectChip {...project} className="mt-0.5" /> : (
+                          <span className="block truncate text-[11px] text-muted-foreground">
+                            {t.status ? `${taskStatusLabel(t.status, ctx.statusOptions)} · ` : ""}no due date
+                          </span>
+                        )}
                       </span>
                       <Assignees names={ctx.assigneesOf(t).names} size={20} avatarsOnly />
                     </div>

@@ -72,6 +72,15 @@ test("the workspace asks for open, one-off tasks unless told otherwise", () => {
   assert.deepEqual(serverSort("priority"), { sort: "priority", order: "desc" });
 });
 
+test("All Items asks for every project's tasks, never the workspace's own", () => {
+  const q = workspaceTaskQuery({ filters: { project: ["p1"] }, idsForName: () => [], everyProject: true });
+  assert.equal(q.get("projectTasks"), "true");
+  assert.equal(q.get("businessTasks"), null);
+  const parsed = parseTaskPageQuery(Object.fromEntries(q));
+  assert.deepEqual([parsed.projectTasks, parsed.businessTasks, parsed.projectIds], [true, false, ["p1"]]);
+  assert.equal(parseTaskPageQuery({ businessTasks: "true" }).projectTasks, false);
+});
+
 test("filters: My tasks sees the older assignee, Overdue skips done", () => {
   const tasks = [
     task({ id: "a", assigneeId: "me", dueDate: daysFromNow(-1) }),

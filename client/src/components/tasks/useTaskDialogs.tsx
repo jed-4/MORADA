@@ -14,7 +14,7 @@ import { taskDeleteError } from "@/lib/taskDelete";
 import { dropTick } from "@/lib/taskTickHold";
 import { invalidateTasks, updateTaskLists } from "@/lib/taskSaver";
 
-export function useTaskDialogs({ projectId, defaultScope }: { projectId?: string; defaultScope?: "business" }) {
+export function useTaskDialogs({ projectId, defaultScope }: { projectId?: string; defaultScope?: "business" | "project" }) {
   const { toast } = useToast();
   const [location] = useLocation();
   const canDelete = usePermission("tasks.manage", "delete");

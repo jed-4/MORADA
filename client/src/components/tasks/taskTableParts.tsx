@@ -12,7 +12,7 @@ import { taskStatusLabel } from "@shared/taskStatusLabel";
 import { InitialsAvatar, type MoradaColumn, type MoradaGroupOption, type MoradaMobileCard, type MoradaSortOption } from "@/components/morada-data-table";
 import { cn } from "@/lib/utils";
 import {
-  Assignees, DueDateCell, DueDateText, FAINT, LabelPills, PriorityLabel, StatusPill, TaskTick, TaskTitle, priorityOf,
+  Assignees, DueDateCell, DueDateText, FAINT, LabelPills, PriorityLabel, ProjectChip, StatusPill, TaskTick, TaskTitle, priorityOf,
 } from "./taskBits";
 
 export interface TaskOption { key: string; id?: string | null; name?: string | null; color?: string | null }
@@ -61,11 +61,11 @@ export function taskColumns(ctx: TaskListContext): MoradaColumn<Task>[] {
     },
   };
   const project: MoradaColumn<Task> = {
-    id: "project", label: "Project", icon: FolderKanban, width: 170,
+    id: "project", label: "Project", icon: FolderKanban, width: 220,
     sortValue: (t) => projectOf?.(t)?.name ?? "",
     cell: (t) => {
       const p = projectOf?.(t);
-      return <span className={cn("truncate", p ? "text-foreground" : FAINT)} data-testid={`cell-project-${t.id}`}>{p?.name || "—"}</span>;
+      return p ? <ProjectChip {...p} testId={`cell-project-${t.id}`} /> : <span className={FAINT} data-testid={`cell-project-${t.id}`}>—</span>;
     },
   };
   const assignee: MoradaColumn<Task> = {
@@ -166,7 +166,7 @@ export function newTaskInGroup(groupBy: string, key: string | null): Partial<Tas
 
 /** Phone: title, then who · when · (Overdue), with the priority at the right. */
 export function taskMobileCard(ctx: TaskListContext, opts: { showStatus?: boolean } = {}): MoradaMobileCard<Task> {
-  const { statusOptions, priorityOptions, assigneesOf, isDone, setDone } = ctx;
+  const { statusOptions, priorityOptions, assigneesOf, isDone, setDone, projectOf } = ctx;
   return {
     icon: (t) => <TaskTick taskId={t.id} done={isDone(t.status)} title={t.title} onChange={(done) => setDone(t.id, done)} className="h-[18px] w-[18px]" testId={`checkbox-done-${t.id}`} />,
     title: (t) => (
@@ -174,11 +174,17 @@ export function taskMobileCard(ctx: TaskListContext, opts: { showStatus?: boolea
     ),
     meta: (t) => {
       const names = assigneesOf(t).names;
+      const project = projectOf?.(t);
       return (
         // Wraps rather than cutting off the date: a phone card can be 250px wide.
         <span className="flex items-center gap-x-1.5 gap-y-1 min-w-0 flex-1 text-[13px] text-muted-foreground" data-testid={`card-meta-${t.id}`}>
           <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 flex-1">
-            {opts.showStatus && <span className="flex-shrink-0"><StatusPill status={t.status} options={statusOptions} caps /></span>}
+            {(opts.showStatus || project) && (
+              <span className={cn("flex items-center gap-1.5 min-w-0 max-w-full", project && "w-full")}>
+                {opts.showStatus && <span className="flex-shrink-0"><StatusPill status={t.status} options={statusOptions} caps /></span>}
+                {project && <ProjectChip {...project} testId={`card-project-${t.id}`} />}
+              </span>
+            )}
             <span className="flex items-center gap-1.5 min-w-0 max-w-full">
               {names.length > 0 && <InitialsAvatar name={names[0]} size={20} />}
               <span className="truncate">{names.length ? names.join(", ") : "Unassigned"}</span>

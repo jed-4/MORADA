@@ -1,5 +1,6 @@
 /**
  * Workspace tasks: the ones that belong to the business rather than a job.
+ * With `everyProject`, the other way round: every project's tasks (All Items).
  *
  * A workspace can hold thousands of finished tasks and copies of repeating
  * to-dos, so the server filters, sorts and pages them. Open, one-off work shows
@@ -7,14 +8,15 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import type { Project, Task, TaskView } from "@shared/schema";
 import { dayKey } from "@shared/auDate";
 import { personName } from "@shared/taskAssignees";
 import { EmptyState } from "@/components/EmptyState";
 import TaskBoard, { type BoardGroupByType } from "@/components/TaskBoard";
 import type { FilterState } from "@/components/FilterPanel";
-import { PageToolbar, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
+import { usePageCrumbs } from "@/components/layout/PageFrame";
+import { PageToolbar, ToolbarPrimaryButton, ToolbarSearchToggle } from "@/components/layout/PageToolbar";
 import { MoradaDataTable, useMoradaTableState } from "@/components/morada-data-table";
 import { AddTaskButton } from "@/components/tasks/AddTaskButton";
 import { CalendarLayerToggles, CalendarNav, TaskCalendar, useTaskCalendar } from "@/components/tasks/TaskCalendar";
@@ -29,6 +31,7 @@ import { useTaskDialogs } from "@/components/tasks/useTaskDialogs";
 import { useTaskListContext } from "@/components/tasks/useTaskListContext";
 import { useTaskViews } from "@/components/tasks/useTaskViews";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useProject } from "@/contexts/ProjectContext";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useTaskPages } from "@/hooks/useTaskPages";
@@ -55,13 +58,19 @@ const projectOf = (t: Task) => {
 /** A board or grouped list loads this many by itself; past it, narrow the filters. */
 const LOAD_ALL_UP_TO = 1000;
 
-export default function BusinessTasks() {
+export default function BusinessTasks({ everyProject = false }: { everyProject?: boolean }) {
   const isMobile = useIsMobile();
   const ctx = useTaskListContext(projectOf);
   const { isDone, statusOptions, priorityOptions, labelOptions, meId } = ctx;
   const { active: people, byId } = useTaskPeople();
   const { data: projects = [] } = useQuery<Project[]>({ queryKey: ["/api/projects"] });
-  const dialogs = useTaskDialogs({ projectId: "", defaultScope: "business" });
+  const { currentProject } = useProject();
+  const dialogs = useTaskDialogs({ projectId: "", defaultScope: everyProject ? "project" : "business" });
+  // Starts on the project you last had open; the dialog can change it.
+  const addTask = (prefill: Partial<Task> = {}) => dialogs.add(everyProject
+    ? { projectId: currentProject?.id, scope: "project", ...prefill } as Partial<Task>
+    : prefill);
+  usePageCrumbs(everyProject ? [{ label: "All projects" }, { label: "Tasks" }] : null);
   const calendar = useTaskCalendar();
 
   // ── what's on screen ──────────────────────────────────────────────────────
@@ -81,12 +90,15 @@ export default function BusinessTasks() {
   const [emptyColumns, setEmptyColumns] = useState(0);
 
   const columns = useMemo(() => taskColumns(ctx), [ctx]);
-  const groups = useMemo(() => taskGroups(ctx), [ctx]);
+  const groups = useMemo(() => {
+    const colours = new Map(projects.map((p) => [p.name, p.color]));
+    return taskGroups(ctx).map((g) => (g.id === "project" ? { ...g, tone: (name: string) => colours.get(name) || undefined } : g));
+  }, [ctx, projects]);
   const sorts = useMemo(() => taskSorts(priorityOptions), [priorityOptions]);
   const mobileCard = useMemo(() => taskMobileCard(ctx, { showStatus: true }), [ctx]);
   const doneStartsClosed = useCallback((groupBy: string, key: string) => groupBy === "status" && isDone(key), [isDone]);
   const table = useMoradaTableState({
-    storageKey: "workspace-tasks",
+    storageKey: everyProject ? "all-tasks" : "workspace-tasks",
     viewKey: viewId ?? "all",
     columns,
     defaultGroupBy: "none",
@@ -95,7 +107,7 @@ export default function BusinessTasks() {
   });
 
   const { ready, withoutSaving } = useViewPreferences({
-    viewKey: "business_tasks",
+    viewKey: everyProject ? "all_tasks" : "business_tasks",
     current: { filters: withoutSearch(savedFilters), groupBy: boardGroup, table: table.layout, cardDisplaySettings: cardSettings, cardWidth },
     extra: { activeTab: mode, selectedViewId: viewId },
     apply: (saved) => {
@@ -136,17 +148,17 @@ export default function BusinessTasks() {
   const flat = mode === "list" && !groups.some((g) => g.id === table.groupBy);
   const { sort, order } = serverSort(table.sortBy);
   const listQuery = useMemo(() => {
-    const q = workspaceTaskQuery({ filters, search: searched, idsForName, meId });
+    const q = workspaceTaskQuery({ filters, search: searched, idsForName, meId, everyProject });
     q.set("sort", sort);
     if (order) q.set("order", order);
     return q.toString();
-  }, [filters, searched, idsForName, meId, sort, order]);
+  }, [filters, searched, idsForName, meId, sort, order, everyProject]);
   const [firstDay, lastDay] = [dayKey(calendar.days[0]), dayKey(calendar.days[calendar.days.length - 1])];
   const calendarQuery = useCallback((due: Record<string, string>) => {
-    const q = workspaceTaskQuery({ filters, search: searched, idsForName, meId, ignoreDue: true });
+    const q = workspaceTaskQuery({ filters, search: searched, idsForName, meId, ignoreDue: true, everyProject });
     Object.entries(due).forEach(([k, v]) => q.set(k, v));
     return q.toString();
-  }, [filters, searched, idsForName, meId]);
+  }, [filters, searched, idsForName, meId, everyProject]);
 
   // The calendar only needs this one's counts.
   const listPages = useTaskPages(listQuery, { limit: isCalendar ? 1 : flat ? 100 : 250, upTo: flat || isCalendar ? 0 : LOAD_ALL_UP_TO, enabled: ready });
@@ -203,7 +215,7 @@ export default function BusinessTasks() {
     : undefined;
 
   return (
-    <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid="business-tasks">
+    <div className="mdt-scope h-full flex flex-col min-h-0 min-w-0" data-testid={everyProject ? "all-tasks" : "business-tasks"}>
       <PageToolbar
         testId="toolbar-workspace-tasks"
         // Phone: an open search has the row to itself.
@@ -223,7 +235,10 @@ export default function BusinessTasks() {
             {layoutButtons}
           </>
         )}
-        action={<AddTaskButton onAddTask={() => dialogs.add()} onTaskCreated={dialogs.open} />}
+        action={everyProject
+          // No template menu: those make a task for one project, or the workspace.
+          ? <ToolbarPrimaryButton icon={Plus} onClick={() => addTask()} data-testid="button-add-task">Add Task</ToolbarPrimaryButton>
+          : <AddTaskButton onAddTask={() => addTask()} onTaskCreated={dialogs.open} />}
       />
 
       <div className="flex-1 min-h-0 min-w-0 flex flex-col" data-tick-moves={openOnly || (mode === "board" ? boardGroup : table.groupBy) === "status" || undefined} data-testid={`tasks-${mode}`}>
@@ -236,7 +251,7 @@ export default function BusinessTasks() {
                 tasks={list.tasks}
                 isLoading={loading}
                 onTaskClick={dialogs.open}
-                onAddTask={(value) => dialogs.add(newTaskInGroup(boardGroup, value))}
+                onAddTask={(value) => addTask(boardGroup === "project" && value ? { projectId: value, scope: "project" } as Partial<Task> : newTaskInGroup(boardGroup, value))}
                 displaySettings={cardSettings}
                 cardWidth={cardWidth}
                 onDelete={dialogs.askDelete}
@@ -275,7 +290,10 @@ export default function BusinessTasks() {
               testId="tasks-table"
               leading={mobileCard.icon}
               onRowClick={dialogs.open}
-              onAdd={(key) => dialogs.add(newTaskInGroup(table.groupBy, key))}
+              onAdd={(key) => {
+                const project = table.groupBy === "project" ? projects.find((p) => p.name === key) : undefined;
+                addTask(project ? { projectId: project.id, scope: "project" } as Partial<Task> : newTaskInGroup(table.groupBy, key));
+              }}
               addLabel="Add task"
               addRow={false}
               onEndReached={flat ? list.more : undefined}

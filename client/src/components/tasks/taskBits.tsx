@@ -137,6 +137,15 @@ export function TaskTitle({ task, done, className, openClass = "font-medium", te
   );
 }
 
+/** A task's project, tinted with the project's own colour. */
+export function ProjectChip({ name, color, className, testId }: { name: string; color?: string | null; className?: string; testId?: string }) {
+  return (
+    <span className={cn("inline-flex min-w-0 max-w-full", className)} title={name} data-testid={testId}>
+      <TonePill color={color || undefined} className="min-w-0 max-w-full"><span className="truncate">{name}</span></TonePill>
+    </span>
+  );
+}
+
 /** "09 Jan 2026", red with a small "Overdue" when it's open and past. */
 export function DueDateText({ due, done, label = true, separator, className, testId }: {
   due: Date | string | null | undefined;
