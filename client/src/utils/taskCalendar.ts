@@ -1,4 +1,4 @@
-import { addDays, addMonths, eachDayOfInterval, endOfMonth, endOfWeek, startOfDay, startOfMonth, startOfWeek } from "date-fns";
+import { addDays, addMonths, differenceInCalendarDays, eachDayOfInterval, endOfMonth, endOfWeek, startOfMonth, startOfWeek } from "date-fns";
 import { dayKey } from "@shared/auDate";
 
 export type TaskCalendarMode = "month" | "week" | "day";
@@ -6,12 +6,24 @@ export type TaskCalendarMode = "month" | "week" | "day";
 /** The tasks calendar always reads MON–SUN. */
 const WEEK = { weekStartsOn: 1 } as const;
 
-/** The days on screen, first to last. */
-export function calendarDays(date: Date, mode: TaskCalendarMode): Date[] {
-  if (mode === "day") return [startOfDay(date)];
-  const start = startOfWeek(mode === "month" ? startOfMonth(date) : date, WEEK);
-  const end = endOfWeek(mode === "month" ? endOfMonth(date) : date, WEEK);
-  return eachDayOfInterval({ start, end });
+/** How far the calendar scrolls, each way, from the week it was opened in: about ten years. */
+export const WEEKS_EACH_WAY = 520;
+export const CALENDAR_WEEKS = WEEKS_EACH_WAY * 2 + 1;
+
+/** The Monday the calendar's scroll starts on. Days and weeks are counted from it. */
+export const calendarOrigin = (opened: Date): Date => addDays(startOfWeek(opened, WEEK), -7 * WEEKS_EACH_WAY);
+export const dayIndex = (origin: Date, date: Date): number => differenceInCalendarDays(date, origin);
+export const weekIndex = (origin: Date, date: Date): number => Math.floor(dayIndex(origin, date) / 7);
+
+/**
+ * The days to have tasks for while `date`'s month is on screen: that month and
+ * the ones either side, so scrolling on finds them already there.
+ */
+export function calendarDays(date: Date): Date[] {
+  return eachDayOfInterval({
+    start: startOfWeek(startOfMonth(addMonths(date, -1)), WEEK),
+    end: endOfWeek(endOfMonth(addMonths(date, 1)), WEEK),
+  });
 }
 
 export function stepCalendar(date: Date, mode: TaskCalendarMode, by: 1 | -1): Date {

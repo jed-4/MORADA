@@ -268,7 +268,7 @@ function SortableChecklistItem({
             data-testid={`button-assignee-checklist-${item.id}`}
           >
             {item.assigneeId
-              ? <InitialsAvatar name={item.assigneeName || "?"} size={20} />
+              ? <InitialsAvatar name={item.assigneeName || "?"} size={20} neutral />
               : <User className="h-3 w-3 text-muted-foreground" />}
           </button>
         </DropdownMenuTrigger>
@@ -279,7 +279,7 @@ function SortableChecklistItem({
           <DropdownMenuSeparator />
           {assignees.map((person) => (
             <DropdownMenuItem key={person.id} onClick={() => onAssigneeChange(item.id!, person.id, getUserDisplayName(person))}>
-              <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} size={18} /></span>
+              <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} size={18} neutral /></span>
               {getUserDisplayName(person)}
               {item.assigneeId === person.id && <Check className="h-3 w-3 ml-auto" />}
             </DropdownMenuItem>
@@ -1138,7 +1138,7 @@ export default function TaskEditModal({ task: propTask, taskId, open, onOpenChan
                 }}
               >
                 <Checkbox checked={isSelected} className="mr-2 pointer-events-none" />
-                <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} /></span>
+                <span className="mr-2"><InitialsAvatar name={getUserDisplayName(person)} neutral /></span>
                 <span className="flex-1 truncate">{getUserDisplayName(person)}</span>
                 {/* A client is assignable on their own project, but must never
                     be mistaken for a staff member. */}

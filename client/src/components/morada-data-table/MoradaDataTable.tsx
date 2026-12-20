@@ -278,7 +278,8 @@ export function MoradaDataTable<T>({
   const [live, setLive] = useState<{ id: string; px: number } | null>(null);
   const widthOf = useCallback((c: MoradaColumn<T>) => {
     if (live?.id === c.id) return live.px;
-    return state.widths[c.id] ?? (c.width === "flex" ? c.minWidth ?? DEFAULT_FLEX_MIN : c.width);
+    if (c.width === "flex") return state.widths[c.id] ?? c.minWidth ?? DEFAULT_FLEX_MIN;
+    return Math.max(state.widths[c.id] ?? c.width, c.minWidth ?? 0);
   }, [live, state.widths]);
   // Right-aligned (number) columns get NUM_PAD more room, drawn as right padding.
   const padsRight = useCallback((c: MoradaColumn<T>) => c.align === "right" && widthOf(c) > 80, [widthOf]);

@@ -4,7 +4,7 @@
  * board's Display popover. They sit in the standard 34px PageToolbar.
  */
 import { forwardRef, useState } from "react";
-import { Calendar, Filter, LayoutGrid, List, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Calendar, Filter, Layers, LayoutGrid, List, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ResponsivePanel } from "@/components/morada-data-table";
 import { ToolbarIconButton } from "@/components/layout/PageToolbar";
@@ -69,8 +69,6 @@ export function ChipRow({ children }: { children: React.ReactNode }) {
   );
 }
 
-export const ToolbarDivider = () => <span className="w-px h-4 bg-border flex-shrink-0" aria-hidden />;
-
 /** A white bordered 24px chip. `on` fills it: plum by default, ink for `dark`. */
 export const ToolbarChip = forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & {
   on?: boolean;
@@ -104,28 +102,6 @@ export function ToggleChip({ on, onToggle, testId, ...rest }: Omit<React.Compone
   return <ToolbarChip {...rest} on={on} aria-pressed={on} onClick={() => onToggle(!on)} data-testid={testId} />;
 }
 
-/** A word in the toolbar with no box round it: Filter, Views ▾. */
-export const QuietButton = forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; count?: number }>(
-  ({ icon: Icon, count, className, children, ...rest }, ref) => (
-    <button
-      ref={ref}
-      type="button"
-      {...rest}
-      className={cn(
-        "inline-flex items-center gap-1.5 h-6 px-1.5 rounded-md text-xs whitespace-nowrap flex-shrink-0 transition-colors",
-        count ? "text-foreground font-medium" : "text-muted-foreground",
-        "hover:text-foreground hover:bg-[hsl(var(--mdt-hover))] data-[state=open]:bg-[hsl(var(--mdt-hover))] data-[state=open]:text-foreground",
-        className,
-      )}
-    >
-      {Icon && <Icon className="h-3.5 w-3.5 flex-shrink-0" />}
-      {children}
-      {count ? <span className="min-w-[14px] h-[14px] px-[3px] rounded-full bg-primary text-primary-foreground text-[9px] leading-[14px] font-semibold text-center tabular-nums">{count}</span> : null}
-    </button>
-  ),
-);
-QuietButton.displayName = "QuietButton";
-
 // ── Filter ──────────────────────────────────────────────────────────────────
 const DUE_PRESETS: { id: DueDatePreset; label: string }[] = [
   { id: "tomorrow", label: "Tomorrow" },
@@ -147,11 +123,12 @@ export interface TaskFilterChoices {
   projects?: { id: string; name: string }[];
 }
 
-/** How many of the popover's lists and dates are on. The quick filters show as chips beside it instead. */
+/** How many filters are on: the popover's lists, dates and quick filters. */
 export const taskFilterCount = (f: FilterState) =>
   [f.status, f.priority, f.assignee, f.labels, f.tags, f.project].reduce((n, list) => n + (list?.length ? 1 : 0), 0)
   + (f.dueDatePreset && f.dueDatePreset !== "all" && f.dueDatePreset !== "overdue" && f.dueDatePreset !== "today" ? 1 : 0)
-  + (f.dueDateFrom || f.dueDateTo || f.dueDateToRelative ? 1 : 0);
+  + (f.dueDateFrom || f.dueDateTo || f.dueDateToRelative ? 1 : 0)
+  + [...QUICK_FILTERS, ...SHOW_ALSO].filter((q) => q.on(f)).length;
 
 // ── quick filters ───────────────────────────────────────────────────────────
 interface QuickFilter { id: string; label: string; on: (f: FilterState) => boolean; set: (f: FilterState, on: boolean) => FilterState }
@@ -219,7 +196,6 @@ export function TaskFilterButton({ filters, onChange, choices, overdue, showAlso
       {n !== undefined && <span className={cn("text-xs tabular-nums", n > 0 ? OVERDUE_TEXT : "text-[hsl(var(--mdt-faint))]")} data-testid="text-overdue-count">{n}</span>}
     </label>
   );
-  const anything = count > 0 || [...QUICK_FILTERS, ...SHOW_ALSO].some((q) => q.on(filters));
   const options = (list: TaskOption[]) => list.map((o) => ({ value: o.key, label: o.name || o.key, color: o.color }));
   const plain = (list: string[]) => list.map((v) => ({ value: v, label: v }));
   return (
@@ -227,10 +203,9 @@ export function TaskFilterButton({ filters, onChange, choices, overdue, showAlso
       open={open}
       onOpenChange={setOpen}
       title="Filter"
-      align="start"
       width={264}
       testId="panel-task-filters"
-      trigger={<QuietButton icon={Filter} count={count} className="relative" data-testid="button-filter-popover"><span className="max-md:sr-only">Filter</span></QuietButton>}
+      trigger={<ToolbarIconButton icon={Filter} label="Filter" count={count} data-testid="button-filter-popover" />}
     >
       <div className={sectionLabel}>Quick filters</div>
       {QUICK_FILTERS.map((q) => quick(q, q.id === "overdue" ? overdue : undefined))}
@@ -260,7 +235,7 @@ export function TaskFilterButton({ filters, onChange, choices, overdue, showAlso
       <div className="mt-1 border-t border-border px-2 py-2">
         <button
           type="button"
-          disabled={!anything}
+          disabled={count === 0}
           onClick={() => onChange(filters.search ? { search: filters.search } : {})}
           className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
           data-testid="button-clear-filters"
@@ -284,10 +259,32 @@ export interface CardDisplaySettings {
   [other: string]: boolean | undefined;
 }
 
-export function BoardDisplayButton<G extends string>({ groupBy, groupOptions, onGroupBy, settings, onSettings, width, onWidth, showProject, emptyColumns, showEmpty, onShowEmpty }: {
+/** What the board's columns are. */
+export function BoardGroupButton<G extends string>({ groupBy, groupOptions, onGroupBy }: {
   groupBy: G;
   groupOptions: { id: G; label: string }[];
   onGroupBy: (id: G) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ResponsivePanel
+      open={open}
+      onOpenChange={setOpen}
+      title="Group by"
+      testId="panel-board-group"
+      trigger={<ToolbarIconButton icon={Layers} label="Group" data-testid="button-group-board" />}
+    >
+      <div className={sectionLabel}>Group by</div>
+      <div className="px-2 pt-1 pb-2 flex flex-wrap gap-1.5">
+        {groupOptions.map((o) => (
+          <ToolbarChip key={o.id} on={o.id === groupBy} aria-pressed={o.id === groupBy} onClick={() => onGroupBy(o.id)} data-testid={`board-group-${o.id}`}>{o.label}</ToolbarChip>
+        ))}
+      </div>
+    </ResponsivePanel>
+  );
+}
+
+export function BoardDisplayButton({ settings, onSettings, width, onWidth, showProject, emptyColumns, showEmpty, onShowEmpty }: {
   settings: CardDisplaySettings;
   onSettings: (next: CardDisplaySettings) => void;
   width?: CardWidth;
@@ -315,12 +312,6 @@ export function BoardDisplayButton<G extends string>({ groupBy, groupOptions, on
       testId="panel-board-display"
       trigger={<ToolbarIconButton icon={SlidersHorizontal} label="Display" data-testid="button-display-popover" />}
     >
-      <div className={sectionLabel}>Group by</div>
-      <div className="px-2 py-1 flex flex-wrap gap-1.5">
-        {groupOptions.map((o) => (
-          <ToolbarChip key={o.id} on={o.id === groupBy} aria-pressed={o.id === groupBy} onClick={() => onGroupBy(o.id)} data-testid={`board-group-${o.id}`}>{o.label}</ToolbarChip>
-        ))}
-      </div>
       {width && onWidth && (
         <>
           <div className={sectionLabel}>Column width</div>

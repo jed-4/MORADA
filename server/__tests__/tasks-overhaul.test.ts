@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { auDate, auDateTime, auTime, dayKey, dueChipDay, isTaskOverdue } from "@shared/auDate";
+import { addDays } from "date-fns";
+import { auDate, auDateTime, auTime, dayKey, dueChipDay, isTaskOverdue, overdueText } from "@shared/auDate";
 import { resolveTaskAssignees } from "@shared/taskAssignees";
 import { doneTaskStatuses } from "@shared/taskStatus";
 import { parseTaskPageQuery, wantsTaskPage, TASK_PAGE_DEFAULT, TASK_PAGE_MAX } from "../task-list-query";
 import { applyTaskFilters } from "../../client/src/utils/taskFilters";
-import { calendarDays, movedTimes, splitByDueDay } from "../../client/src/utils/taskCalendar";
+import { WEEKS_EACH_WAY, calendarDays, calendarOrigin, dayIndex, movedTimes, splitByDueDay, weekIndex } from "../../client/src/utils/taskCalendar";
 import { uniqueTaskViews } from "../../client/src/utils/taskViews";
 import { serverSort, workspaceTaskQuery } from "../../client/src/utils/workspaceTaskQuery";
 
@@ -100,11 +101,29 @@ test("undated tasks never land on a calendar day", () => {
   assert.deepEqual(Array.from(byDay.keys()), ["2026-12-18"]);
 });
 
-test("the month runs Monday to Sunday", () => {
-  const days = calendarDays(new Date(2026, 11, 19), "month");
-  assert.equal(dayKey(days[0]), "2026-11-30");
-  assert.equal(dayKey(days[days.length - 1]), "2027-01-03");
+test("the calendar loads the month on screen and the ones either side, Monday to Sunday", () => {
+  const days = calendarDays(new Date(2026, 11, 19));
+  assert.equal(dayKey(days[0]), "2026-10-26");
+  assert.equal(dayKey(days[days.length - 1]), "2027-01-31");
   assert.equal(days[0].getDay(), 1);
+});
+
+test("the calendar counts weeks and days from its Monday, across daylight saving", () => {
+  const origin = calendarOrigin(new Date(2026, 11, 20, 18, 30));
+  assert.equal(origin.getDay(), 1);
+  assert.equal(weekIndex(origin, new Date(2026, 11, 20)), WEEKS_EACH_WAY);
+  assert.equal(weekIndex(origin, new Date(2026, 11, 21)), WEEKS_EACH_WAY + 1);
+  for (const day of [new Date(2026, 3, 5), new Date(2026, 9, 4), new Date(2027, 0, 1)]) {
+    assert.equal(dayKey(addDays(origin, dayIndex(origin, day))), dayKey(day));
+  }
+});
+
+test("overdue days are counted in calendar days", () => {
+  const now = new Date(2026, 11, 20, 9);
+  assert.equal(overdueText("2026-11-03", false, now), "47 days overdue");
+  assert.equal(overdueText("2026-12-19", false, now), "1 day overdue");
+  assert.equal(overdueText("2026-12-20", false, now), "");
+  assert.equal(overdueText("2026-11-03", true, now), "");
 });
 
 test("moving a timed task keeps its length", () => {
