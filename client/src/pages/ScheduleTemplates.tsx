@@ -35,7 +35,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
-import { format } from "date-fns";
+import { auDate } from "@shared/auDate";
 import * as XLSX from "xlsx";
 import {
   TemplateListPage,
@@ -163,7 +163,7 @@ const columns: ColumnDef<ScheduleTemplate, unknown>[] = [
     accessorFn: (t) => (t.updatedAt ? new Date(t.updatedAt).getTime() : 0),
     cell: ({ row }) => (
       <span className="text-xs text-muted-foreground" data-testid={`cell-updated-${row.original.id}`}>
-        {format(new Date(row.original.updatedAt), "MMM d, yyyy")}
+        {auDate(row.original.updatedAt)}
       </span>
     ),
     size: 120,

@@ -4831,7 +4831,9 @@ export const scheduleItems = pgTable("schedule_items", {
   sortOrder: integer("sort_order").notNull().default(0),
   isCollapsed: boolean("is_collapsed").notNull().default(false),
   useWorkingDaysOverride: boolean("use_working_days_override").default(null),
-  
+  // Shown on the client portal's schedule (migration 0183). A hidden phase hides what's inside it.
+  clientVisible: boolean("client_visible").notNull().default(true),
+
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => ({
@@ -7141,6 +7143,9 @@ export const purchaseOrders = pgTable("purchase_orders", {
   // Scope stage link (optional - for displaying POs in scope view)
   scopeStageId: varchar("scope_stage_id").references(() => scopeStages.id, { onDelete: "set null" }),
   
+  // The schedule item it's for (migration 0183). Set only by PATCH /api/purchase-orders/:id/schedule-item.
+  scheduleItemId: varchar("schedule_item_id").references(() => scheduleItems.id, { onDelete: "set null" }),
+
   // PO identification
   poNumber: text("po_number").notNull(), // Auto-generated: PO-2025-001 or SPO-2025-001
   poType: purchaseOrderTypeEnum("po_type").notNull().default("main"),
@@ -7255,6 +7260,7 @@ export const insertPurchaseOrderSchema = createInsertSchema(purchaseOrders).omit
   cancelledAt: true, // the cancel move stamps these
   cancelledById: true,
   cancelReason: true,
+  scheduleItemId: true, // its own endpoint, which checks the item is on the PO's job
 }).extend({
   poType: z.enum(["main", "site"]).default("main"),
   status: z.enum(["draft", "approved", "sent", "accepted", "invoiced", "partially_paid", "paid", "cancelled"]).default("draft"),

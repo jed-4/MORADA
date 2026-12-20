@@ -198,8 +198,8 @@ export default function Business() {
         </div>
         <div id="business-toolbar-slot" className="flex items-center gap-1 flex-shrink-0" />
       </div>
-      ) : activeTab !== "tasks" && (
-        // Tasks brings its own toolbar, so an empty row above it is only a gap.
+      ) : activeTab === "overview" && (
+        // Only the overview puts anything in this slot; elsewhere the row is a gap.
         <div className="h-[34px] flex-shrink-0 px-2 flex items-center justify-end gap-2 border-b border-[hsl(var(--sheet-border))]">
           <div id="business-toolbar-slot" className="flex items-center gap-1" />
         </div>

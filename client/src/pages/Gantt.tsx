@@ -7,18 +7,20 @@ import { MAX_NEST_DEPTH, resolveDisplayParents, buildNormalizedOrder } from "@/l
 import * as workingDaysLib from "@/lib/workingDays";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Plus, Minus, ZoomIn, ZoomOut, Calendar, ChevronRight, ChevronDown, User, Search, Filter, Columns, MoreVertical, FileText, Edit, Eye, Copy, Check, Palette, Trash2, Settings, Download, Wifi, GanttChart, List as ListIcon, GripVertical, Link, Unlink, X, RotateCcw, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
+import { Plus, Minus, ChevronRight, ChevronDown, Columns, MoreVertical, Copy, Check, PanelRight, Palette, Trash2, GripVertical, Link, Unlink, X } from "lucide-react";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useScheduleView, matchesAssigneeFilter } from "@/contexts/ScheduleViewContext";
-import { format, differenceInDays, addDays, startOfWeek, eachWeekOfInterval, eachDayOfInterval, getISOWeek, endOfWeek, getDay, parseISO } from "date-fns";
+import { format, differenceInDays, differenceInCalendarDays, addDays, startOfWeek, parseISO } from "date-fns";
 import { TEMPLATE_ANCHOR_DAY, isWorkingDay as isTemplateWorkingDay, templateDayNumber } from "@shared/scheduleTemplateDates";
-import { useState, useRef, useMemo, useEffect, useCallback } from "react";
+import { useState, useRef, useMemo, useEffect, useLayoutEffect, useCallback } from "react";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
+import { ScheduleStatusPill, TradeAvatar } from "@/components/schedule/scheduleBits";
+import { ZOOM_DAY_PX, fitDayPx, isItemDone, isScheduleZoom, scheduleItemLook, scheduleRange, scheduleStatusLook } from "@/lib/scheduleLook";
 import { createPortal } from "react-dom";
 import {
   Dialog,
@@ -61,13 +63,21 @@ import { useToast } from "@/hooks/use-toast";
 import { useScheduleItemStatusOptions } from "@/hooks/useScheduleItemStatusOptions";
 import { ScheduleColorPicker } from "@/components/schedule/ScheduleColorPicker";
 import { ActivityNotesPopover } from "@/components/ActivityNotesPopover";
-import { ContactSelect } from "@/components/ContactSelect";
 import { AssigneeSelect } from "@/components/AssigneeSelect";
 import type { ScheduleItem, NonWorkingDay } from "@shared/schema";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 
-type ZoomLevel = 'day' | 'week' | 'month';
-const ROW_HEIGHT = 32;
+const PHASE_ROW = 32;
+const TASK_ROW = 38;
+const BAR_HEIGHT = 24;
+/** Two 22px tiers. */
+const HEADER_HEIGHT = 44;
+/** A strip under them for Build Start and the like, so those labels never sit on a bar. */
+const FLAG_HEIGHT = 20;
+/** How wide the name column is on a phone, where it's the only one. */
+const PHONE_NAME_WIDTH = 132;
+/** The timeline's horizontal scrollbar (.schedule-scroll in index.css). */
+const SCROLLBAR = 10;
 
 interface GanttProps {
   onEditItem?: (item: ScheduleItem) => void;
@@ -540,23 +550,22 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const { projectId } = useParams();
   const { toast } = useToast();
   const weekStartDay = useWeekStartDay();
-  const { getStatusInfo, statusOptions } = useScheduleItemStatusOptions();
+  const { statusOptions } = useScheduleItemStatusOptions();
   const {
     schedule,
-    activeView,
-    setActiveView,
     filters,
-    setFilters,
     searchQuery,
-    setSearchQuery,
-    contacts,
     updateItemStatusMutation,
-    setShowItemDialog,
-    setEditingItem: setEditingItemContext,
-    setPendingAutoLink,
+    openNewItem,
     insertAfterItemRef,
     scrollToTodayRef,
+    zoom,
+    setZoom,
+    collapseAll,
+    openItemId,
   } = useScheduleView();
+  const isMobile = useIsMobile();
+  const locked = schedule?.status === 'locked';
 
   const invalidateScheduleItems = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/schedule-items`] });
@@ -579,7 +588,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const timelineRef = useRef<HTMLDivElement>(null);
   const leftPanelRef = useRef<HTMLDivElement>(null);
 
-  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>('day');
   const [collapsedItems, setCollapsedItems] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<{
     id: string;
@@ -612,8 +620,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const [hoveredAnchor, setHoveredAnchor] = useState<'start' | 'end' | null>(null);
   const hoveredAnchorRef = useRef(hoveredAnchor);
   hoveredAnchorRef.current = hoveredAnchor;
-  const [ripple, setRipple] = useState<{ x: number; y: number } | null>(null);
-  const [selectedTask, setSelectedTask] = useState<ScheduleItem | null>(null);
   const [hoveredDependency, setHoveredDependency] = useState<string | null>(null);
   const [selectedDependency, setSelectedDependency] = useState<{
     itemId: string;
@@ -669,7 +675,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   });
   
   // Column order for reordering
-  const [columnOrder, setColumnOrder] = useState<string[]>(['status', 'notes', 'completion', 'assignee']);
+  const [columnOrder, setColumnOrder] = useState<string[]>(['status', 'assignee', 'completion', 'notes']);
   
   // Drag-drop sensors for column reordering
   const sensors = useSensors(
@@ -747,11 +753,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     return targetDepth + 1 + subtreeHeight(activeId, new Set()) <= MAX_NEST_DEPTH;
   };
   
-  const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
-  const [showEditDialog, setShowEditDialog] = useState(false);
   const [colorPickerOpen, setColorPickerOpen] = useState<string | null>(null);
   const colorPickerTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const [showOnlineConfirmDialog, setShowOnlineConfirmDialog] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{
     item: ScheduleItem;
     directChildIds: string[];
@@ -762,32 +765,25 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   // Column width state for resizable columns
   // Bumped when the default proportions change in a way saved widths would
   // otherwise swallow — see the preference loader below.
-  const LAYOUT_VERSION = 2;
+  const LAYOUT_VERSION = 3;
 
-  // The name is the only thing that identifies a row, and it was getting the
-  // least room: 140px, minus the drag grip, the indent, the chevron slot and
-  // padding, left about 72px of actual text — nine characters. Two different
-  // stages both read "External …". Meanwhile Completion % held 90px to show
-  // "0%". Re-proportioned; the panel is no wider than it was.
   const [columnWidths, setColumnWidths] = useState({
-    taskName: 240,
-    status: 70,
+    taskName: 256,
+    status: 108,
     notes: 32,
-    completion: 56,
-    assignee: 32,
-    menu: 32,
+    completion: 44,
+    assignee: 54,
   });
-  
-  // Calculate total panel width based on visible columns
-  const totalPanelWidth = useMemo(() => {
-    let width = columnWidths.taskName + columnWidths.menu + 16; // padding
-    if (visibleColumns.status) width += columnWidths.status;
-    if (visibleColumns.notes) width += columnWidths.notes;
-    if (visibleColumns.completion) width += columnWidths.completion;
-    if (visibleColumns.assignee) width += columnWidths.assignee;
-    return width;
-  }, [columnWidths, visibleColumns]);
-  
+
+  // A phone has room for the name and nothing else.
+  const shownColumns = useMemo(
+    () => (isMobile ? [] : columnOrder.filter((id) => visibleColumns[id as keyof typeof visibleColumns])),
+    [isMobile, columnOrder, visibleColumns],
+  );
+  const nameWidth = isMobile ? PHONE_NAME_WIDTH : columnWidths.taskName;
+  // Padding on both sides, and the border.
+  const totalPanelWidth = shownColumns.reduce((sum, id) => sum + columnWidths[id as keyof typeof columnWidths], nameWidth + 17);
+
   // Left panel width state (user-controlled, separate from totalPanelWidth)
   // Initialize to undefined so it auto-sizes to totalPanelWidth on first render
   const [leftPanelWidth, setLeftPanelWidth] = useState<number | undefined>(undefined);
@@ -807,12 +803,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     startWidth: number;
   } | null>(null);
 
-  // Fetch project data
-  const { data: project } = useQuery({
-    queryKey: [`/api/projects/${projectId}`],
-    enabled: !!projectId, // a schedule template has no project
-  });
-
   // Load user view preferences for Gantt
   const { data: viewPreferences, isError: preferencesError } = useQuery({
     queryKey: ["/api/user-view-preferences/gantt"],
@@ -822,18 +812,16 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   useEffect(() => {
     if (viewPreferences && (viewPreferences as any).preferences) {
       const prefs = (viewPreferences as any).preferences;
-      // Saved widths are a blanket replace, so a re-proportioned default would
-      // never reach anyone who has opened this page before — the exact trap
-      // that has defeated restyles elsewhere in the app. A layout version lets
-      // one deliberate change through, once. Everything else the user set
-      // (which columns, zoom, order, panel width) is kept.
-      if (prefs.columnWidths && (prefs.layoutVersion ?? 1) >= LAYOUT_VERSION) {
-        setColumnWidths(prefs.columnWidths);
+      // Saved widths replace the defaults outright, so a re-proportioned default
+      // would never reach anyone who has opened this page before. Anything saved
+      // under an older layout is left behind, once.
+      if ((prefs.layoutVersion ?? 1) >= LAYOUT_VERSION) {
+        if (prefs.columnWidths) setColumnWidths(prefs.columnWidths);
+        if (prefs.visibleColumns) setVisibleColumns(prefs.visibleColumns);
+        if (isScheduleZoom(prefs.zoom)) setZoom(prefs.zoom);
+        if (prefs.leftPanelWidth !== undefined) setLeftPanelWidth(prefs.leftPanelWidth);
+        if (prefs.columnOrder) setColumnOrder(prefs.columnOrder);
       }
-      if (prefs.visibleColumns) setVisibleColumns(prefs.visibleColumns);
-      if (prefs.zoomLevel) setZoomLevel(prefs.zoomLevel);
-      if (prefs.leftPanelWidth !== undefined) setLeftPanelWidth(prefs.leftPanelWidth);
-      if (prefs.columnOrder) setColumnOrder(prefs.columnOrder);
       setPreferencesLoaded(true);
     } else if (viewPreferences === null || preferencesError) {
       // No saved preferences or error loading, use defaults
@@ -853,32 +841,20 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
 
   // Auto-save preferences when they change (after initial load)
   useEffect(() => {
-    if (preferencesLoaded) {
-      const timer = setTimeout(() => {
-        saveViewPreferencesMutation.mutate({
-          layoutVersion: LAYOUT_VERSION,
-          columnWidths,
-          visibleColumns,
-          zoomLevel,
-          leftPanelWidth,
-          columnOrder,
-        });
-      }, 1000); // Debounce for 1 second
-      return () => clearTimeout(timer);
-    }
-  }, [columnWidths, visibleColumns, zoomLevel, leftPanelWidth, columnOrder, preferencesLoaded]);
+    if (!preferencesLoaded) return;
+    const preferences = { layoutVersion: LAYOUT_VERSION, columnWidths, visibleColumns, zoom, leftPanelWidth, columnOrder };
+    // The Gantt unmounts when the view changes and reads these again on the way
+    // back, so they have to be current in the cache, not only on the server.
+    queryClient.setQueryData(["/api/user-view-preferences/gantt"], (old: any) => ({ ...(old ?? {}), preferences }));
+    const timer = setTimeout(() => saveViewPreferencesMutation.mutate(preferences), 1000);
+    return () => clearTimeout(timer);
+  }, [columnWidths, visibleColumns, zoom, leftPanelWidth, columnOrder, preferencesLoaded]);
 
   // Fetch schedule items - use scheduleId when available for category-specific items
   const { data: allItems = [], isLoading } = useQuery<ScheduleItem[]>({
     queryKey: schedule?.id ? [`/api/schedules/${schedule.id}/items`] : [`/api/projects/${projectId}/schedule-items`],
   });
   allItemsRef.current = allItems;
-
-  // Fetch sub-items for the selected task view dialog
-  const { data: viewTaskSteps = [] } = useQuery({
-    queryKey: [`/api/schedule-items/${selectedTask?.id}/steps`],
-    enabled: !!selectedTask?.id,
-  });
 
   const draggingCascadeIds = useMemo(() => {
     if (!dragging || dragging.type !== 'move') return new Set<number | string>();
@@ -1317,14 +1293,33 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     currentProgress: number; // Live visual progress during drag
   } | null>(null);
 
+  // How wide the timeline is on screen. Fit divides it by the job's length, and
+  // the other scales use it to keep a screenful of days either side of the work.
+  const [viewportWidth, setViewportWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    const measure = () => setViewportWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isLoading]);
+
+  const buffer = useMemo(() => {
+    if (zoom === 'fit') return { before: 2, after: 5 };
+    const screenful = Math.ceil(viewportWidth / ZOOM_DAY_PX[zoom] / 7) * 7;
+    return { before: Math.max(timelineBuffer.before, screenful), after: Math.max(timelineBuffer.after, screenful) };
+  }, [zoom, viewportWidth, timelineBuffer]);
+
   // Calculate timeline bounds with dynamic buffer for infinite scroll
   const { timelineStart, timelineEnd, totalDays, dataStart, dataEnd } = useMemo(() => {
     if (allItems.length === 0) {
       // An empty template opens on its Day 1, not on today.
       const dataStartDate = isTemplate ? parseISO(TEMPLATE_ANCHOR_DAY) : startOfWeek(new Date());
       const dataEndDate = addDays(dataStartDate, 60);
-      const start = addDays(dataStartDate, -timelineBuffer.before);
-      const end = addDays(dataEndDate, timelineBuffer.after);
+      const start = addDays(dataStartDate, -buffer.before);
+      const end = addDays(dataEndDate, buffer.after);
       return { 
         timelineStart: start, 
         timelineEnd: end, 
@@ -1343,12 +1338,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     const dataEndDate = new Date(Math.max(...allDates.map(d => d.getTime())));
     
     // Apply buffer to extend timeline beyond data bounds
-    const start = addDays(dataStartDate, -timelineBuffer.before);
-    const end = addDays(dataEndDate, timelineBuffer.after);
+    const start = addDays(dataStartDate, -buffer.before);
+    const end = addDays(dataEndDate, buffer.after);
     const days = differenceInDays(end, start) + 1;
 
     return { timelineStart: start, timelineEnd: end, totalDays: days, dataStart: dataStartDate, dataEnd: dataEndDate };
-  }, [allItems, timelineBuffer, isTemplate]);
+  }, [allItems, buffer, isTemplate]);
 
   // Earliest item start date — used for relative week numbering. A schedule
   // template counts from its fixed anchor instead, so "Week 1" and "Day 1"
@@ -1374,120 +1369,110 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     return n >= 1 ? `Week ${n}` : '';
   };
 
-  // Generate timeline headers based on zoom level
-  const timelineHeaders = useMemo(() => {
-    if (zoomLevel === 'day') {
-      return eachDayOfInterval({ start: timelineStart, end: timelineEnd }).map(day => {
-        return {
-          date: day,
-          dateLabel: isTemplate ? templateDayLabel(day).day : format(day, 'd'),
-          dayLabel: format(day, 'EEE').slice(0, 2),
-          width: 40,
-        };
-      });
-    } else if (zoomLevel === 'week') {
-      const weeks = eachWeekOfInterval({ start: timelineStart, end: timelineEnd });
-      return weeks.map((week, idx) => {
-        const nextWeek = weeks[idx + 1];
-        const segmentEnd = nextWeek ? addDays(nextWeek, -1) : timelineEnd;
-        const daysInSegment = differenceInDays(segmentEnd, week) + 1;
-        return {
-          date: week,
-          dateLabel: isTemplate ? templateWeekLabel(week) : format(week, 'MMM d'),
-          dayLabel: isTemplate ? '' : format(week, 'EEE').slice(0, 2),
-          width: daysInSegment * 20,
-        };
-      });
-    } else {
-      const weeks = eachWeekOfInterval({ start: timelineStart, end: timelineEnd });
-      return weeks.map((week, idx) => {
-        const nextWeek = weeks[idx + 1];
-        const segmentEnd = nextWeek ? addDays(nextWeek, -1) : timelineEnd;
-        const daysInSegment = differenceInDays(segmentEnd, week) + 1;
-        return {
-          date: week,
-          dateLabel: isTemplate ? templateWeekLabel(week).replace('Week ', 'W') : format(week, 'MMM d'),
-          dayLabel: '',
-          width: daysInSegment * 10,
-        };
-      });
-    }
-  }, [timelineStart, timelineEnd, zoomLevel, isTemplate, projectStartDate, templateDayLabel]);
-
-  // Create week-grouped headers for double-row display (ClickUp style)
-  const groupedTimelineHeaders = useMemo(() => {
-    if (zoomLevel !== 'day') return null; // Only for day view
-    
-    const days = eachDayOfInterval({ start: timelineStart, end: timelineEnd });
-    const weeks: Array<{
-      weekLabel: string;
-      widthPx: number;
-      days: Array<{ date: Date; label: string; widthPx: number; isWeekend: boolean }>;
-    }> = [];
-    
-    let currentWeekStart = startOfWeek(days[0], { weekStartsOn: weekStartDay }); // Monday
-    let currentWeekDays: Array<{ date: Date; label: string; widthPx: number; isWeekend: boolean }> = [];
-    
-    // Calculate week number relative to project start
-    const getProjectWeekNumber = (weekStart: Date) => {
-      const weeksFromStart = Math.floor(differenceInDays(weekStart, projectStartDate) / 7);
-      return weeksFromStart + 1; // Week 1 is the first week
-    };
-    
-    days.forEach((day, idx) => {
-      const weekStart = startOfWeek(day, { weekStartsOn: weekStartDay });
-      const dayOfWeek = getDay(day);
-      // Sunday (0) is non-working only if includeSunday is false/not set
-      // Saturday (6) is non-working only if includeSaturday is false/not set
-      const isWeekendDay = (dayOfWeek === 0 && !schedule?.includeSunday) || (dayOfWeek === 6 && !schedule?.includeSaturday);
-      const dayStr = format(day, 'yyyy-MM-dd');
-      const isHoliday = nonWorkingDays.length > 0 && nonWorkingDays.some(nwd => {
-        return new Date(nwd.date).toISOString().slice(0, 10) === dayStr;
-      });
-      const isWeekend = isWeekendDay || isHoliday;
-      
-      // If we've moved to a new week, save the previous week
-      if (weekStart.getTime() !== currentWeekStart.getTime() && currentWeekDays.length > 0) {
-        const weekNumber = getProjectWeekNumber(currentWeekStart);
-        const monthLabel = format(currentWeekStart, 'MMM');
-        weeks.push({
-          weekLabel: isTemplate ? (weekNumber >= 1 ? `Week ${weekNumber}` : '') : `${monthLabel} - Wk ${weekNumber}`,
-          widthPx: currentWeekDays.length * 40,
-          days: currentWeekDays,
-        });
-        currentWeekDays = [];
-        currentWeekStart = weekStart;
-      }
-      
-      const tpl = isTemplate ? templateDayLabel(day) : null;
-      currentWeekDays.push({
-        date: day,
-        label: tpl ? `${tpl.weekday} ${tpl.day}`.trim() : `${format(day, 'EEE').slice(0, 2)} ${format(day, 'd')}`,
-        widthPx: 40,
-        isWeekend,
-      });
+  // Check if a date is a non-working day (weekend or company holiday)
+  const isNonWorkingDay = (date: Date): boolean =>
+    workingDaysLib.isNonWorkingDay(date, {
+      includeSaturday: schedule?.includeSaturday,
+      includeSunday: schedule?.includeSunday,
+      holidays: nonWorkingDays,
     });
-    
-    // Add the last week
-    if (currentWeekDays.length > 0) {
-      const weekNumber = getProjectWeekNumber(currentWeekStart);
-      const monthLabel = format(currentWeekStart, 'MMM');
-      weeks.push({
-        weekLabel: isTemplate ? (weekNumber >= 1 ? `Week ${weekNumber}` : '') : `${monthLabel} - Wk ${weekNumber}`,
-        widthPx: currentWeekDays.length * 40,
-        days: currentWeekDays,
-      });
-    }
-    
-    return weeks;
-  }, [timelineStart, timelineEnd, zoomLevel, projectStartDate, schedule, nonWorkingDays, isTemplate, templateDayLabel]);
 
-  // Calculate pixels per day based on zoom level
-  const pixelsPerDay = useMemo(() => {
-    if (zoomLevel === 'day') return 40;
-    if (zoomLevel === 'week') return 20;
-    return 10;
-  }, [zoomLevel]);
+  const pixelsPerDay = zoom === 'fit' ? fitDayPx(totalDays, viewportWidth) : ZOOM_DAY_PX[zoom];
+
+  // The header's two tiers, coarse over fine, by how much room a day has:
+  // months over days, months over weeks, or years over months.
+  const { topTier, bottomTier } = useMemo(() => {
+    interface Cell { key: string; label: string; left: number; width: number; today?: boolean; off?: boolean }
+    const group = (keyOf: (d: Date) => string, labelOf: (d: Date, days: number) => string): Cell[] => {
+      const cells: Cell[] = [];
+      let start = 0;
+      for (let i = 1; i <= totalDays; i++) {
+        const first = addDays(timelineStart, start);
+        if (i < totalDays && keyOf(addDays(timelineStart, i)) === keyOf(first)) continue;
+        cells.push({ key: `${keyOf(first)}`, label: labelOf(first, i - start), left: start * pixelsPerDay, width: (i - start) * pixelsPerDay });
+        start = i;
+      }
+      return cells;
+    };
+    const weekOf = (d: Date) => startOfWeek(d, { weekStartsOn: weekStartDay });
+    const weekNumber = (d: Date) => Math.floor(differenceInCalendarDays(weekOf(d), projectStartDate) / 7) + 1;
+    const month = (d: Date) => format(d, 'yyyy-MM');
+    const today = format(new Date(), 'yyyy-MM-dd');
+
+    if (pixelsPerDay >= 28) {
+      const days: Cell[] = Array.from({ length: totalDays }, (_, i) => {
+        const day = addDays(timelineStart, i);
+        const key = format(day, 'yyyy-MM-dd');
+        const tpl = isTemplate ? templateDayLabel(day) : null;
+        return {
+          key, left: i * pixelsPerDay, width: pixelsPerDay,
+          label: tpl ? `${tpl.weekday} ${tpl.day}`.trim() : `${format(day, 'EEE').slice(0, 2)} ${format(day, 'd')}`,
+          today: !isTemplate && key === today,
+          off: isNonWorkingDay(day),
+        };
+      });
+      return {
+        topTier: isTemplate
+          ? group((d) => format(weekOf(d), 'yyyy-MM-dd'), (d) => (weekNumber(d) >= 1 ? `Week ${weekNumber(d)}` : ''))
+          : group(month, (d) => format(d, 'MMM yyyy')),
+        bottomTier: days,
+      };
+    }
+    if (pixelsPerDay >= 5) {
+      const roomy = pixelsPerDay * 7 >= 60;
+      return {
+        topTier: isTemplate ? group(() => 'all', () => '') : group(month, (d, days) => (days * pixelsPerDay < 58 ? '' : format(d, 'MMM yyyy'))),
+        bottomTier: group((d) => format(weekOf(d), 'yyyy-MM-dd'), (d, days) => {
+          if (days * pixelsPerDay < 34) return '';
+          if (!isTemplate) return format(weekOf(d), 'd MMM');
+          return weekNumber(d) < 1 ? '' : `${roomy ? 'Week' : 'Wk'} ${weekNumber(d)}`;
+        }),
+      };
+    }
+    if (isTemplate) {
+      const step = pixelsPerDay * 28 >= 40 ? 4 : 12;
+      const block = (d: Date) => Math.floor((weekNumber(d) - 1) / step);
+      return {
+        topTier: group(() => 'all', () => ''),
+        bottomTier: group((d) => `b${block(d)}`, (d) => (block(d) < 0 ? '' : `Wk ${block(d) * step + 1}`)),
+      };
+    }
+    const tight = pixelsPerDay * 30 < 34;
+    return {
+      topTier: group((d) => format(d, 'yyyy'), (d, days) => (days * pixelsPerDay < 34 ? '' : format(d, 'yyyy'))),
+      bottomTier: tight
+        ? group((d) => format(d, 'yyyy-QQQ'), (d, days) => (days * pixelsPerDay < 24 ? '' : format(d, 'QQQ')))
+        : group(month, (d, days) => (days * pixelsPerDay < 26 ? '' : format(d, 'MMM'))),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timelineStart, totalDays, pixelsPerDay, projectStartDate, weekStartDay, isTemplate, templateDayLabel, schedule?.includeSaturday, schedule?.includeSunday, nonWorkingDays]);
+
+  // Days nobody works, as bands behind the rows. Any tighter than this and they're only noise.
+  const offBands = useMemo(() => {
+    if (pixelsPerDay < 5) return [];
+    const bands: { left: number; width: number }[] = [];
+    for (let i = 0; i < totalDays; i++) {
+      if (!isNonWorkingDay(addDays(timelineStart, i))) continue;
+      const last = bands[bands.length - 1];
+      if (last && Math.abs(last.left + last.width - i * pixelsPerDay) < 0.01) last.width += pixelsPerDay;
+      else bands.push({ left: i * pixelsPerDay, width: pixelsPerDay });
+    }
+    return bands;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timelineStart, totalDays, pixelsPerDay, schedule?.includeSaturday, schedule?.includeSunday, nonWorkingDays]);
+
+  // Where each row sits. Phases are shorter than the work inside them, so a
+  // row's place is added up rather than multiplied out.
+  const { rowTops, rowHeights, rowsHeight } = useMemo(() => {
+    const heights = orderedItems.map((i) => (childItemsByParent[i.id]?.length && !itemDepth.get(i.id) ? PHASE_ROW : TASK_ROW));
+    const tops: number[] = [];
+    let y = 0;
+    for (const h of heights) { tops.push(y); y += h; }
+    return { rowTops: tops, rowHeights: heights, rowsHeight: y };
+  }, [orderedItems, childItemsByParent, itemDepth]);
+  const rowsRef = useRef({ rowTops, rowHeights });
+  rowsRef.current = { rowTops, rowHeights };
+  const rowMiddle = (index: number) => (rowTops[index] ?? 0) + (rowHeights[index] ?? TASK_ROW) / 2;
 
   /**
    * Scroll the timeline to compensate for days added (or removed) at its
@@ -1515,9 +1500,25 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     }
   };
 
+  // The day in the middle of the screen, as days from the epoch. A change of
+  // scale keeps it there, instead of leaving you somewhere else on the job.
+  const middleDayRef = useRef<number | null>(null);
+  const dayNumber = (d: Date) => differenceInCalendarDays(d, new Date(2000, 0, 1));
+  const lastScaleRef = useRef(pixelsPerDay);
+  useLayoutEffect(() => {
+    const el = timelineRef.current;
+    if (!el || lastScaleRef.current === pixelsPerDay) return;
+    lastScaleRef.current = pixelsPerDay;
+    prevTimelineStartRef.current = timelineStart; // already accounted for here
+    pendingScrollAdjustEarly.current = 0;
+    if (middleDayRef.current !== null) {
+      el.scrollLeft = (middleDayRef.current - dayNumber(timelineStart)) * pixelsPerDay - el.clientWidth / 2;
+    }
+  }, [pixelsPerDay, timelineStart]);
+
   useEffect(() => {
     if (prevTimelineStartRef.current && timelineRef.current && pendingScrollAdjustEarly.current === 0) {
-      const shiftDays = differenceInDays(prevTimelineStartRef.current, timelineStart);
+      const shiftDays = differenceInCalendarDays(prevTimelineStartRef.current, timelineStart);
       if (shiftDays !== 0) {
         shiftScrollKeepingDrag(shiftDays * pixelsPerDay);
       }
@@ -1587,24 +1588,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     };
   };
 
-  // Get bar color - priority: custom color > trade/contact color > default
-  const getBarColor = (item: ScheduleItem) => {
-    if (item.color) return item.color;
-    if ((item as any).assignedToColor) return (item as any).assignedToColor;
-    return '#9ca3af';
-  };
-
   // Working-day math is shared with Schedule.tsx and scheduleCascade.ts —
   // see client/src/lib/workingDays.ts. This page's calendar includes both the
   // weekend flags AND the company holiday / non-working day list.
-
-  // Check if a date is a non-working day (weekend or company holiday)
-  const isNonWorkingDay = (date: Date): boolean =>
-    workingDaysLib.isNonWorkingDay(date, {
-      includeSaturday: schedule?.includeSaturday,
-      includeSunday: schedule?.includeSunday,
-      holidays: nonWorkingDays,
-    });
 
   // Snap a date to the nearest working day in the given direction
   const snapToWorkingDay = (date: Date, direction: 'forward' | 'backward' = 'forward'): Date =>
@@ -1618,7 +1604,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   const addWorkingDays = (date: Date, days: number): Date =>
     workingDaysLib.addWorkingDays(date, days, isNonWorkingDay);
 
-  // Bar click handler - open modal (but not if a drag just happened)
+  // Bar click opens the item (but not if a drag just happened)
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   const handleBarClick = (e: React.MouseEvent, item: ScheduleItem) => {
@@ -1653,10 +1639,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     
     clickTimer.current = setTimeout(() => {
       clickTimer.current = null;
-      setSelectedTask(item);
-      setRipple({ x: e.clientX, y: e.clientY });
-      setTimeout(() => setRipple(null), 600);
-    }, 300);
+      handleEditItem(item);
+    }, 220);
   };
 
   const pixelsPerDayRef = useRef(pixelsPerDay);
@@ -2438,6 +2422,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     });
   };
 
+  // Expand or Collapse all, from the toolbar's ⋯ menu.
+  useEffect(() => {
+    if (!collapseAll.key) return;
+    setCollapsedItems(new Set(collapseAll.collapsed ? allItemsRef.current.flatMap((i) => i.parentItemId ?? []) : []));
+  }, [collapseAll]);
+
   const ganttInitialScrollRef = useRef(false);
 
   /**
@@ -2482,7 +2472,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     // the left-hand list.
     const row = todayRowIndex();
     if (row >= 0) {
-      const target = row * ROW_HEIGHT + ROW_HEIGHT / 2 - timelineRef.current.clientHeight / 2;
+      const { rowTops: tops, rowHeights: heights } = rowsRef.current;
+      const target = tops[row] + heights[row] / 2 - timelineRef.current.clientHeight / 2;
       timelineRef.current.scrollTop = Math.max(0, target);
       if (leftPanelRef.current) leftPanelRef.current.scrollTop = timelineRef.current.scrollTop;
     }
@@ -2496,6 +2487,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       if (scrollToTodayRef) scrollToTodayRef.current = null;
     };
   }, [scrollToTodayRef, scrollToToday]);
+
+  const scrollToTodayNow = useRef(scrollToToday);
+  scrollToTodayNow.current = scrollToToday;
 
   const latestDefaultItemIdsRef = useRef(defaultItemIds);
   latestDefaultItemIdsRef.current = defaultItemIds;
@@ -2522,12 +2516,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   }, [insertAfterItemRef]);
 
   useEffect(() => {
-    if (!ganttInitialScrollRef.current && allItems.length > 0 && timelineRef.current) {
+    if (!ganttInitialScrollRef.current && allItems.length > 0 && viewportWidth > 0 && timelineRef.current) {
       ganttInitialScrollRef.current = true;
       const today = new Date();
       const todayInRange = today >= dataStart && today <= dataEnd;
       if (todayInRange) {
-        requestAnimationFrame(() => scrollToToday());
+        requestAnimationFrame(() => scrollToTodayNow.current());
       } else {
         requestAnimationFrame(() => {
           if (!timelineRef.current) return;
@@ -2537,7 +2531,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         });
       }
     }
-  }, [allItems, scrollToToday, dataStart, dataEnd, timelineStart, pixelsPerDay]);
+  }, [allItems, scrollToToday, dataStart, dataEnd, timelineStart, pixelsPerDay, viewportWidth]);
 
   useEffect(() => {
     if (contextMenu && contextMenuRef.current) {
@@ -2581,6 +2575,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   }, [timelineBuffer.before]);
   
   const handleTimelineScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollLeft: x, clientWidth: w } = e.currentTarget;
+    middleDayRef.current = dayNumber(timelineStart) + (x + w / 2) / pixelsPerDay;
     if (syncingFromLeft.current) return;
     syncingFromTimeline.current = true;
     if (leftPanelRef.current) {
@@ -2588,13 +2584,15 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     }
     requestAnimationFrame(() => { syncingFromTimeline.current = false; });
     
-    // Infinite scroll: extend timeline when near edges
+    // Infinite scroll: extend timeline when near edges. Fit shows the whole job, so there's nothing past it.
+    if (zoom === 'fit') return;
     const target = e.currentTarget;
     const scrollLeft = target.scrollLeft;
     const scrollWidth = target.scrollWidth;
     const clientWidth = target.clientWidth;
     const edgeThreshold = 200; // Pixels from edge to trigger extension
-    const extensionDays = 14; // Days to add when extending
+    // At least two weeks, and enough to carry the edge out of reach at any scale.
+    const extensionDays = Math.max(14, Math.ceil(edgeThreshold * 2 / pixelsPerDay / 7) * 7);
     
     // Near left edge - extend timeline backward (guard against repeated triggers)
     if (scrollLeft < edgeThreshold && lastExtensionDirection.current !== 'left') {
@@ -2602,13 +2600,13 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       const pixelsToAdd = extensionDays * pixelsPerDay;
       pendingScrollAdjustEarly.current += pixelsToAdd;
       lastExtensionDirection.current = 'left';
-      setTimelineBuffer(prev => ({ ...prev, before: prev.before + extensionDays }));
+      setTimelineBuffer(prev => ({ ...prev, before: Math.max(prev.before, buffer.before) + extensionDays }));
     }
     
     // Near right edge - extend timeline forward (guard against repeated triggers)
     if (scrollWidth - scrollLeft - clientWidth < edgeThreshold && lastExtensionDirection.current !== 'right') {
       lastExtensionDirection.current = 'right';
-      setTimelineBuffer(prev => ({ ...prev, after: prev.after + extensionDays }));
+      setTimelineBuffer(prev => ({ ...prev, after: Math.max(prev.after, buffer.after) + extensionDays }));
     }
     
     // Reset guard when not near edges
@@ -2634,7 +2632,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     });
   };
 
-  // Handle row click to scroll timeline to corresponding bar
+  // A row opens its item and brings its bar into view
   const handleRowClick = (e: React.MouseEvent, item: ScheduleItem) => {
     // Don't scroll if clicking on buttons, badges, interactive elements, or any focusable/clickable children
     const target = e.target as HTMLElement;
@@ -2653,22 +2651,10 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       return;
     }
     scrollToItem(item);
+    handleEditItem(item);
   };
 
-  // Menu action handlers
-  const handleEditItem = (item: ScheduleItem) => {
-    if (onEditItem) {
-      onEditItem(item);
-    } else {
-      // Fallback for standalone usage
-      setEditingItem(item);
-      setShowEditDialog(true);
-    }
-  };
-
-  const handleViewItem = (item: ScheduleItem) => {
-    setSelectedTask(item);
-  };
+  const handleEditItem = (item: ScheduleItem) => onEditItem?.(item);
 
   const handleDuplicateItem = async (item: ScheduleItem) => {
     try {
@@ -2712,12 +2698,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       dependencies: [{ id: item.id, type: 'FS', lag: 0, _name: item.name }],
     } as Partial<ScheduleItem>;
     
-    if (setPendingAutoLink) {
-      setPendingAutoLink({ predecessorId: item.id, insertAfterItemId: item.id, lag: 0 });
-    }
-    
-    setEditingItemContext(newItem as any);
-    setShowItemDialog(true);
+    openNewItem(newItem, { predecessorId: item.id, insertAfterItemId: item.id, lag: 0 });
   };
 
   const handleToggleComplete = async (item: ScheduleItem) => {
@@ -2821,8 +2802,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       endDate: end.toISOString(),
       status: 'not_started',
     } as Partial<ScheduleItem>;
-    setEditingItemContext(childItem as any);
-    setShowItemDialog(true);
+    openNewItem(childItem);
   };
 
   const handleColorChange = async (item: ScheduleItem, color: string | null) => {
@@ -2865,7 +2845,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
   }, []);
 
   // Today line
-  const todayPosition = getPosition(new Date());
+  const todayPosition = getPosition(new Date()) + pixelsPerDay / 2;
 
   // Milestone / contract lines from business schedule settings
   const { data: bspProjects = [] } = useQuery<any[]>({
@@ -2942,9 +2922,114 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
     return lines;
   }, [bspProject, timelineStart, pixelsPerDay]);
 
-  if (isLoading) {
-    return <div className="p-6 text-muted-foreground">Loading timeline...</div>;
-  }
+  // Their labels, left to right, each pushed clear of the one before it.
+  const flags = useMemo(() => {
+    let edge = -Infinity;
+    return [...milestoneLines].sort((a, b) => a.pos - b.pos).map((line) => {
+      const left = Math.max(line.pos, edge);
+      edge = left + line.label.length * 5.6 + 16;
+      return { ...line, left };
+    });
+  }, [milestoneLines]);
+  const headerHeight = HEADER_HEIGHT + (flags.length ? FLAG_HEIGHT : 0);
+
+  const rowMenu = (item: ScheduleItem, hasChildren: boolean) => (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="absolute right-0 top-1/2 hidden h-6 w-6 -translate-y-1/2 bg-card focus-visible:flex group-hover:flex data-[state=open]:flex"
+                            aria-label={`More for ${item.name}`}
+                            data-testid={`button-menu-${item.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <MoreVertical className="h-3.5 w-3.5" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} data-testid={`menu-${item.id}`}>
+                          <DropdownMenuItem onClick={() => handleEditItem(item)} data-testid="menu-view">
+                            <PanelRight className="mr-2 h-4 w-4" />
+                            Open
+                          </DropdownMenuItem>
+                          {schedule?.status !== 'locked' && (
+                            <>
+                              <DropdownMenuItem onClick={() => handleDuplicateItem(item)} data-testid="menu-duplicate">
+                                <Copy className="mr-2 h-4 w-4" />
+                                Duplicate
+                              </DropdownMenuItem>
+                              {!item.parentItemId && (
+                                <DropdownMenuItem onClick={() => handleAddChildItem(item)} data-testid="menu-add-child">
+                                  <Plus className="mr-2 h-4 w-4" />
+                                  Add sub-item
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem 
+                                onClick={() => handleCreatePredecessor(item)} 
+                                data-testid="menu-create-predecessor"
+                              >
+                                <Link className="mr-2 h-4 w-4" />
+                                Create Predecessor
+                              </DropdownMenuItem>
+                              <DropdownMenuItem 
+                                onClick={() => setPendingPredecessor(item.id)} 
+                                data-testid="menu-link-dependency"
+                              >
+                                <Link className="mr-2 h-4 w-4" />
+                                Link Dependency
+                              </DropdownMenuItem>
+                              {!hasChildren && (
+                              <DropdownMenuItem onClick={() => handleToggleComplete(item)} data-testid="menu-complete">
+                                <Check className="mr-2 h-4 w-4" />
+                                {item.status === "completed" ? "Mark Incomplete" : "Mark Complete"}
+                              </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                asChild
+                                onSelect={(e) => e.preventDefault()}
+                                data-testid="menu-colour"
+                                onMouseEnter={() => handleColorPickerMouseEnter(item.id)}
+                                onMouseLeave={handleColorPickerMouseLeave}
+                              >
+                                <div className="flex items-center cursor-pointer">
+                                  <Palette className="mr-2 h-4 w-4" />
+                                  <span className="flex-1">Colour</span>
+                                  <ScheduleColorPicker
+                                    currentColor={item.color}
+                                    assigneeId={item.assignedToId}
+                                    assigneeName={item.assignedToName}
+                                    onColorChange={(color) => {
+                                      handleColorChange(item, color);
+                                      setColorPickerOpen(null);
+                                    }}
+                                    align="end"
+                                    open={colorPickerOpen === item.id}
+                                    onMouseEnter={() => handleColorPickerMouseEnter(item.id)}
+                                    onMouseLeave={handleColorPickerMouseLeave}
+                                    triggerButton={
+                                      <div className="w-4 h-4 rounded border ml-2" style={{ backgroundColor: item.color || '#9ca3af' }} />
+                                    }
+                                  />
+                                </div>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => handleDeleteItem(item)} className="text-destructive" data-testid="menu-delete">
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+  );
+
+  /** How far along a phase is: the average of the work inside it. */
+  const progressOf = (item: ScheduleItem, inside: ScheduleItem[]) =>
+    inside.length
+      ? Math.round(inside.reduce((sum, c) => sum + (isItemDone(c, statusOptions) ? 100 : c.progressPercent ?? 0), 0) / inside.length)
+      : item.progressPercent ?? 0;
+
+  if (isLoading) return <ScheduleSkeleton toolbar={false} />;
 
   return (
     <div className="flex flex-col h-full bg-background">
@@ -2958,86 +3043,36 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
       )}
       {/* Timeline Container */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Task Names Column (Resizable Panel) */}
-        <div 
-          style={{ width: leftPanelWidth ?? totalPanelWidth }} 
-          className="border-r flex flex-col bg-card flex-shrink-0 overflow-x-auto"
+        {/* Task names (resizable panel) */}
+        <div
+          style={{ width: isMobile ? totalPanelWidth : Math.min(leftPanelWidth ?? totalPanelWidth, totalPanelWidth) }}
+          className="flex flex-shrink-0 flex-col overflow-hidden border-r border-[hsl(var(--sheet-border))] bg-card"
         >
-          {/* Top row - Search bar (30px) - outside inner wrapper so it resizes with panel */}
-          <div className="h-[30px] flex items-center px-2 border-b border-border gap-2 flex-shrink-0">
-            <div className="relative flex-1 min-w-0">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground" />
-              <Input
-                placeholder="Search tasks..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-7 pr-7 py-0 h-6 text-xs border"
-                data-testid="input-search-gantt-tasks"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  data-testid="button-clear-search"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 flex-shrink-0"
-              onClick={() => {
-                const parentIds = parentItems.map(p => p.id);
-                const allCollapsed = parentIds.length > 0 && parentIds.every(id => collapsedItems.has(id));
-                if (allCollapsed) {
-                  setCollapsedItems(new Set());
-                } else {
-                  setCollapsedItems(new Set(parentIds));
-                }
-              }}
-              title={parentItems.length > 0 && parentItems.every(p => collapsedItems.has(p.id)) ? "Expand all" : "Collapse all"}
-              data-testid="button-collapse-all"
+          <div style={{ width: totalPanelWidth - 1 }} className="flex min-h-0 flex-1 flex-col">
+            <div
+              className="group/head relative flex flex-shrink-0 items-center border-b border-[hsl(var(--sheet-border))] px-2 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+              style={{ height: headerHeight }}
             >
-              {parentItems.length > 0 && parentItems.every(p => collapsedItems.has(p.id)) ? (
-                <ChevronsUpDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronsDownUp className="w-3.5 h-3.5" />
-              )}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 flex-shrink-0"
-              onClick={() => {
-                // Sort items by start date in-memory (visual sort, no DB update)
-                const safeTs = (d: string | null | undefined): number => {
-                  if (!d) return Number.MAX_SAFE_INTEGER;
-                  const t = new Date(d).getTime();
-                  return isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
-                };
-                const sortedParents = [...parentItems].sort((a, b) => safeTs(a.startDate) - safeTs(b.startDate));
-                const sortedIds: string[] = [];
-                for (const parent of sortedParents) {
-                  sortedIds.push(parent.id);
-                  if (!collapsedItems.has(parent.id)) {
-                    const children = [...(childItemsByParent[parent.id] || [])].sort((a, b) => safeTs(a.startDate) - safeTs(b.startDate));
-                    children.forEach(c => sortedIds.push(c.id));
-                  }
-                }
-                setSessionItemOrder(sortedIds);
-              }}
-              title="Sort by start date"
-              data-testid="button-reset-order"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </Button>
+              <div style={{ width: nameWidth }} className="flex-shrink-0 px-1.5">Task / Phase</div>
+              {shownColumns.map((colId, idx) => {
+                const before = (idx === 0 ? 'taskName' : shownColumns[idx - 1]) as keyof typeof columnWidths;
+                const label: Record<string, string> = { status: 'Status', completion: 'Days', assignee: 'Trade' };
+                return (
+                  <div key={colId} style={{ width: columnWidths[colId as keyof typeof columnWidths] }} className="relative flex-shrink-0 self-stretch">
+                    <div
+                      className="absolute -left-1 bottom-0 top-0 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-1 after:w-px hover:after:bg-primary/50"
+                      onMouseDown={(e) => handleColumnDividerMouseDown(e, before)}
+                      data-testid={`divider-${before}`}
+                    />
+                    <div className="flex h-full items-center justify-center">{label[colId]}</div>
+                  </div>
+                );
+              })}
+              {!isMobile && (
             <Popover>
               <PopoverTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-6 w-6 flex-shrink-0" data-testid="button-columns">
-                  <Columns className="w-3.5 h-3.5" />
+                <Button variant="ghost" size="icon" className="absolute right-0.5 top-1/2 h-6 w-6 -translate-y-1/2 bg-card opacity-0 transition-opacity focus-visible:opacity-100 group-hover/head:opacity-100 data-[state=open]:opacity-100" title="Columns" aria-label="Columns" data-testid="button-columns">
+                  <Columns className="w-3 h-3" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="start" className="w-56 p-2 z-[100]" data-testid="popover-columns">
@@ -3052,8 +3087,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                       const labels: Record<string, string> = {
                         status: 'Status',
                         notes: 'Notes',
-                        completion: 'Done',
-                        assignee: 'Assignee',
+                        completion: 'Days',
+                        assignee: 'Trade',
                       };
                       return (
                         <SortableColumnItem
@@ -3069,62 +3104,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 </DndContext>
               </PopoverContent>
             </Popover>
-          </div>
+              )}
+            </div>
 
-          {/* Content wrapper with actual column widths */}
-          <div style={{ width: totalPanelWidth }} className="flex flex-col flex-1 overflow-hidden">
-            
-            {/* Column names (30px) */}
-            <div className="h-[30px] flex items-center px-2 text-xs font-medium text-muted-foreground relative border-b border-border">
-            <div style={{ width: columnWidths.taskName }} className="px-1 flex-shrink-0">Task Name</div>
-            
-            {(() => {
-              const colWidthMap: Record<string, number> = {
-                status: columnWidths.status, notes: columnWidths.notes,
-                completion: columnWidths.completion, assignee: columnWidths.assignee,
-              };
-              const colLabelMap: Record<string, string> = {
-                status: 'Status', notes: '', completion: 'Done', assignee: 'Assignee',
-              };
-              const orderedVisible = columnOrder.filter(id => visibleColumns[id as keyof typeof visibleColumns]);
-              let co = columnWidths.taskName + 8;
-              const els: React.ReactNode[] = [];
-              orderedVisible.forEach((colId, idx) => {
-                const prevColId = idx === 0 ? 'taskName' : orderedVisible[idx - 1];
-                const w = colWidthMap[colId] ?? 0;
-                els.push(
-                  <div
-                    key={`div-${colId}`}
-                    className="w-0.5 bg-border hover:bg-primary/50 cursor-col-resize absolute top-0 bottom-0 z-10"
-                    style={{ left: co }}
-                    onMouseDown={(e) => handleColumnDividerMouseDown(e, prevColId as keyof typeof columnWidths)}
-                    data-testid={`divider-${prevColId}`}
-                  />,
-                  <div key={`hdr-${colId}`} style={{ width: w }} className="text-center flex-shrink-0">
-                    {colLabelMap[colId] ?? colId}
-                  </div>
-                );
-                co += w;
-              });
-              if (orderedVisible.length > 0) {
-                const lastCol = orderedVisible[orderedVisible.length - 1];
-                els.push(
-                  <div
-                    key="div-final"
-                    className="w-0.5 bg-border hover:bg-primary/50 cursor-col-resize absolute top-0 bottom-0 z-10"
-                    style={{ left: co }}
-                    onMouseDown={(e) => handleColumnDividerMouseDown(e, lastCol as keyof typeof columnWidths)}
-                    data-testid={`divider-${lastCol}`}
-                  />
-                );
-              }
-              els.push(<div key="menu-hdr" style={{ width: columnWidths.menu }} className="flex-shrink-0" />);
-              return els;
-            })()}
-          </div>
-          
           {/* Task rows */}
-          <div ref={leftPanelRef} onScroll={handleLeftPanelScroll} className="flex-1 overflow-y-auto pb-20">
+          {/* Scrolls with the timeline, whose scrollbar is the only one showing. */}
+          <div ref={leftPanelRef} onScroll={handleLeftPanelScroll} className="hide-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
             {orderedItems.map((item, idx) => {
               // `depth` — not "does it have a parent" — decides how a row is
               // drawn, so the second and third levels both get a chevron and an
@@ -3133,44 +3118,56 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
               const isParent = depth === 0;
               const childItems = childItemsByParent[item.id] || [];
               const hasChildren = childItems.length > 0;
+              const isPhase = isParent && hasChildren;
+              const isOpen = openItemId === item.id;
+              const isMoment = !hasChildren && (item.type === 'milestone' || item.type === 'invoice');
               const isCollapsed = collapsedItems.has(item.id);
 
               return (
                 <div
                   key={item.id}
                   ref={(el) => registerRowRef(item.id, el)}
-                  className={`h-8 flex items-center px-2 hover:bg-muted cursor-pointer group border-b border-border ${nestHighlightId === item.id ? 'ring-2 ring-inset ring-primary bg-primary/10' : ''} ${rowDragItemId === item.id ? 'opacity-30' : ''}`}
+                  className={cn(
+                    "group relative flex cursor-pointer items-center border-b border-[hsl(var(--sheet-border))] px-2 hover:bg-[hsl(var(--mdt-hover))]",
+                    isPhase && "bg-[#FAF8F5] dark:bg-muted/30",
+                    isOpen && "bg-primary/10 shadow-[inset_3px_0_0_hsl(var(--primary))]",
+                    nestHighlightId === item.id && "bg-primary/10 ring-2 ring-inset ring-primary",
+                    rowDragItemId === item.id && "opacity-30",
+                  )}
+                  style={{ height: rowHeights[idx] }}
                   onClick={(e) => handleRowClick(e, item)}
                   data-testid={`row-${isParent ? 'parent' : 'child'}-${item.id}`}
                 >
                     {/* Task name column */}
-                    <div style={{ width: columnWidths.taskName }} className={`flex items-center min-w-0 flex-shrink-0 px-1 rounded hover:ring-1 hover:ring-border/50 hover:bg-accent/5 transition-all`}>
-                      {schedule?.status !== 'locked' && (
-                      <div 
-                        className="cursor-grab active:cursor-grabbing p-0.5 hover:bg-accent rounded flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                    <div style={{ width: nameWidth }} className="relative flex min-w-0 flex-shrink-0 items-center px-1.5">
+                      {!locked && !isMobile && (
+                      <div
+                        className="absolute -left-2 cursor-grab rounded opacity-0 transition-opacity active:cursor-grabbing group-hover:opacity-100"
                         style={rowDragItemId && rowDragItemId !== item.id ? { pointerEvents: 'none' } : undefined}
                         onMouseDown={(e) => handleDragHandleMouseDown(e, item.id)}
                         data-testid={`drag-handle-${item.id}`}
                       >
-                        <GripVertical className="w-3.5 h-3.5 text-muted-foreground" />
+                        <GripVertical className="w-3 h-3 text-muted-foreground" />
                       </div>
                       )}
-                      {depth > 0 && <div style={{ width: depth * 12 }} className="flex-shrink-0" />}
-                      {!hasChildren && <div className="w-6 flex-shrink-0" />}
+                      {depth > 1 && <div style={{ width: (depth - 1) * 14 }} className="flex-shrink-0" />}
                       {hasChildren && (
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleCollapse(item.id); }}
-                          className="p-1 hover:bg-accent rounded flex-shrink-0"
+                          className="-ml-0.5 mr-1.5 flex h-5 w-4 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+                          aria-label={isCollapsed ? `Expand ${item.name}` : `Collapse ${item.name}`}
+                          aria-expanded={!isCollapsed}
                           style={rowDragItemId && rowDragItemId !== item.id ? { pointerEvents: 'none' } : undefined}
                           data-testid={`button-toggle-${item.id}`}
                         >
                           {isCollapsed ? (
-                            <ChevronRight className="w-4 h-4" />
+                            <ChevronRight className="w-3 h-3" />
                           ) : (
-                            <ChevronDown className="w-4 h-4" />
+                            <ChevronDown className="w-3 h-3" />
                           )}
                         </button>
                       )}
+                      {isMoment && <span className="mr-2 h-[7px] w-[7px] flex-shrink-0 rotate-45 rounded-[1px] bg-primary" />}
                       {inlineEditId === item.id ? (
                         <input
                           autoFocus
@@ -3187,12 +3184,9 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         />
                       ) : (
                         <span
-                          // A stage is bold because it is a heading; a task is
-                          // normal ink because it is the work. Tasks used to be
-                          // muted grey, which read as disabled and left a
-                          // nested schedule looking like a list of greyed-out
-                          // rows under a heading.
-                          className={`text-sm truncate ${hasChildren ? 'font-semibold' : ''} ${depth > 0 ? 'ml-1' : ''}`}
+                          // A phase is a quiet heading; the work inside it is the ink.
+                          className={cn("truncate", isPhase ? "text-xs font-medium uppercase tracking-[0.04em] text-[#4A4440] dark:text-foreground" : cn("text-[13px]", hasChildren && "font-medium"))}
+                          title={item.name}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             if (schedule?.status === 'locked') return;
@@ -3203,70 +3197,43 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           {item.name}
                         </span>
                       )}
-                      {!isTemplate && <ScheduleItemInvoiceBadges itemId={item.id} className="ml-1" compact />}
+                      {!isTemplate && !isMobile && <ScheduleItemInvoiceBadges itemId={item.id} className="ml-2" />}
+                      {rowMenu(item, hasChildren)}
                     </div>
 
                     {/* Reorderable columns driven by columnOrder */}
-                    {columnOrder.filter(id => visibleColumns[id as keyof typeof visibleColumns]).map(colId => {
+                    {shownColumns.map(colId => {
                       if (colId === 'status') return (
                         <div key="status" style={{ width: columnWidths.status }} className="flex items-center justify-center flex-shrink-0 px-1">
-                          {hasChildren ? null : item.status && statusOptions.length > 0 ? (
+                          {hasChildren ? null : locked || !statusOptions.length ? (
+                            <ScheduleStatusPill status={item.status} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
+                          ) : (
                             <DropdownMenu>
-                              <DropdownMenuTrigger asChild onClick={(e) => { e.stopPropagation(); if (schedule?.status === 'locked') e.preventDefault(); }}>
-                                <button className={`${schedule?.status === 'locked' ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover-elevate'} rounded`} data-testid={`status-dropdown-${item.id}`}>
-                                  {(() => {
-                                    const statusInfo = getStatusInfo(item.status);
-                                    return (
-                                      <Badge 
-                                        className="text-xs px-1.5 h-5 border-0 min-w-[72px] justify-center"
-                                        style={{ backgroundColor: statusInfo.color, color: '#ffffff' }}
-                                      >
-                                        {statusInfo.name}
-                                      </Badge>
-                                    );
-                                  })()}
+                              <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
+                                <button type="button" className="inline-flex min-h-[22px] min-w-[28px] max-w-full items-center justify-center" data-testid={`status-dropdown-${item.id}`}>
+                                  <ScheduleStatusPill status={item.status} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
                                 </button>
                               </DropdownMenuTrigger>
-                              <DropdownMenuContent align="center" className="min-w-[140px]">
-                                {statusOptions.map((opt) => {
-                                  const optInfo = getStatusInfo(opt.key);
-                                  return (
-                                    <DropdownMenuItem
-                                      key={opt.key}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (opt.key !== item.status) {
-                                          updateItemStatusMutation.mutate({ itemId: item.id, status: opt.key });
-                                        }
-                                      }}
-                                      className={opt.key === item.status ? "bg-accent" : ""}
-                                      data-testid={`status-option-${opt.key}`}
-                                    >
-                                      <div className="w-3 h-3 rounded-full mr-2 flex-shrink-0" style={{ backgroundColor: optInfo.color }} />
-                                      <span className="text-xs">{opt.name}</span>
-                                    </DropdownMenuItem>
-                                  );
-                                })}
+                              <DropdownMenuContent align="center" className="min-w-[140px]" onClick={(e) => e.stopPropagation()}>
+                                {statusOptions.map((opt) => (
+                                  <DropdownMenuItem
+                                    key={opt.key}
+                                    onClick={() => { if (opt.key !== item.status) updateItemStatusMutation.mutate({ itemId: item.id, status: opt.key }); }}
+                                    className={cn("text-xs", opt.key === item.status && "bg-accent")}
+                                    data-testid={`status-option-${opt.key}`}
+                                  >
+                                    <ScheduleStatusPill status={opt.key} options={statusOptions} inHouseStatus={schedule?.businessAssignStatus} />
+                                    {!scheduleStatusLook(opt.key, statusOptions).label && <span className="ml-2">{opt.name}</span>}
+                                  </DropdownMenuItem>
+                                ))}
                               </DropdownMenuContent>
                             </DropdownMenu>
-                          ) : item.status ? (
-                            (() => {
-                              const statusInfo = getStatusInfo(item.status);
-                              return (
-                                <Badge 
-                                  className="text-xs px-1.5 h-5 border-0 min-w-[72px] justify-center"
-                                  style={{ backgroundColor: statusInfo.color, color: '#ffffff' }}
-                                >
-                                  {statusInfo.name}
-                                </Badge>
-                              );
-                            })()
-                          ) : null}
+                          )}
                         </div>
                       );
 
                       if (colId === 'notes') return (
-                        <div key="notes" style={{ width: columnWidths.notes }} className="flex items-center justify-center flex-shrink-0 px-1 rounded hover:ring-1 hover:ring-border/50 hover:bg-accent/5 transition-all">
+                        <div key="notes" style={{ width: columnWidths.notes }} className={cn("flex flex-shrink-0 items-center justify-center", !noteCounts[item.id] && "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
                           <ActivityNotesPopover 
                             scheduleItemId={item.id} 
                             noteCount={noteCounts[item.id] || 0}
@@ -3274,40 +3241,14 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         </div>
                       );
 
+                      // A phase says how far along it is; an item, how long it runs.
                       if (colId === 'completion') {
-                        const rollupSource = hasChildren ? descendantsOf(item) : [];
-                        const percent = rollupSource.length > 0
-                          ? Math.round(rollupSource.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / rollupSource.length)
-                          : (item.progressPercent || 0);
-                        const isReadOnly = hasChildren;
+                        const inside = hasChildren ? descendantsOf(item).filter((d) => !childItemsByParent[d.id]?.length) : [];
+                        const days = hasChildren || !item.startDate || !item.endDate ? 0
+                          : workingDaysLib.countWorkingDays(parseLocalMidnight(item.startDate as any), addDays(parseLocalMidnight(item.endDate as any), 1), isNonWorkingDay);
                         return (
-                          <div
-                            key="completion"
-                            style={{ width: columnWidths.completion }}
-                            className="flex items-center px-2 flex-shrink-0"
-                          >
-                            <div
-                              className={cn(
-                                "w-full h-4 rounded bg-muted overflow-hidden relative select-none",
-                                isReadOnly ? "cursor-default" : "cursor-pointer"
-                              )}
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                if (isReadOnly) return;
-                                const newPercent = percent >= 100 ? 0 : 100;
-                                updateProgressMutation.mutate({ id: item.id, progressPercent: newPercent });
-                              }}
-                              data-testid={`gantt-completion-bar-${item.id}`}
-                              title={isReadOnly ? `${percent}% (average of sub-items)` : `${percent}% — double-click to toggle complete`}
-                            >
-                              <div
-                                className="h-full rounded transition-[width] bg-primary/70"
-                                style={{ width: `${percent}%` }}
-                              />
-                              <span className="absolute inset-0 flex items-center justify-center text-data font-medium text-foreground/70 pointer-events-none">
-                                {percent}%
-                              </span>
-                            </div>
+                          <div key="completion" style={{ width: columnWidths.completion }} className="flex-shrink-0 text-center text-xs tabular-nums text-muted-foreground" data-testid={`gantt-days-${item.id}`}>
+                            {hasChildren ? `${progressOf(item, inside)}%` : isMoment && days <= 1 ? '—' : days > 0 ? `${days}d` : '—'}
                           </div>
                         );
                       }
@@ -3326,17 +3267,11 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                                 <TooltipTrigger asChild>
                                   <PopoverTrigger asChild>
                                     <button 
-                                      className={`${schedule?.status === 'locked' ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'} rounded hover:ring-1 hover:ring-border/50 hover:bg-accent/5 transition-all flex items-center justify-center w-full h-full`}
-                                      onClick={(e) => { e.stopPropagation(); if (schedule?.status === 'locked') e.preventDefault(); }}
+                                      className={`${locked ? 'cursor-pointer' : ''} flex items-center justify-center w-full h-full`}
+                                      onClick={(e) => { e.stopPropagation(); if (locked) { e.preventDefault(); handleEditItem(item); } }}
                                       data-testid={`assignee-trigger-${item.id}`}
                                     >
-                                      {item.assignedToName ? (
-                                        <Avatar className="w-5 h-5">
-                                          <AvatarFallback className="text-data">
-                                            {item.assignedToName.substring(0, 2).toUpperCase()}
-                                          </AvatarFallback>
-                                        </Avatar>
-                                      ) : (
+                                      {item.assignedToName ? <TradeAvatar name={item.assignedToName} /> : (
                                         <div className="w-5 h-5 rounded-full border border-dashed border-muted-foreground/40 flex items-center justify-center opacity-0 group-hover:opacity-60 transition-opacity">
                                           <Plus className="w-3 h-3 text-muted-foreground/60" />
                                         </div>
@@ -3411,104 +3346,11 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                       return null;
                     })}
 
-                    {/* Menu column */}
-                    <div style={{ width: columnWidths.menu }} className="flex items-center justify-center flex-shrink-0 px-1 rounded hover:ring-1 hover:ring-border/50 hover:bg-accent/5 transition-all">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity"
-                            data-testid={`button-menu-${item.id}`}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <MoreVertical className="h-3.5 w-3.5" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" data-testid={`menu-${item.id}`}>
-                          {schedule?.status !== 'locked' && (
-                            <DropdownMenuItem onClick={() => handleEditItem(item)} data-testid="menu-edit">
-                              <Edit className="mr-2 h-4 w-4" />
-                              Edit
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem onClick={() => handleViewItem(item)} data-testid="menu-view">
-                            <Eye className="mr-2 h-4 w-4" />
-                            View
-                          </DropdownMenuItem>
-                          {schedule?.status !== 'locked' && (
-                            <>
-                              <DropdownMenuItem onClick={() => handleDuplicateItem(item)} data-testid="menu-duplicate">
-                                <Copy className="mr-2 h-4 w-4" />
-                                Duplicate
-                              </DropdownMenuItem>
-                              {!item.parentItemId && (
-                                <DropdownMenuItem onClick={() => handleAddChildItem(item)} data-testid="menu-add-child">
-                                  <Plus className="mr-2 h-4 w-4" />
-                                  Add sub-item
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem 
-                                onClick={() => handleCreatePredecessor(item)} 
-                                data-testid="menu-create-predecessor"
-                              >
-                                <Link className="mr-2 h-4 w-4" />
-                                Create Predecessor
-                              </DropdownMenuItem>
-                              <DropdownMenuItem 
-                                onClick={() => setPendingPredecessor(item.id)} 
-                                data-testid="menu-link-dependency"
-                              >
-                                <Link className="mr-2 h-4 w-4" />
-                                Link Dependency
-                              </DropdownMenuItem>
-                              {!hasChildren && (
-                              <DropdownMenuItem onClick={() => handleToggleComplete(item)} data-testid="menu-complete">
-                                <Check className="mr-2 h-4 w-4" />
-                                {item.status === "completed" ? "Mark Incomplete" : "Mark Complete"}
-                              </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem
-                                asChild
-                                onSelect={(e) => e.preventDefault()}
-                                data-testid="menu-colour"
-                                onMouseEnter={() => handleColorPickerMouseEnter(item.id)}
-                                onMouseLeave={handleColorPickerMouseLeave}
-                              >
-                                <div className="flex items-center cursor-pointer">
-                                  <Palette className="mr-2 h-4 w-4" />
-                                  <span className="flex-1">Colour</span>
-                                  <ScheduleColorPicker
-                                    currentColor={item.color}
-                                    assigneeId={item.assignedToId}
-                                    assigneeName={item.assignedToName}
-                                    onColorChange={(color) => {
-                                      handleColorChange(item, color);
-                                      setColorPickerOpen(null);
-                                    }}
-                                    align="end"
-                                    open={colorPickerOpen === item.id}
-                                    onMouseEnter={() => handleColorPickerMouseEnter(item.id)}
-                                    onMouseLeave={handleColorPickerMouseLeave}
-                                    triggerButton={
-                                      <div className="w-4 h-4 rounded border ml-2" style={{ backgroundColor: item.color || '#9ca3af' }} />
-                                    }
-                                  />
-                                </div>
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem onClick={() => handleDeleteItem(item)} className="text-destructive" data-testid="menu-delete">
-                                <Trash2 className="mr-2 h-4 w-4" />
-                                Delete
-                              </DropdownMenuItem>
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
                 </div>
               );
             })}
+            {/* As tall as the timeline's own space under its last row, scrollbar included, or the two drift at the end. */}
+            <div style={{ height: 80 + SCROLLBAR }} />
           </div>
           </div>
 
@@ -3516,7 +3358,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
 
         {/* Panel resize divider - sibling so it isn't clipped by the panel's overflow-x-auto */}
         <div
-          className="w-1 flex-shrink-0 cursor-col-resize hover:bg-primary/50 bg-border/50 z-20"
+          className="relative z-40 -ml-1 hidden w-1 flex-shrink-0 cursor-col-resize hover:bg-primary/50 md:block"
           onMouseDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -3532,150 +3374,73 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         <div
           ref={timelineRef}
           onScroll={handleTimelineScroll}
-          className="flex-1 overflow-x-auto overflow-y-auto relative"
-          style={{ scrollbarGutter: 'stable' }}
+          className="schedule-scroll relative min-w-0 flex-1 overflow-auto"
+          data-testid="gantt-timeline"
         >
           <div style={{ width: `${timelineWidth}px`, position: 'relative' }}>
-            {/* Timeline Header - ClickUp Style Double Header (60px) */}
-            {groupedTimelineHeaders ? (
-              <div className="h-[60px] bg-card sticky top-0 z-30 flex flex-col">
-                {/* Top Row: Week Numbers */}
-                <div className="h-[30px] flex border-b border-border">
-                  {groupedTimelineHeaders.map((week, idx) => (
-                    <div
-                      key={idx}
-                      className="border-r text-xs text-center font-semibold flex items-center justify-center text-muted-foreground whitespace-nowrap overflow-hidden px-0.5"
-                      style={{ width: `${week.widthPx}px` }}
-                    >
-                      {week.weekLabel}
-                    </div>
-                  ))}
-                </div>
-                {/* Bottom Row: Day + Date */}
-                <div className="h-[30px] flex border-b border-border">
-                  {groupedTimelineHeaders.flatMap(week =>
-                    week.days.map((day, dayIdx) => {
-                      const isToday = format(day.date, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
-                      return (
-                        <div
-                          key={`${week.weekLabel}-${dayIdx}`}
-                          className={`border-r text-xs text-center flex items-center justify-center whitespace-nowrap overflow-hidden px-0.5 ${
-                            isToday ? 'bg-primary/20 text-primary font-semibold' : day.isWeekend ? 'bg-border text-foreground' : 'text-foreground'
-                          }`}
-                          style={{ width: `${day.widthPx}px` }}
-                        >
-                          {day.label}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            ) : (
-              /* Fallback for week/month zoom levels (60px) */
-              <div className="h-[60px] bg-card sticky top-0 z-30 flex border-b border-border">
-                {timelineHeaders.map((header, idx) => {
-                  const isToday = format(header.date, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
-                  return (
-                    <div
-                      key={idx}
-                      className={`border-r text-xs text-center py-1 flex items-center justify-center whitespace-nowrap overflow-hidden px-0.5 ${isToday ? 'bg-primary/20 text-primary' : ''}`}
-                      style={{ width: `${header.width}px` }}
-                    >
-                      {header.dateLabel} {header.dayLabel && `${header.dayLabel}`}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Timeline Bars - minHeight ensures scroll area matches left panel (pb-20 = 80px matches left panel padding) */}
-            <div className="relative pb-20" style={{ minHeight: `${orderedItems.length * ROW_HEIGHT + 80}px` }}>
-              {/* Weekend + today column backgrounds */}
-              {groupedTimelineHeaders && (
-                <div className="absolute top-0 left-0 right-0 pointer-events-none z-0" style={{ height: `${orderedItems.length * ROW_HEIGHT}px` }}>
-                  {groupedTimelineHeaders.flatMap(week =>
-                    week.days.map((day, dayIdx) => {
-                      const isTodayCol = format(day.date, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
-                      if (!day.isWeekend && !isTodayCol) return null;
-                      const previousDays = groupedTimelineHeaders
-                        .slice(0, groupedTimelineHeaders.indexOf(week))
-                        .reduce((sum, w) => sum + w.days.length, 0) + dayIdx;
-                      return (
-                        <div
-                          key={`col-bg-${week.weekLabel}-${dayIdx}`}
-                          className={`absolute top-0 ${isTodayCol ? 'bg-primary/15' : 'bg-border'}`}
-                          style={{
-                            left: `${previousDays * pixelsPerDay}px`,
-                            width: `${pixelsPerDay}px`,
-                            height: `${orderedItems.length * ROW_HEIGHT}px`,
-                          }}
-                        />
-                      );
-                    })
-                  ).filter(Boolean)}
-                </div>
-              )}
-
-              {/* Vertical grid lines */}
-              <div className="absolute top-0 left-0 right-0 pointer-events-none z-0" style={{ height: `${orderedItems.length * ROW_HEIGHT}px` }}>
-                {groupedTimelineHeaders ? (
-                  groupedTimelineHeaders.flatMap((week, weekIdx) =>
-                    week.days.map((day, dayIdx) => {
-                      const totalDayIdx = groupedTimelineHeaders
-                        .slice(0, weekIdx)
-                        .reduce((sum, w) => sum + w.days.length, 0) + dayIdx;
-                      return (
-                        <div
-                          key={`grid-${weekIdx}-${dayIdx}`}
-                          className="absolute top-0 bottom-0 w-px bg-border/30"
-                          style={{ left: `${(totalDayIdx + 1) * pixelsPerDay - 1}px` }}
-                        />
-                      );
-                    })
-                  )
-                ) : (
-                  timelineHeaders.map((header, idx) => (
-                    <div
-                      key={idx}
-                      className="absolute top-0 bottom-0 border-r border-border/30"
-                      style={{ left: `${timelineHeaders.slice(0, idx + 1).reduce((sum, h) => sum + h.width, 0)}px` }}
-                    />
-                  ))
+            {/* Header: months over days, or whatever the scale has room for */}
+            <div className="sticky top-0 z-30 border-b border-[hsl(var(--sheet-border))] bg-card" style={{ height: headerHeight }} data-testid="gantt-header">
+              <div className="relative h-[22px] border-b border-[hsl(var(--sheet-border))]">
+                {topTier.map((c) => (
+                  <div key={c.key} className="absolute inset-y-0 flex items-center border-r border-[hsl(var(--sheet-border))]" style={{ left: c.left, width: c.width }}>
+                    {/* Stays in view while its month scrolls by. */}
+                    <span className="sticky left-0 truncate px-2.5 text-[11px] font-semibold text-foreground/85">{c.label}</span>
+                  </div>
+                ))}
+                {!isTemplate && (
+                  <span
+                    className="absolute top-[3px] z-10 -translate-x-1/2 rounded bg-primary px-1.5 text-[10px] font-medium leading-4 text-primary-foreground"
+                    style={{ left: todayPosition }}
+                    data-testid="gantt-today"
+                  >
+                    Today
+                  </span>
                 )}
               </div>
-
-              {/* Today line - lilac color (a template has no today) */}
-              <div
-                className={`absolute top-0 w-0.5 bg-primary pointer-events-none z-20 ${isTemplate ? 'hidden' : ''}`}
-                style={{ 
-                  left: `${todayPosition}px`,
-                  height: `${orderedItems.length * ROW_HEIGHT}px`,
-                }}
-              />
-
-              {/* Contract / milestone date lines */}
-              {milestoneLines.map((line, i) => (
-                <div
-                  key={`milestone-${i}`}
-                  className="absolute top-0 pointer-events-none z-20"
-                  style={{
-                    left: `${line.pos}px`,
-                    width: 2,
-                    height: `${orderedItems.length * ROW_HEIGHT}px`,
-                    borderLeft: `2px ${line.solid ? "solid" : "dashed"} ${line.color}`,
-                  }}
-                >
-                  <span
-                    className={`sticky top-[62px] ml-1 inline-block text-label font-semibold whitespace-nowrap rounded px-1 py-0.5 z-30 ${line.label === "Build End" ? "pointer-events-auto cursor-context-menu" : ""}`}
-                    style={{ color: line.color, backgroundColor: "hsl(var(--background) / 0.85)" }}
-                    onContextMenu={line.label === "Build End" ? (e) => { e.preventDefault(); e.stopPropagation(); setBuildEndMenu({ x: e.clientX, y: e.clientY }); } : undefined}
-                    title={line.label === "Build End" ? "Right-click to choose how Build End is calculated" : undefined}
+              <div className="relative h-[22px]">
+                {bottomTier.map((c) => (
+                  <div
+                    key={c.key}
+                    className={cn(
+                      "absolute inset-y-0 flex items-center overflow-hidden whitespace-nowrap border-r border-[hsl(var(--sheet-border))] text-[10.5px] text-muted-foreground",
+                      pixelsPerDay >= 28 ? "justify-center" : "px-2",
+                      c.off && "bg-[#FAF8F5] dark:bg-muted/30",
+                      c.today && "bg-primary/15 font-semibold text-primary",
+                    )}
+                    style={{ left: c.left, width: c.width }}
                   >
-                    {line.label}
-                  </span>
+                    {c.label}
+                  </div>
+                ))}
+              </div>
+              {flags.length > 0 && (
+                <div className="relative border-t border-[hsl(var(--sheet-border))]" style={{ height: FLAG_HEIGHT }}>
+                  {flags.map((flag) => (
+                    <span
+                      key={flag.label}
+                      className={cn("absolute top-[2px] whitespace-nowrap rounded-[3px] px-1.5 text-[10px] font-medium leading-4", flag.label === "Build End" && "cursor-context-menu")}
+                      style={{ left: flag.left, color: "#fff", backgroundColor: flag.color, opacity: flag.solid ? 1 : 0.85 }}
+                      onContextMenu={flag.label === "Build End" ? (e) => { e.preventDefault(); e.stopPropagation(); setBuildEndMenu({ x: e.clientX, y: e.clientY }); } : undefined}
+                      title={flag.label === "Build End" ? "Right-click to choose how Build End is calculated" : undefined}
+                      data-testid={`gantt-flag-${flag.label.toLowerCase().replace(" ", "-")}`}
+                    >
+                      {flag.label}
+                    </span>
+                  ))}
                 </div>
-              ))}
+              )}
+            </div>
+
+            <div className="relative" style={{ height: rowsHeight + 80 }}>
+              {/* Behind everything: days off, grid lines, phase bands, then today and the contract dates */}
+              <div className="pointer-events-none absolute inset-x-0 top-0" style={{ height: rowsHeight }}>
+                {offBands.map((b) => <div key={b.left} className="absolute inset-y-0 bg-[#FAF8F5] dark:bg-muted/20" style={b} />)}
+                {bottomTier.map((c) => <div key={c.key} className="absolute inset-y-0 w-px bg-[#EFECE7] dark:bg-border/50" style={{ left: c.left + c.width - 1 }} />)}
+                {milestoneLines.map((line) => (
+                  <div key={line.label} className="absolute inset-y-0" style={{ left: line.pos, borderLeft: `1.5px ${line.solid ? "solid" : "dashed"} ${line.color}`, opacity: 0.7 }} />
+                ))}
+                {!isTemplate && <div className="absolute inset-y-0 -ml-px w-0.5 bg-primary" style={{ left: todayPosition }} data-testid="gantt-today-line" />}
+              </div>
 
               {/* Ghost preview bar during drag/resize */}
               {dragging && (dragging.type === 'move' || dragging.type === 'resize-left' || dragging.type === 'resize-right') && (() => {
@@ -3707,11 +3472,11 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 
                 return (
                   <div
-                    className="absolute h-6 rounded-sm border-2 border-dashed border-primary bg-primary/30 pointer-events-none z-40"
+                    className="absolute h-6 rounded-[5px] border-2 border-dashed border-primary bg-primary/30 pointer-events-none z-40"
                     style={{
                       left: `${previewLeft}px`,
                       width: `${previewWidth}px`,
-                      top: `${foundRow * ROW_HEIGHT + 4}px`,
+                      top: `${rowMiddle(foundRow) - BAR_HEIGHT / 2}px`,
                     }}
                     data-testid="ghost-preview-bar"
                   >
@@ -3722,38 +3487,43 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 );
               })()}
               
-              {orderedItems.map((item) => {
+              {orderedItems.map((item, rowIndex) => {
                 const depth = itemDepth.get(item.id) ?? (item.parentItemId ? 1 : 0);
                 const isParent = depth === 0;
                 const childItems = childItemsByParent[item.id] || [];
                 // A mid-level item with sub-items is a group bar too, so it gets
                 // the thin rolled-up bar rather than a solid task bar.
                 const hasChildren = childItems.length > 0;
-                const isChild = depth > 0;
+                const isPhase = depth === 0 && hasChildren;
+                const isOpen = openItemId === item.id;
 
                 const dates = hasChildren ? getEffectiveDates(item) : { startDate: parseLocalMidnight(item.startDate as any), endDate: parseLocalMidnight(item.endDate as any) };
                 const barStart = getPosition(dates.startDate);
                 const barDuration = differenceInDays(dates.endDate, dates.startDate) + 1;
                 const barWidth = barDuration * pixelsPerDay;
-                const barColor = getBarColor(item);
-
-                const approximateTextWidth = item.name.length * 7 + 16;
-                const nameFitsInBar = approximateTextWidth <= barWidth;
+                const look = scheduleItemLook(item, statusOptions, schedule?.businessAssignStatus);
+                // A milestone or a claim is a moment, not a stretch of work.
+                const isMoment = !hasChildren && barDuration <= 1 && (item.type === 'milestone' || item.type === 'invoice');
+                const nameFitsInBar = !isMoment && item.name.length * 6.4 + 16 <= barWidth;
+                const rowHeight = rowHeights[rowIndex];
 
                 const displayProgress = progressDrag?.itemId === item.id 
                   ? progressDrag.currentProgress 
-                  : hasChildren 
-                    ? (() => {
-                        const d = descendantsOf(item);
-                        return Math.round(d.reduce((sum, c) => sum + (c.progressPercent ?? 0), 0) / (d.length || 1));
-                      })()
+                  : hasChildren
+                    ? progressOf(item, descendantsOf(item).filter((d) => !childItemsByParent[d.id]?.length))
                     : (item.progressPercent ?? 0);
 
                 return (
-                  <div key={item.id} style={{ height: `${ROW_HEIGHT}px` }} className="relative group/row">
-                    <div 
-                      className={`absolute ${hasChildren ? 'top-[9px] h-[14px]' : 'top-1.5 h-5'}`}
-                      style={{ 
+                  <div
+                    key={item.id}
+                    style={{ height: rowHeight }}
+                    className={cn("group/row relative border-b border-[#EFECE7] dark:border-border/50", isPhase && "bg-[#F4F1EB]/50 dark:bg-muted/20", isOpen && "bg-primary/[0.06]")}
+                  >
+                    <div
+                      className="absolute"
+                      style={{
+                        height: hasChildren ? 16 : BAR_HEIGHT,
+                        top: (rowHeight - (hasChildren ? 16 : BAR_HEIGHT)) / 2,
                         left: `${barStart + (dragging?.id === item.id && dragging?.type === 'move' ? (dragging.currentDeltaX || 0) : 
                           (dragging?.type === 'move' && draggingCascadeIds.has(item.id) ? (dragging.currentDeltaX || 0) : 0))}px`, 
                         width: `${barWidth}px`,
@@ -3779,14 +3549,15 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                       )}
                       
                       <div
-                        className={`absolute inset-0 rounded-sm flex items-center cursor-move transition-shadow z-10 group/bar overflow-hidden touch-none
-                          ${dragging?.id === item.id ? 'shadow-lg ring-2 ring-primary' : 'hover:shadow-md'}
+                        className={`absolute inset-0 flex items-center z-10 group/bar touch-none ${locked ? 'cursor-pointer' : 'cursor-move'}
+                          ${hasChildren || isMoment ? 'rounded' : 'overflow-hidden rounded-[5px] hover:brightness-95'}
+                          ${isOpen && !hasChildren && !isMoment ? 'ring-2 ring-primary ring-offset-1 ring-offset-card' : ''}
+                          ${dragging?.id === item.id ? 'shadow-lg ring-2 ring-primary' : ''}
                           ${(dragging?.type === 'dependency' || pendingPredecessor !== null) && hoveredBar === item.id && item.id !== (dragging?.id ?? pendingPredecessor) ? 'ring-2 ring-primary shadow-lg' : ''}
                           ${pendingPredecessor === item.id ? 'ring-2 ring-ring shadow-md' : ''}
                         `}
-                        style={{
-                          backgroundColor: barColor,
-                        }}
+                        style={hasChildren || isMoment ? undefined : { backgroundColor: look.bar, color: look.ink }}
+                        title={hasChildren ? `${item.name} · ${displayProgress}%` : item.name}
                         onClick={(e) => handleBarClick(e, item)}
                         onDoubleClick={(e) => {
                           e.preventDefault();
@@ -3797,11 +3568,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           }
                           setDragging(null);
                           dragHappened.current = false;
-                          if (schedule?.status === 'locked') {
-                            handleViewItem(item);
-                          } else {
-                            handleEditItem(item);
-                          }
+                          handleEditItem(item);
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -3813,7 +3580,21 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         onMouseLeave={() => { setHoveredBar(null); setHoveredAnchor(null); }}
                         data-testid={`bar-${item.id}`}
                       >
-                        {!hasChildren && (
+                        {/* A phase is a slim track with end-caps, filled as far as it's done */}
+                        {hasChildren && (
+                          <div className="pointer-events-none relative h-1 w-full rounded-full bg-[#D8D3CA] dark:bg-muted-foreground/30">
+                            <div className={cn("h-full rounded-full", isPhase ? "bg-primary" : "bg-[#6B6561] dark:bg-muted-foreground")} style={{ width: `${displayProgress}%` }} />
+                            <span className="absolute -top-[3px] left-0 h-2.5 w-[1.5px] bg-[#9B948C]" />
+                            <span className="absolute -top-[3px] right-0 h-2.5 w-[1.5px] bg-[#9B948C]" />
+                          </div>
+                        )}
+                        {isMoment && (
+                          <span
+                            className={cn("pointer-events-none absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px]", isOpen && "ring-2 ring-primary ring-offset-1 ring-offset-card")}
+                            style={{ backgroundColor: item.color || "#87749A" }}
+                          />
+                        )}
+                        {!hasChildren && !isMoment && !locked && (
                           <div
                             className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-background/30 opacity-0 group-hover/bar:opacity-100 transition-opacity"
                             onPointerDown={(e) => {
@@ -3824,13 +3605,13 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           />
                         )}
                         
-                        {nameFitsInBar && (
-                          <span className="text-xs font-medium text-white truncate pointer-events-none pl-2">
+                        {nameFitsInBar && !hasChildren && (
+                          <span className="pointer-events-none relative z-[1] truncate px-2 text-[11px] font-medium">
                             {item.name}
                           </span>
                         )}
                         
-                        {!hasChildren && (
+                        {!hasChildren && !isMoment && !locked && (
                           <div
                             className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-background/30 opacity-0 group-hover/bar:opacity-100 transition-opacity"
                             onPointerDown={(e) => {
@@ -3841,14 +3622,12 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                           />
                         )}
                         
-                        <div 
-                          className="absolute inset-0 pointer-events-none rounded-sm"
-                          style={{ 
-                            background: `linear-gradient(to right, rgba(0,0,0,0.25) ${displayProgress}%, transparent ${displayProgress}%)` 
-                          }}
-                        />
-                        
-                        {!hasChildren && (item.duration ?? 1) >= 4 && (
+                        {/* Part done: the done part is a shade deeper. All done is the green, not a shade. */}
+                        {!hasChildren && !isMoment && displayProgress > 0 && displayProgress < 100 && (
+                          <div className="pointer-events-none absolute inset-y-0 left-0 bg-black/15" style={{ width: `${displayProgress}%` }} />
+                        )}
+
+                        {!hasChildren && !locked && barWidth >= 60 && barDuration >= 4 && (
                         <div
                           className={`absolute bottom-0 left-0 right-0 h-2 opacity-0 group-hover/bar:opacity-100 transition-opacity ${schedule?.status === 'locked' ? 'pointer-events-none' : 'cursor-ew-resize'}`}
                           onMouseDown={(e) => {
@@ -3921,23 +3700,23 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                       const blWidth = blDuration * pixelsPerDay;
                       return (
                         <div
-                          className="absolute h-2 rounded-sm border border-dashed border-primary/60 bg-primary/15 pointer-events-none z-5"
+                          className="absolute h-1 rounded-full border border-dashed border-primary/60 bg-primary/15 pointer-events-none z-5"
                           style={{
                             left: `${blStart}px`,
                             width: `${blWidth}px`,
-                            top: `${ROW_HEIGHT - 6}px`,
+                            top: rowHeight - 6,
                           }}
-                          title={`Baseline: ${format(new Date(baselineItem.startDate), 'MMM d')} – ${format(new Date(baselineItem.endDate), 'MMM d')}`}
+                          title={`Baseline: ${scheduleRange(baselineItem.startDate, baselineItem.endDate)}`}
                         />
                       );
                     })()}
                       
-                    {!nameFitsInBar && (
+                    {!nameFitsInBar && !hasChildren && (
                       <div
-                        className="absolute top-1 h-6 flex items-center pl-2 z-20"
-                        style={{ left: `${barStart + barWidth + 20}px` }}
+                        className="pointer-events-none absolute inset-y-0 z-20 flex items-center"
+                        style={{ left: (isMoment ? barStart + barWidth / 2 + 6 : barStart + barWidth) + 8 + (dragging?.type === 'move' && (dragging.id === item.id || draggingCascadeIds.has(item.id)) ? dragging.currentDeltaX || 0 : 0) }}
                       >
-                        <span className="text-xs font-medium whitespace-nowrap">
+                        <span className={cn("whitespace-nowrap text-[11px] font-medium", isMoment && "text-[#5E4479] dark:text-[#D5CAE0]")}>
                           {item.name}
                         </span>
                       </div>
@@ -3959,7 +3738,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                   const targetRowIdx = itemRowIndexMap.get(item.id);
                   if (targetRowIdx === undefined) return []; // Item not visible
                   
-                  const targetY = targetRowIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+                  const targetY = rowMiddle(targetRowIdx);
                   const targetChildItems = childItemsByParent[item.id] || [];
                   const targetEffective = item.parentItemId === null && targetChildItems.length > 0 
                     ? getEffectiveDates(item) 
@@ -3982,7 +3761,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                     const predRowIdx = itemRowIndexMap.get(predItem.id);
                     if (predRowIdx === undefined) return null; // Predecessor not visible
                     
-                    const predY = predRowIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+                    const predY = rowMiddle(predRowIdx);
                     
                     const predChildItems = childItemsByParent[predItem.id] || [];
                     const predEffective = predItem.parentItemId === null && predChildItems.length > 0
@@ -4108,8 +3887,8 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                         {/* Visible dependency line */}
                         <path
                           d={path}
-                          stroke="hsl(var(--primary))"
-                          strokeWidth={isHovered || isSelected ? 2.5 : 1.5}
+                          stroke={isHovered || isSelected ? "hsl(var(--primary))" : "#A8A199"}
+                          strokeWidth={isHovered || isSelected ? 2 : 1.25}
                           fill="none"
                           strokeLinecap="square"
                           strokeLinejoin="round"
@@ -4137,7 +3916,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                     <path 
                       d="M 1 1 L 7 4 L 1 7" 
                       fill="none"
-                      stroke="hsl(var(--primary))"
+                      stroke="#A8A199"
                       strokeWidth="1.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -4173,7 +3952,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                   const sourceRowIdx = itemRowIndexMap.get(sourceItem.id);
                   if (sourceRowIdx === undefined) return null;
                   
-                  const sourceY = sourceRowIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
+                  const sourceY = rowMiddle(sourceRowIdx);
                   const sourceChildItems = childItemsByParent[sourceItem.id] || [];
                   const sourceEffective = sourceItem.parentItemId === null && sourceChildItems.length > 0
                     ? getEffectiveDates(sourceItem)
@@ -4197,7 +3976,7 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                   const scrollLeft = timelineRef.current!.scrollLeft;
                   const scrollTop = timelineRef.current!.scrollTop;
                   const cursorX = dragging.currentX - rect.left + scrollLeft;
-                  const cursorY = dragging.currentY - rect.top + scrollTop - 60;
+                  const cursorY = dragging.currentY - rect.top + scrollTop - headerHeight;
                   
                   const dDeltaX = cursorX - startX;
                   const dStub = 12;
@@ -4226,49 +4005,10 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
                 })()}
               </svg>
 
-              {/* Today line (a template has no today) */}
-              <div
-                className={`absolute top-0 w-0.5 bg-primary pointer-events-none z-20 ${isTemplate ? 'hidden' : ''}`}
-                style={{ left: `${todayPosition}px`, height: `${orderedItems.length * ROW_HEIGHT}px` }}
-              />
-
-              {/* Contract / milestone date lines */}
-              {milestoneLines.map((line, i) => (
-                <div
-                  key={`milestone2-${i}`}
-                  className="absolute top-0 pointer-events-none z-20"
-                  style={{
-                    left: `${line.pos}px`,
-                    width: 2,
-                    height: `${orderedItems.length * ROW_HEIGHT}px`,
-                    borderLeft: `2px ${line.solid ? "solid" : "dashed"} ${line.color}`,
-                  }}
-                >
-                  <span
-                    className={`sticky top-[62px] ml-1 inline-block text-label font-semibold whitespace-nowrap rounded px-1 py-0.5 z-30 ${line.label === "Build End" ? "pointer-events-auto cursor-context-menu" : ""}`}
-                    style={{ color: line.color, backgroundColor: "hsl(var(--background) / 0.85)" }}
-                    onContextMenu={line.label === "Build End" ? (e) => { e.preventDefault(); e.stopPropagation(); setBuildEndMenu({ x: e.clientX, y: e.clientY }); } : undefined}
-                    title={line.label === "Build End" ? "Right-click to choose how Build End is calculated" : undefined}
-                  >
-                    {line.label}
-                  </span>
-                </div>
-              ))}
             </div>
           </div>
         </div>
       </div>
-
-      {/* Ripple effect */}
-      {ripple && (
-        <div
-          className="fixed w-12 h-12 rounded-full bg-primary/20 pointer-events-none animate-ping"
-          style={{
-            left: ripple.x - 24,
-            top: ripple.y - 24,
-          }}
-        />
-      )}
 
       {/* Build End calculation-source right-click menu */}
       {buildEndMenu && createPortal(
@@ -4302,109 +4042,6 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
         </div>,
         document.body
       )}
-
-      {/* Task Detail Modal */}
-      <Dialog open={!!selectedTask} onOpenChange={() => setSelectedTask(null)}>
-        <DialogContent className="max-w-2xl" data-testid="dialog-task-detail">
-          <DialogHeader>
-            <DialogTitle className="text-xl" style={{ fontFamily: 'Clash Grotesk, sans-serif' }}>
-              {selectedTask?.name}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 mt-4">
-            {selectedTask?.description && (
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Description</h3>
-                <p className="text-sm">{selectedTask.description}</p>
-              </div>
-            )}
-            
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">{isTemplate ? 'Start Day' : 'Start Date'}</h3>
-                <p className="text-sm font-medium">
-                  {selectedTask && (isTemplate ? `Day ${templateDayNumber(selectedTask.startDate as any, { includeSaturday: schedule?.includeSaturday, includeSunday: schedule?.includeSunday })}` : format(new Date(selectedTask.startDate), 'MMM d, yyyy'))}
-                </p>
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">{isTemplate ? 'End Day' : 'End Date'}</h3>
-                <p className="text-sm font-medium">
-                  {selectedTask && (isTemplate ? `Day ${templateDayNumber(selectedTask.endDate as any, { includeSaturday: schedule?.includeSaturday, includeSunday: schedule?.includeSunday })}` : format(new Date(selectedTask.endDate), 'MMM d, yyyy'))}
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Status</h3>
-                <Badge variant="secondary" className="mt-1">
-                  {selectedTask?.status || 'Not set'}
-                </Badge>
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Assignee</h3>
-                <div className="flex items-center gap-2 mt-1">
-                  {selectedTask?.assignedToName ? (
-                    <>
-                      <Avatar className="w-6 h-6">
-                        <AvatarFallback>
-                          {selectedTask.assignedToName.substring(0, 2).toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="text-sm">{selectedTask.assignedToName}</span>
-                    </>
-                  ) : (
-                    <span className="text-sm text-muted-foreground">Not assigned</span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {selectedTask?.type && (
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Type</h3>
-                <Badge variant="outline" className="mt-1">
-                  {selectedTask.type}
-                </Badge>
-              </div>
-            )}
-
-            {selectedTask?.priority && (
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">Priority</h3>
-                <Badge variant="outline" className="mt-1">
-                  {selectedTask.priority}
-                </Badge>
-              </div>
-            )}
-
-            {(viewTaskSteps as any[]).length > 0 && (
-              <div>
-                <h3 className="text-sm font-medium text-muted-foreground mb-1">
-                  Sub-items ({(viewTaskSteps as any[]).filter((s: any) => s.isCompleted).length}/{(viewTaskSteps as any[]).length} done)
-                </h3>
-                <div className="space-y-1 mt-2">
-                  {(viewTaskSteps as any[]).map((step: any) => (
-                    <div key={step.id} className="flex items-center gap-2 py-0.5">
-                      <div className={cn(
-                        "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
-                        step.isCompleted
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-muted-foreground/40"
-                      )}>
-                        {step.isCompleted && <Check className="w-2.5 h-2.5" />}
-                      </div>
-                      <span className={`text-sm ${step.isCompleted ? 'line-through text-muted-foreground' : ''}`}>
-                        {step.name}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
 
       {/* Dependency Edit Modal */}
       <Dialog open={!!selectedDependency} onOpenChange={() => setSelectedDependency(null)}>
@@ -4572,37 +4209,18 @@ export default function Gantt({ onEditItem, baselineItems = [], nonWorkingDays =
             onClick={() => setContextMenu(null)}
           />
           
-          {schedule?.status !== 'locked' && (
-            <button
-              className="relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground w-full text-left"
-              onClick={() => {
-                if (onEditItem) {
-                  onEditItem(contextMenu.item);
-                } else {
-                  setEditingItemContext(contextMenu.item);
-                  setShowItemDialog(true);
-                }
-                setContextMenu(null);
-              }}
-              data-testid="context-menu-edit"
-            >
-              <Edit className="w-4 h-4 mr-2" />
-              Edit Task
-            </button>
-          )}
-          
           <button
             className="relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground w-full text-left"
             onClick={() => {
-              setSelectedTask(contextMenu.item);
+              handleEditItem(contextMenu.item);
               setContextMenu(null);
             }}
             data-testid="context-menu-view"
           >
-            <Eye className="w-4 h-4 mr-2" />
-            View Details
+            <PanelRight className="w-4 h-4 mr-2" />
+            Open
           </button>
-          
+
           {schedule?.status !== 'locked' && (
             <>
               <button

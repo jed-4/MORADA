@@ -431,7 +431,7 @@ import {
 } from "./services/quantityFormulas";
 import { linkTemplateFormula } from "@shared/quantityFormula";
 import { compareNumberedNames } from "@shared/utils";
-import { scheduleItemTier, computeProjectBands } from "@shared/scheduleVisibility";
+import { scheduleItemTier, computeProjectBands, clientVisibleItems } from "@shared/scheduleVisibility";
 import {
   validateCostEstimate, isTerminalReviewStatus, costImpactBannerText,
   requiresVariationAcknowledgement, statusAfterDecision,
@@ -30972,6 +30972,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return null;
   };
 
+  // Ties a PO to a schedule item on its own job, or (null) unties it. Not part of
+  // the PO's content, so an approved or billed PO can still be tied to one.
+  app.patch("/api/purchase-orders/:id/schedule-item", async (req, res) => {
+    try {
+      const companyId = (req.user as any)?.companyId;
+      if (!companyId) return res.status(401).json({ error: "Not authenticated" });
+      const po = await storage.getPurchaseOrder(req.params.id);
+      if (!po || po.companyId !== companyId) return res.status(404).json({ error: "Purchase order not found" });
+      const parsed = z.object({ scheduleItemId: z.string().min(1).nullable() }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "scheduleItemId is required" });
+      if (!(await scheduleItemInProject(parsed.data.scheduleItemId, po.projectId))) {
+        return res.status(400).json({ error: "That schedule item isn't on this job" });
+      }
+      const [updated] = await db.update(schema.purchaseOrders)
+        .set({ scheduleItemId: parsed.data.scheduleItemId })
+        .where(and(eq(schema.purchaseOrders.id, po.id), eq(schema.purchaseOrders.companyId, companyId)))
+        .returning();
+      res.json(updated);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to link the purchase order", details: error.message });
+    }
+  });
+
   app.patch("/api/purchase-orders/:id", async (req, res) => {
     try {
       if (!req.user?.companyId) {
@@ -43396,12 +43419,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!existingSchedule) return res.status(404).json({ error: "Schedule not found" });
     if (!(await enforceScheduleCompany(req, res, existingSchedule as any))) return;
     const { includeSaturday, includeSunday, clientVisibilityWeeks, businessAssignColor, businessAssignStatus } = req.body;
-    const setFields: any = { 
-      includeSaturday: includeSaturday ?? false, 
-      includeSunday: includeSunday ?? false,
-      clientVisibilityWeeks: clientVisibilityWeeks ?? null,
-      updatedAt: new Date(),
-    };
+    // Only what was sent: choosing an auto status used to switch Saturday and
+    // Sunday off and clear the visibility weeks with it.
+    const setFields: any = { updatedAt: new Date() };
+    if (includeSaturday !== undefined) setFields.includeSaturday = !!includeSaturday;
+    if (includeSunday !== undefined) setFields.includeSunday = !!includeSunday;
+    if (clientVisibilityWeeks !== undefined) setFields.clientVisibilityWeeks = clientVisibilityWeeks;
     if (businessAssignColor !== undefined) setFields.businessAssignColor = businessAssignColor || null;
     if (businessAssignStatus !== undefined) setFields.businessAssignStatus = businessAssignStatus || null;
     const [updated] = await db.update(schedules)
@@ -43436,6 +43459,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Client sessions are scoped to granted projects by clientAccessGate.
       if (!getClientUser(req) && !(await enforceProjectCompany(req, res, req.params.projectId, "Schedule not found"))) return;
       const category = (req.query.category as string) || "construction";
+      // The schedule page asks for the items along with it: fetching them once
+      // the schedule's id was known made opening the page two waits in a row.
+      if (req.query.include === "items" && !getClientUser(req)) {
+        const [rows, items] = await Promise.all([
+          storage.getSchedulesByProject(req.params.projectId),
+          storage.getScheduleItemsByProject(req.params.projectId),
+        ]);
+        const picked = pickSchedule(
+          rows.filter((s) => s.scheduleCategory === category),
+          (id) => items.some((i) => i.scheduleId === id),
+        );
+        if (!picked) return res.status(404).json({ error: "Schedule not found" });
+        return res.json({ ...picked, items: items.filter((i) => i.scheduleId === picked.id) });
+      }
       const schedule = await storage.getSchedule(req.params.projectId, category);
       if (!schedule) {
         return res.status(404).json({ error: "Schedule not found" });
@@ -43477,6 +43514,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // inserted verbatim — a schedule could be created on another tenant's
       // project. It must be owned.
       if (!(await enforceProjectCompany(req, res, (validationResult.data as any).projectId, "Project not found"))) return;
+
+      // One schedule of each kind per project. The page makes one when it finds
+      // none, so two tabs opening a new job together left an empty twin beside
+      // the real schedule.
+      const { projectId, scheduleCategory } = validationResult.data;
+      if (projectId) {
+        const existing = await storage.getSchedule(projectId, scheduleCategory ?? "construction");
+        if (existing && !existing.isArchived) return res.json(existing);
+      }
 
       const schedule = await storage.createSchedule(validationResult.data);
       res.status(201).json(schedule);
@@ -43743,7 +43789,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!getClientUser(req) && !(await getOwnedSchedule(req, res, req.params.scheduleId))) return;
       const items = await storage.getScheduleItems(req.params.scheduleId);
-      res.json(items);
+      res.json(getClientUser(req) ? clientVisibleItems(items) : items);
     } catch (error: any) {
       res.status(500).json({ 
         error: "Failed to fetch schedule items",
@@ -43783,7 +43829,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
       const offset = req.query.offset ? parseInt(req.query.offset as string) : undefined;
       
-      const items = await storage.getScheduleItemsByProject(req.params.projectId, { limit, offset });
+      // A client's page is cut from what they may see, so a hidden phase still hides its items.
+      const items = getClientUser(req)
+        ? clientVisibleItems(await storage.getScheduleItemsByProject(req.params.projectId)).slice(offset ?? 0, limit === undefined ? undefined : (offset ?? 0) + limit)
+        : await storage.getScheduleItemsByProject(req.params.projectId, { limit, offset });
       
       // Always return array for backwards compatibility
       // Pagination metadata can be added via headers if needed in future
@@ -46732,7 +46781,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await enforceScheduleCompany(req, res, schedule as any))) return;
 
       const items = await storage.getScheduleItems(scheduleId);
-      const itemIds = items.map(i => i.id);
+      // `itemId` narrows the feed to one item, for the item drawer.
+      const onlyItemId = (req.query.itemId as string) || null;
+      const itemIds = items.map(i => i.id).filter(id => !onlyItemId || id === onlyItemId);
       const itemNameById = new Map(items.map(i => [i.id, i.name] as const));
 
       type FeedEntry = {
@@ -46873,9 +46924,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Sort all entries by createdAt desc, then paginate
-      entries.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
-      const total = entries.length;
-      const page = entries.slice(offset, offset + limit);
+      const wanted = onlyItemId ? entries.filter(e => e.scheduleItemId === onlyItemId) : entries;
+      wanted.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+      const total = wanted.length;
+      const page = wanted.slice(offset, offset + limit);
 
       res.json({
         entries: page,

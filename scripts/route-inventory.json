@@ -866,6 +866,7 @@
     "server/routes.ts PATCH /api/purchase-order-items/:id",
     "server/routes.ts PATCH /api/purchase-order-templates/:id",
     "server/routes.ts PATCH /api/purchase-orders/:id",
+    "server/routes.ts PATCH /api/purchase-orders/:id/schedule-item",
     "server/routes.ts PATCH /api/purchase-orders/:poId/items/:itemId",
     "server/routes.ts PATCH /api/reminders/:id",
     "server/routes.ts PATCH /api/reviews/:id",

@@ -1,6 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, type ComponentProps, type ReactNode } from "react";
-import { ScheduleItemInvoicesSection } from "@/components/schedule/ScheduleInvoiceBadge";
-import { TemplateDayInput } from "@/components/schedule/TemplateDayInput";
+import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { TEMPLATE_ANCHOR_DAY, isWorkingDay as isTemplateWorkingDay, templateDayNumber } from "@shared/scheduleTemplateDates";
 import { format, differenceInCalendarDays, startOfMonth, endOfMonth } from "date-fns";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -10,20 +8,18 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { TYPE_COLORS } from "@/lib/taskColors";
 import { computeMoveCascade } from "@/lib/scheduleCascade";
 import * as workingDaysLib from "@/lib/workingDays";
 import { ScheduleViewProvider, matchesAssigneeFilter, BUSINESS_ASSIGNEE_PREFIX } from "@/contexts/ScheduleViewContext";
 import { type Schedule as ScheduleType, type ScheduleItem, type Contact, type CompanySettings } from "@shared/schema";
-import { Calendar as BigCalendar, momentLocalizer, Views } from "react-big-calendar";
-import moment from "moment";
-import "moment/locale/en-gb";
-import "react-big-calendar/lib/css/react-big-calendar.css";
-import "./schedule-calendar.css";
-
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DatePicker } from "@/components/DatePicker";
+import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
+import { ScheduleItemDrawer, Section, type ItemDependency, type ScheduleItemForm } from "@/components/schedule/ScheduleItemDrawer";
+import { linkRecord, type PendingLink } from "@/components/schedule/ScheduleLinks";
+import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
+import { ScheduleToolbar } from "@/components/schedule/ScheduleToolbar";
+import { isCompleteStatus, type CalendarScale, type ScheduleStatusOption, type ScheduleView, type ScheduleZoom } from "@/lib/scheduleLook";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   DropdownMenu,
@@ -51,11 +47,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScheduleColorPicker } from "@/components/schedule/ScheduleColorPicker";
 import { Input } from "@/components/ui/input";
@@ -70,48 +61,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Plus,
-  Calendar as CalendarIcon,
-  List as ListIcon,
-  GanttChart,
-  MoreVertical,
-  Lock,
-  Unlock,
-  Eye,
-  EyeOff,
-  Filter,
-  Download,
-  Upload,
-  Settings,
-  ChevronDown,
-  ChevronUp,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Trash2,
-  Search,
-  ChevronLeft,
-  ChevronRight,
-  Columns3,
-  Copy,
-  X,
-  Bookmark,
-  Globe,
-  HardHat,
-  Check,
-  Flag,
-  Loader2,
-  ArrowUpDown,
+  Plus, GanttChart, Download, Upload, Settings, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown,
+  Trash2, X, Bookmark, Globe, HardHat, Check, CheckSquare, Flag, Loader2, ArrowUpDown, CalendarDays, Pencil, RefreshCw, Search,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardTitle } from "@/components/ui/card";
 import { MoradaScheduleList } from "@/components/schedule/MoradaScheduleList";
 import { ScheduleActivityFeedPopover } from "@/components/ScheduleActivityFeedPopover";
-import { ContactSelect } from "@/components/ContactSelect";
 import Gantt from "./Gantt";
 import { ImportScheduleDialog } from "@/components/schedule/ImportScheduleDialog";
 import { useScheduleItemStatusOptions } from "@/hooks/useScheduleItemStatusOptions";
 import { useWeekStartDay } from "@/hooks/useWeekStartDay";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface ScheduleParams {
   projectId: string;
@@ -174,6 +135,26 @@ function installScheduleHistoryGuard(guard: ScheduleHistoryGuard): () => void {
   };
 }
 
+const ymd = (v: unknown) => (v ? new Date(v as string).toISOString().split("T")[0] : "");
+
+/** An item as the drawer's form holds it. Also what "has anything changed?" compares with. */
+const formFromItem = (item: Partial<ScheduleItem>): ScheduleItemForm => ({
+  name: item.name || "",
+  description: item.description || "",
+  notes: item.notes || "",
+  type: item.type || "task",
+  status: item.status || "not_started",
+  priority: item.priority || "medium",
+  startDate: ymd(item.startDate),
+  endDate: ymd(item.endDate),
+  assignedToId: item.assignedToId || "",
+  parentItemId: item.parentItemId || "",
+  progressPercent: item.progressPercent || 0,
+  useWorkingDaysOverride: item.useWorkingDaysOverride ?? null,
+  color: item.color || "",
+  clientVisible: item.clientVisible ?? true,
+});
+
 /**
  * The project schedule — and, with `templateId`, a schedule template.
  *
@@ -184,7 +165,16 @@ function installScheduleHistoryGuard(guard: ScheduleHistoryGuard): () => void {
  * (online/clients, baselines, holidays, Today, linked checklists and tasks,
  * Business Schedule markers, loading or saving templates).
  */
-export default function Schedule({ templateId, templateHeader }: { templateId?: string; templateHeader?: ReactNode } = {}) {
+export default function Schedule({ templateId, templateName, templateLead, templateActions, templateMenu }: {
+  templateId?: string;
+  templateName?: string;
+  /** Where a job has its schedule tabs. */
+  templateLead?: ReactNode;
+  /** A template's own buttons, in the one toolbar. */
+  templateActions?: ReactNode;
+  /** And its own ⋯ items. */
+  templateMenu?: ReactNode;
+} = {}) {
   const isTemplate = !!templateId;
   const { currentProject } = useProject();
   const { user } = useAuth();
@@ -192,20 +182,18 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
   const pageTitle = usePageTitle({ pageName: "Schedule" });
   const weekStartDay = useWeekStartDay();
 
-  const localizer = useMemo(() => {
-    moment.locale("en-custom", { week: { dow: weekStartDay, doy: 4 } });
-    return momentLocalizer(moment);
-  }, [weekStartDay]);
   const params = useParams<ScheduleParams>();
   const projectId = isTemplate ? undefined : (params.projectId || currentProject?.id);
 
   const [scheduleCategory, setScheduleCategory] = useState<"construction" | "preconstruction">("construction");
-  const [activeView, setActiveView] = useState<"list" | "gantt" | "calendar">("gantt");
+  // A phone opens on the list; the timeline is a tap away.
+  const [activeView, setActiveView] = useState<ScheduleView>(() => (window.innerWidth < 768 ? "list" : "gantt"));
   const [ganttSortResetKey, setGanttSortResetKey] = useState(0);
-  const [zoomLevel, setZoomLevel] = useState<"day" | "week" | "month">("day");
-  const [calendarView, setCalendarView] = useState<"month" | "week" | "day" | "agenda">("month");
+  const [zoom, setZoom] = useState<ScheduleZoom>("week");
+  const [calendarScale, setCalendarScale] = useState<CalendarScale>("month");
+  const [calendarTodayKey, setCalendarTodayKey] = useState(0);
   // A template's calendar opens on its Day 1, not today.
-  const [calendarDate, setCalendarDate] = useState(() => (templateId ? new Date(`${TEMPLATE_ANCHOR_DAY}T00:00:00`) : new Date()));
+  const calendarOpensOn = useMemo(() => (templateId ? new Date(`${TEMPLATE_ANCHOR_DAY}T00:00:00`) : new Date()), [templateId]);
   const [showItemDialog, setShowItemDialog] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [showOfflineConfirm, setShowOfflineConfirm] = useState(false);
@@ -233,11 +221,14 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     setEditingItem(next);
   };
   const [pendingAutoLink, setPendingAutoLink] = useState<{ successorId?: string; predecessorId?: string; insertAfterItemId?: string; lag?: number } | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [newItemDependencies, setNewItemDependencies] = useState<any[]>([]);
-  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [pendingLinks, setPendingLinks] = useState<PendingLink[]>([]);
+  const [collapseAll, setCollapseAll] = useState({ collapsed: false, key: 0 });
+  const [selectMode, setSelectMode] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [newDay, setNewDay] = useState<{ name: string; date: string } | null>(null);
 
   const [showSaveTemplateDialog, setShowSaveTemplateDialog] = useState(false);
   const [showLoadTemplateDialog, setShowLoadTemplateDialog] = useState(false);
@@ -249,21 +240,12 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     description: "",
     category: "",
   });
-  const [formData, setFormData] = useState({
-    name: "",
-    description: "",
-    notes: "",
-    type: "task",
-    status: "not_started",
-    priority: "medium",
-    startDate: "",
-    endDate: "",
-    assignedToId: "",
-    parentItemId: "",
-    progressPercent: 0,
-    useWorkingDaysOverride: null as boolean | null,
-    color: "" as string,
-  });
+  const [formData, setFormData] = useState<ScheduleItemForm>(() => formFromItem({}));
+  // What's on screen right now, for a save that finishes after more was typed.
+  const formRef = useRef(formData);
+  formRef.current = formData;
+  const editingIdRef = useRef<string | null>(null);
+  editingIdRef.current = editingItem?.id ?? null;
   const [taskLinkOffsetsLocal, setTaskLinkOffsetsLocal] = useState<Array<{taskId: string; offsetDays: number; offsetFrom: "start" | "end"}>>([]);
   const [durationInput, setDurationInput] = useState<string>("1");
   const [filters, setFilters] = useState({
@@ -273,33 +255,10 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     dateRange: "all",
   });
   
-  const [visibleColumns, setVisibleColumns] = useState(() => {
-    const saved = localStorage.getItem('schedule-visible-columns');
-    return saved ? JSON.parse(saved) : {
-      item: true,
-      assignee: true,
-      type: true,
-      dueDate: true,
-      status: true,
-      completion: true,
-    };
-  });
   const [newStepName, setNewStepName] = useState("");
   const [showBaselineDialog, setShowBaselineDialog] = useState(false);
   const [activeBaselineId, setActiveBaselineId] = useState<string | null>(null);
   const [baselineName, setBaselineName] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-
-  useEffect(() => {
-    localStorage.setItem('schedule-visible-columns', JSON.stringify(visibleColumns));
-  }, [visibleColumns]);
-
-  const toggleColumn = (columnKey: string) => {
-    setVisibleColumns((prev: Record<string, boolean>) => ({
-      ...prev,
-      [columnKey]: !prev[columnKey],
-    }));
-  };
 
   // Fetch all schedules for project to detect preconstruction
   const { data: allProjectSchedules = [] } = useQuery<ScheduleType[]>({
@@ -314,15 +273,20 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
       ? ["/api/schedule-templates", templateId, "schedule"]
       : ["/api/projects", projectId, "schedule", { category: scheduleCategory }],
     queryFn: async () => {
+      // The first time, the items come with it: asking for them only once the
+      // schedule's id was known made opening the page two waits in a row.
+      const first = !isTemplate && !queryClient.getQueryData(["/api/projects", projectId, "schedule", { category: scheduleCategory }]);
       const res = await fetch(
-        isTemplate ? `/api/schedule-templates/${templateId}/schedule` : `/api/projects/${projectId}/schedule?category=${scheduleCategory}`,
+        isTemplate ? `/api/schedule-templates/${templateId}/schedule` : `/api/projects/${projectId}/schedule?category=${scheduleCategory}${first ? "&include=items" : ""}`,
         { credentials: "include" },
       );
       if (!res.ok) {
         if (res.status === 404) return null;
         throw new Error("Failed to fetch schedule");
       }
-      return res.json();
+      const { items, ...row } = await res.json();
+      if (Array.isArray(items)) queryClient.setQueryData([`/api/schedules/${row.id}/items`], items);
+      return row;
     },
     enabled: !!projectId || isTemplate,
   });
@@ -340,16 +304,6 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     [schedule?.includeSaturday, schedule?.includeSunday],
   );
 
-  // The item dialog's date inputs. On a template they show "Day N" and hand
-  // back the same yyyy-MM-dd string, so the dialog's date logic is unchanged.
-  const DateField = useCallback(
-    (props: ComponentProps<typeof Input>) =>
-      isTemplate
-        ? <TemplateDayInput {...(props as any)} calendar={templateCalendar} />
-        : <Input {...props} />,
-    [isTemplate, templateCalendar],
-  );
-
   // Calendar view on a template: working-day numbers in place of dates.
   const templateDayOf = useCallback((d: Date): number | null => {
     const key = format(d, "yyyy-MM-dd");
@@ -358,25 +312,11 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
   }, [templateCalendar]);
   const templateWeekOf = (d: Date) =>
     Math.floor(differenceInCalendarDays(d, new Date(`${TEMPLATE_ANCHOR_DAY}T00:00:00`)) / 7) + 1;
-  const templateCalendarTitle = (d: Date, view: string) => {
-    if (view === "month") {
-      const first = Math.max(1, templateWeekOf(startOfMonth(d)));
-      return `Weeks ${first}–${Math.max(first, templateWeekOf(endOfMonth(d)))}`;
-    }
-    const day = templateDayOf(d);
-    return view === "day" && day ? `Week ${Math.max(1, templateWeekOf(d))} · Day ${day}` : `Week ${Math.max(1, templateWeekOf(d))}`;
+  const templateCalendarTitle = (d: Date, scale: CalendarScale) => {
+    if (scale === "week") return `Week ${Math.max(1, templateWeekOf(d))}`;
+    const first = Math.max(1, templateWeekOf(startOfMonth(d)));
+    return `Weeks ${first}–${Math.max(first, templateWeekOf(endOfMonth(d)))}`;
   };
-  const templateCalendarComponents = useMemo(() => {
-    const weekdayHeader = ({ date }: { date: Date }) => {
-      const day = templateDayOf(date);
-      return <span>{format(date, "EEE")}{day ? ` · Day ${day}` : ""}</span>;
-    };
-    return {
-      month: { dateHeader: ({ date }: { date: Date }) => { const day = templateDayOf(date); return <span>{day ? `Day ${day}` : ""}</span>; } },
-      week: { header: weekdayHeader },
-      day: { header: weekdayHeader },
-    };
-  }, [templateDayOf]);
 
   const invalidateScheduleItems = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: [`/api/projects/${projectId}/schedule-items`] });
@@ -531,7 +471,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
   // Fetch schedule items - when we have a schedule, fetch by scheduleId for category-specific items
   const { data: scheduleItems = [], isLoading: itemsLoading } = useQuery<ScheduleItem[]>({
     queryKey: schedule?.id ? [`/api/schedules/${schedule.id}/items`] : [`/api/projects/${projectId}/schedule-items`],
-    enabled: isTemplate ? !!schedule?.id : !!projectId && (!!schedule?.id || scheduleCategory === "construction"),
+    enabled: !!schedule?.id,
     placeholderData: (prev) => prev,
   });
 
@@ -563,7 +503,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
   });
 
   const { data: availableChecklists = [] } = useQuery({
-    queryKey: [`/api/projects/${projectId}/checklists`],
+    queryKey: [`/api/checklist-instances?projectId=${projectId}`],
     enabled: !!projectId && !!editingItem,
   });
 
@@ -590,6 +530,12 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
       color: opt.color
     }));
   }, [rawStatusOptions]);
+
+  const statuses = useMemo<ScheduleStatusOption[]>(
+    () => statusOptions.map((o: any) => ({ key: o.value, name: o.label, color: o.color })),
+    [statusOptions],
+  );
+  const inHouseStatus = schedule?.businessAssignStatus ?? null;
 
   // Create schedule if it doesn't exist
   const createScheduleMutation = useMutation({
@@ -852,9 +798,14 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
         setPendingAutoLink(null);
       }
       
-      setShowItemDialog(false);
-      setEditingItem(null);
-      resetForm();
+      if (pendingLinks.length && newItem?.id) {
+        const tied = await Promise.allSettled(pendingLinks.map((l) => linkRecord(l.kind, l.id, newItem.id, projectId)));
+        if (tied.some((r) => r.status === "rejected")) {
+          toast({ title: "Some records weren't linked", description: "Open the item to link them again.", variant: "destructive" });
+        }
+      }
+
+      closeDrawer();
       toast({
         title: "Item created",
         description: "Schedule item has been added.",
@@ -872,6 +823,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
 
   // Update schedule item
   const updateItemMutation = useMutation({
+    onMutate: () => formRef.current,
     mutationFn: async (data: any) => {
       if (!editingItem) throw new Error("No item selected");
       const { _originalStart: _os, _originalEnd: _oe, ...body } = data;
@@ -884,7 +836,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
       if (!response.ok) throw new Error("Failed to update item");
       return response.json() as Promise<ScheduleItem>;
     },
-    onSuccess: async (updatedItem, variables) => {
+    onSuccess: async (updatedItem, variables, sentForm) => {
       // Linked tasks are reflowed server-side on every schedule-item update (see
       // reflowLinkedTasks), so this path no longer PATCHes them itself — doing it
       // here only ever covered this one modal and missed every Gantt drag.
@@ -931,9 +883,12 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
       }
 
       invalidateScheduleItems();
-      setShowItemDialog(false);
-      setEditingItem(null);
-      resetForm();
+      // Anything typed while the save was on its way stays, as an unsaved change.
+      if (sentForm && editingIdRef.current === updatedItem.id && JSON.stringify(sentForm) !== JSON.stringify(formRef.current)) {
+        inDialogPatchRef.current = true;
+      }
+      setEditingItem((open: ScheduleItem | null) => (open?.id === updatedItem.id ? updatedItem : open));
+      toast({ title: "Item saved" });
     },
     onError: (error: Error) => {
       toast({
@@ -1039,13 +994,17 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
 
   // Quick inline completion toggle mutation (toggles between 0% and 100%)
   const updateCompletionMutation = useMutation({
-    mutationFn: async ({ itemId, currentPercent }: { itemId: string; currentPercent: number }) => {
-      const newPercent = currentPercent === 100 ? 0 : 100;
-      const response = await fetch(`/api/schedule-items/${itemId}`, {
+    mutationFn: async ({ item, done }: { item: ScheduleItem; done: boolean }) => {
+      const finished = statuses.find((o) => isCompleteStatus(o.key, statuses))?.key;
+      const body: Record<string, unknown> = { progressPercent: done ? 100 : 0 };
+      // An item that says Complete and isn't ticked (or the reverse) would be two answers.
+      if (done && finished) body.status = finished;
+      if (!done && isCompleteStatus(item.status, statuses)) body.status = "not_started";
+      const response = await fetch(`/api/schedule-items/${item.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ progressPercent: newPercent }),
+        body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error("Failed to update completion");
       return response.json() as Promise<ScheduleItem>;
@@ -1404,24 +1363,11 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
 
   // Reset form
   const resetForm = () => {
-    setFormData({
-      name: "",
-      description: "",
-      notes: "",
-      type: "task",
-      status: "not_started",
-      priority: "medium",
-      startDate: "",
-      endDate: "",
-      assignedToId: "",
-      parentItemId: "",
-      progressPercent: 0,
-      useWorkingDaysOverride: null,
-      color: "",
-    });
+    setFormData(formFromItem({}));
     setTaskLinkOffsetsLocal([]);
     setDurationInput("1");
     setNewItemDependencies([]);
+    setPendingLinks([]);
   };
 
   // Handle submit
@@ -1550,21 +1496,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     inDialogPatchRef.current = false;
     hydratedIdRef.current = id ?? null;
     if (editingItem) {
-      setFormData({
-        name: editingItem.name || "",
-        description: editingItem.description || "",
-        notes: editingItem.notes || "",
-        type: editingItem.type || "task",
-        status: editingItem.status || "not_started",
-        priority: editingItem.priority || "medium",
-        startDate: editingItem.startDate ? new Date(editingItem.startDate).toISOString().split('T')[0] : "",
-        endDate: editingItem.endDate ? new Date(editingItem.endDate).toISOString().split('T')[0] : "",
-        assignedToId: editingItem.assignedToId || "",
-        parentItemId: editingItem.parentItemId || "",
-        progressPercent: editingItem.progressPercent || 0,
-        useWorkingDaysOverride: editingItem.useWorkingDaysOverride ?? null,
-        color: (editingItem as any).color || "",
-      });
+      setFormData(formFromItem(editingItem));
       setTaskLinkOffsetsLocal((editingItem as any).taskLinkOffsets || []);
       const sd = editingItem.startDate ? new Date(editingItem.startDate) : null;
       const ed = editingItem.endDate ? new Date(editingItem.endDate) : null;
@@ -1584,17 +1516,6 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
       createScheduleMutation.mutate();
     }
   }, [scheduleLoading, schedule, projectId]);
-
-  // Memoize calendar events (must be before early returns)
-  const calendarEvents = useMemo(() => {
-    return scheduleItems.map(item => ({
-      id: item.id,
-      title: item.name,
-      start: new Date(item.startDate),
-      end: new Date(item.endDate),
-      resource: item,
-    }));
-  }, [scheduleItems]);
 
   // Possible parents for the item being edited, as an indented tree: anything
   // except the item itself and its own descendants (that would be a loop —
@@ -1672,23 +1593,140 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     });
   }, [scheduleItems, filters, searchQuery]);
 
-  // Calculate Gantt timeline boundaries (memoized for performance)
-  const ganttTimeline = useMemo(() => {
-    if (filteredItems.length === 0) {
-      return { timelineStart: new Date(), timelineEnd: new Date(), totalDays: 1 };
+  // A match inside a phase brings its phase with it, or the list would have nowhere to put it.
+  const listItems = useMemo(() => {
+    if (filteredItems.length === scheduleItems.length) return scheduleItems;
+    const byId = new Map(scheduleItems.map((i) => [i.id, i]));
+    const keep = new Set(filteredItems.map((i) => i.id));
+    for (const item of filteredItems) {
+      for (let up = item.parentItemId; up && !keep.has(up); up = byId.get(up)?.parentItemId ?? null) keep.add(up);
     }
-    
-    const allDates = [
-      ...filteredItems.map(i => new Date(i.startDate)),
-      ...filteredItems.map(i => new Date(i.endDate))
-    ];
-    const timelineStart = new Date(Math.min(...allDates.map(d => d.getTime())));
-    const timelineEnd = new Date(Math.max(...allDates.map(d => d.getTime())));
-    // Add 1 to include both start and end days (inclusive)
-    const totalDays = Math.ceil((timelineEnd.getTime() - timelineStart.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-    
-    return { timelineStart, timelineEnd, totalDays };
-  }, [filteredItems]);
+    return scheduleItems.filter((i) => keep.has(i.id));
+  }, [filteredItems, scheduleItems]);
+
+  // ── the drawer ────────────────────────────────────────────────────────────
+
+  const locked = schedule?.status === "locked";
+  const savedItem = editingItem?.id ? editingItem : null;
+  const formIsDirty = !showItemDialog || (locked && !!savedItem) ? false
+    : savedItem
+      ? JSON.stringify(formData) !== JSON.stringify(formFromItem(savedItem))
+        || JSON.stringify(taskLinkOffsetsLocal) !== JSON.stringify((savedItem as any).taskLinkOffsets || [])
+      : !!(formData.name.trim() || formData.notes.trim() || pendingLinks.length);
+
+  const closeDrawer = () => {
+    setShowItemDialog(false);
+    setPendingAutoLink(null);
+    setEditingItem(null);
+    resetForm();
+  };
+  /** Anything typed and not saved is asked about before the drawer moves on. */
+  const leaveItem = (then: () => void) => {
+    if (!formIsDirty) return then();
+    setConfirmAction({
+      title: savedItem ? "Discard your changes to this item?" : "Discard this new item?",
+      description: "What you've typed hasn't been saved.",
+      confirmLabel: "Discard",
+      destructive: true,
+      run: then,
+    });
+  };
+  const openItem = (item: ScheduleItem) => {
+    if (showItemDialog && savedItem?.id === item.id) return;
+    leaveItem(() => {
+      setPendingAutoLink(null);
+      setEditingItem(item);
+      setShowItemDialog(true);
+    });
+  };
+  const beginEdit = async () => {
+    await editBeginMutation.mutateAsync();
+    await queryClient.invalidateQueries({
+      queryKey: isTemplate ? ["/api/schedule-templates", templateId, "schedule"] : ["/api/projects", projectId, "schedule"],
+    });
+  };
+  /** Adding to a locked schedule unlocks it first, the same as pressing Edit. */
+  const openNewItem = (prefill?: Partial<ScheduleItem>, link?: typeof pendingAutoLink) => leaveItem(async () => {
+    if (locked) {
+      try { await beginEdit(); } catch { return; }
+    }
+    resetForm();
+    setEditingItem((prefill ?? null) as ScheduleItem | null);
+    setPendingAutoLink(link ?? null);
+    setShowItemDialog(true);
+  });
+
+  // The schedule moves under an open drawer now: a bar dragged, a save that
+  // pushed what follows it. Take what changed, and keep what's being typed.
+  useEffect(() => {
+    if (!showItemDialog || !savedItem || itemsLoading) return;
+    const fresh = scheduleItems.find((i) => i.id === savedItem.id);
+    if (!fresh) { if (scheduleItems.length) closeDrawer(); return; }
+    if (fresh === savedItem) return;
+    const was = formFromItem(savedItem);
+    const now = formFromItem(fresh);
+    const next = { ...formData };
+    for (const k of Object.keys(now) as (keyof ScheduleItemForm)[]) {
+      if (formData[k] === was[k]) (next as any)[k] = now[k];
+    }
+    setFormData(next);
+    if (next.startDate && next.endDate) setDurationInput(countWorkingDays(new Date(next.startDate), new Date(next.endDate)).toString());
+    inDialogPatchRef.current = true;
+    setEditingItem(fresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scheduleItems]);
+
+  // Predecessors: saved straight away on a saved item, kept with the form on a new one.
+  const dependencies: ItemDependency[] = editingItem ? ((editingItem.dependencies as ItemDependency[]) ?? []) : newItemDependencies;
+  const setDependencies = (deps: ItemDependency[]) => {
+    if (editingItem) patchEditingItem({ ...editingItem, dependencies: deps } as ScheduleItem);
+    else setNewItemDependencies(deps);
+  };
+  const addDependency = async (item: ScheduleItem) => {
+    if (!savedItem) return setDependencies([...dependencies, { id: item.id, type: "FS", lag: 0, _name: item.name }]);
+    try {
+      patchEditingItem(await apiRequest(`/api/schedule-items/${savedItem.id}/dependencies`, "POST", { predecessorId: item.id, type: "FS" }));
+      invalidateScheduleItems();
+    } catch (error: any) {
+      toast({ title: "Failed to add dependency", description: error.error || error.message || "This would create a circular dependency", variant: "destructive" });
+    }
+  };
+  const removeDependency = async (id: string) => {
+    if (!savedItem) return setDependencies(dependencies.filter((d) => d.id !== id));
+    try {
+      patchEditingItem(await apiRequest(`/api/schedule-items/${savedItem.id}/dependencies/${id}`, "DELETE"));
+      invalidateScheduleItems();
+    } catch {
+      toast({ title: "Failed to remove dependency", variant: "destructive" });
+    }
+  };
+  /** The dates an item takes when it starts `lag` working days after another ends. */
+  const datesAfter = (end: string | Date, lag: number) => {
+    const start = addWorkingDays(new Date(end), lag + 1);
+    const length = formData.startDate && formData.endDate ? countWorkingDays(new Date(formData.startDate), new Date(formData.endDate)) : 1;
+    return { startDate: ymd(start), endDate: ymd(addWorkingDays(start, Math.max(0, length - 1))) };
+  };
+  const commitLag = async (id: string, lag: number) => {
+    const saved = savedItem && ((scheduleItems.find((i) => i.id === savedItem.id)?.dependencies as ItemDependency[]) ?? []).find((d) => d.id === id);
+    if (saved && (Number(saved.lag) || 0) === lag) return; // only looked at
+    const deps = dependencies.map((d) => (d.id === id ? { ...d, lag } : d));
+    const before = scheduleItems.find((i) => i.id === id);
+    const dates = before?.endDate ? datesAfter(before.endDate, lag) : null;
+    if (!savedItem) {
+      setDependencies(deps);
+      if (dates) setFormData((f) => ({ ...f, ...dates }));
+      return;
+    }
+    try {
+      let updated = await apiRequest(`/api/schedule-items/${savedItem.id}/dependencies/${id}`, "PATCH", { lag });
+      if (dates) updated = await apiRequest(`/api/schedule-items/${savedItem.id}`, "PATCH", dates);
+      patchEditingItem({ ...updated, dependencies: deps });
+      if (dates) setFormData((f) => ({ ...f, ...dates }));
+      invalidateScheduleItems();
+    } catch {
+      toast({ title: "Failed to update lag", variant: "destructive" });
+    }
+  };
 
   if (!projectId && !isTemplate) {
     return (
@@ -1701,69 +1739,24 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
     );
   }
 
-  if (scheduleLoading || itemsLoading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="text-center">
-          <div className="text-lg font-medium">Loading schedule...</div>
-        </div>
-      </div>
-    );
-  }
+  if (scheduleLoading || itemsLoading) return <ScheduleSkeleton />;
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case "offline":
-        return <EyeOff className="w-4 h-4" />;
-      case "online":
-        return <Eye className="w-4 h-4" />;
-      case "locked":
-        return <Lock className="w-4 h-4" />;
-      default:
-        return null;
+  const activeFilterCount =
+    [filters.assignee, filters.status, filters.type, filters.dateRange].filter((f) => f !== "all").length + (activeBaselineId ? 1 : 0);
+  const hasActiveFilters = activeFilterCount > 0;
+  const selecting = activeView === "list" && (selectMode || selectedItems.size > 0);
+  const clearSelection = () => { setSelectedItems(new Set()); setSelectMode(false); };
+  const saveSchedule = () => {
+    if (formIsDirty) {
+      toast({ title: "Finish the open item first", description: "Save or cancel it, then save the schedule." });
+      return;
     }
+    editCommitMutation.mutate();
   };
-
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case "offline":
-        return "secondary";
-      case "online":
-        return "default";
-      case "locked":
-        return "destructive";
-      default:
-        return "secondary";
-    }
-  };
-
-  // Calendar event style getter — single source of truth for event colour priority:
-  //   1. event.color  (user-assigned per-item override)
-  //   2. TYPE_COLORS[event.type]  (schedule-item type colour)
-  //   3. lavender fallback (TYPE_COLORS.task)
-  const eventStyleGetter = (event: any) => {
-    const typeColor = TYPE_COLORS[event?.type as keyof typeof TYPE_COLORS];
-    const backgroundColor = event?.color || typeColor || TYPE_COLORS.task;
-    return {
-      style: {
-        backgroundColor,
-        borderRadius: "4px",
-        opacity: 0.9,
-        color: "white",
-        border: "0px",
-        display: "block",
-      },
-    };
-  };
-
-  // Day prop getter - add class to weekends for styling. Background colour is applied via the
-  // .rbc-weekend-day rule in schedule-calendar.css using hsl(var(--border)).
-  const dayPropGetter = (date: Date) => {
-    const day = date.getDay();
-    if (day === 0 || day === 6) {
-      return { className: "rbc-weekend-day" };
-    }
-    return {};
+  const toggleOnline = () => {
+    if (toggleOnlineMutation.isPending) return;
+    if (schedule?.isOnline) setShowOfflineConfirm(true);
+    else toggleOnlineMutation.mutate(true);
   };
 
   return (
@@ -1779,178 +1772,37 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
         contacts,
         updateStatusMutation,
         updateItemStatusMutation: updateStatusMutationInline,
-        setShowItemDialog,
-        setEditingItem,
-        setPendingAutoLink,
+        openNewItem,
         insertAfterItemRef,
         scrollToTodayRef,
+        zoom,
+        setZoom,
+        collapseAll,
+        openItemId: showItemDialog ? savedItem?.id ?? null : null,
       }}
     >
-      <div className="flex flex-col h-full bg-background overflow-hidden">
-        {templateHeader}
-        {/* Schedule Category Tabs - only shown when preconstruction schedule exists */}
-        {hasPreconstruction && (
-          <div className="h-8 bg-muted/30 flex items-center px-2 gap-1 border-b border-border flex-shrink-0">
-            <button
-              onClick={() => setScheduleCategory("construction")}
-              className={`h-6 px-3 text-xs rounded-md flex items-center gap-1.5 transition-colors ${
-                scheduleCategory === "construction"
-                  ? "bg-primary text-primary-foreground"
-                  : "hover-elevate text-muted-foreground"
-              }`}
-            >
-              <GanttChart className="w-3 h-3" />
-              Construction
-            </button>
-            <button
-              onClick={() => setScheduleCategory("preconstruction")}
-              className={`h-6 px-3 text-xs rounded-md flex items-center gap-1.5 transition-colors ${
-                scheduleCategory === "preconstruction"
-                  ? "bg-primary text-primary-foreground"
-                  : "hover-elevate text-muted-foreground"
-              }`}
-            >
-              <HardHat className="w-3 h-3" />
-              Preconstruction
-            </button>
-          </div>
-        )}
-        {/* Single-row toolbar — replaces the previous two-row block. */}
-        {(() => {
-          const activeFilterCount =
-            (filters.assignee !== 'all' ? 1 : 0) +
-            (filters.status !== 'all' ? 1 : 0) +
-            (filters.type !== 'all' ? 1 : 0) +
-            (filters.dateRange !== 'all' ? 1 : 0) +
-            (activeBaselineId ? 1 : 0);
-          const hasActiveFilters = activeFilterCount > 0;
-          const scaleValue = activeView === 'calendar' ? calendarView : zoomLevel;
-          const scaleLabel = scaleValue.charAt(0).toUpperCase() + scaleValue.slice(1);
-          const setScale = (v: 'day' | 'week' | 'month' | 'agenda') => {
-            if (activeView === 'calendar') {
-              setCalendarView(v);
-            } else if (v !== 'agenda') {
-              setZoomLevel(v);
-            }
-          };
-          return (
-            <div className="h-[34px] flex items-center justify-between px-2.5 gap-2 border-b border-[hsl(var(--sheet-border))] flex-shrink-0">
-              {/* Left side */}
-              <div className="flex items-center gap-1.5 min-w-0">
-                {/* Online/Offline chip — a template has no clients to show */}
-                {!isTemplate && (<>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={() => {
-                        if (toggleOnlineMutation.isPending) return;
-                        if (schedule?.isOnline) {
-                          setShowOfflineConfirm(true);
-                        } else {
-                          toggleOnlineMutation.mutate(true);
-                        }
-                      }}
-                      disabled={toggleOnlineMutation.isPending}
-                      className="h-6 inline-flex items-center gap-1 px-1.5 rounded-md border border-border/50 text-xs text-muted-foreground hover-elevate active-elevate-2"
-                      data-testid="button-toggle-online"
-                      aria-label={schedule?.isOnline ? 'Online' : 'Offline'}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${schedule?.isOnline ? 'bg-green-500' : 'bg-muted-foreground'}`} />
-                      <span className="hidden sm:inline">{schedule?.isOnline ? 'Online' : 'Offline'}</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">{schedule?.isOnline ? 'Online' : 'Offline'}</TooltipContent>
-                </Tooltip></>)}
-
-                {/* View segmented control */}
-                <div className="flex items-center gap-0.5">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        onClick={() => setActiveView('gantt')}
-                        className={`h-6 w-6 flex items-center justify-center rounded-md border transition-all hover-elevate active-elevate-2 ${
-                          activeView === 'gantt'
-                            ? 'bg-primary/10 text-primary border-primary/20'
-                            : 'border-border/50 text-muted-foreground'
-                        }`}
-                        data-testid="button-view-gantt"
-                        aria-label="Gantt view"
-                      >
-                        <GanttChart className="w-3 h-3" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">Gantt</TooltipContent>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        onClick={() => setActiveView('calendar')}
-                        className={`h-6 w-6 flex items-center justify-center rounded-md border transition-all hover-elevate active-elevate-2 ${
-                          activeView === 'calendar'
-                            ? 'bg-primary/10 text-primary border-primary/20'
-                            : 'border-border/50 text-muted-foreground'
-                        }`}
-                        data-testid="button-view-calendar"
-                        aria-label="Calendar view"
-                      >
-                        <CalendarIcon className="w-3 h-3" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">Calendar</TooltipContent>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        onClick={() => setActiveView('list')}
-                        className={`h-6 w-6 flex items-center justify-center rounded-md border transition-all hover-elevate active-elevate-2 ${
-                          activeView === 'list'
-                            ? 'bg-primary/10 text-primary border-primary/20'
-                            : 'border-border/50 text-muted-foreground'
-                        }`}
-                        data-testid="button-view-list"
-                        aria-label="List view"
-                      >
-                        <ListIcon className="w-3 h-3" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">List</TooltipContent>
-                  </Tooltip>
-                </div>
-
-                {/* Divider */}
-                <div className="w-px h-4 bg-border" />
-
-                {/* Filter popover */}
-                <Popover open={showFilters} onOpenChange={setShowFilters}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <PopoverTrigger asChild>
-                        <button
-                          className={`relative h-6 w-6 flex items-center justify-center rounded-md border transition-all hover-elevate active-elevate-2 ${
-                            hasActiveFilters
-                              ? 'bg-primary/10 text-primary border-primary/20'
-                              : 'border-border/50 text-muted-foreground'
-                          }`}
-                          data-testid="button-filter"
-                          aria-label="Filter"
-                        >
-                          <Filter className="w-3 h-3" />
-                          {hasActiveFilters && (
-                            <span
-                              className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-white text-[9px] leading-[14px] font-semibold text-center"
-                              data-testid="badge-filter-count"
-                            >
-                              {activeFilterCount}
-                            </span>
-                          )}
-                        </button>
-                      </PopoverTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">
-                      {hasActiveFilters ? `Filter (${activeFilterCount})` : 'Filter'}
-                    </TooltipContent>
-                  </Tooltip>
-                  <PopoverContent align="start" className="w-72 p-3 space-y-3" data-testid="popover-filters">
+      <div className="relative flex flex-col h-full bg-background overflow-hidden">
+        <ScheduleToolbar
+          isTemplate={isTemplate}
+          lead={templateLead}
+          category={scheduleCategory}
+          onCategory={(c) => c !== scheduleCategory && leaveItem(() => { closeDrawer(); clearSelection(); setScheduleCategory(c); })}
+          hasPreconstruction={hasPreconstruction}
+          isOnline={!!schedule?.isOnline}
+          onToggleOnline={toggleOnline}
+          view={activeView}
+          onView={setActiveView}
+          zoom={zoom}
+          onZoom={setZoom}
+          calendarScale={calendarScale}
+          onCalendarScale={setCalendarScale}
+          onToday={() => (activeView === "calendar" ? setCalendarTodayKey((n) => n + 1) : scrollToTodayRef.current?.())}
+          search={searchQuery}
+          onSearch={setSearchQuery}
+          searchOpen={searchOpen}
+          onSearchOpen={setSearchOpen}
+          filterCount={activeFilterCount}
+          filterPanel={<>
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Assignee</Label>
                       <Select value={filters.assignee} onValueChange={(value) => setFilters({ ...filters, assignee: value })}>
@@ -2064,193 +1916,62 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                         Clear filters
                       </button>
                     )}
-                  </PopoverContent>
-                </Popover>
-
-                {/* Timeline scale dropdown */}
-                <DropdownMenu>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          className="h-6 inline-flex items-center gap-1 px-2 rounded-md border border-border/50 text-xs text-muted-foreground hover-elevate active-elevate-2"
-                          data-testid="button-timeline-scale"
-                          aria-label="Timeline scale"
-                        >
-                          <span>{scaleLabel}</span>
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
-                      </DropdownMenuTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">Timeline scale</TooltipContent>
-                  </Tooltip>
-                  <DropdownMenuContent align="start" className="w-32">
-                    <DropdownMenuItem onClick={() => setScale('day')} data-testid="menu-scale-day">
-                      Day
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setScale('week')} data-testid="menu-scale-week">
-                      Week
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setScale('month')} data-testid="menu-scale-month">
-                      Month
-                    </DropdownMenuItem>
-                    {activeView === 'calendar' && (
-                      <DropdownMenuItem onClick={() => setScale('agenda')} data-testid="menu-scale-agenda">
-                        Agenda
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-
-                {/* Today */}
-                {!isTemplate && (
-                <button
-                  onClick={() => {
-                    if (activeView === 'calendar') {
-                      setCalendarDate(new Date());
-                    } else {
-                      scrollToTodayRef.current?.();
-                    }
-                  }}
-                  className="h-6 px-2 text-xs rounded-md border border-border/50 text-muted-foreground hover-elevate active-elevate-2"
-                  data-testid="button-scroll-to-today"
-                >
-                  Today
-                </button>
-                )}
-              </div>
-
-              {/* Right side */}
-              <div className="flex items-center gap-1.5 flex-shrink-0">
-                {schedule?.id && (
-                  <ScheduleActivityFeedPopover
-                    scheduleId={schedule.id}
-                    onSelectItem={(itemId) => {
-                      const target = scheduleItems.find((i: any) => i.id === itemId);
-                      if (target) {
-                        setEditingItem(target);
-                        setShowItemDialog(true);
-                      }
-                    }}
-                  />
-                )}
-
-                <div className="w-px h-4 bg-border" />
-
-                {/* Edit / Save / Discard */}
-                {schedule?.status === 'locked' ? (
-                  <button
-                    onClick={() => editBeginMutation.mutate()}
-                    disabled={editBeginMutation.isPending}
-                    className="h-6 inline-flex items-center gap-1 px-2 rounded-md bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 text-xs font-medium hover-elevate active-elevate-2 disabled:opacity-60 disabled:pointer-events-none"
-                    data-testid="button-edit-schedule"
-                  >
-                    <Unlock className="w-3 h-3" />
-                    Edit
-                  </button>
-                ) : (
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      onClick={() => editCommitMutation.mutate()}
-                      disabled={editCommitMutation.isPending || editDiscardMutation.isPending}
-                      className="h-6 inline-flex items-center gap-1 px-2 rounded-md bg-green-100 dark:bg-green-900/30 text-status-success dark:text-green-400 text-xs font-medium hover-elevate active-elevate-2 disabled:opacity-60 disabled:pointer-events-none"
-                      data-testid="button-save-schedule"
-                    >
-                      <Lock className="w-3 h-3" />
-                      Save
-                    </button>
-                    <button
-                      onClick={() => setShowDiscardConfirm(true)}
-                      disabled={editCommitMutation.isPending || editDiscardMutation.isPending}
-                      className="h-6 inline-flex items-center gap-1 px-2 rounded-md bg-red-100 dark:bg-red-900/30 text-destructive dark:text-red-400 text-xs font-medium hover-elevate active-elevate-2 disabled:opacity-60 disabled:pointer-events-none"
-                      data-testid="button-discard-schedule"
-                    >
-                      <X className="w-3 h-3" />
-                      Discard
-                    </button>
-                  </div>
-                )}
-
-                {/* Add Item primary */}
-                <button
-                  className="h-6 inline-flex items-center gap-0.5 px-2 text-xs border rounded-md bg-primary text-white border-primary/20 hover:bg-primary/90 active-elevate-2 disabled:opacity-60 disabled:pointer-events-none"
-                  onClick={() => { setEditingItem(null); resetForm(); setShowItemDialog(true); }}
-                  disabled={schedule?.status === 'locked'}
-                  data-testid="button-add-item"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Item</span>
-                </button>
-
-                {/* Options */}
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      className="h-6 w-6 flex items-center justify-center rounded-md border border-border/50 hover-elevate active-elevate-2"
-                      data-testid="button-more-actions"
-                      aria-label="Schedule options"
-                    >
-                      <MoreVertical className="w-3 h-3" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {!isTemplate && (<>
-                    <DropdownMenuItem onClick={() => setShowLoadTemplateDialog(true)} disabled={schedule?.status === 'locked'}>
-                      <Upload className="w-4 h-4 mr-2" />
-                      Load Template
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setShowSaveTemplateDialog(true)} disabled={scheduleItems.length === 0}>
-                      <Download className="w-4 h-4 mr-2" />
-                      Save as Template
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    </>)}
-                    <DropdownMenuItem onClick={() => setShowImportDialog(true)} disabled={schedule?.status === 'locked'}>
-                      <Upload className="w-4 h-4 mr-2" />
-                      Import Schedule
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={handleExportSchedule} data-testid="button-export-pdf">
-                      <Download className="w-4 h-4 mr-2" />
-                      Export Schedule
-                    </DropdownMenuItem>
-                    {!isTemplate && (<>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => setShowBaselineDialog(true)}>
-                      <Bookmark className="w-4 h-4 mr-2" />
-                      Create Baseline
-                    </DropdownMenuItem>
-                    </>)}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={() => sortByDateMutation.mutate()}
-                      disabled={sortByDateMutation.isPending}
-                    >
-                      <ArrowUpDown className="w-4 h-4 mr-2" />
-                      {sortByDateMutation.isPending ? 'Sorting...' : 'Sort by Date'}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem data-testid="button-settings" onClick={() => setShowWorkingDaysDialog(true)}>
-                      <Settings className="w-4 h-4 mr-2" />
-                      Schedule Settings
-                    </DropdownMenuItem>
-                    {!isTemplate && !hasPreconstruction && scheduleCategory === 'construction' && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onClick={() => createPreconstructionMutation.mutate()}
-                          disabled={createPreconstructionMutation.isPending}
-                        >
-                          <HardHat className="w-4 h-4 mr-2" />
-                          {createPreconstructionMutation.isPending ? 'Creating...' : 'Open Preconstruction Schedule'}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+          </>}
+          extra={schedule?.id && (
+            <ScheduleActivityFeedPopover
+              scheduleId={schedule.id}
+              onSelectItem={(itemId) => {
+                const target = scheduleItems.find((i) => i.id === itemId);
+                if (target) openItem(target);
+              }}
+            />
+          )}
+          actions={templateActions}
+          locked={locked}
+          busy={editBeginMutation.isPending || editCommitMutation.isPending || editDiscardMutation.isPending}
+          onEdit={() => beginEdit().catch(() => {})}
+          onSave={saveSchedule}
+          onDiscard={() => setShowDiscardConfirm(true)}
+          onAdd={() => openNewItem()}
+          menu={<>
+            {/* What a phone's toolbar has no room for. */}
+            <div className="md:hidden">
+              {locked && <DropdownMenuItem onClick={() => beginEdit().catch(() => {})} data-testid="menu-edit-schedule"><Pencil className="w-4 h-4 mr-2" />Edit schedule</DropdownMenuItem>}
+              <DropdownMenuItem onClick={() => setActiveView("calendar")} data-testid="menu-view-calendar"><CalendarDays className="w-4 h-4 mr-2" />Calendar</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setSearchOpen(true)} data-testid="menu-search"><Search className="w-4 h-4 mr-2" />Search</DropdownMenuItem>
+              {!isTemplate && <DropdownMenuItem onClick={toggleOnline}><Globe className="w-4 h-4 mr-2" />{schedule?.isOnline ? "Take offline" : "Put online"}</DropdownMenuItem>}
+              {templateActions && <div className="px-2 py-1">{templateActions}</div>}
+              <DropdownMenuSeparator />
             </div>
-          );
-        })()}
+            {activeView !== "calendar" && (<>
+              <DropdownMenuItem onClick={() => setCollapseAll((c) => ({ collapsed: false, key: c.key + 1 }))} data-testid="menu-expand-all"><ChevronsUpDown className="w-4 h-4 mr-2" />Expand all phases</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setCollapseAll((c) => ({ collapsed: true, key: c.key + 1 }))} data-testid="menu-collapse-all"><ChevronsDownUp className="w-4 h-4 mr-2" />Collapse all phases</DropdownMenuItem>
+            </>)}
+            <DropdownMenuItem onClick={() => { invalidateScheduleRow(); invalidateScheduleItems(); }} data-testid="menu-refresh"><RefreshCw className="w-4 h-4 mr-2" />Refresh</DropdownMenuItem>
+            {activeView === "list" && <DropdownMenuItem onClick={() => setSelectMode(true)} data-testid="menu-select-items"><CheckSquare className="w-4 h-4 mr-2" />Select items</DropdownMenuItem>}
+            <DropdownMenuItem onClick={() => sortByDateMutation.mutate()} disabled={locked || sortByDateMutation.isPending} data-testid="menu-sort-by-date">
+              <ArrowUpDown className="w-4 h-4 mr-2" />{sortByDateMutation.isPending ? "Sorting..." : "Sort by date"}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {!isTemplate && (<>
+              <DropdownMenuItem onClick={() => setShowBaselineDialog(true)}><Bookmark className="w-4 h-4 mr-2" />Baselines</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setShowLoadTemplateDialog(true)} disabled={locked}><Upload className="w-4 h-4 mr-2" />Load Template</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setShowSaveTemplateDialog(true)} disabled={scheduleItems.length === 0}><Download className="w-4 h-4 mr-2" />Save as Template</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>)}
+            <DropdownMenuItem onClick={() => setShowImportDialog(true)} disabled={locked}><Upload className="w-4 h-4 mr-2" />Import Schedule</DropdownMenuItem>
+            <DropdownMenuItem onClick={handleExportSchedule} data-testid="button-export-pdf"><Download className="w-4 h-4 mr-2" />Export Schedule</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {templateMenu}
+            <DropdownMenuItem onClick={() => setShowWorkingDaysDialog(true)} data-testid="button-settings"><Settings className="w-4 h-4 mr-2" />Schedule Settings</DropdownMenuItem>
+            {!isTemplate && !hasPreconstruction && scheduleCategory === "construction" && (<>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => createPreconstructionMutation.mutate()} disabled={createPreconstructionMutation.isPending}>
+                <HardHat className="w-4 h-4 mr-2" />{createPreconstructionMutation.isPending ? "Creating..." : "Open Preconstruction Schedule"}
+              </DropdownMenuItem>
+            </>)}
+          </>}
+        />
 
         {/* Content - conditional rendering based on activeView */}
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -2261,7 +1982,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
               <h3 className="text-lg font-semibold mb-2">Build Your Schedule</h3>
               <p className="text-sm text-muted-foreground mb-6">Get started by creating items, loading a template, or importing from a file.</p>
               <div className="flex items-center justify-center gap-3">
-                <Button onClick={() => { setEditingItem(null); resetForm(); setShowItemDialog(true); }} disabled={schedule?.status === "locked"}>
+                <Button onClick={() => openNewItem()}>
                   <Plus className="w-4 h-4 mr-2" />
                   Create Item
                 </Button>
@@ -2283,27 +2004,29 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
               // UX (hold-to-nest, drag-to-reorder, ghost drags, every cell
               // editable inline) that the shared table doesn't do. Moving it
               // over would mean rebuilding that, not swapping a component.
-              <div className="flex-1 min-h-0 overflow-auto p-4">
+              <div className="flex-1 min-h-0 overflow-hidden">
                 {filteredItems.length === 0 ? (
-                  <Card className="p-12 text-center">
-                    <CardTitle className="mb-2">No Matching Items</CardTitle>
-                    <p className="text-muted-foreground mb-4">
-                      No items match the current filters.
-                    </p>
-                  </Card>
+                  <div className="p-12 text-center">
+                    <p className="mb-1 text-sm font-semibold">No matching items</p>
+                    <p className="text-sm text-muted-foreground">Nothing matches your search and filters.</p>
+                  </div>
                 ) : (
                   <>
                     <MoradaScheduleList
-                      items={filteredItems}
+                      items={listItems}
+                      projectId={projectId}
                       isTemplate={isTemplate}
                       templateCalendar={isTemplate ? templateCalendar : undefined}
                       noteCounts={noteCounts}
-                      statusOptions={statusOptions}
-                      visibleColumns={visibleColumns}
+                      statuses={statuses}
+                      inHouseStatus={inHouseStatus}
+                      workingDaysOf={(i) => (i.startDate && i.endDate ? countWorkingDays(new Date(i.startDate), new Date(i.endDate)) : 0)}
+                      openItemId={showItemDialog ? savedItem?.id ?? null : null}
                       selectedItems={selectedItems}
+                      selecting={selecting}
                       onSelectionChange={setSelectedItems}
-                      allCollapsed={allCollapsed}
-                      locked={schedule?.status === 'locked'}
+                      collapseAll={collapseAll}
+                      locked={locked}
                       onNestItem={(itemId, parentId) => {
                         nestItemMutation.mutate({ itemId, parentId });
                       }}
@@ -2354,17 +2077,9 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                       onStatusChange={(itemId, status) => {
                         updateStatusMutationInline.mutate({ itemId, status });
                       }}
-                      onCompletionToggle={(itemId, currentPercent) => {
-                        updateCompletionMutation.mutate({ itemId, currentPercent });
-                      }}
-                      onEditItem={(item) => {
-                        setEditingItem(item);
-                        setShowItemDialog(true);
-                      }}
-                      onAddSubItem={(parentItem) => {
-                        setEditingItem({ parentItemId: parentItem.id } as any);
-                        setShowItemDialog(true);
-                      }}
+                      onCompletionToggle={(item, done) => updateCompletionMutation.mutate({ item, done })}
+                      onEditItem={openItem}
+                      onAddSubItem={(parentItem) => openNewItem({ parentItemId: parentItem.id })}
                       onDuplicateItem={(item) => duplicateItemMutation.mutate(item.id)}
                       onDeleteItem={(itemId) => {
                         setConfirmAction({
@@ -2383,10 +2098,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
 
             {activeView === "gantt" && (
               <Gantt
-                onEditItem={(item) => {
-                  setEditingItem(item);
-                  setShowItemDialog(true);
-                }}
+                onEditItem={openItem}
                 baselineItems={activeBaselineId ? baselineItems as any[] : []}
                 nonWorkingDays={nonWorkingDays as any[]}
                 sortResetKey={ganttSortResetKey}
@@ -2395,655 +2107,78 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
             )}
 
             {activeView === "calendar" && (
-              <div className="h-full flex flex-col">
-                <div className="flex items-center justify-center py-1.5">
-                  <span className="text-sm font-medium">
-                    {isTemplate
-                      ? templateCalendarTitle(calendarDate, calendarView)
-                      : calendarDate.toLocaleDateString('en-AU', { month: 'long', year: 'numeric' })}
-                  </span>
-                </div>
-                <div className="flex-1 p-1" style={{ minHeight: '600px' }}>
-                  <BigCalendar
-                    localizer={localizer}
-                    events={calendarEvents}
-                    startAccessor="start"
-                    endAccessor="end"
-                    style={{ height: '100%' }}
-                    eventPropGetter={eventStyleGetter}
-                    dayPropGetter={dayPropGetter}
-                    onSelectEvent={(event) => {
-                      if (schedule?.status !== "locked") {
-                        setEditingItem(event.resource as ScheduleItem);
-                        setShowItemDialog(true);
-                      }
-                    }}
-                    views={[Views.MONTH, Views.WEEK, Views.DAY, Views.AGENDA]}
-                    view={calendarView}
-                    onView={(view) => setCalendarView(view as "month" | "week" | "day" | "agenda")}
-                    date={calendarDate}
-                    onNavigate={(date) => setCalendarDate(date)}
-                    popup
-                    toolbar={false}
-                    culture="en-custom"
-                    components={isTemplate ? templateCalendarComponents : undefined}
-                    data-testid="calendar-view"
-                  />
-                </div>
-              </div>
+              <ScheduleCalendar
+                key={`${schedule?.id}-${weekStartDay}`}
+                items={filteredItems}
+                allItems={scheduleItems}
+                scale={calendarScale}
+                onScale={setCalendarScale}
+                statusOptions={statuses}
+                inHouseStatus={inHouseStatus}
+                weekStartsOn={weekStartDay}
+                opensOn={calendarOpensOn}
+                todayKey={calendarTodayKey}
+                openItemId={showItemDialog ? savedItem?.id ?? null : null}
+                onOpen={openItem}
+                templateDay={isTemplate ? templateDayOf : undefined}
+                templateTitle={isTemplate ? templateCalendarTitle : undefined}
+              />
             )}
           </>
         )}
         </div>
-      </div>
-
-      {/* Generic confirmation dialog (replaces native confirm() calls) */}
-      <ConfirmDialog
-        open={!!confirmAction}
-        onOpenChange={(o) => { if (!o) setConfirmAction(null); }}
-        title={confirmAction?.title ?? ""}
-        description={confirmAction?.description}
-        confirmLabel={confirmAction?.confirmLabel ?? "Confirm"}
-        destructive={confirmAction?.destructive}
-        onConfirm={() => { confirmAction?.run(); setConfirmAction(null); }}
-      />
-
-      <AlertDialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard changes?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will undo every change you've made since you started editing and lock the schedule. This can't be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep Editing</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => { editDiscardMutation.mutate(); setShowDiscardConfirm(false); }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive"
-              data-testid="button-confirm-discard"
-            >
-              Discard Changes
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog open={showOfflineConfirm} onOpenChange={setShowOfflineConfirm}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Take Schedule Offline?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will hide the schedule from external users. They will no longer be able to see it until you bring it back online.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { toggleOnlineMutation.mutate(false); setShowOfflineConfirm(false); }}>
-              Take Offline
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Create/Edit Item Dialog */}
-      <Dialog open={showItemDialog} onOpenChange={(open) => {
-        setShowItemDialog(open);
-        if (!open) {
-          setPendingAutoLink(null);
-          setEditingItem(null);
-          resetForm();
-        }
-      }}>
-        <DialogContent className="max-w-2xl max-h-[80vh] overflow-hidden flex flex-col">
-          <DialogHeader>
-            <DialogTitle>{editingItem && editingItem.id ? `Edit: ${editingItem.name || "Schedule Item"}` : "Add Schedule Item"}</DialogTitle>
-            <DialogDescription>
-              {editingItem && editingItem.id ? "Update the schedule item details." : "Create a new item in the schedule."}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 overflow-y-auto flex-1 px-1">
-            {/* Name + Colour dot */}
-            <div className="space-y-2">
-              <Label htmlFor="item-name">
-                Name <span className="text-destructive">*</span>
-              </Label>
-              <div className="flex items-center gap-2">
-                {/* Colour dot picker */}
-                <ScheduleColorPicker
-                  currentColor={formData.color}
-                  onColorChange={(color) => setFormData({ ...formData, color: color || '' })}
-                  align="start"
-                  triggerButton={
-                    <button
-                      type="button"
-                      className="w-5 h-5 rounded-full border-2 border-border focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1 transition-transform hover:scale-110 active:scale-95 flex-shrink-0"
-                      style={{ backgroundColor: formData.color || '#9ca3af' }}
-                      data-testid="button-color-dot"
-                      title="Choose colour"
-                    />
-                  }
-                />
-                <Input
-                  id="item-name"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="e.g., Foundation Inspection"
-                  data-testid="input-item-name"
-                />
-              </div>
-            </div>
-
-            {/* Dates Row — a template edits working-day numbers, not dates */}
-            <div className="grid grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="item-start-date">
-                  {isTemplate ? "Start Day" : "Start Date"} <span className="text-destructive">*</span>
-                </Label>
-                <DateField
-                  id="item-start-date"
-                  type="date"
-                  value={formData.startDate}
-                  onChange={(e) => {
-                    const newStart = e.target.value;
-                    const dur = parseInt(durationInput, 10);
-                    if (newStart && formData.endDate) {
-                      if (editingItem?.id && formData.startDate) {
-                        // Editing an existing item: preserve working-day duration and
-                        // shift end date by the same working-day span from the new start
-                        // so that endOffset stays non-zero and FS successors cascade
-                        const workingDays = countWorkingDays(new Date(formData.startDate), new Date(formData.endDate));
-                        const newEnd = addWorkingDays(new Date(newStart), workingDays - 1);
-                        const newEndStr = newEnd.toISOString().split('T')[0];
-                        setFormData({ ...formData, startDate: newStart, endDate: newEndStr });
-                        setDurationInput(workingDays.toString());
-                      } else {
-                        setFormData({ ...formData, startDate: newStart });
-                        setDurationInput(countWorkingDays(new Date(newStart), new Date(formData.endDate)).toString());
-                      }
-                    } else if (newStart && !formData.endDate && !isNaN(dur) && dur > 0) {
-                      const end = addWorkingDays(new Date(newStart), dur - 1);
-                      setFormData({ ...formData, startDate: newStart, endDate: end.toISOString().split('T')[0] });
-                    } else {
-                      setFormData({ ...formData, startDate: newStart });
-                    }
-                  }}
-                  required
-                  data-testid="input-item-start-date"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="item-duration">Duration (working days)</Label>
-                <Input
-                  id="item-duration"
-                  type="number"
-                  min="1"
-                  placeholder="Auto"
-                  value={durationInput}
-                  onChange={(e) => {
-                    setDurationInput(e.target.value);
-                  }}
-                  onBlur={() => {
-                    const raw = parseInt(durationInput, 10);
-                    const days = isNaN(raw) || raw < 1 ? 1 : raw;
-                    if (raw < 1 || isNaN(raw)) {
-                      setDurationInput('1');
-                    }
-                    if (days > 0) {
-                      if (formData.startDate) {
-                        const start = new Date(formData.startDate);
-                        const end = addWorkingDays(start, days - 1);
-                        setFormData({ ...formData, endDate: end.toISOString().split('T')[0] });
-                      } else if (formData.endDate) {
-                        const end = new Date(formData.endDate);
-                        const start = addWorkingDays(end, -(days - 1));
-                        setFormData({ ...formData, startDate: start.toISOString().split('T')[0] });
-                      }
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      (e.target as HTMLInputElement).blur();
-                    }
-                  }}
-                  data-testid="input-item-duration"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="item-end-date">
-                  {isTemplate ? "End Day" : "End Date"} <span className="text-destructive">*</span>
-                </Label>
-                <DateField
-                  id="item-end-date"
-                  type="date"
-                  value={formData.endDate}
-                  onChange={(e) => {
-                    const newEnd = e.target.value;
-                    const dur = parseInt(durationInput, 10);
-                    if (formData.startDate && newEnd) {
-                      const wd = countWorkingDays(new Date(formData.startDate), new Date(newEnd));
-                      if (wd < 1) {
-                        // End date is before start date — clamp: keep start, set end = start (1 working day)
-                        setFormData({ ...formData, endDate: formData.startDate });
-                        setDurationInput('1');
-                      } else {
-                        setFormData({ ...formData, endDate: newEnd });
-                        setDurationInput(wd.toString());
-                      }
-                    } else if (!formData.startDate && newEnd && !isNaN(dur) && dur > 0) {
-                      const start = addWorkingDays(new Date(newEnd), -(dur - 1));
-                      setFormData({ ...formData, endDate: newEnd, startDate: start.toISOString().split('T')[0] });
-                    } else {
-                      setFormData({ ...formData, endDate: newEnd });
-                    }
-                  }}
-                  required
-                  data-testid="input-item-end-date"
-                />
-              </div>
-            </div>
-
-            {/* Description */}
-            <div className="space-y-2">
-              <Label htmlFor="item-description">Description</Label>
-              <Textarea
-                id="item-description"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Add details about this schedule item..."
-                rows={3}
-                data-testid="input-item-description"
-              />
-            </div>
-
-            {/* Notes */}
-            <div className="space-y-2">
-              <Label htmlFor="item-notes">Notes</Label>
-              <Textarea
-                id="item-notes"
-                value={formData.notes}
-                onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                placeholder="Add internal notes about this schedule item..."
-                rows={3}
-                data-testid="input-item-notes"
-              />
-            </div>
-
-            {/* Parent. Removed in July (task #512) and asked for back by Jed,
-                11 Nov 2026: with only drag-to-nest, an item created from the
-                modal could not be put under a stage. */}
-            <div className="space-y-1">
-              <Label htmlFor="item-parent" className="text-xs text-muted-foreground">Parent (stage)</Label>
-              <Select
-                value={formData.parentItemId || "none"}
-                onValueChange={(value) => setFormData({ ...formData, parentItemId: value === "none" ? "" : value })}
-              >
-                <SelectTrigger id="item-parent" data-testid="select-parent-item">
-                  <SelectValue placeholder="No parent (top level)" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No parent (top level)</SelectItem>
-                  {parentOptions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      <span style={{ paddingLeft: p.depth * 12 }}>{p.name}</span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Type / Status / Assignee / Progress — compact 2×2 grid */}
-            {(() => {
-              const isParentWithChildren = !!(editingItem && !editingItem.parentItemId && scheduleItems.some(i => i.parentItemId === editingItem.id));
-              // A new item (even one opened pre-filled, e.g. Create Predecessor) has
-              // no progress yet; only a saved one or one marked In progress does.
-              const showProgress = !!(editingItem?.id || formData.status === "in_progress");
-              return (
-                <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                  <div className="space-y-1">
-                    <Label htmlFor="item-type" className="text-xs text-muted-foreground">Type</Label>
-                    <Select
-                      value={formData.type}
-                      onValueChange={(value) => setFormData({ ...formData, type: value })}
-                    >
-                      <SelectTrigger id="item-type" data-testid="select-item-type">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="task">Task</SelectItem>
-                        <SelectItem value="milestone">Milestone</SelectItem>
-                        <SelectItem value="inspection">Inspection</SelectItem>
-                        <SelectItem value="delivery">Delivery</SelectItem>
-                        <SelectItem value="meeting">Meeting</SelectItem>
-                        <SelectItem value="invoice">Invoice — a claim point</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {!isParentWithChildren && (
-                    <div className="space-y-1">
-                      <Label htmlFor="item-status" className="text-xs text-muted-foreground">Status</Label>
-                      <Select
-                        value={formData.status}
-                        onValueChange={(value) => setFormData({ ...formData, status: value })}
-                      >
-                        <SelectTrigger id="item-status" data-testid="select-item-status">
-                          <SelectValue placeholder="Select status" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {statusOptions.map((option: any) => (
-                            <SelectItem key={option.id} value={option.value}>
-                              <div className="flex items-center gap-2">
-                                {option.color && (
-                                  <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: option.color }} />
-                                )}
-                                {option.label}
-                              </div>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-
-                  {!isParentWithChildren && (
-                    <div className="space-y-1">
-                      <Label htmlFor="item-assignee" className="text-xs text-muted-foreground">Assignee</Label>
-                      <ContactSelect
-                        value={formData.assignedToId || ""}
-                        onValueChange={(value) => setFormData({ ...formData, assignedToId: value || "" })}
-                        placeholder="None"
-                        allowBusiness={true}
-                        data-testid="select-item-assignee"
-                      />
-                    </div>
-                  )}
-
-                  {showProgress && !isParentWithChildren && (
-                    <div className="space-y-1">
-                      <Label htmlFor="item-progress" className="text-xs text-muted-foreground">Progress %</Label>
-                      <Input
-                        id="item-progress"
-                        type="number"
-                        min="0"
-                        max="100"
-                        value={formData.progressPercent}
-                        onChange={(e) => {
-                          const value = e.target.value === '' ? 0 : Math.min(100, Math.max(0, parseInt(e.target.value, 10)));
-                          setFormData({ ...formData, progressPercent: isNaN(value) ? 0 : value });
-                        }}
-                        data-testid="input-item-progress"
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Dependencies Section */}
-            {(() => {
-              const isEditingExisting = !!(editingItem && editingItem.id);
-              const isNewViaInsert = !!(editingItem && !editingItem.id);
-              const activeDeps: any[] = isEditingExisting
-                ? ((editingItem!.dependencies as any[]) || [])
-                : isNewViaInsert
-                  ? ((editingItem!.dependencies as any[]) || [])
-                  : newItemDependencies;
-              const setActiveDeps = (deps: any[]) => {
-                if (isEditingExisting || isNewViaInsert) {
-                  patchEditingItem({ ...editingItem!, dependencies: deps } as any);
-                } else {
-                  setNewItemDependencies(deps);
-                }
-              };
-              const editingId = editingItem?.id || null;
-              return (
-              <div className="space-y-2 pt-4 border-t">
-                <div className="flex items-center justify-between">
-                  <Label>Dependencies (Predecessors)</Label>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="button-add-dependency"
-                      >
-                        <Plus className="h-4 w-4 mr-1" />
-                        Add Predecessor
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56">
-                      {scheduleItems
-                        .filter(item => 
-                          item.id !== editingId && 
-                          !activeDeps.some((d: any) => d.id === item.id)
-                        )
-                        .map(item => (
-                          <DropdownMenuItem
-                            key={item.id}
-                            onClick={async () => {
-                              if (!isEditingExisting) {
-                                setActiveDeps([...activeDeps, { id: item.id, type: 'FS', lag: 0, _name: item.name }]);
-                                toast({ title: "Dependency added" });
-                              } else {
-                                try {
-                                  const updatedItem = await apiRequest(`/api/schedule-items/${editingId}/dependencies`, "POST", {
-                                    predecessorId: item.id,
-                                    type: "FS",
-                                  });
-                                  patchEditingItem(updatedItem);
-                                  invalidateScheduleItems();
-                                  toast({ title: "Dependency added" });
-                                } catch (error: any) {
-                                  toast({
-                                    title: "Failed to add dependency",
-                                    description: error.error || error.message || "This would create a circular dependency",
-                                    variant: "destructive",
-                                  });
-                                }
-                              }
-                            }}
-                            data-testid={`option-add-dependency-${item.id}`}
-                          >
-                            {item.name}
-                          </DropdownMenuItem>
-                        ))}
-                      {scheduleItems.filter(item => 
-                        item.id !== editingId && 
-                        !activeDeps.some((d: any) => d.id === item.id)
-                      ).length === 0 && (
-                        <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                          No available items
-                        </div>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                <div className="space-y-2">
-                  {activeDeps.length > 0 ? (
-                    activeDeps.map((dep: any) => {
-                      const predItem = scheduleItems.find(i => i.id === dep.id) || (dep._name ? { id: dep.id, name: dep._name } as any : null);
-                      return predItem ? (
-                        <div
-                          key={dep.id}
-                          className="p-2 rounded-md border bg-card space-y-1.5"
-                          data-testid={`dependency-${dep.id}`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <div className="text-sm font-medium">{predItem.name}</div>
-                              <Badge variant="outline" className="text-xs">
-                                {dep.type || "FS"}
-                              </Badge>
-                              {dep.lag != null && dep.lag > 0 && (
-                                <span className="text-xs text-muted-foreground">{dep.lag}d lag</span>
-                              )}
-                            </div>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 w-8 p-0"
-                              onClick={async () => {
-                                if (!isEditingExisting) {
-                                  setActiveDeps(activeDeps.filter((d: any) => d.id !== dep.id));
-                                  toast({ title: "Dependency removed" });
-                                } else {
-                                  try {
-                                    const updatedItem = await apiRequest(
-                                      `/api/schedule-items/${editingId}/dependencies/${dep.id}`,
-                                      "DELETE"
-                                    );
-                                    patchEditingItem(updatedItem);
-                                    invalidateScheduleItems();
-                                    toast({ title: "Dependency removed" });
-                                  } catch (error) {
-                                    toast({
-                                      title: "Failed to remove dependency",
-                                      variant: "destructive",
-                                    });
-                                  }
-                                }
-                              }}
-                              data-testid={`button-remove-dependency-${dep.id}`}
-                            >
-                              <Trash2 className="h-4 w-4 text-destructive" />
-                            </Button>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-muted-foreground whitespace-nowrap">Lag:</span>
-                            <Input
-                              type="number"
-                              value={dep.lag ?? ""}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                const updatedDeps = activeDeps.map((d: any) =>
-                                  d.id === dep.id ? { ...d, lag: val === "" ? "" : parseInt(val) } : d
-                                );
-                                setActiveDeps(updatedDeps);
-                              }}
-                              onBlur={async (e) => {
-                                const newLag = parseInt(e.target.value) || 0;
-                                const updatedDeps = activeDeps.map((d: any) =>
-                                  d.id === dep.id ? { ...d, lag: newLag } : d
-                                );
-                                setActiveDeps(updatedDeps);
-                                if (!isEditingExisting) {
-                                  if (predItem.endDate) {
-                                    const predEnd = new Date(predItem.endDate);
-                                    const newStart = addWorkingDays(predEnd, newLag + 1);
-                                    const startStr = newStart.toISOString().split("T")[0];
-                                    let endStr = startStr;
-                                    if (formData.startDate && formData.endDate) {
-                                      const workDuration = countWorkingDays(new Date(formData.startDate), new Date(formData.endDate));
-                                      const newEnd = addWorkingDays(newStart, Math.max(0, workDuration - 1));
-                                      endStr = newEnd.toISOString().split("T")[0];
-                                    }
-                                    setFormData(prev => ({ ...prev, startDate: startStr, endDate: endStr }));
-                                  }
-                                } else {
-                                  try {
-                                    const updatedItem = await apiRequest(
-                                      `/api/schedule-items/${editingId}/dependencies/${dep.id}`,
-                                      "PATCH",
-                                      { lag: newLag }
-                                    );
-                                    if (predItem.endDate) {
-                                      const predEnd = new Date(predItem.endDate);
-                                      const newStart = addWorkingDays(predEnd, newLag + 1);
-                                      const startStr = newStart.toISOString().split("T")[0];
-                                      let endStr = startStr;
-                                      if (editingItem!.startDate && editingItem!.endDate) {
-                                        const workDuration = countWorkingDays(new Date(editingItem!.startDate), new Date(editingItem!.endDate));
-                                        const newEnd = addWorkingDays(newStart, Math.max(0, workDuration - 1));
-                                        endStr = newEnd.toISOString().split("T")[0];
-                                      }
-                                      const dateUpdatedItem = await apiRequest(`/api/schedule-items/${editingId}`, "PATCH", {
-                                        startDate: startStr,
-                                        endDate: endStr,
-                                      });
-                                      patchEditingItem({ ...dateUpdatedItem, dependencies: updatedDeps });
-                                      setFormData(prev => ({ ...prev, startDate: startStr, endDate: endStr }));
-                                      invalidateScheduleItems();
-                                      toast({ title: "Lag updated and dates adjusted" });
-                                    } else {
-                                      patchEditingItem({ ...updatedItem, dependencies: updatedDeps });
-                                    }
-                                  } catch (error) {
-                                    toast({
-                                      title: "Failed to update lag",
-                                      variant: "destructive",
-                                    });
-                                  }
-                                }
-                              }}
-                              className="h-6 w-16 text-xs"
-                              placeholder="0"
-                              data-testid={`input-lag-${dep.id}`}
-                            />
-                            <span className="text-xs text-muted-foreground">days</span>
-                          </div>
-                        </div>
-                      ) : null;
-                    })
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No dependencies. This item can start at any time.
-                    </p>
-                  )}
-                </div>
-
-                {editingItem?.id && (() => {
-                  const successors = scheduleItems.filter(item =>
-                    item.id !== editingItem.id &&
-                    (item.dependencies as any[] || []).some((d: any) => d.id === editingItem.id)
-                  );
-                  if (successors.length === 0) return null;
-                  return (
-                    <div className="space-y-2 mt-4 pt-3 border-t border-dashed">
-                      <Label className="text-muted-foreground">Successors (depends on this item)</Label>
-                      <div className="space-y-1.5">
-                        {successors.map(successor => {
-                          const depInfo = (successor.dependencies as any[]).find((d: any) => d.id === editingItem.id);
-                          return (
-                            <div
-                              key={successor.id}
-                              className="p-2 rounded-md border border-dashed bg-muted/30 flex items-center justify-between"
-                            >
-                              <div className="flex items-center gap-2">
-                                <div className="text-sm">{successor.name}</div>
-                                <Badge variant="outline" className="text-xs">
-                                  {depInfo?.type || "FS"}
-                                </Badge>
-                                {depInfo?.lag != null && depInfo.lag > 0 && (
-                                  <span className="text-xs text-muted-foreground">{depInfo.lag}d lag</span>
-                                )}
-                              </div>
-                              <span className="text-xs text-muted-foreground">successor</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-              );
-            })()}
-
+        {showItemDialog && (
+          <ScheduleItemDrawer
+            item={savedItem}
+            projectId={projectId}
+            projectName={isTemplate ? templateName ?? "Template" : currentProject?.name ?? "Project"}
+            scheduleName={isTemplate ? "Template" : scheduleCategory === "preconstruction" ? "Preconstruction" : "Construction"}
+            scheduleId={schedule?.id}
+            isTemplate={isTemplate}
+            calendar={templateCalendar}
+            items={scheduleItems}
+            parentOptions={parentOptions}
+            statusOptions={statuses}
+            inHouseStatus={inHouseStatus}
+            form={formData}
+            onForm={(patch) => setFormData((f) => ({ ...f, ...patch }))}
+            duration={durationInput}
+            onDuration={setDurationInput}
+            countWorkingDays={countWorkingDays}
+            addWorkingDays={addWorkingDays}
+            dependencies={dependencies}
+            onAddDependency={addDependency}
+            onRemoveDependency={removeDependency}
+            onLagChange={(id, lag) => setDependencies(dependencies.map((d) => (d.id === id ? { ...d, lag } : d)))}
+            onLagCommit={commitLag}
+            pendingLinks={pendingLinks}
+            onPendingLinks={setPendingLinks}
+            locked={locked && !!savedItem}
+            dirty={formIsDirty}
+            saving={createItemMutation.isPending || updateItemMutation.isPending}
+            onEdit={() => beginEdit().catch(() => {})}
+            onSave={handleSubmit}
+            onCancel={() => {
+              if (!savedItem) return closeDrawer();
+              setFormData(formFromItem(savedItem));
+              setTaskLinkOffsetsLocal((savedItem as any).taskLinkOffsets || []);
+              setDurationInput(savedItem.startDate && savedItem.endDate ? countWorkingDays(new Date(savedItem.startDate), new Date(savedItem.endDate)).toString() : "");
+            }}
+            onClose={() => leaveItem(closeDrawer)}
+            onOpenItem={openItem}
+            onDuplicate={() => savedItem && leaveItem(() => { duplicateItemMutation.mutate(savedItem.id); closeDrawer(); })}
+            onDelete={() => savedItem && setConfirmAction({
+              title: `Delete "${savedItem.name}"?`,
+              description: "This cannot be undone.",
+              confirmLabel: "Delete",
+              destructive: true,
+              run: () => { deleteItemMutation.mutate(savedItem.id); closeDrawer(); },
+            })}
+            extras={savedItem && editingItem && (
+              // A locked schedule's item can be read here, not changed.
+              <fieldset disabled={locked} className="min-w-0 space-y-[18px]">
             {editingItem?.id && (
-              <div className="space-y-2 pt-4 border-t">
-                <div className="flex items-center justify-between">
-                  <Label>Sub-items</Label>
-                  <span className="text-xs text-muted-foreground">
-                    {(itemSteps as any[]).filter((s: any) => s.isCompleted).length}/{(itemSteps as any[]).length} done
-                  </span>
-                </div>
+              <Section title="Sub-items" action={(itemSteps as any[]).length > 0 && <span className="text-[11px] text-muted-foreground">{(itemSteps as any[]).filter((s: any) => s.isCompleted).length}/{(itemSteps as any[]).length} done</span>}><div className="space-y-2">
                 
                 {/* Sub-items List */}
                 <div className="space-y-1">
@@ -3119,24 +2254,27 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                     <Plus className="h-3.5 w-3.5" />
                   </Button>
                 </div>
-              </div>
+              </div></Section>
             )}
 
-            {/* Invoices this item triggers — only for "Progress Claims" viewers.
-                Outside the hidden advanced block below so it actually shows. */}
-            {!isTemplate && editingItem?.id && projectId && (
-              <div className="pt-3 border-t">
-                <ScheduleItemInvoicesSection itemId={editingItem.id} projectId={projectId} />
-              </div>
-            )}
 
-            {/* Was hidden (task #512) — the switch worked, nobody could see it. */}
-            <div className="pt-3 border-t">
-                  <div className="space-y-4">
+                <Section title="Bar">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between py-1">
+                      <span className="text-xs font-medium">Colour <span className="font-normal text-muted-foreground">{formData.color ? "picked for this item" : "from its status"}</span></span>
+                      <ScheduleColorPicker
+                        currentColor={formData.color}
+                        onColorChange={(color) => setFormData((f) => ({ ...f, color: color || "" }))}
+                        align="end"
+                        triggerButton={
+                          <button type="button" className="h-5 w-5 flex-shrink-0 rounded-full border-2 border-border" style={{ backgroundColor: formData.color || "transparent" }} data-testid="button-color-dot" title="Choose colour" aria-label="Choose colour" />
+                        }
+                      />
+                    </div>
                     {/* Allow on weekends */}
                     <div className="flex items-center justify-between py-1">
                       <div className="space-y-0.5">
-                        <Label htmlFor="allow-weekends" className="text-sm">Allow on weekends</Label>
+                        <Label htmlFor="allow-weekends" className="text-xs font-medium">Allow on weekends</Label>
                         <p className="text-xs text-muted-foreground">Override schedule settings to allow this item on weekends</p>
                       </div>
                       <Switch
@@ -3148,10 +2286,12 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                       />
                     </div>
 
+                  </div>
+                </Section>
                     {/* Business Schedule Build Markers */}
                     {!isTemplate && bspProject && editingItem && editingItem.id && (
-                      <div className="space-y-2 pt-3 border-t">
-                        <Label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Business Schedule Markers</Label>
+                      <Section title="Business Schedule markers"><div className="space-y-2">
+                        
                         <div className="flex flex-wrap gap-2">
                           <Button
                             type="button"
@@ -3183,13 +2323,13 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                         <p className="text-xs text-muted-foreground">
                           Mark this item as the Build Start or End date shown on the Business Schedule.
                         </p>
-                      </div>
+                      </div></Section>
                     )}
 
                     {/* Linked Items — a job's own checklists and tasks; a template has none */}
                     {!isTemplate && editingItem?.id && (
-                      <div className="space-y-3 pt-3 border-t">
-                        <Label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Linked Items</Label>
+                      <Section title="Checklists and tasks"><div className="space-y-3">
+                        
 
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
@@ -3385,47 +2525,62 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                             </div>
                           )}
                         </div>
-                      </div>
+                      </div></Section>
                     )}
-                  </div>
-              </div>
-            </div>
-            <DialogFooter className="border-t pt-4 mt-4">
-            {editingItem?.id && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  duplicateItemMutation.mutate(editingItem.id);
-                  setShowItemDialog(false);
-                  setEditingItem(null);
-                }}
-                disabled={schedule?.status === "locked"}
-              >
-                <Copy className="w-4 h-4 mr-2" />
-                Duplicate
-              </Button>
+              </fieldset>
             )}
-            <Button 
-              variant="outline" 
-              onClick={() => {
-                setShowItemDialog(false);
-                setEditingItem(null);
-                resetForm();
-              }}
-              data-testid="button-cancel-item"
+          />
+        )}
+      </div>
+
+      {/* Generic confirmation dialog (replaces native confirm() calls) */}
+      <ConfirmDialog
+        open={!!confirmAction}
+        onOpenChange={(o) => { if (!o) setConfirmAction(null); }}
+        title={confirmAction?.title ?? ""}
+        description={confirmAction?.description}
+        confirmLabel={confirmAction?.confirmLabel ?? "Confirm"}
+        destructive={confirmAction?.destructive}
+        onConfirm={() => { confirmAction?.run(); setConfirmAction(null); }}
+      />
+
+      <AlertDialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will undo every change you've made since you started editing and lock the schedule. This can't be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep Editing</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => { editDiscardMutation.mutate(); setShowDiscardConfirm(false); }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive"
+              data-testid="button-confirm-discard"
             >
-              Cancel
-            </Button>
-            <Button 
-              onClick={handleSubmit}
-              disabled={createItemMutation.isPending || updateItemMutation.isPending}
-              data-testid="button-save-item"
-            >
-              {(createItemMutation.isPending || updateItemMutation.isPending) ? "Saving..." : "Save"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              Discard Changes
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={showOfflineConfirm} onOpenChange={setShowOfflineConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Take Schedule Offline?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will hide the schedule from external users. They will no longer be able to see it until you bring it back online.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { toggleOnlineMutation.mutate(false); setShowOfflineConfirm(false); }}>
+              Take Offline
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Save Template Dialog */}
       <Dialog open={showSaveTemplateDialog} onOpenChange={setShowSaveTemplateDialog}>
@@ -3701,18 +2856,32 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    const name = prompt("Non-working day name (e.g., Site Closure):");
-                    if (!name) return;
-                    const date = prompt("Date (YYYY-MM-DD):");
-                    if (!date) return;
-                    addNonWorkingDayMutation.mutate({ date, name, isRecurring: false, scheduleId: schedule?.id });
-                  }}
+                  onClick={() => setNewDay({ name: "", date: "" })}
+                  disabled={!!newDay}
+                  data-testid="button-add-non-working-day"
                 >
                   <Plus className="w-3.5 h-3.5 mr-1" />
                   Add Day
                 </Button>
               </div>
+              {newDay && (
+                <form
+                  className="flex flex-wrap items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!newDay.name.trim() || !newDay.date) return;
+                    addNonWorkingDayMutation.mutate(
+                      { date: newDay.date, name: newDay.name.trim(), isRecurring: false, scheduleId: schedule?.id },
+                      { onSuccess: () => setNewDay(null) },
+                    );
+                  }}
+                >
+                  <Input autoFocus value={newDay.name} onChange={(e) => setNewDay({ ...newDay, name: e.target.value })} placeholder="e.g. Site closure" aria-label="Name" className="h-8 min-w-[140px] flex-1 text-sm" data-testid="input-non-working-day-name" />
+                  <DatePicker value={newDay.date} onChange={(date) => setNewDay({ ...newDay, date })} triggerClassName="h-8 w-[150px]" data-testid="input-non-working-day-date" />
+                  <Button type="submit" size="sm" disabled={!newDay.name.trim() || !newDay.date || addNonWorkingDayMutation.isPending}>Add</Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setNewDay(null)}>Cancel</Button>
+                </form>
+              )}
               {scheduleSpecificDays.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No schedule-specific non-working days. Add closures that only apply to this project's schedule.</p>
               ) : (
@@ -3802,16 +2971,16 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                 <div className="flex items-center justify-between">
                   <Label className="text-sm text-muted-foreground">Auto status</Label>
                   <Select
-                    value={(schedule as any)?.businessAssignStatus ?? ''}
+                    value={schedule?.businessAssignStatus || "none"}
                     onValueChange={(val) => {
-                      updateWorkingDaysMutation.mutate({ businessAssignStatus: val || null });
+                      updateWorkingDaysMutation.mutate({ businessAssignStatus: val === "none" ? null : val });
                     }}
                   >
                     <SelectTrigger className="w-[160px]">
                       <SelectValue placeholder="None" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="">None</SelectItem>
+                      <SelectItem value="none">None</SelectItem>
                       {statusOptions.map((opt: any) => (
                         <SelectItem key={opt.value} value={opt.value}>
                           <div className="flex items-center gap-2">
@@ -3882,7 +3051,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
         </DialogContent>
       </Dialog>
       {/* Floating bulk action bar — list view only */}
-      {selectedItems.size > 0 && (
+      {selecting && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 bg-card border border-border rounded-lg shadow-lg px-3 py-2" data-testid="bulk-action-bar">
           <span className="text-xs font-medium text-muted-foreground mr-1" data-testid="bulk-count">
             {selectedItems.size} selected
@@ -3894,7 +3063,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                 size="sm"
                 variant="ghost"
                 className="h-7 px-2 text-xs"
-                disabled={bulkStatusMutation.isPending}
+                disabled={bulkStatusMutation.isPending || !selectedItems.size}
                 data-testid="button-bulk-status"
               >
                 <ChevronUp className="w-3 h-3 mr-1" />
@@ -3926,7 +3095,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                 status: allCompleted ? 'not_started' : 'completed',
               });
             }}
-            disabled={bulkStatusMutation.isPending}
+            disabled={bulkStatusMutation.isPending || !selectedItems.size}
             data-testid="button-bulk-toggle-complete"
           >
             <Check className="w-3 h-3 mr-1" />
@@ -3952,7 +3121,7 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
                 run: () => bulkDeleteMutation.mutate(Array.from(selectedItems)),
               });
             }}
-            disabled={bulkDeleteMutation.isPending || (!projectId && !isTemplate)}
+            disabled={bulkDeleteMutation.isPending || locked || !selectedItems.size || (!projectId && !isTemplate)}
             data-testid="button-bulk-delete"
           >
             {bulkDeleteMutation.isPending ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Trash2 className="w-3 h-3 mr-1" />}
@@ -3963,7 +3132,8 @@ export default function Schedule({ templateId, templateHeader }: { templateId?: 
             size="sm"
             variant="ghost"
             className="h-7 px-2 text-xs"
-            onClick={() => setSelectedItems(new Set())}
+            onClick={clearSelection}
+            aria-label="Stop selecting"
             data-testid="button-clear-selection"
           >
             <X className="w-3 h-3" />

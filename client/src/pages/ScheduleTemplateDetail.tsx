@@ -5,8 +5,11 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { type ScheduleTemplate, type Project } from "@shared/schema";
 import Schedule from "@/pages/Schedule";
+import { usePageTitle } from "@/components/layout/PageFrame";
+import { DatePicker } from "@/components/DatePicker";
+import { ScheduleSkeleton } from "@/components/schedule/ScheduleSkeleton";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,13 +17,13 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowLeft, Loader2, Settings, Upload } from "lucide-react";
+import { ArrowLeft, Loader2, Pencil, Upload } from "lucide-react";
 
 /**
  * A schedule template, edited on the real project schedule page.
  *
  * The template owns an ordinary schedule (server/services/scheduleTemplates.ts),
- * so everything below the header — Gantt, List, Calendar, the item dialog,
+ * so everything here — toolbar, Gantt, List, Calendar, the item drawer,
  * dependencies, sub-items, the Edit / Save / Discard session — is the project
  * schedule's own code, in template mode. This page only adds what a template
  * has and a job doesn't: its name and category, and Apply to Project.
@@ -40,6 +43,8 @@ export default function ScheduleTemplateDetail() {
     queryKey: ["/api/schedule-templates", templateId],
     enabled: !!templateId,
   });
+
+  usePageTitle(template?.name ?? (isLoading ? undefined : "Template not found"));
 
   const { data: projects = [] } = useQuery<Project[]>({
     queryKey: ["/api/projects"],
@@ -83,13 +88,7 @@ export default function ScheduleTemplateDetail() {
     },
   });
 
-  if (isLoading) {
-    return (
-      <div className="h-full flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  if (isLoading) return <ScheduleSkeleton />;
 
   if (!template) {
     return (
@@ -103,46 +102,35 @@ export default function ScheduleTemplateDetail() {
     );
   }
 
-  const header = (
-    <div className="h-9 bg-background flex items-center justify-between px-2 gap-4 flex-shrink-0 border-b border-border">
-      <div className="flex items-center gap-3 min-w-0">
-        <button
-          onClick={() => navigate("/templates")}
-          className="h-6 w-6 flex items-center justify-center rounded-md hover-elevate active-elevate-2"
-          data-testid="button-back"
-          aria-label="Back to templates"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </button>
-        <h2 className="text-sm font-semibold truncate" data-testid="text-template-name">{template.name}</h2>
-        {template.category && <Badge variant="outline" className="text-xs">{template.category}</Badge>}
-        <Badge variant="secondary" className="text-xs">Template</Badge>
-      </div>
-      <div className="flex items-center gap-1.5">
-        <button
-          className="h-6 w-auto px-2 text-xs border rounded-md hover-elevate active-elevate-2"
-          onClick={() => { setSelectedProjectId(""); setApplyStartDate(""); setShowApplyDialog(true); }}
-          data-testid="button-apply-template"
-        >
-          <Upload className="w-3 h-3 inline mr-0.5" />
-          Apply to Project
-        </button>
-        <button
-          className="h-6 w-6 text-xs border rounded-md hover-elevate active-elevate-2 flex items-center justify-center"
-          onClick={() => setShowSettingsDialog(true)}
-          data-testid="button-template-settings"
-          aria-label="Template settings"
-        >
-          <Settings className="w-3 h-3" />
-        </button>
-      </div>
-    </div>
-  );
-
   return (
     <div className="h-full flex flex-col bg-background">
       <div className="flex-1 min-h-0">
-        <Schedule templateId={template.id} templateHeader={header} />
+        <Schedule
+          templateId={template.id}
+          templateName={template.name}
+          templateLead={
+            <span className="flex min-w-0 items-center gap-2 self-center text-xs">
+              <span className="font-semibold">Template</span>
+              {template.category && <span className="truncate text-muted-foreground">{template.category}</span>}
+            </span>
+          }
+          templateActions={
+            <button
+              type="button"
+              className="inline-flex h-[26px] flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[hsl(var(--sheet-border))] bg-card px-2 text-[11.5px] font-medium hover:bg-[hsl(var(--mdt-hover))]"
+              onClick={() => { setSelectedProjectId(""); setApplyStartDate(""); setShowApplyDialog(true); }}
+              data-testid="button-apply-template"
+            >
+              <Upload className="h-3 w-3" />
+              Apply to Project
+            </button>
+          }
+          templateMenu={
+            <DropdownMenuItem onClick={() => setShowSettingsDialog(true)} data-testid="button-template-settings">
+              <Pencil className="mr-2 h-4 w-4" />Template name and category
+            </DropdownMenuItem>
+          }
+        />
       </div>
 
       <Dialog open={showApplyDialog} onOpenChange={setShowApplyDialog}>
@@ -169,7 +157,7 @@ export default function ScheduleTemplateDetail() {
             </div>
             <div className="space-y-2">
               <Label>Start Date (optional)</Label>
-              <Input type="date" value={applyStartDate} onChange={(e) => setApplyStartDate(e.target.value)} data-testid="input-start-date" />
+              <DatePicker value={applyStartDate} onChange={setApplyStartDate} allowClear data-testid="input-start-date" />
               <p className="text-xs text-muted-foreground">
                 Day 1 of the template lands on this date. Leave blank to start the next working day after the
                 schedule's last item, or on the project's start date if it has none.
@@ -194,7 +182,7 @@ export default function ScheduleTemplateDetail() {
           <DialogHeader>
             <DialogTitle>Template Settings</DialogTitle>
             <DialogDescription>
-              Name, description and category. The working week is under Schedule Settings in the ⋮ menu.
+              Name, description and category. The working week is under Schedule Settings in the ⋯ menu.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">

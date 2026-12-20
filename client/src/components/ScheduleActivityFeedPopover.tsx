@@ -108,7 +108,7 @@ function readFilter(scheduleId: string, userId?: string | null): FilterMode {
 function dayLabel(d: Date) {
   if (isToday(d)) return "Today";
   if (isYesterday(d)) return "Yesterday";
-  return format(d, "EEE, MMM d");
+  return format(d, "EEE, d MMM yyyy");
 }
 
 function initials(name?: string | null) {
@@ -194,7 +194,7 @@ type ChangeDiff = { label?: string; oldText: string; newText: string };
 type ChangeSummary = { headline: string; diffs: ChangeDiff[] };
 
 // Build a human-readable headline + restyled diff lines for a change entry.
-function buildChangeSummary(entry: ActivityFeedEntry, resolveAssignee: AssigneeResolver): ChangeSummary {
+export function buildChangeSummary(entry: ActivityFeedEntry, resolveAssignee: AssigneeResolver): ChangeSummary {
   const meta = entry.metadata || {};
   const changes: any[] = Array.isArray(meta.changes) ? meta.changes : [];
   const byField = new Map<string, { before: any; after: any }>();
@@ -287,6 +287,28 @@ function buildChangeSummary(entry: ActivityFeedEntry, resolveAssignee: AssigneeR
   return { headline, diffs };
 }
 
+/** Turns an assignee id in a change into a name. Assignees may be contacts or company users, so it covers both. */
+export function useAssigneeResolver(enabled: boolean): AssigneeResolver {
+  const { data: contactsData = [] } = useQuery<any[]>({ queryKey: ["/api/contacts"], enabled });
+  const { data: assignableData = [] } = useQuery<any[]>({ queryKey: ["/api/users/assignable"], enabled });
+  return useMemo<AssigneeResolver>(() => {
+    const map = new Map<string, string>();
+    for (const c of contactsData) {
+      const company = (c?.company || "").trim();
+      const name = (c?.name || "").trim();
+      const label = company && name && company.toLowerCase() !== name.toLowerCase()
+        ? `${company} - ${name}`
+        : company || name;
+      if (c?.id && label) map.set(String(c.id), label);
+    }
+    for (const u of assignableData) {
+      const label = u?.displayName || [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email;
+      if (u?.id && label) map.set(String(u.id), label);
+    }
+    return makeAssigneeResolver(map);
+  }, [contactsData, assignableData]);
+}
+
 export function ScheduleActivityFeedPopover({ scheduleId, onSelectItem }: Props) {
   const queryClient = useQueryClient();
   const { user } = useAuth() as any;
@@ -338,26 +360,7 @@ export function ScheduleActivityFeedPopover({ scheduleId, onSelectItem }: Props)
   const entries = feedQuery.data?.entries ?? [];
   const hasMore = !!feedQuery.data?.hasMore && pages < MAX_PAGES;
 
-  // Resolve assignee IDs/GUIDs in change diffs to human names. Assignees may be
-  // contacts (schedule item assignedToId) or company users, so cover both.
-  const { data: contactsData = [] } = useQuery<any[]>({ queryKey: ["/api/contacts"], enabled: open });
-  const { data: assignableData = [] } = useQuery<any[]>({ queryKey: ["/api/users/assignable"], enabled: open });
-  const resolveAssignee = useMemo<AssigneeResolver>(() => {
-    const map = new Map<string, string>();
-    for (const c of contactsData) {
-      const company = (c?.company || "").trim();
-      const name = (c?.name || "").trim();
-      const label = company && name && company.toLowerCase() !== name.toLowerCase()
-        ? `${company} - ${name}`
-        : company || name;
-      if (c?.id && label) map.set(String(c.id), label);
-    }
-    for (const u of assignableData) {
-      const label = u?.displayName || [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email;
-      if (u?.id && label) map.set(String(u.id), label);
-    }
-    return makeAssigneeResolver(map);
-  }, [contactsData, assignableData]);
+  const resolveAssignee = useAssigneeResolver(open);
 
   // Backend-driven unread count, polled every 60s
   const unreadQuery = useQuery<{ count: number }>({
@@ -528,7 +531,7 @@ function FeedBurst({ entries, onSelectItem, resolveAssignee }: { entries: Activi
             </Badge>
             <span
               className="text-muted-foreground text-table ml-auto flex-shrink-0"
-              title={format(new Date(head.createdAt), "PPpp")}
+              title={format(new Date(head.createdAt), "d MMM yyyy, h:mm aaa")}
             >
               {formatDistanceToNowStrict(new Date(head.createdAt), { addSuffix: true })}
             </span>
@@ -593,7 +596,7 @@ function FeedItem({ entry, onSelectItem, resolveAssignee }: { entry: ActivityFee
           )}
           <span
             className="text-muted-foreground text-table ml-auto flex-shrink-0"
-            title={format(new Date(entry.createdAt), "PPpp")}
+            title={format(new Date(entry.createdAt), "d MMM yyyy, h:mm aaa")}
           >
             {formatDistanceToNowStrict(new Date(entry.createdAt), { addSuffix: true })}
           </span>
